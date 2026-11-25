@@ -1,0 +1,257 @@
+// EngineCore.cpp
+// ----------------------------------------------------------------------------
+// SpectralStretch engine: setup, reset, per-sample render, playhead, frame loading.
+// (Split out of the former single-header engine; behaviour unchanged.)
+// ----------------------------------------------------------------------------
+
+#include "SpectralEngine.h"
+
+#include <cmath>
+#include <cstring>
+
+namespace ss
+{
+
+// ------------------------------------------------------------------ setup
+void SpectralEngine::prepare (double sampleRate, int numChannels, int fftSize, double maxZoneSeconds)
+{
+    fs = sampleRate > 0.0 ? sampleRate : 48000.0;
+    nCh = std::max (1, std::min (kMaxChannels, numChannels));
+    // fftSize is snapped to a power of two in [256, 8192]
+    int order = 8;
+    while (order < 13 && (1 << order) < fftSize) ++order;
+    N = 1 << order;
+    M = N / 2;
+
+    hop = std::max (16, N / kHopDivisor);
+    latency = M + hop;
+    fft.init (order);
+
+    binHz = static_cast<float> (fs / N);
+    lagMax = std::ceil (maxZoneSeconds * fs);
+
+    bufSize = nextPow2 (static_cast<int64_t> (lagMax) + 2 * N + 8192);
+    mask = static_cast<int64_t> (bufSize) - 1;
+
+    // long window (periodic Hann => exactly symmetric around index N/2)
+    window.resize (static_cast<size_t> (N));
+    for (int i = 0; i < N; ++i)
+        window[static_cast<size_t> (i)] = 0.5f * (1.0f - std::cos (kTwoPi * static_cast<float> (i) / static_cast<float> (N)));
+
+    frame.assign (static_cast<size_t> (N), 0.0f);
+    tmp.assign (static_cast<size_t> (N + 8), 0.0f);
+    re.assign (static_cast<size_t> (M + 2), 0.0f);
+    im.assign (static_cast<size_t> (M + 2), 0.0f);
+    m2.assign (static_cast<size_t> (M + 2), 0.0f);
+    tonal.assign (static_cast<size_t> (M + 2), 0);
+
+    kLo = std::max (1, static_cast<int> (std::ceil (20.0f / binHz)));
+    kHi = std::min (M - 2, static_cast<int> (std::floor (0.49 * fs / static_cast<double> (binHz))));
+
+    const float gateAmp = 3.0e-5f; // ~ -90 dBFS sinusoid
+    const float gateMag = gateAmp * static_cast<float> (N) * 0.25f;
+    gateM2 = gateMag * gateMag;
+
+    // gentle selection weighting (only decides WHICH peaks are kept, not their level)
+    selTilt.assign (static_cast<size_t> (M + 2), 1.0f);
+    for (int k = 0; k <= M; ++k)
+    {
+        const float f = std::max (1.0f, static_cast<float> (k) * binHz);
+        selTilt[static_cast<size_t> (k)] = std::clamp (std::pow (f / 1000.0f, 0.30f), 0.5f, 3.0f);
+    }
+
+    const size_t maxPk = static_cast<size_t> (M);
+    candBin.assign (maxPk, 0);
+    candMag.assign (maxPk, 0.0f);
+    pkBin.assign (maxPk, 0);
+    pkMag.assign (maxPk, 0.0f);
+    pkScore.assign (maxPk, 0.0f);
+    scoreTmp.assign (maxPk, 0.0f);
+    pkFreq.assign (maxPk, 0.0f);
+    pkAmp.assign (maxPk, 0.0f);
+    pkCr.assign (maxPk, 0.0f);
+    pkCi.assign (maxPk, 0.0f);
+    pkSlot.assign (maxPk, -1);
+    pkBorn.assign (maxPk, 0);
+    pkBand.assign (maxPk, -1);
+
+    prepareShortAnalysis();
+    prepareNoise();
+
+    detune.assign (kMaxPartials, 0.0f);
+    setSeed (seed, true);
+
+    for (int c = 0; c < nCh; ++c)
+    {
+        auto& ch = chan[static_cast<size_t> (c)];
+        ch = std::make_unique<Channel>();
+        ch->buf.assign (static_cast<size_t> (bufSize), 0.0f);
+        ch->bank.init (kMaxPartials);
+        ch->trkFreq.assign (kMaxPartials, 0.0f);
+        ch->prevEffC.assign (kMaxPartials, 0.0f);
+        ch->alive.assign (kMaxPartials, 0);
+        ch->matched.assign (kMaxPartials, 0);
+        ch->order.assign (kMaxPartials, 0);
+        ch->newOrder.assign (kMaxPartials, 0);
+        ch->bandRms.assign (bandLoBin.size() + 8, 0.0f);
+        ch->envSlow.assign (static_cast<size_t> (nEnv + 1), 0.0f);
+        ch->noise.init (ringSize);
+        ch->noise.rng = 0x9E3779B9u * static_cast<uint32_t> (c + 1) + 12345u;
+    }
+
+    writeCount = 0;
+    outCount = 0;
+    resetSynth();
+}
+
+void SpectralEngine::resetSynth()
+{
+    for (int c = 0; c < nCh; ++c)
+    {
+        auto& ch = *chan[static_cast<size_t> (c)];
+        ch.bank.clear();
+        std::fill (ch.alive.begin(), ch.alive.end(), static_cast<uint8_t> (0));
+        std::fill (ch.matched.begin(), ch.matched.end(), static_cast<uint8_t> (0));
+        std::fill (ch.prevEffC.begin(), ch.prevEffC.end(), 0.0f);
+        std::fill (ch.trkFreq.begin(), ch.trkFreq.end(), 0.0f);
+        std::fill (ch.bandRms.begin(), ch.bandRms.end(), 0.0f);
+        std::fill (ch.envSlow.begin(), ch.envSlow.end(), 0.0f);
+        ch.orderCount = 0;
+        ch.noise.clear();
+        ch.comp = 1.0f;
+        ch.compInit = false;
+        ch.loopCount = roundUp8 (bankSize);
+    }
+    readPos = static_cast<double> (writeCount - 1 - latency);
+    effSpeed = 1.0;
+    hopCounter = hop;   // analyse immediately
+}
+
+void SpectralEngine::setSeed (int newSeed, bool force)
+{
+    if (!force && newSeed == seed) return;
+    seed = newSeed;
+    std::mt19937 rng (static_cast<std::mt19937::result_type> (newSeed));
+    std::uniform_real_distribution<float> dist (-1.0f, 1.0f);
+    for (int i = 0; i < kMaxPartials; ++i)
+        detune[static_cast<size_t> (i)] = dist (rng);
+}
+
+// ------------------------------------------------------------------ audio
+void SpectralEngine::renderSample (const Params& p, float* wetOut)
+{
+    if (hopCounter >= hop)
+    {
+        const int64_t latest = writeCount - 1;
+
+        // sines: analysis centred on the playhead position at the END of this hop
+        double center = readPos + static_cast<double> (hop - 1) * effSpeed;
+        center = std::min (center, static_cast<double> (latest - M - 1));
+
+        // noise: its overlap-add frame starts at the end of this hop, so it is analysed 2 hops later
+        double nCenter = readPos + static_cast<double> (3 * hop - 1) * effSpeed;
+        nCenter = std::min (nCenter, static_cast<double> (latest - sM - 2));
+
+        for (int c = 0; c < nCh; ++c)
+            analyseAndPrepare (*chan[static_cast<size_t> (c)], center, nCenter, p);
+
+        hopCounter = 0;
+    }
+    ++hopCounter;
+
+    for (int c = 0; c < nCh; ++c)
+    {
+        auto& ch = *chan[static_cast<size_t> (c)];
+        float s = ch.bank.render (ch.loopCount, p.phaseDecorrelation);
+        if (ch.noise.live)
+            s += ch.noise.pop (outCount);
+        wetOut[c] = s;
+    }
+    ++outCount;
+
+    advancePlayhead (static_cast<double> (p.speed));
+}
+
+// -------------------------------------------------------------- playhead
+void SpectralEngine::advancePlayhead (double speed) noexcept
+{
+    const int64_t latest = writeCount - 1;
+    const double before = readPos;
+
+    readPos += speed;
+
+    // keep the playhead inside [latest - lagMax, latest - latency] (relative to the NEXT write)
+    // (the far limit is the oldest recorded sample, or lagMax once more than that is recorded)
+    const double lagNext = static_cast<double> (latest + 1) - readPos;
+    const double lagCap = std::max (static_cast<double> (latency), std::min (lagMax, static_cast<double> (latest + 1)));
+    if (lagNext < static_cast<double> (latency))
+        readPos = static_cast<double> (latest + 1 - latency);
+    else if (lagNext > lagCap)
+        readPos = static_cast<double> (latest + 1) - lagCap;
+
+    effSpeed = readPos - before;
+}
+
+// ------------------------------------------------------------ frame load
+void SpectralEngine::copyRange (const Channel& ch, int64_t start, int count, float* dst) const noexcept
+{
+    const int64_t latest = writeCount - 1;
+    int done = 0;
+    int64_t a = start;
+    while (done < count)
+    {
+        if (a < 0)
+        {
+            const int n = static_cast<int> (std::min<int64_t> (count - done, -a));
+            std::memset (dst + done, 0, static_cast<size_t> (n) * sizeof (float));
+            a += n; done += n;
+            continue;
+        }
+        if (a > latest)
+        {
+            std::memset (dst + done, 0, static_cast<size_t> (count - done) * sizeof (float));
+            break;
+        }
+        const int ix = static_cast<int> (a & mask);
+        int n = std::min (count - done, bufSize - ix);
+        n = static_cast<int> (std::min<int64_t> (n, latest - a + 1));
+        std::memcpy (dst + done, ch.buf.data() + ix, static_cast<size_t> (n) * sizeof (float));
+        a += n; done += n;
+    }
+}
+
+// Loads n samples centred on `center` (fractional positions use cubic or linear interpolation),
+// multiplied by `win` (a window of length n that is symmetric around index n/2).
+void SpectralEngine::loadFrameN (const Channel& ch, double center, int n, const float* win, float* dst, bool interpolationCubic)
+{
+    const double base = std::floor (center);
+    const float frac = static_cast<float> (center - base);
+    const int64_t i0 = static_cast<int64_t> (base) - n / 2;
+
+    copyRange (ch, i0 - 1, n + 3, tmp.data());
+
+    const float* t = tmp.data();
+
+    if (frac < 1.0e-6f)
+    {
+        for (int i = 0; i < n; ++i)
+            dst[i] = t[i + 1] * win[i];
+    }
+    else if (!interpolationCubic)
+    {
+        for (int i = 0; i < n; ++i)
+            dst[i] = (t[i] * (1.0f - frac) + t[i + 1] * frac) * win[i];
+    }
+    else
+    {
+        const float t2 = frac * frac, t3 = t2 * frac;
+        const float c0 = -0.5f * t3 + t2 - 0.5f * frac;
+        const float c1 = 1.5f * t3 - 2.5f * t2 + 1.0f;
+        const float c2 = -1.5f * t3 + 2.0f * t2 + 0.5f * frac;
+        const float c3 = 0.5f * t3 - 0.5f * t2;
+        for (int i = 0; i < n; ++i)
+            dst[i] = (c0 * t[i] + c1 * t[i + 1] + c2 * t[i + 2] + c3 * t[i + 3]) * win[i];
+    }
+}
+
+} // namespace ss

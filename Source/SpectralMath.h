@@ -1,0 +1,275 @@
+#pragma once
+
+// SpectralMath.h
+// ----------------------------------------------------------------------------
+// Shared math helpers and a small real FFT for the SpectralStretch engine.
+// Plain C++17, no JUCE dependency (so it can be unit-tested on its own).
+// ----------------------------------------------------------------------------
+
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <cstring>
+#include <vector>
+
+namespace ss
+{
+
+constexpr float kPi    = 3.14159265358979323846f;
+constexpr float kTwoPi = 6.28318530717958647692f;
+
+// ============================================================================
+// Small math helpers
+// ============================================================================
+
+// Cephes-style single precision sin/cos (abs error ~1e-7 for |x| < ~100).
+inline void fastSinCos (float x, float& s, float& c) noexcept
+{
+    float sinSign = 1.0f;
+    float cosSign = 1.0f;
+
+    if (x < 0.0f) { x = -x; sinSign = -1.0f; }
+
+    int j = static_cast<int> (1.27323954473516f * x);   // x / (pi/4)
+    float y = static_cast<float> (j);
+
+    if (j & 1) { ++j; y += 1.0f; }
+    j &= 7;
+
+    if (j > 3) { j -= 4; sinSign = -sinSign; cosSign = -cosSign; }
+    if (j > 1) cosSign = -cosSign;
+
+    x = ((x - y * 0.78515625f) - y * 2.4187564849853515625e-4f) - y * 3.77489497744594108e-8f;
+    const float z = x * x;
+
+    const float ys = (((-1.9515295891e-4f * z + 8.3321608736e-3f) * z - 1.6666654611e-1f) * z * x) + x;
+    const float yc = ((2.443315711809948e-5f * z - 1.388731625493765e-3f) * z + 4.166664568298827e-2f) * z * z
+                     - 0.5f * z + 1.0f;
+
+    if (j == 1 || j == 2) { s = yc * sinSign; c = ys * cosSign; }
+    else                  { s = ys * sinSign; c = yc * cosSign; }
+}
+
+// atan2 approximation, max abs error ~1e-5 rad.
+inline float fastAtan2 (float y, float x) noexcept
+{
+    const float ax = std::fabs (x), ay = std::fabs (y);
+    const float mx = std::max (ax, ay), mn = std::min (ax, ay);
+    if (mx <= 1.0e-30f) return 0.0f;
+
+    const float a = mn / mx;
+    const float s = a * a;
+    float r = ((((-0.0117212f * s + 0.05265332f) * s - 0.11643287f) * s + 0.19354346f) * s - 0.33262347f) * s + 0.99997726f;
+    r *= a;
+
+    if (ay > ax) r = 1.57079632679f - r;
+    if (x < 0.0f) r = kPi - r;
+    if (y < 0.0f) r = -r;
+    return r;
+}
+
+// Natural log, abs error ~1e-7 (x must be positive and finite).
+inline float fastLog (float x) noexcept
+{
+    uint32_t bits;
+    std::memcpy (&bits, &x, sizeof (bits));
+    int e = static_cast<int> (bits >> 23) - 127;
+    bits = (bits & 0x007FFFFFu) | 0x3F800000u;
+    float m;
+    std::memcpy (&m, &bits, sizeof (m));          // m in [1, 2)
+    if (m > 1.41421356f) { m *= 0.5f; ++e; }      // m in [0.707, 1.414)
+    const float t = (m - 1.0f) / (m + 1.0f);
+    const float t2 = t * t;
+    const float ln = 2.0f * t * (1.0f + t2 * (1.0f / 3.0f + t2 * (0.2f + t2 * (1.0f / 7.0f))));
+    return ln + static_cast<float> (e) * 0.69314718f;
+}
+
+// Soft saturation of a partial amplitude: linear up to `threshold`, then levels off
+// towards 2 * threshold (continuous value and slope at the knee).
+// threshold <= 0 or >= 1 (i.e. 0 dB = full scale) means "off" and returns x unchanged.
+inline float softLimit (float x, float threshold) noexcept
+{
+    if (threshold <= 0.0f || threshold >= 1.0f || x <= threshold) return x;
+    return threshold + (x - threshold) / (1.0f + (x - threshold) / threshold);
+}
+
+// exp for small arguments (|y| <= ~0.7), rel error < 1e-5.
+inline float fastExpSmall (float y) noexcept
+{
+    return 1.0f + y * (1.0f + y * (0.5f + y * (1.0f / 6.0f + y * (1.0f / 24.0f + y * (1.0f / 120.0f)))));
+}
+
+inline int roundUp8 (int n) noexcept { return (n + 7) & ~7; }
+
+inline int nextPow2 (int64_t v)
+{
+    int64_t p = 1;
+    while (p < v) p <<= 1;
+    return static_cast<int> (p);
+}
+
+// ============================================================================
+// Real FFT (radix-2 complex FFT of size N/2 + split post-process)
+// forward: X[k] = sum x[n] exp(-j 2 pi k n / N), k = 0..N/2
+// inverse: x[n] = (1/N) sum over the Hermitian-extended spectrum (so inverse(forward(x)) == x)
+// ============================================================================
+class RealFFT
+{
+public:
+    void init (int order)
+    {
+        N = 1 << order;
+        M = N / 2;
+
+        rev.assign (static_cast<size_t> (M), 0);
+        const int bits = order - 1;
+        for (int i = 0; i < M; ++i)
+        {
+            int r = 0;
+            for (int b = 0; b < bits; ++b)
+                if (i & (1 << b)) r |= 1 << (bits - 1 - b);
+            rev[static_cast<size_t> (i)] = r;
+        }
+
+        twr.clear();
+        twi.clear();
+        for (int size = 2; size <= M; size <<= 1)
+        {
+            const int half = size / 2;
+            for (int j = 0; j < half; ++j)
+            {
+                const double ang = -2.0 * 3.14159265358979323846 * j / size;
+                twr.push_back (static_cast<float> (std::cos (ang)));
+                twi.push_back (static_cast<float> (std::sin (ang)));
+            }
+        }
+
+        postC.resize (static_cast<size_t> (M + 1));
+        postS.resize (static_cast<size_t> (M + 1));
+        for (int k = 0; k <= M; ++k)
+        {
+            const double ang = 2.0 * 3.14159265358979323846 * k / N;
+            postC[static_cast<size_t> (k)] = static_cast<float> (std::cos (ang));
+            postS[static_cast<size_t> (k)] = static_cast<float> (std::sin (ang));
+        }
+
+        zr.assign (static_cast<size_t> (M), 0.0f);
+        zi.assign (static_cast<size_t> (M), 0.0f);
+    }
+
+    int size() const noexcept { return N; }
+
+    // in: N real samples. re/im: N/2 + 1 entries each.
+    void forward (const float* in, float* re, float* im)
+    {
+        float* Zr = zr.data();
+        float* Zi = zi.data();
+
+        for (int n = 0; n < M; ++n)
+        {
+            const int r = rev[static_cast<size_t> (n)];
+            Zr[r] = in[2 * n];
+            Zi[r] = in[2 * n + 1];
+        }
+
+        butterflies();
+
+        for (int k = 0; k <= M; ++k)
+        {
+            const int kk = (k == M) ? 0 : k;
+            const int mk = (k == 0 || k == M) ? 0 : M - k;
+
+            const float zrk = Zr[kk], zik = Zi[kk];
+            const float zrm = Zr[mk], zim = Zi[mk];
+
+            const float Er = 0.5f * (zrk + zrm);
+            const float Ei = 0.5f * (zik - zim);
+            const float Or = 0.5f * (zik + zim);
+            const float Oi = -0.5f * (zrk - zrm);
+
+            const float wr = postC[static_cast<size_t> (k)];
+            const float wi = -postS[static_cast<size_t> (k)];
+
+            re[k] = Er + (wr * Or - wi * Oi);
+            im[k] = Ei + (wr * Oi + wi * Or);
+        }
+    }
+
+    // re/im: N/2 + 1 entries (Hermitian half spectrum). out: N real samples.
+    void inverse (const float* re, const float* im, float* out)
+    {
+        float* Zr = zr.data();
+        float* Zi = zi.data();
+        const float invM = 1.0f / static_cast<float> (M);
+
+        for (int k = 0; k < M; ++k)
+        {
+            const float xr = re[k], xi = im[k];
+            const float yr = re[M - k], yi = -im[M - k];      // conj(X[M-k])
+
+            const float Er = 0.5f * (xr + yr);
+            const float Ei = 0.5f * (xi + yi);
+            const float dr = 0.5f * (xr - yr);
+            const float di = 0.5f * (xi - yi);
+
+            const float wr = postC[static_cast<size_t> (k)];
+            const float wi = postS[static_cast<size_t> (k)];   // conj(W^k) = cos + j sin
+            const float Or = dr * wr - di * wi;
+            const float Oi = dr * wi + di * wr;
+
+            // Z = E + jO ; inverse DFT via forward DFT of conj(Z)
+            const float zre = Er - Oi;
+            const float zim = Ei + Or;
+            const int r = rev[static_cast<size_t> (k)];
+            Zr[r] = zre;
+            Zi[r] = -zim;
+        }
+
+        butterflies();
+
+        for (int n = 0; n < M; ++n)
+        {
+            out[2 * n]     = Zr[n] * invM;
+            out[2 * n + 1] = -Zi[n] * invM;
+        }
+    }
+
+private:
+    void butterflies()
+    {
+        float* Zr = zr.data();
+        float* Zi = zi.data();
+        size_t off = 0;
+        for (int size = 2; size <= M; size <<= 1)
+        {
+            const int half = size >> 1;
+            const float* wr = twr.data() + off;
+            const float* wi = twi.data() + off;
+
+            for (int i = 0; i < M; i += size)
+            {
+                float* ar = Zr + i;
+                float* ai = Zi + i;
+                float* br = ar + half;
+                float* bi = ai + half;
+
+                for (int j = 0; j < half; ++j)
+                {
+                    const float tr = br[j] * wr[j] - bi[j] * wi[j];
+                    const float ti = br[j] * wi[j] + bi[j] * wr[j];
+                    br[j] = ar[j] - tr;
+                    bi[j] = ai[j] - ti;
+                    ar[j] += tr;
+                    ai[j] += ti;
+                }
+            }
+            off += static_cast<size_t> (half);
+        }
+    }
+
+    int N = 0, M = 0;
+    std::vector<int> rev;
+    std::vector<float> twr, twi, postC, postS, zr, zi;
+};
+
+} // namespace ss

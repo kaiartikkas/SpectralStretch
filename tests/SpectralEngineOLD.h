@@ -1,3 +1,11 @@
+// ============================================================================
+// SPECTRALENGINEOLD.H - v4 ENGINE, KEPT ONLY FOR A/B IDENTITY TESTING
+// ----------------------------------------------------------------------------
+// Build-only reference: run_tests.cpp includes it (wrapped in namespace ss_v4)
+// to prove the v5 engine is bit-exact with v4 at default settings.
+// DO NOT read, edit or include it during feature work - it is a frozen copy
+// of the v4 engine and is intentionally NOT split up.
+// ============================================================================
 #pragma once
 
 // SpectralEngine.h

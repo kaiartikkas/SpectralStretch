@@ -33,7 +33,13 @@ target_sources(SpectralStretch5
     PRIVATE
         Source/PluginProcessor.h
         Source/PluginProcessor.cpp
-        Source/SpectralEngine.h)
+        Source/SpectralEngine.h
+        Source/SpectralMath.h
+        Source/PartialBank.h
+        Source/EngineCore.cpp
+        Source/Analysis.cpp
+        Source/Partials.cpp
+        Source/Shaping.cpp)
 
 target_compile_definitions(SpectralStretch5
     PUBLIC
@@ -68,8 +74,13 @@ endif()
 #   cmake -B build -DSPECTRALSTRETCH_BUILD_TESTS=ON
 option(SPECTRALSTRETCH_BUILD_TESTS "Build the offline test tool" OFF)
 if(SPECTRALSTRETCH_BUILD_TESTS)
-    # run_tests.cpp compares the engine against Source/SpectralEngineOLD.h (the v4 engine), keep that file next to it
-    add_executable(SpectralStretch5Tests Source/run_tests.cpp)
+    # run_tests.cpp compares the engine against tests/SpectralEngineOLD.h (the frozen v4 engine)
+    add_executable(SpectralStretch5Tests
+        Source/run_tests.cpp
+        Source/EngineCore.cpp
+        Source/Analysis.cpp
+        Source/Partials.cpp
+        Source/Shaping.cpp)
     enable_testing()
     add_test(NAME engine_tests COMMAND SpectralStretch5Tests)
     if(SPECTRALSTRETCH_AVX2 AND CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64|amd64")

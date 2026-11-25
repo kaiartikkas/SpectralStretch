@@ -35,9 +35,10 @@
 
 // The v4 engine lives in the same namespace name (ss), so it is wrapped. All standard headers it needs
 // are already included above, so only its own code ends up inside ss_v4.
+// NOTE: this is a frozen v4 reference - do not read or edit it during feature work.
 namespace ss_v4
 {
- #include "SpectralEngineOLD.h"
+ #include "../tests/SpectralEngineOLD.h"
 }
 #include "SpectralEngine.h"
 
@@ -153,8 +154,18 @@ namespace
     {
         return renderWith<ss::SpectralEngine> (in, s, wet, [] (ss::SpectralEngine& e, const Settings& s, float* w)
         {
-            e.renderSample (s.speed, s.pitch, s.refractor, s.release, s.floorGate, s.loudnessGate, s.spectralTilt,
-                            s.phaseDecorrelation, s.sineLimiter, s.cubic, w);
+            ss::Params p;
+            p.speed = s.speed;
+            p.pitchSemis = s.pitch;
+            p.refractor = s.refractor;
+            p.release = s.release;
+            p.floorGate = s.floorGate;
+            p.loudnessGate = s.loudnessGate;
+            p.spectralTilt = s.spectralTilt;
+            p.phaseDecorrelation = s.phaseDecorrelation;
+            p.sineLimiterThreshold = s.sineLimiter;
+            p.interpolationCubic = s.cubic;
+            e.renderSample (p, w);
         });
     }
 

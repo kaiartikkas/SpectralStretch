@@ -1,0 +1,314 @@
+// Partials.cpp
+// ----------------------------------------------------------------------------
+// SpectralStretch engine: per-hop analysis orchestration, peak picking,
+// partial tracking, and the phase-locked rotor / amplitude-ramp updates.
+// (Split out of the former single-header engine; behaviour unchanged.)
+//
+// The per-hop pipeline (steps 1..9) is one method per step:
+//   1-3 pickPeaks()            Partials.cpp
+//   4   refinePeaks()          Shaping.cpp (sine limiter, spectral tilt live here)
+//   5   applyLoudnessGate()    Shaping.cpp (loudness gate, energy compensation)
+//   6   envelopeLock()         Shaping.cpp (short-window energy lock)
+//   7   trackPartials()        Partials.cpp
+//   8   updateRotors()         Partials.cpp (phase lock, amplitude steps; release hook)
+//   9   updateNoise()          Analysis.cpp
+// ----------------------------------------------------------------------------
+
+#include "SpectralEngine.h"
+
+#include <cmath>
+
+namespace ss
+{
+
+// --------------------------------------------------- analysis + tracking
+void SpectralEngine::analyseAndPrepare (Channel& ch, double center, double nCenter, const Params& p)
+{
+    loadFrameN (ch, center, N, window.data(), frame.data(), p.interpolationCubic);
+    fft.forward (frame.data(), re.data(), im.data());
+
+    const float* R = re.data();
+    const float* I = im.data();
+    float* P = m2.data();
+    for (int k = 0; k <= M; ++k)
+        P[k] = R[k] * R[k] + I[k] * I[k];
+
+    const int np = pickPeaks (p);
+    float ePart = 0.0f;
+    refinePeaks (P, R, I, np, p, ePart);
+    applyLoudnessGate (ch, P, np, ePart, p);
+    envelopeLock (ch, center, np, p);
+    trackPartials (ch, np);
+    updateRotors (ch, np, p);
+    updateNoise (ch, np, nCenter);
+}
+
+// Steps 1-3: local maxima above the gate, sidelobe rejection, keep the strongest `bankSize`.
+int SpectralEngine::pickPeaks (const Params& p)
+{
+    const float* P = m2.data();
+
+    // ---- 1. local maxima above the gate
+    int nc = 0;
+    // user floor gate in dB of sinusoid amplitude; it can only raise the built-in (~ -90 dBFS) gate
+    float gateM2Eff = gateM2;
+    if (p.floorGate > -90.0f)
+    {
+        const float gm = std::pow (10.0f, p.floorGate / 20.0f) * static_cast<float> (N) * 0.25f;
+        gateM2Eff = std::max (gateM2, gm * gm);
+    }
+    for (int k = kLo; k <= kHi; ++k)
+    {
+        const float v = P[k];
+        if (v > P[k - 1] && v >= P[k + 1] && v > gateM2Eff)
+        {
+            candBin[static_cast<size_t> (nc)] = k;
+            candMag[static_cast<size_t> (nc)] = std::sqrt (v);
+            ++nc;
+        }
+    }
+
+    // ---- 2. reject window sidelobes of much stronger neighbours
+    int np = 0;
+    for (int j = 0; j < nc; ++j)
+    {
+        const int bj = candBin[static_cast<size_t> (j)];
+        const float mj = candMag[static_cast<size_t> (j)];
+        bool reject = false;
+
+        for (int q = j - 1; q >= 0 && !reject; --q)
+        {
+            const int d = bj - candBin[static_cast<size_t> (q)];
+            if (d > 8) break;
+            const float mq = candMag[static_cast<size_t> (q)];
+            if ((d <= 4 && mq > 20.0f * mj) || mq > 100.0f * mj) reject = true;
+        }
+        for (int q = j + 1; q < nc && !reject; ++q)
+        {
+            const int d = candBin[static_cast<size_t> (q)] - bj;
+            if (d > 8) break;
+            const float mq = candMag[static_cast<size_t> (q)];
+            if ((d <= 4 && mq > 20.0f * mj) || mq > 100.0f * mj) reject = true;
+        }
+
+        if (!reject)
+        {
+            pkBin[static_cast<size_t> (np)] = bj;
+            pkMag[static_cast<size_t> (np)] = mj;
+            pkScore[static_cast<size_t> (np)] = mj * selTilt[static_cast<size_t> (bj)];
+            ++np;
+        }
+    }
+
+    // ---- 3. keep the strongest `bankSize` (stays sorted by frequency)
+    if (np > bankSize)
+    {
+        std::copy (pkScore.begin(), pkScore.begin() + np, scoreTmp.begin());
+        std::nth_element (scoreTmp.begin(), scoreTmp.begin() + (bankSize - 1), scoreTmp.begin() + np,
+                          std::greater<float>());
+        const float thr = scoreTmp[static_cast<size_t> (bankSize - 1)];
+
+        int w = 0;
+        for (int j = 0; j < np && w < bankSize; ++j)
+        {
+            if (pkScore[static_cast<size_t> (j)] >= thr)
+            {
+                pkBin[static_cast<size_t> (w)] = pkBin[static_cast<size_t> (j)];
+                pkMag[static_cast<size_t> (w)] = pkMag[static_cast<size_t> (j)];
+                pkScore[static_cast<size_t> (w)] = pkScore[static_cast<size_t> (j)];
+                ++w;
+            }
+        }
+        np = w;
+    }
+
+    return np;
+}
+
+// Step 7: partial tracking (match peaks to tracked slots, births, order, dying slots).
+void SpectralEngine::trackPartials (Channel& ch, int np)
+{
+    auto& bank = ch.bank;
+    float* amp = bank.amp.data();
+    float* step = bank.step.data();
+    uint8_t* alive = ch.alive.data();
+    uint8_t* matched = ch.matched.data();
+
+    // slots beyond the (possibly reduced) bank size die
+    int oc = 0;
+    for (int i = 0; i < ch.orderCount; ++i)
+    {
+        const int s = ch.order[static_cast<size_t> (i)];
+        if (s >= bankSize) alive[s] = 0;
+        else ch.order[static_cast<size_t> (oc++)] = s;
+    }
+    ch.orderCount = oc;
+    for (int i = 0; i < oc; ++i) matched[ch.order[static_cast<size_t> (i)]] = 0;
+
+    int tp = 0;
+    for (int j = 0; j < np; ++j)
+    {
+        const float f = pkFreq[static_cast<size_t> (j)];
+        const float tol = std::max (1.5f * binHz, 0.01f * f);
+
+        while (tp < oc && ch.trkFreq[static_cast<size_t> (ch.order[static_cast<size_t> (tp)])] < f - tol) ++tp;
+
+        int best = -1;
+        float bestD = tol + 1.0f;
+        for (int c = tp; c < oc && c < tp + 2; ++c)
+        {
+            const int s = ch.order[static_cast<size_t> (c)];
+            if (matched[s]) continue;
+            const float d = std::fabs (ch.trkFreq[static_cast<size_t> (s)] - f);
+            if (d <= tol && d < bestD) { bestD = d; best = c; }
+        }
+
+        if (best >= 0)
+        {
+            const int s = ch.order[static_cast<size_t> (best)];
+            matched[s] = 1;
+            pkSlot[static_cast<size_t> (j)] = s;
+            pkBorn[static_cast<size_t> (j)] = 0;
+            tp = best + 1;
+        }
+        else
+        {
+            pkSlot[static_cast<size_t> (j)] = -1;
+        }
+    }
+
+    for (int i = 0; i < oc; ++i)
+    {
+        const int s = ch.order[static_cast<size_t> (i)];
+        if (!matched[s]) alive[s] = 0;
+    }
+
+    // births take free (silent) slots
+    int fsl = 0;
+    for (int j = 0; j < np; ++j)
+    {
+        if (pkSlot[static_cast<size_t> (j)] >= 0) continue;
+
+        while (fsl < bankSize && (alive[fsl] || std::fabs (amp[fsl]) >= 1.0e-4f)) ++fsl;
+        if (fsl >= bankSize) { pkSlot[static_cast<size_t> (j)] = -2; continue; }
+
+        alive[fsl] = 1;
+        amp[fsl] = 0.0f;
+        step[fsl] = 0.0f;
+        pkSlot[static_cast<size_t> (j)] = fsl;
+        pkBorn[static_cast<size_t> (j)] = 1;
+        ++fsl;
+    }
+
+    // new frequency-sorted order = peaks in ascending frequency
+    int no = 0;
+    for (int j = 0; j < np; ++j)
+        if (pkSlot[static_cast<size_t> (j)] >= 0)
+            ch.newOrder[static_cast<size_t> (no++)] = pkSlot[static_cast<size_t> (j)];
+    std::swap (ch.order, ch.newOrder);
+    ch.orderCount = no;
+
+    // silent / dying slots: finish the fade or clean up
+    const int scanTo = std::max (ch.loopCount, roundUp8 (bankSize));
+    const float invHop = 1.0f / static_cast<float> (hop);
+    int newLoop = roundUp8 (bankSize);
+    for (int i = 0; i < scanTo; ++i)
+    {
+        if (alive[i]) continue;
+        if (std::fabs (amp[i]) < 1.0e-4f) { amp[i] = 0.0f; step[i] = 0.0f; }
+        else
+        {
+            step[i] = -amp[i] * invHop;
+            newLoop = std::max (newLoop, roundUp8 (i + 1));
+        }
+    }
+    ch.loopCount = std::min (newLoop, kMaxPartials);
+}
+
+// Step 8: rotors / amplitude ramps for every kept peak.
+void SpectralEngine::updateRotors (Channel& ch, int np, const Params& p)
+{
+    auto& bank = ch.bank;
+    float* amp = bank.amp.data();
+    float* step = bank.step.data();
+
+    const float lockS = std::clamp (1.0f - static_cast<float> (std::fabs (effSpeed - 1.0)) / 0.01f, 0.0f, 1.0f);
+    const float lockP = std::clamp (1.0f - std::fabs (p.pitchSemis) / 0.02f, 0.0f, 1.0f);
+    const float lockR = std::clamp (1.0f - p.refractor * 1800.0f, 0.0f, 1.0f);
+    const float lockW = lockS * lockP * lockR;
+    const bool needRatio = (p.pitchSemis != 0.0f) || (p.refractor != 0.0f);
+    const float invFs = static_cast<float> (1.0 / fs);
+    const float invHop = 1.0f / static_cast<float> (hop);
+    const float maxC = 0.49f;   // cycles/sample
+
+    for (int b = 0; b < nEnv; ++b) envPsin[static_cast<size_t> (b)] = 0.0f;
+
+    for (int j = 0; j < np; ++j)
+    {
+        const int s = pkSlot[static_cast<size_t> (j)];
+        if (s < 0) continue;
+
+        const float f = pkFreq[static_cast<size_t> (j)];
+        float fEff = f;
+        if (needRatio)
+            fEff *= std::exp2 ((p.pitchSemis + detune[static_cast<size_t> (s)] * p.refractor * 36.0f) * (1.0f / 12.0f));
+
+        const float fEffC = std::clamp (fEff * invFs, 5.0f * invFs, maxC);
+        const bool born = pkBorn[static_cast<size_t> (j)] != 0;
+        const float fAvgC = born ? fEffC : 0.5f * (ch.prevEffC[static_cast<size_t> (s)] + fEffC);
+        ch.prevEffC[static_cast<size_t> (s)] = fEffC;
+        ch.trkFreq[static_cast<size_t> (s)] = f;
+
+        float sw, cw;
+        fastSinCos (kTwoPi * fAvgC, sw, cw);
+
+        const double cyc = static_cast<double> (fAvgC) * hop;
+        const float frac = static_cast<float> (cyc - std::floor (cyc));
+        float sp, cp;
+        fastSinCos (kTwoPi * frac, sp, cp);
+
+        const float cr = pkCr[static_cast<size_t> (j)];
+        const float ci = pkCi[static_cast<size_t> (j)];
+
+        float rr, ri;
+        if (born)
+        {
+            // start so that the state at the END of the hop equals the measured phase
+            bank.zr[static_cast<size_t> (s)] = cr * cp + ci * sp;
+            bank.zi[static_cast<size_t> (s)] = ci * cp - cr * sp;
+            rr = cw; ri = sw;
+        }
+        else
+        {
+            float zr = bank.zr[static_cast<size_t> (s)];
+            float zi = bank.zi[static_cast<size_t> (s)];
+            const float nrm = 1.0f / std::sqrt (zr * zr + zi * zi + 1.0e-30f);
+            zr *= nrm; zi *= nrm;
+            bank.zr[static_cast<size_t> (s)] = zr;
+            bank.zi[static_cast<size_t> (s)] = zi;
+
+            // predicted state at end of hop
+            const float pr = zr * cp - zi * sp;
+            const float pi = zr * sp + zi * cp;
+            // error rotation: measured * conj(predicted)
+            const float dr = cr * pr + ci * pi;
+            const float di = ci * pr - cr * pi;
+            const float e = fastAtan2 (di, dr);
+
+            const float delta = lockW * e * invHop;
+            const float cd = 1.0f - 0.5f * delta * delta;
+            const float sd = delta * (1.0f - delta * delta * (1.0f / 6.0f));
+            rr = cw * cd - sw * sd;
+            ri = cw * sd + sw * cd;
+        }
+        bank.rr[static_cast<size_t> (s)] = rr;
+        bank.ri[static_cast<size_t> (s)] = ri;
+
+        const int eb = pkBand[static_cast<size_t> (j)];
+        const float target = pkAmp[static_cast<size_t> (j)] * ch.comp * (eb >= 0 ? envGain[static_cast<size_t> (eb)] : 1.0f);
+        addBandPower (pkBin[static_cast<size_t> (j)], target, envPsin.data());
+        step[s] = (target - amp[s]) * invHop;
+    }
+}
+
+} // namespace ss

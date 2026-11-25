@@ -239,7 +239,18 @@ void SpectralStretchAudioProcessor::processBlock (juce::AudioBuffer<float>& buff
                 engine.resetSynth();     // must run after writeFrame() of the current sample
                 synthRunning = true;
             }
-            engine.renderSample (speed, pitch, refr, releaseSmoothed.getNextValue(), floorGateSmoothed.getNextValue(), loudnessGateSmoothed.getNextValue(), spectralTiltSmoothed.getNextValue(), phaseDecorrelationSmoothed.getNextValue(), sineLimiterThresholdSmoothed.getNextValue(), interpolate, wet);
+            ss::Params p;
+            p.speed = speed;
+            p.pitchSemis = pitch;
+            p.refractor = refr;
+            p.release = releaseSmoothed.getNextValue();
+            p.floorGate = floorGateSmoothed.getNextValue();
+            p.loudnessGate = loudnessGateSmoothed.getNextValue();
+            p.spectralTilt = spectralTiltSmoothed.getNextValue();
+            p.phaseDecorrelation = phaseDecorrelationSmoothed.getNextValue();
+            p.sineLimiterThreshold = sineLimiterThresholdSmoothed.getNextValue();
+            p.interpolationCubic = interpolate;
+            engine.renderSample (p, wet);
         }
         else
         {
