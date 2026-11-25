@@ -1,0 +1,282 @@
+#include "PluginProcessor.h"
+
+const char* SpectralStretchAudioProcessor::version = "5.0.0";
+const juce::StringArray SpectralStretchAudioProcessor::bankSizeChoices { "2", "4", "8", "16", "32", "64", "128", "256", "512" };
+
+namespace
+{
+    // Transparent below the knee, smoothly saturates towards +-1 above it.
+    inline float softLimit (float x) noexcept
+    {
+        constexpr float knee = 0.95f;
+        constexpr float room = 1.0f - knee;
+        const float a = std::fabs (x);
+        if (a <= knee) return x;
+        return std::copysign (knee + room * std::tanh ((a - knee) / room), x);
+    }
+
+    constexpr double kSmoothSeconds = 0.02;
+    constexpr double kEnableFadeSeconds = 0.015;
+}
+
+//==============================================================================
+SpectralStretchAudioProcessor::SpectralStretchAudioProcessor()
+    : AudioProcessor (BusesProperties()
+                          .withInput ("Input", juce::AudioChannelSet::stereo(), true)
+                          .withOutput ("Output", juce::AudioChannelSet::stereo(), true)),
+      apvts (*this, nullptr, "PARAMETERS", createParameterLayout())
+{
+    enabledParam   = apvts.getRawParameterValue ("enabled");
+    speedParam     = apvts.getRawParameterValue ("speed");
+    pitchParam     = apvts.getRawParameterValue ("pitch");
+    refractorParam = apvts.getRawParameterValue ("refractor");
+    seedParam      = apvts.getRawParameterValue ("seed");
+    bankSizeParam  = apvts.getRawParameterValue ("bankSize");
+    mixParam       = apvts.getRawParameterValue ("mix");
+    gainParam      = apvts.getRawParameterValue ("gain");
+    residualParam  = apvts.getRawParameterValue ("residual");
+    fftSizeParam     = apvts.getRawParameterValue ("fftSize");
+    interpolationModeParam   = apvts.getRawParameterValue ("interpolationMode");
+    releaseParam     = apvts.getRawParameterValue ("release");
+    floorGateParam   = apvts.getRawParameterValue ("floorGate");
+    loudnessGateParam = apvts.getRawParameterValue ("loudnessGate");
+    spectralTiltParam = apvts.getRawParameterValue ("spectralTilt");
+    phaseDecorrelationParam  = apvts.getRawParameterValue ("phaseDecorrelation");
+    sineLimiterThresholdParam = apvts.getRawParameterValue ("sineLimiterThreshold");
+}
+
+juce::AudioProcessorValueTreeState::ParameterLayout SpectralStretchAudioProcessor::createParameterLayout()
+{
+    std::vector<std::unique_ptr<juce::RangedAudioParameter>> params;
+
+    params.push_back (std::make_unique<juce::AudioParameterBool> (
+        juce::ParameterID { "enabled", 1 }, "Enabled", true));
+
+    params.push_back (std::make_unique<juce::AudioParameterFloat> (
+        juce::ParameterID { "speed", 1 }, "Speed (%)",
+        juce::NormalisableRange<float> (-400.0f, 400.0f, 0.1f), 100.0f,
+        juce::AudioParameterFloatAttributes().withLabel ("%")));
+
+    params.push_back (std::make_unique<juce::AudioParameterFloat> (
+        juce::ParameterID { "pitch", 1 }, "Pitch",
+        juce::NormalisableRange<float> (-24.0f, 24.0f, 0.01f), 0.0f,
+        juce::AudioParameterFloatAttributes().withLabel ("st")));
+
+    params.push_back (std::make_unique<juce::AudioParameterFloat> (
+        juce::ParameterID { "refractor", 1 }, "Refractor",
+        juce::NormalisableRange<float> (0.0f, 100.0f, 0.1f), 0.0f,
+        juce::AudioParameterFloatAttributes().withLabel ("%")));
+
+    params.push_back (std::make_unique<juce::AudioParameterInt> (
+        juce::ParameterID { "seed", 1 }, "Seed", 0, 999999, 42));
+
+    params.push_back (std::make_unique<juce::AudioParameterChoice> (
+        juce::ParameterID { "bankSize", 1 }, "Bank Size", bankSizeChoices, 8)); // index 8 -> 512
+
+    params.push_back (std::make_unique<juce::AudioParameterFloat> (
+        juce::ParameterID { "mix", 1 }, "Mix",
+        juce::NormalisableRange<float> (0.0f, 100.0f, 0.1f), 100.0f,
+        juce::AudioParameterFloatAttributes().withLabel ("%")));
+
+    params.push_back (std::make_unique<juce::AudioParameterFloat> (
+        juce::ParameterID { "gain", 1 }, "Gain",
+        juce::NormalisableRange<float> (-24.0f, 24.0f, 0.1f), 0.0f,
+        juce::AudioParameterFloatAttributes().withLabel ("dB")));
+
+    // New: adds band-shaped noise for everything the sine bank does not cover.
+    params.push_back (std::make_unique<juce::AudioParameterFloat> (
+        juce::ParameterID { "residual", 1 }, "Residual (%)",
+        juce::NormalisableRange<float> (0.0f, 100.0f, 0.1f), 0.0f,
+        juce::AudioParameterFloatAttributes().withLabel ("%")));
+
+    params.push_back (std::make_unique<juce::AudioParameterChoice> (
+        juce::ParameterID { "fftSize", 1 }, "FFT Size", juce::StringArray { "1024", "2048", "4096", "8192" }, 1));
+
+    params.push_back (std::make_unique<juce::AudioParameterBool> (
+        juce::ParameterID { "interpolationMode", 1 }, "Interpolation Mode (Cubic)", true));
+
+    params.push_back (std::make_unique<juce::AudioParameterFloat> (
+        juce::ParameterID { "release", 1 }, "Partial Release",
+        juce::NormalisableRange<float> (0.0f, 1.0f, 0.01f), 0.0f,
+        juce::AudioParameterFloatAttributes().withLabel ("")));
+
+    params.push_back (std::make_unique<juce::AudioParameterFloat> (
+        juce::ParameterID { "floorGate", 1 }, "Floor Gate (dB)",
+        juce::NormalisableRange<float> (-120.0f, 0.0f, 0.1f), -120.0f,
+        juce::AudioParameterFloatAttributes().withLabel ("dB")));
+
+    params.push_back (std::make_unique<juce::AudioParameterFloat> (
+        juce::ParameterID { "loudnessGate", 1 }, "Loudness Gate (dB)",
+        juce::NormalisableRange<float> (-120.0f, 0.0f, 0.1f), 0.0f,
+        juce::AudioParameterFloatAttributes().withLabel ("dB")));
+
+    params.push_back (std::make_unique<juce::AudioParameterFloat> (
+        juce::ParameterID { "spectralTilt", 1 }, "Spectral Tilt",
+        juce::NormalisableRange<float> (-2.0f, 2.0f, 0.01f), 0.0f,
+        juce::AudioParameterFloatAttributes().withLabel ("")));
+
+    params.push_back (std::make_unique<juce::AudioParameterFloat> (
+        juce::ParameterID { "phaseDecorrelation", 1 }, "Phase Decorrelation",
+        juce::NormalisableRange<float> (0.0f, 100.0f, 0.1f), 0.0f,
+        juce::AudioParameterFloatAttributes().withLabel ("%")));
+
+    params.push_back (std::make_unique<juce::AudioParameterFloat> (
+        juce::ParameterID { "sineLimiterThreshold", 1 }, "Sine Limiter (dB)",
+        juce::NormalisableRange<float> (-24.0f, 0.0f, 0.1f), 0.0f,
+        juce::AudioParameterFloatAttributes().withLabel ("dB")));
+
+    return { params.begin(), params.end() };
+}
+
+//==============================================================================
+void SpectralStretchAudioProcessor::prepareToPlay (double sampleRate, int)
+{
+    preparedChannels = juce::jlimit (1, 2, getTotalNumInputChannels());
+
+    static constexpr int fftSizes[] = { 1024, 2048, 4096, 8192 };
+    const int fftSize = fftSizes[juce::jlimit (0, 3, static_cast<int> (fftSizeParam->load() + 0.5f))];
+
+    engine.prepare (sampleRate, preparedChannels, fftSize, 30.0);
+    setLatencySamples (engine.getLatencySamples());
+
+    const bool isEnabled = enabledParam->load() > 0.5f;
+
+    speedSmoothed.reset (sampleRate, kSmoothSeconds);
+    pitchSmoothed.reset (sampleRate, kSmoothSeconds);
+    refractorSmoothed.reset (sampleRate, kSmoothSeconds);
+    mixSmoothed.reset (sampleRate, kSmoothSeconds);
+    enableSmoothed.reset (sampleRate, kEnableFadeSeconds);
+    gainSmoothed.reset (sampleRate, kSmoothSeconds);
+    releaseSmoothed.reset (sampleRate, kSmoothSeconds);
+    floorGateSmoothed.reset (sampleRate, kSmoothSeconds);
+    loudnessGateSmoothed.reset (sampleRate, kSmoothSeconds);
+    spectralTiltSmoothed.reset (sampleRate, kSmoothSeconds);
+    phaseDecorrelationSmoothed.reset (sampleRate, kSmoothSeconds);
+    sineLimiterThresholdSmoothed.reset (sampleRate, kSmoothSeconds);
+
+    speedSmoothed.setCurrentAndTargetValue (speedParam->load() * 0.01f);
+    pitchSmoothed.setCurrentAndTargetValue (pitchParam->load());
+    refractorSmoothed.setCurrentAndTargetValue (refractorParam->load() * 0.01f);
+    mixSmoothed.setCurrentAndTargetValue (mixParam->load() * 0.01f);
+    enableSmoothed.setCurrentAndTargetValue (isEnabled ? 1.0f : 0.0f);
+    gainSmoothed.setCurrentAndTargetValue (juce::Decibels::decibelsToGain (gainParam->load()));
+    releaseSmoothed.setCurrentAndTargetValue (releaseParam->load());
+    floorGateSmoothed.setCurrentAndTargetValue (floorGateParam->load());
+    loudnessGateSmoothed.setCurrentAndTargetValue (loudnessGateParam->load());
+    spectralTiltSmoothed.setCurrentAndTargetValue (spectralTiltParam->load());
+    phaseDecorrelationSmoothed.setCurrentAndTargetValue (phaseDecorrelationParam->load() * 0.01f);
+    sineLimiterThresholdSmoothed.setCurrentAndTargetValue (juce::Decibels::decibelsToGain (sineLimiterThresholdParam->load()));
+
+    synthRunning = false;
+}
+
+void SpectralStretchAudioProcessor::releaseResources() {}
+
+bool SpectralStretchAudioProcessor::isBusesLayoutSupported (const BusesLayout& layouts) const
+{
+    const auto& out = layouts.getMainOutputChannelSet();
+    if (out != juce::AudioChannelSet::mono() && out != juce::AudioChannelSet::stereo())
+        return false;
+
+    // The engine analyses each channel separately, so input and output layouts must match.
+    return layouts.getMainInputChannelSet() == out;
+}
+
+//==============================================================================
+void SpectralStretchAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer&)
+{
+    juce::ScopedNoDenormals noDenormals;
+
+    const int numSamples = buffer.getNumSamples();
+    const int numCh = juce::jmin (preparedChannels, buffer.getNumChannels());
+    if (numCh <= 0 || numSamples <= 0)
+        return;
+
+    const bool isEnabled = enabledParam->load() > 0.5f;
+
+    speedSmoothed.setTargetValue (speedParam->load() * 0.01f);
+    pitchSmoothed.setTargetValue (pitchParam->load());
+    refractorSmoothed.setTargetValue (refractorParam->load() * 0.01f);
+    mixSmoothed.setTargetValue (mixParam->load() * 0.01f);
+    enableSmoothed.setTargetValue (isEnabled ? 1.0f : 0.0f);
+    gainSmoothed.setTargetValue (juce::Decibels::decibelsToGain (gainParam->load()));
+    releaseSmoothed.setTargetValue (releaseParam->load());
+    floorGateSmoothed.setTargetValue (floorGateParam->load());
+    loudnessGateSmoothed.setTargetValue (loudnessGateParam->load());
+    spectralTiltSmoothed.setTargetValue (spectralTiltParam->load());
+    phaseDecorrelationSmoothed.setTargetValue (phaseDecorrelationParam->load() * 0.01f);
+    sineLimiterThresholdSmoothed.setTargetValue (juce::Decibels::decibelsToGain (sineLimiterThresholdParam->load()));
+
+    engine.setSeed (static_cast<int> (seedParam->load() + 0.5f));
+    engine.setBankSize (2 << juce::jlimit (0, 8, static_cast<int> (bankSizeParam->load() + 0.5f)));
+    engine.setResidual (residualParam->load() * 0.01f);
+
+    const bool interpolate = interpolationModeParam->load() > 0.5f;
+
+    float* data[2] = { buffer.getWritePointer (0), numCh > 1 ? buffer.getWritePointer (1) : nullptr };
+
+    for (int n = 0; n < numSamples; ++n)
+    {
+        float in[2] = { data[0][n], numCh > 1 ? data[1][n] : 0.0f };
+        engine.writeFrame (in);
+
+        const float speed   = speedSmoothed.getNextValue();
+        const float pitch   = pitchSmoothed.getNextValue();
+        const float refr    = refractorSmoothed.getNextValue();
+        const float mix     = mixSmoothed.getNextValue();
+        const float enableG = enableSmoothed.getNextValue();
+        const float gain    = gainSmoothed.getNextValue();
+
+        const bool mixSilent = mixSmoothed.getTargetValue() <= 0.0f && mix <= 1.0e-5f;
+        const bool synthOn = (isEnabled || enableG > 0.0f) && ! mixSilent;
+
+        float wet[2] = { 0.0f, 0.0f };
+
+        if (synthOn)
+        {
+            if (! synthRunning)
+            {
+                engine.resetSynth();     // must run after writeFrame() of the current sample
+                synthRunning = true;
+            }
+            engine.renderSample (speed, pitch, refr, releaseSmoothed.getNextValue(), floorGateSmoothed.getNextValue(), loudnessGateSmoothed.getNextValue(), spectralTiltSmoothed.getNextValue(), phaseDecorrelationSmoothed.getNextValue(), sineLimiterThresholdSmoothed.getNextValue(), interpolate, wet);
+        }
+        else
+        {
+            synthRunning = false;
+        }
+
+        const float m = synthOn ? mix * enableG : 0.0f;
+
+        for (int c = 0; c < numCh; ++c)
+        {
+            // Dry signal is delayed by the plugin latency so wet and dry stay time-aligned.
+            const float dry = engine.delayedDry (c);
+            data[c][n] = dry * (1.0f - m) + softLimit (wet[c]) * gain * m;
+        }
+    }
+}
+
+//==============================================================================
+juce::AudioProcessorEditor* SpectralStretchAudioProcessor::createEditor()
+{
+    return new juce::GenericAudioProcessorEditor (*this);
+}
+
+void SpectralStretchAudioProcessor::getStateInformation (juce::MemoryBlock& destData)
+{
+    if (auto xml = apvts.copyState().createXml())
+        copyXmlToBinary (*xml, destData);
+}
+
+void SpectralStretchAudioProcessor::setStateInformation (const void* data, int sizeInBytes)
+{
+    if (auto xml = getXmlFromBinary (data, sizeInBytes))
+        if (xml->hasTagName (apvts.state.getType()))
+            apvts.replaceState (juce::ValueTree::fromXml (*xml));
+}
+
+juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter()
+{
+    return new SpectralStretchAudioProcessor();
+}

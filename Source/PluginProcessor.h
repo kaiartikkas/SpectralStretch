@@ -1,0 +1,84 @@
+#pragma once
+
+#include <juce_audio_processors/juce_audio_processors.h>
+#include "SpectralEngine.h"
+
+class SpectralStretchAudioProcessor : public juce::AudioProcessor
+{
+public:
+    static const char* version;
+
+    SpectralStretchAudioProcessor();
+    ~SpectralStretchAudioProcessor() override = default;
+
+    void prepareToPlay (double sampleRate, int samplesPerBlock) override;
+    void releaseResources() override;
+
+    bool isBusesLayoutSupported (const BusesLayout& layouts) const override;
+
+    void processBlock (juce::AudioBuffer<float>&, juce::MidiBuffer&) override;
+
+    juce::AudioProcessorEditor* createEditor() override;
+    bool hasEditor() const override { return true; }
+
+    const juce::String getName() const override { return JucePlugin_Name; }
+
+    bool acceptsMidi() const override { return false; }
+    bool producesMidi() const override { return false; }
+    bool isMidiEffect() const override { return false; }
+    double getTailLengthSeconds() const override { return 0.0; }
+
+    int getNumPrograms() override { return 1; }
+    int getCurrentProgram() override { return 0; }
+    void setCurrentProgram (int) override {}
+    const juce::String getProgramName (int) override { return {}; }
+    void changeProgramName (int, const juce::String&) override {}
+
+    void getStateInformation (juce::MemoryBlock& destData) override;
+    void setStateInformation (const void* data, int sizeInBytes) override;
+
+    juce::AudioProcessorValueTreeState apvts;
+
+private:
+    static juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout();
+
+    // Cached raw parameter pointers (no string lookups on the audio thread)
+    std::atomic<float>* enabledParam   = nullptr;
+    std::atomic<float>* speedParam     = nullptr;
+    std::atomic<float>* pitchParam     = nullptr;
+    std::atomic<float>* refractorParam = nullptr;
+    std::atomic<float>* seedParam      = nullptr;
+    std::atomic<float>* bankSizeParam  = nullptr;
+    std::atomic<float>* mixParam       = nullptr;
+    std::atomic<float>* gainParam      = nullptr;
+    std::atomic<float>* residualParam  = nullptr;
+    std::atomic<float>* fftSizeParam     = nullptr;
+    std::atomic<float>* interpolationModeParam = nullptr;
+    std::atomic<float>* releaseParam     = nullptr;
+    std::atomic<float>* floorGateParam   = nullptr;
+    std::atomic<float>* loudnessGateParam = nullptr;
+    std::atomic<float>* spectralTiltParam = nullptr;
+    std::atomic<float>* phaseDecorrelationParam = nullptr;
+    std::atomic<float>* sineLimiterThresholdParam = nullptr;
+
+    ss::SpectralEngine engine;
+    int preparedChannels = 2;
+    bool synthRunning = false;
+
+    static const juce::StringArray bankSizeChoices;
+
+    juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> speedSmoothed;
+    juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> pitchSmoothed;
+    juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> refractorSmoothed;
+    juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> mixSmoothed;
+    juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> enableSmoothed;
+    juce::SmoothedValue<float, juce::ValueSmoothingTypes::Multiplicative> gainSmoothed;
+    juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> releaseSmoothed;
+    juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> floorGateSmoothed;
+    juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> loudnessGateSmoothed;
+    juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> spectralTiltSmoothed;
+    juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> phaseDecorrelationSmoothed;
+    juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> sineLimiterThresholdSmoothed;
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (SpectralStretchAudioProcessor)
+};

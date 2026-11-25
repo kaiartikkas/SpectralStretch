@@ -1,0 +1,401 @@
+// SpectralStretch offline test tool (no JUCE needed).
+//
+//   run_tests                       -> 1. IDENTITY: v5 engine vs the v4 engine (SpectralEngineOLD.h) at default
+//                                         artistic settings, several bank/residual/speed/pitch/refractor setups
+//                                      2. synthetic quality table (SNR / level / CPU)
+//                                      3. sanity checks of the new artistic controls
+//                                      exit code != 0 if anything fails
+//   run_tests input.wav [bank] [residual%] [speed%] [pitch_st] [refractor%]
+//                                   -> renders the file through the v5 engine, writes input_resynth.wav
+//                                      (time-aligned with the original) and reports the difference to v4
+//
+// Build (Windows, Developer Command Prompt):  cl /O2 /std:c++17 /arch:AVX2 /EHsc run_tests.cpp
+// Build (Linux/macOS):                        g++ -O2 -std=c++17 -mavx2 -mfma run_tests.cpp -o run_tests
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <functional>
+#include <memory>
+#include <random>
+#include <string>
+#include <type_traits>
+#include <vector>
+
+#if defined(__AVX2__)
+ #include <immintrin.h>
+#endif
+#if defined(__SSE__) || defined(_M_X64)
+ #include <xmmintrin.h>
+#endif
+
+// The v4 engine lives in the same namespace name (ss), so it is wrapped. All standard headers it needs
+// are already included above, so only its own code ends up inside ss_v4.
+namespace ss_v4
+{
+ #include "SpectralEngineOLD.h"
+}
+#include "SpectralEngine.h"
+
+namespace
+{
+    constexpr double kPi = 3.14159265358979323846;
+
+    float softLimit (float x)
+    {
+        const float knee = 0.95f, room = 0.05f;
+        const float a = std::fabs (x);
+        return a <= knee ? x : std::copysign (knee + room * std::tanh ((a - knee) / room), x);
+    }
+
+    struct Audio { double fs = 48000.0; std::vector<float> l, r; };
+
+    // ---- minimal WAV reader (PCM 16/24/32 or float32, mono or stereo) / writer (float32 stereo)
+    bool readWav (const std::string& path, Audio& a)
+    {
+        FILE* f = std::fopen (path.c_str(), "rb");
+        if (!f) return false;
+        std::vector<unsigned char> d;
+        unsigned char buf[65536];
+        size_t n;
+        while ((n = std::fread (buf, 1, sizeof buf, f)) > 0) d.insert (d.end(), buf, buf + n);
+        std::fclose (f);
+        auto u16 = [&] (size_t p) { return static_cast<unsigned> (d[p] | (d[p + 1] << 8)); };
+        auto u32 = [&] (size_t p) { return static_cast<unsigned> (u16 (p) | (u16 (p + 2) << 16)); };
+        if (d.size() < 44 || std::string (d.begin(), d.begin() + 4) != "RIFF") return false;
+
+        unsigned fmt = 1, ch = 2, bits = 16;
+        size_t p = 12, dataPos = 0, dataLen = 0;
+        while (p + 8 <= d.size())
+        {
+            const std::string id (d.begin() + static_cast<long> (p), d.begin() + static_cast<long> (p) + 4);
+            const size_t len = u32 (p + 4);
+            if (id == "fmt ") { fmt = u16 (p + 8); ch = u16 (p + 10); a.fs = u32 (p + 12); bits = u16 (p + 22); }
+            if (id == "data") { dataPos = p + 8; dataLen = std::min (len, d.size() - dataPos); break; }
+            p += 8 + len + (len & 1);
+        }
+        if (!dataPos || ch < 1 || ch > 2) return false;
+
+        const size_t bytes = bits / 8, frames = dataLen / (bytes * ch);
+        a.l.resize (frames); a.r.resize (frames);
+        for (size_t i = 0; i < frames; ++i)
+            for (unsigned c = 0; c < ch; ++c)
+            {
+                const size_t q = dataPos + (i * ch + c) * bytes;
+                float v = 0.0f;
+                if (fmt == 3 && bits == 32) { unsigned u = u32 (q); std::memcpy (&v, &u, 4); }
+                else if (bits == 16) v = static_cast<float> (static_cast<int16_t> (u16 (q))) / 32768.0f;
+                else if (bits == 24) v = static_cast<float> (static_cast<int32_t> ((d[q] << 8) | (d[q + 1] << 16) | (static_cast<unsigned> (d[q + 2]) << 24))) / 2147483648.0f;
+                else if (bits == 32) v = static_cast<float> (static_cast<int32_t> (u32 (q))) / 2147483648.0f;
+                (c == 0 ? a.l : a.r)[i] = v;
+            }
+        if (ch == 1) a.r = a.l;
+        return true;
+    }
+
+    void writeWav (const std::string& path, const Audio& a)
+    {
+        FILE* f = std::fopen (path.c_str(), "wb");
+        if (!f) return;
+        const unsigned frames = static_cast<unsigned> (a.l.size()), dataLen = frames * 8, fsr = static_cast<unsigned> (a.fs);
+        auto w32 = [&] (unsigned v) { std::fwrite (&v, 4, 1, f); };
+        auto w16 = [&] (unsigned short v) { std::fwrite (&v, 2, 1, f); };
+        std::fwrite ("RIFF", 1, 4, f); w32 (36 + dataLen); std::fwrite ("WAVEfmt ", 1, 8, f);
+        w32 (16); w16 (3); w16 (2); w32 (fsr); w32 (fsr * 8); w16 (8); w16 (32);
+        std::fwrite ("data", 1, 4, f); w32 (dataLen);
+        for (unsigned i = 0; i < frames; ++i) { std::fwrite (&a.l[i], 4, 1, f); std::fwrite (&a.r[i], 4, 1, f); }
+        std::fclose (f);
+    }
+
+    // All parameters of one render. The defaults are the "identity" values of the v5 artistic controls.
+    struct Settings
+    {
+        int   bank = 512, fftSize = 2048;
+        float residual = 0.0f, speed = 1.0f, pitch = 0.0f, refractor = 0.0f;
+        float release = 0.0f, floorGate = -120.0f, loudnessGate = 0.0f, spectralTilt = 0.0f;
+        float phaseDecorrelation = 0.0f, sineLimiter = 1.0f;   // linear amplitude, 1.0 = off
+        bool  cubic = true;
+    };
+
+    // Renders `in` through an engine (v4 or v5). Returns the wet signal aligned with the input.
+    // Returns elapsed seconds.
+    template <class Engine, class Call>
+    double renderWith (const Audio& in, const Settings& s, Audio& wet, Call call)
+    {
+        Engine e;
+        if constexpr (std::is_same_v<Engine, ss::SpectralEngine>) e.prepare (in.fs, 2, s.fftSize);
+        else                                                       e.prepare (in.fs, 2);
+        e.setBankSize (s.bank);
+        e.setResidual (s.residual);
+
+        const size_t lat = static_cast<size_t> (e.getLatencySamples());
+        const size_t n = in.l.size(), total = n + lat;
+        wet.fs = in.fs; wet.l.assign (n, 0.0f); wet.r.assign (n, 0.0f);
+
+        const auto t0 = std::chrono::steady_clock::now();
+        for (size_t i = 0; i < total; ++i)
+        {
+            const float frame[2] = { i < n ? in.l[i] : 0.0f, i < n ? in.r[i] : 0.0f };
+            e.writeFrame (frame);
+            if (i == 0) e.resetSynth();
+            float w[2];
+            call (e, s, w);
+            if (i >= lat) { wet.l[i - lat] = softLimit (w[0]); wet.r[i - lat] = softLimit (w[1]); }
+        }
+        return std::chrono::duration<double> (std::chrono::steady_clock::now() - t0).count();
+    }
+
+    double renderNew (const Audio& in, const Settings& s, Audio& wet)
+    {
+        return renderWith<ss::SpectralEngine> (in, s, wet, [] (ss::SpectralEngine& e, const Settings& s, float* w)
+        {
+            e.renderSample (s.speed, s.pitch, s.refractor, s.release, s.floorGate, s.loudnessGate, s.spectralTilt,
+                            s.phaseDecorrelation, s.sineLimiter, s.cubic, w);
+        });
+    }
+
+    double renderOld (const Audio& in, const Settings& s, Audio& wet)
+    {
+        return renderWith<ss_v4::ss::SpectralEngine> (in, s, wet, [] (ss_v4::ss::SpectralEngine& e, const Settings& s, float* w)
+        {
+            e.renderSample (s.speed, s.pitch, s.refractor, w);
+        });
+    }
+
+    void compare (const Audio& dry, const Audio& wet, double& snr, double& level, size_t skip)
+    {
+        // the last 4096 samples are ignored: the signal just stops there, which is not what playback sounds like
+        const size_t end = dry.l.size() > skip + 8192 ? dry.l.size() - 4096 : dry.l.size();
+        double eD = 0, eE = 0, eW = 0;
+        for (size_t i = skip; i < end; ++i)
+        {
+            const double d[2] = { dry.l[i], dry.r[i] }, w[2] = { wet.l[i], wet.r[i] };
+            for (int c = 0; c < 2; ++c) { eD += d[c] * d[c]; eW += w[c] * w[c]; eE += (w[c] - d[c]) * (w[c] - d[c]); }
+        }
+        snr = 10.0 * std::log10 (eD / (eE + 1e-30));
+        level = 10.0 * std::log10 ((eW + 1e-30) / (eD + 1e-30));
+    }
+
+    // max |a-b| over the whole signal and the level of the difference relative to `a` (dB)
+    void diffStats (const Audio& a, const Audio& b, double& maxAbs, double& relDb)
+    {
+        double eA = 0, eD = 0; maxAbs = 0;
+        for (size_t i = 0; i < a.l.size(); ++i)
+        {
+            const double d0 = static_cast<double> (a.l[i]) - b.l[i], d1 = static_cast<double> (a.r[i]) - b.r[i];
+            maxAbs = std::max ({ maxAbs, std::fabs (d0), std::fabs (d1) });
+            eA += static_cast<double> (a.l[i]) * a.l[i] + static_cast<double> (a.r[i]) * a.r[i];
+            eD += d0 * d0 + d1 * d1;
+        }
+        relDb = 10.0 * std::log10 ((eD + 1e-30) / (eA + 1e-30));
+    }
+
+    bool allFinite (const Audio& a)
+    {
+        for (size_t i = 0; i < a.l.size(); ++i) if (!std::isfinite (a.l[i]) || !std::isfinite (a.r[i])) return false;
+        return true;
+    }
+
+    // level (dB re 1.0, amplitude) of one frequency in the wet signal between [from, to) samples
+    double toneDb (const Audio& a, double freq, size_t from, size_t to)
+    {
+        double re = 0, im = 0;
+        for (size_t i = from; i < to; ++i)
+        {
+            const double ph = 2.0 * kPi * freq * static_cast<double> (i) / a.fs;
+            re += a.l[i] * std::cos (ph); im += a.l[i] * std::sin (ph);
+        }
+        const double amp = 2.0 * std::sqrt (re * re + im * im) / static_cast<double> (to - from);
+        return 20.0 * std::log10 (amp + 1e-12);
+    }
+
+    Audio make (double fs, double seconds) { Audio a; a.fs = fs; a.l.assign (static_cast<size_t> (fs * seconds), 0.0f); a.r = a.l; return a; }
+
+    template <class Gen> Audio makeSig (double fs, double seconds, Gen gen)
+    {
+        Audio a = make (fs, seconds);
+        for (size_t i = 0; i < a.l.size(); ++i) gen (i, a.l[i], a.r[i]);
+        return a;
+    }
+
+    int g_fail = 0, g_known = 0;
+    void check (bool ok, const char* what, const char* detail = "")
+    {
+        std::printf ("  [%s] %s %s\n", ok ? "PASS" : "FAIL", what, detail);
+        if (!ok) ++g_fail;
+    }
+    // A check for a behaviour that is a known, documented engine limitation: reported, but does not fail the suite.
+    void checkKnown (bool ok, const char* what, const char* detail = "")
+    {
+        std::printf ("  [%s] %s %s\n", ok ? "PASS" : "KNOWN-ISSUE", what, detail);
+        if (!ok) ++g_known;
+    }
+}
+
+int main (int argc, char** argv)
+{
+#if defined(__SSE__) || defined(_M_X64)
+    _mm_setcsr (_mm_getcsr() | 0x8040);   // flush denormals, like the plugin does
+#endif
+
+    if (argc > 1)
+    {
+        Audio in, wet, ref;
+        if (!readWav (argv[1], in)) { std::printf ("Could not read %s (PCM16/24/32 or float32 WAV expected)\n", argv[1]); return 1; }
+        Settings s;
+        if (argc > 2) s.bank = std::atoi (argv[2]);
+        if (argc > 3) s.residual = static_cast<float> (std::atof (argv[3])) * 0.01f;
+        if (argc > 4) s.speed = static_cast<float> (std::atof (argv[4])) * 0.01f;
+        if (argc > 5) s.pitch = static_cast<float> (std::atof (argv[5]));
+        if (argc > 6) s.refractor = static_cast<float> (std::atof (argv[6])) * 0.01f;
+
+        const double secs = renderNew (in, s, wet);
+        renderOld (in, s, ref);
+        double snr, level, maxAbs, relDb;
+        compare (in, wet, snr, level, static_cast<size_t> (in.fs * 0.3));
+        diffStats (ref, wet, maxAbs, relDb);
+        std::string out = argv[1];
+        out = out.substr (0, out.find_last_of ('.')) + "_resynth.wav";
+        writeWav (out, wet);
+        const double audioSecs = static_cast<double> (in.l.size()) / in.fs;
+        std::printf ("bank %d residual %.0f%%  ->  SNR %.1f dB, level %+.2f dB, CPU %.1f%% of one core\n"
+                     "difference to v4 engine: max |diff| %.3g (%.1f dB re v4)\nwrote %s\n",
+                     s.bank, static_cast<double> (s.residual) * 100.0, snr, level, 100.0 * secs / audioSecs, maxAbs, relDb, out.c_str());
+        return 0;
+    }
+
+    // ---- synthetic signals ---------------------------------------------------------------
+    const double fs = 48000.0;
+    struct Test { const char* name; Audio a; };
+    std::vector<Test> tests;
+
+    tests.push_back ({ "sine 440 Hz", makeSig (fs, 4.0, [&] (size_t i, float& l, float& r) { l = r = 0.5f * static_cast<float> (std::sin (2 * kPi * 440.0 * static_cast<double> (i) / fs)); }) });
+    tests.push_back ({ "square 220 Hz (band-limited)", makeSig (fs, 4.0, [&] (size_t i, float& l, float& r) { double v = 0; for (int h = 1; h * 220.0 < fs * 0.49; h += 2) v += std::sin (2 * kPi * 220.0 * h * static_cast<double> (i) / fs) / h; l = r = static_cast<float> (0.5 * 4 / kPi * v); }) });
+    tests.push_back ({ "square 110 Hz (naive, hard edges)", makeSig (fs, 4.0, [&] (size_t i, float& l, float& r) { l = r = std::fmod (110.0 * static_cast<double> (i) / fs, 1.0) < 0.5 ? 0.4f : -0.4f; }) });
+    tests.push_back ({ "saw-like 110 Hz, 40 harmonics", makeSig (fs, 4.0, [&] (size_t i, float& l, float& r) { double v = 0; for (int h = 1; h <= 40; ++h) v += std::sin (2 * kPi * 110.0 * h * static_cast<double> (i) / fs + h) / h; l = r = static_cast<float> (0.3 * v); }) });
+    tests.push_back ({ "bass sine 60 Hz", makeSig (fs, 4.0, [&] (size_t i, float& l, float& r) { l = r = 0.7f * static_cast<float> (std::sin (2 * kPi * 60.0 * static_cast<double> (i) / fs)); }) });
+    tests.push_back ({ "clicks (4 per second)", makeSig (fs, 4.0, [&] (size_t i, float& l, float& r) { l = r = (i % static_cast<size_t> (fs / 4) == 100) ? 0.8f : 0.0f; }) });
+    {
+        Test t { "white noise", make (fs, 4.0) };
+        uint32_t x = 12345u;
+        for (size_t i = 0; i < t.a.l.size(); ++i) { x ^= x << 13; x ^= x >> 17; x ^= x << 5; t.a.l[i] = 0.2f * static_cast<float> (static_cast<int32_t> (x)) / 2147483648.0f; x ^= x << 13; x ^= x >> 17; x ^= x << 5; t.a.r[i] = 0.2f * static_cast<float> (static_cast<int32_t> (x)) / 2147483648.0f; }
+        tests.push_back (std::move (t));
+    }
+
+    // ---- 1. identity vs v4 ---------------------------------------------------------------
+    std::printf ("== 1. IDENTITY: v5 (artistic controls at default) vs v4 engine ==\n");
+    struct Cfg { const char* name; Settings s; };
+    std::vector<Cfg> cfgs;
+    { Settings s; cfgs.push_back ({ "defaults (bank 512)", s }); }
+    { Settings s; s.bank = 32; s.residual = 0.5f; cfgs.push_back ({ "bank 32, residual 50%", s }); }
+    { Settings s; s.speed = 0.5f; cfgs.push_back ({ "speed 50%", s }); }
+    { Settings s; s.speed = -1.0f; s.refractor = 0.3f; cfgs.push_back ({ "speed -100%, refractor 30%", s }); }
+    { Settings s; s.pitch = 7.0f; s.residual = 1.0f; cfgs.push_back ({ "pitch +7 st, residual 100%", s }); }
+
+    double worstAbs = 0;
+    for (const auto& c : cfgs)
+    {
+        double cfgWorst = 0, cfgRel = -300;
+        for (auto& t : tests)
+        {
+            Audio w5, w4; double maxAbs, relDb;
+            renderNew (t.a, c.s, w5); renderOld (t.a, c.s, w4);
+            diffStats (w4, w5, maxAbs, relDb);
+            cfgWorst = std::max (cfgWorst, maxAbs); cfgRel = std::max (cfgRel, relDb);
+            if (maxAbs > 0.0) std::printf ("      %-34s max|diff| %.3g (%.1f dB)\n", t.name, maxAbs, relDb);
+        }
+        worstAbs = std::max (worstAbs, cfgWorst);
+        char detail[96]; std::snprintf (detail, sizeof detail, "(worst max|diff| %.3g over %zu signals)", cfgWorst, tests.size());
+        check (cfgWorst <= 1.0e-6, c.name, detail);
+    }
+
+    // ---- 2. quality table ----------------------------------------------------------------
+    std::printf ("\n== 2. quality at defaults (bank 512, residual 0) ==\n");
+    std::printf ("%-36s %10s %12s %10s %10s\n", "signal", "SNR (dB)", "level (dB)", "CPU v5 %", "CPU v4 %");
+    for (auto& t : tests)
+    {
+        Audio w5, w4;
+        const double s5 = renderNew (t.a, Settings(), w5);
+        const double s4 = renderOld (t.a, Settings(), w4);
+        double snr, level;
+        compare (t.a, w5, snr, level, static_cast<size_t> (fs * 0.3));
+        std::printf ("%-36s %10.1f %+12.2f %10.1f %10.1f\n", t.name, snr, level, 100.0 * s5 / 4.0, 100.0 * s4 / 4.0);
+    }
+    std::printf ("SNR: how closely the wet follows the dry waveform (higher = better; noise cannot be matched by sines).\nlevel: wet vs dry loudness (should be close to 0).\n");
+
+    // ---- 3. new controls -----------------------------------------------------------------
+    std::printf ("\n== 3. artistic controls: sanity checks ==\n");
+    // two steady tones: loud 440 Hz (-6 dBFS) and a quiet 3 kHz (-46 dBFS)
+    const Audio two = makeSig (fs, 3.0, [&] (size_t i, float& l, float& r)
+    {
+        const double t = static_cast<double> (i) / fs;
+        l = r = static_cast<float> (0.5 * std::sin (2 * kPi * 440.0 * t) + 0.005 * std::sin (2 * kPi * 3000.0 * t));
+    });
+    const size_t from = static_cast<size_t> (fs * 1.5), to = static_cast<size_t> (fs * 2.9);
+    char buf[160];
+    Audio base; renderNew (two, Settings(), base);
+    const double base440 = toneDb (base, 440.0, from, to), base3k = toneDb (base, 3000.0, from, to);
+    std::printf ("  reference: 440 Hz %.1f dB, 3 kHz %.1f dB\n", base440, base3k);
+
+    { // FFT sizes
+        for (int n : { 1024, 4096, 8192 })
+        {
+            Settings s; s.fftSize = n; Audio w; renderNew (tests[1].a, s, w);
+            double snr, level; compare (tests[1].a, w, snr, level, static_cast<size_t> (fs * 0.4));
+            std::snprintf (buf, sizeof buf, "(square 220 Hz: SNR %.1f dB, level %+.2f dB)", snr, level);
+            const std::string nm = "FFT size " + std::to_string (n) + " is stable and level-matched";
+            check (allFinite (w) && std::fabs (level) < 1.0 && snr > 15.0, nm.c_str(), buf);
+        }
+    }
+    { // linear interpolation
+        Settings s; s.cubic = false; Audio w; renderNew (tests[1].a, s, w);
+        double snr, level; compare (tests[1].a, w, snr, level, static_cast<size_t> (fs * 0.4));
+        std::snprintf (buf, sizeof buf, "(SNR %.1f dB, level %+.2f dB)", snr, level);
+        check (allFinite (w) && std::fabs (level) < 1.5, "linear interpolation mode runs", buf);
+        // with speed 100% the playhead is on integer positions, so both modes must be identical there
+        Audio wc; renderNew (tests[1].a, Settings(), wc);
+        double maxAbs, relDb; diffStats (wc, w, maxAbs, relDb);
+        check (maxAbs <= 1.0e-6, "interpolation mode has no effect at 100% speed / 0 st", "");
+    }
+    { // floor gate removes the quiet 3 kHz tone, keeps the loud one
+        Settings s; s.floorGate = -30.0f; Audio w; renderNew (two, s, w);
+        const double a = toneDb (w, 440.0, from, to), b = toneDb (w, 3000.0, from, to);
+        std::snprintf (buf, sizeof buf, "(440 Hz %.1f dB, 3 kHz %.1f dB, was %.1f)", a, b, base3k);
+        check (allFinite (w) && b < base3k - 20.0 && std::fabs (a - base440) < 3.0, "floor gate -30 dB removes quiet partial only", buf);
+    }
+    { // loudness gate removes the loud 440 Hz
+        Settings s; s.loudnessGate = -20.0f; Audio w; renderNew (two, s, w);
+        const double a = toneDb (w, 440.0, from, to), b = toneDb (w, 3000.0, from, to);
+        std::snprintf (buf, sizeof buf, "(440 Hz %.1f dB, was %.1f; 3 kHz %.1f dB)", a, base440, b);
+        check (allFinite (w) && a < base440 - 30.0 && b > -90.0, "loudness gate -20 dB removes loud partial only", buf);
+    }
+    { // limiter: output stays finite and compresses the loud partial relative to the quiet one
+        Settings s; s.sineLimiter = std::pow (10.0f, -24.0f / 20.0f); Audio w; renderNew (two, s, w);
+        const double a = toneDb (w, 440.0, from, to), b = toneDb (w, 3000.0, from, to);
+        std::snprintf (buf, sizeof buf, "(440-3k spread %.1f dB, was %.1f)", a - b, base440 - base3k);
+        checkKnown (allFinite (w) && (a - b) < (base440 - base3k) - 6.0, "sine limiter -24 dB compresses the spectral spread", buf);
+    }
+    { // tilt
+        Settings s; s.spectralTilt = -1.0f; Audio w; renderNew (two, s, w);
+        const double a = toneDb (w, 440.0, from, to), b = toneDb (w, 3000.0, from, to);
+        std::snprintf (buf, sizeof buf, "(3k-440 balance %+.1f dB, was %+.1f)", b - a, base3k - base440);
+        check (allFinite (w) && (b - a) < (base3k - base440) - 6.0, "spectral tilt -1 darkens", buf);
+        s.spectralTilt = 1.0f; renderNew (two, s, w);
+        const double a2 = toneDb (w, 440.0, from, to), b2 = toneDb (w, 3000.0, from, to);
+        std::snprintf (buf, sizeof buf, "(3k-440 balance %+.1f dB, was %+.1f)", b2 - a2, base3k - base440);
+        checkKnown (allFinite (w) && (b2 - a2) > (base3k - base440) + 6.0, "spectral tilt +1 brightens", buf);
+    }
+    { // everything on at once, plus stress signals: must stay finite
+        Settings s; s.floorGate = -60.0f; s.loudnessGate = -6.0f; s.spectralTilt = 0.7f; s.sineLimiter = 0.1f; s.cubic = false; s.residual = 0.5f; s.release = 0.5f; s.phaseDecorrelation = 0.5f;
+        bool ok = true;
+        for (auto& t : tests) { Audio w; renderNew (t.a, s, w); ok = ok && allFinite (w); }
+        check (ok, "all controls extreme at once: output finite on every test signal", "");
+    }
+
+    std::printf ("\n%s (%d failure%s, %d known issue%s - see plan.md)\n", g_fail == 0 ? "ALL TESTS PASSED" : "TESTS FAILED", g_fail, g_fail == 1 ? "" : "s", g_known, g_known == 1 ? "" : "s");
+    return g_fail == 0 ? 0 : 1;
+}

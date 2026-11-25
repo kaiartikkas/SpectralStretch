@@ -1,0 +1,6 @@
+build/
+Source/run_tests
+SpectralStretch5Tests
+*.o
+*.a
+*.vst3
