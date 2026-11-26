@@ -572,7 +572,7 @@ int main (int argc, char** argv)
         Settings s; s.sineLimiter = std::pow (10.0f, -24.0f / 20.0f); Audio w; renderNew (two, s, w);
         const double a = toneDb (w, 440.0, from, to), b = toneDb (w, 3000.0, from, to);
         std::snprintf (buf, sizeof buf, "(440-3k spread %.1f dB, was %.1f)", a - b, base440 - base3k);
-        checkKnown (allFinite (w) && (a - b) < (base440 - base3k) - 6.0, "sine limiter -24 dB compresses the spectral spread", buf);
+        check (allFinite (w) && (a - b) < (base440 - base3k) - 6.0, "sine limiter -24 dB compresses the spectral spread", buf);
     }
     { // tilt: exact spectral balance shift. Negative tilt is exact; positive is owned by task 03.
         Settings s; s.spectralTilt = -1.0f; Audio w; renderNew (two, s, w);
@@ -588,7 +588,28 @@ int main (int argc, char** argv)
         s.spectralTilt = 1.0f; renderNew (two, s, w);
         const double a2 = tone (w, 440.0), b2 = tone (w, 3000.0);
         std::snprintf (buf, sizeof buf, "(3k-440 balance %+.1f dB, was %+.1f)", b2 - a2, base3k - base440);
-        checkKnown (allFinite (w) && (b2 - a2) > (base3k - base440) + 6.0, "spectral tilt +1 brightens", buf);
+        check (allFinite (w) && (b2 - a2) > (base3k - base440) + 6.0, "spectral tilt +1 brightens", buf);
+    }
+    { // partial release: a hard-gated tone decays exponentially instead of the v4 linear one-hop fade.
+      // 440 Hz with slow amplitude modulation crosses the loudness-gate threshold (-12 dB):
+      // above it the partial is hard-killed (still tracked, target 0) and the bank amplitude
+      // decays. With release = 0 it fades linearly to zero within one hop, so ~80 ms into a
+      // gated peak the tail is gone; with release = 0.5 (tau = 0.75 s) the same tail is still
+      // clearly audible. (The tail starts at the gate-crossing level, by construction.)
+        const Audio burst = makeSig (fs, 1.0, [&] (size_t i, float& l, float& r)
+        {
+            const double t = static_cast<double> (i) / fs;
+            const double amp = 0.1 + 0.4 * (0.5 + 0.5 * std::cos (2 * kPi * 4.0 * t));
+            l = r = static_cast<float> (amp * std::sin (2 * kPi * 440.0 * t));
+        });
+        const size_t peak = static_cast<size_t> (fs * 0.25), win = static_cast<size_t> (fs * 0.015);
+        Settings s0; s0.loudnessGate = -12.0f; s0.release = 0.0f; Audio w0; renderNew (burst, s0, w0);
+        Settings s5; s5.loudnessGate = -12.0f; s5.release = 0.5f; Audio w5; renderNew (burst, s5, w5);
+        const double l0 = toneDb (w0, 440.0, peak - win, peak + win);
+        const double l5 = toneDb (w5, 440.0, peak - win, peak + win);
+        std::snprintf (buf, sizeof buf, "(440 Hz in a gated peak: release 0 %.1f dB, release 0.5 %+.1f dB)", l0, l5);
+        check (allFinite (w0) && allFinite (w5) && l0 < -60.0 && l5 > -20.0 && l5 > l0 + 20.0,
+               "partial release: gated tone leaves a longer exponential tail (release 0.5 clearly above the release 0 fade)", buf);
     }
     { // energy preservation: a gate must not add energy the source lacks, and the floor gate
       // (which only removes inaudible content) must keep the output level within ~1 dB of defaults.

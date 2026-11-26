@@ -20,6 +20,8 @@ namespace ss
 
 // Step 4: refine frequency / amplitude / phase of each kept peak,
 // then apply the Sine Limiter and Spectral Tilt (v5 shaping stages).
+// The unshaped amplitude (before the limiter + tilt) is stored as pkAmpRaw for the
+// envelope lock's energy error, so the lock does not fight the artistic shaping.
 void SpectralEngine::refinePeaks (const float* P, const float* R, const float* I, int np, const Params& p, float& ePart)
 {
     const float ampScale = 4.0f / static_cast<float> (N);   // Hann coherent gain
@@ -39,6 +41,10 @@ void SpectralEngine::refinePeaks (const float* P, const float* R, const float* I
         float A = magPk * ampScale;
 
         const float freq = (static_cast<float> (k) + pb) * binHz;
+
+        // Unshaped amplitude (before the Sine Limiter + Spectral Tilt). At the default
+        // settings (limiter off, tilt 0) this is bit-identical to the shaped value below.
+        pkAmpRaw[static_cast<size_t> (j)] = A;
 
         // Sine Limiter (saturation stage, before loudness compensation)
         A = softLimit (A, p.sineLimiterThreshold);
@@ -73,7 +79,11 @@ void SpectralEngine::applyLoudnessGate (Channel& ch, const float* P, int np, flo
         for (int j = 0; j < np; ++j)
         {
             float& a = pkAmp[static_cast<size_t> (j)];
-            if (a > loudnessThreshold) a = 0.0f;
+            if (a > loudnessThreshold)
+            {
+                a = 0.0f;
+                pkAmpRaw[static_cast<size_t> (j)] = 0.0f;   // gated out: contribute nothing to the lock's wet energy either
+            }
             ePart += 0.5f * a * a;
         }
     }
@@ -98,6 +108,15 @@ void SpectralEngine::applyLoudnessGate (Channel& ch, const float* P, int np, flo
 
 // Step 6: short-window band energy: pulls partial levels towards the true short-time
 // energy. Attenuates pre-/post-echo; boosts only on a detected attack.
+//
+// The lock's "wet" energy is computed from the UNSHAPED partial amplitudes (pkAmpRaw:
+// before the Sine Limiter + Spectral Tilt, but after the loudness gate) scaled by the actual
+// output compensation ch.comp; the resulting per-band gain is then applied to the SHAPED
+// partials (in updateRotors). The lock therefore compares the reconstructed signal minus the
+// intentional artistic gain against the source: limiter/tilt pass through untouched, while
+// the loudness gate's energy compensation is still normalised per band. At the default
+// settings unshaped == shaped, so the computed gain is unchanged from before and the default
+// reconstruction is bit-identical.
 void SpectralEngine::envelopeLock (Channel& ch, double center, int np, const Params& p)
 {
     shortBandPower (ch, center, envPsrc.data(), p.interpolationCubic);
@@ -116,7 +135,7 @@ void SpectralEngine::envelopeLock (Channel& ch, double center, int np, const Par
 
         const float x = f / sBinHz;
         const int k0 = static_cast<int> (std::floor (x));
-        const float a = 0.25f * static_cast<float> (sN) * pkAmp[static_cast<size_t> (j)] * ch.comp;   // (A/2) * sum(w)
+        const float a = 0.25f * static_cast<float> (sN) * pkAmpRaw[static_cast<size_t> (j)] * ch.comp;   // (A/2) * sum(w), unshaped amps + output comp
         const float cr = pkCr[static_cast<size_t> (j)], ci = pkCi[static_cast<size_t> (j)];
         for (int k = k0 - 3; k <= k0 + 4; ++k)
         {

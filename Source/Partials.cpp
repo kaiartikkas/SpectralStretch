@@ -307,7 +307,19 @@ void SpectralEngine::updateRotors (Channel& ch, int np, const Params& p)
         const int eb = pkBand[static_cast<size_t> (j)];
         const float target = pkAmp[static_cast<size_t> (j)] * ch.comp * (eb >= 0 ? envGain[static_cast<size_t> (eb)] : 1.0f);
         addBandPower (pkBin[static_cast<size_t> (j)], target, envPsin.data());
-        step[s] = (target - amp[s]) * invHop;
+
+        // Amplitude ramp. Attacks always reach the target within the hop (a linear ramp, as in v4).
+        // Decays (target < current) follow an exponential release when release > 0, so a hard-gated
+        // tone leaves a smooth, longer tail. release = 0 is the exact linear ramp (v4 behaviour).
+        const float ampStart = amp[s];
+        float ampEnd = target;
+        if (target < ampStart && p.release > 0.0f)
+        {
+            const float tau = p.release * kReleaseMaxSecs * static_cast<float> (fs);   // samples
+            const float decay = std::exp (-static_cast<float> (hop) / tau);
+            ampEnd = target + (ampStart - target) * decay;
+        }
+        step[s] = (ampEnd - ampStart) * invHop;
     }
 }
 

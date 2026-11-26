@@ -69,6 +69,7 @@ public:
     static constexpr float  kEnvMaxBoostDb = 15.0f;   // max boost applied on a detected attack
     static constexpr float  kEnvMinDb      = -40.0f;  // max attenuation (pre-/post-echo removal)
     static constexpr float  kEnvRiseDb     = 2.0f;    // rise above recent average that counts as an attack
+    static constexpr float  kReleaseMaxSecs = 1.5f;   // release = 1 -> this exponential decay time constant
 
     // ------------------------------------------------------------------ setup
     void prepare (double sampleRate, int numChannels, int fftSize, double maxZoneSeconds = 30.0);
@@ -190,7 +191,7 @@ private:
     std::vector<uint8_t> tonal;
 
     std::vector<int> candBin, pkBin, pkSlot, pkBand;
-    std::vector<float> candMag, pkMag, pkScore, scoreTmp, pkFreq, pkAmp, pkCr, pkCi;
+    std::vector<float> candMag, pkMag, pkScore, scoreTmp, pkFreq, pkAmp, pkAmpRaw, pkCr, pkCi;
     std::vector<uint8_t> pkBorn;
     std::vector<float> detune;
 

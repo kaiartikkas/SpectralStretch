@@ -71,6 +71,7 @@ void SpectralEngine::allocate (int fftSize)
     scoreTmp.assign (maxPk, 0.0f);
     pkFreq.assign (maxPk, 0.0f);
     pkAmp.assign (maxPk, 0.0f);
+    pkAmpRaw.assign (maxPk, 0.0f);
     pkCr.assign (maxPk, 0.0f);
     pkCi.assign (maxPk, 0.0f);
     pkSlot.assign (maxPk, -1);
