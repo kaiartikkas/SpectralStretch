@@ -3,7 +3,8 @@
 #include <juce_audio_processors/juce_audio_processors.h>
 #include "SpectralEngine.h"
 
-class SpectralStretchAudioProcessor : public juce::AudioProcessor
+class SpectralStretchAudioProcessor : public juce::AudioProcessor,
+                                     private juce::Timer
 {
 public:
     static const char* version;
@@ -64,6 +65,12 @@ private:
     ss::SpectralEngine engine;
     int preparedChannels = 2;
     bool synthRunning = false;
+
+    // FFT-size changes are applied on the message thread (Timer), never on the audio thread.
+    void timerCallback() override;
+    juce::CriticalSection engineLock;   // excludes the audio thread while the engine is re-prepared
+    int appliedFftIndex = -1;           // fftSize choice index the engine is currently prepared with
+    bool prepared = false;
 
     static const juce::StringArray bankSizeChoices;
 

@@ -89,8 +89,11 @@ juce::AudioProcessorValueTreeState::ParameterLayout SpectralStretchAudioProcesso
         juce::NormalisableRange<float> (0.0f, 100.0f, 0.1f), 0.0f,
         juce::AudioParameterFloatAttributes().withLabel ("%")));
 
+    // "Auto" (v4's rate-based sizing) sits at the end so saved states with indices 0-3
+    // (1024/2048/4096/8192) keep meaning the same fixed sizes. Auto is the new default.
     params.push_back (std::make_unique<juce::AudioParameterChoice> (
-        juce::ParameterID { "fftSize", 1 }, "FFT Size", juce::StringArray { "1024", "2048", "4096", "8192" }, 1));
+        juce::ParameterID { "fftSize", 1 }, "FFT Size",
+        juce::StringArray { "1024", "2048", "4096", "8192", "Auto" }, 4));
 
     params.push_back (std::make_unique<juce::AudioParameterBool> (
         juce::ParameterID { "interpolationMode", 1 }, "Interpolation Mode (Cubic)", true));
@@ -133,11 +136,18 @@ void SpectralStretchAudioProcessor::prepareToPlay (double sampleRate, int)
 {
     preparedChannels = juce::jlimit (1, 2, getTotalNumInputChannels());
 
+    const int fftIndex = static_cast<int> (fftSizeParam->load() + 0.5f);
+    const bool isAuto = fftIndex >= 4;
     static constexpr int fftSizes[] = { 1024, 2048, 4096, 8192 };
-    const int fftSize = fftSizes[juce::jlimit (0, 3, static_cast<int> (fftSizeParam->load() + 0.5f))];
-
-    engine.prepare (sampleRate, preparedChannels, fftSize, 30.0);
+    const int fftSize = isAuto ? 0 : fftSizes[juce::jlimit (0, 3, fftIndex)];   // 0 == "Auto"
+    {
+        juce::ScopedLock lock (engineLock);
+        engine.prepare (sampleRate, preparedChannels, fftSize, 30.0);
+    }
+    appliedFftIndex = isAuto ? 4 : juce::jlimit (0, 3, fftIndex);
     setLatencySamples (engine.getLatencySamples());
+    prepared = true;
+    startTimer (50);   // message-thread watch for mid-playback FFT-size changes
 
     const bool isEnabled = enabledParam->load() > 0.5f;
 
@@ -170,7 +180,33 @@ void SpectralStretchAudioProcessor::prepareToPlay (double sampleRate, int)
     synthRunning = false;
 }
 
-void SpectralStretchAudioProcessor::releaseResources() {}
+void SpectralStretchAudioProcessor::releaseResources()
+{
+    prepared = false;
+    stopTimer();
+}
+
+// Message-thread side of an FFT-size change: re-prepares the engine WITHOUT touching the
+// input history or the playhead (reprepare() keeps both; a plain prepare() would wipe them).
+// The audio thread is excluded via engineLock for the duration of the swap.
+void SpectralStretchAudioProcessor::timerCallback()
+{
+    if (! prepared)
+        return;
+
+    const int index = static_cast<int> (fftSizeParam->load() + 0.5f);
+    if (index < 0 || index > 4 || index == appliedFftIndex)
+        return;
+
+    static constexpr int fftSizes[] = { 1024, 2048, 4096, 8192 };
+    const int fftSize = (index >= 4) ? 0 : fftSizes[index];   // 0 == "Auto"
+    {
+        juce::ScopedLock lock (engineLock);
+        engine.reprepare (fftSize);
+    }
+    appliedFftIndex = index;
+    setLatencySamples (engine.getLatencySamples());
+}
 
 bool SpectralStretchAudioProcessor::isBusesLayoutSupported (const BusesLayout& layouts) const
 {
@@ -206,6 +242,10 @@ void SpectralStretchAudioProcessor::processBlock (juce::AudioBuffer<float>& buff
     spectralTiltSmoothed.setTargetValue (spectralTiltParam->load());
     phaseDecorrelationSmoothed.setTargetValue (phaseDecorrelationParam->load() * 0.01f);
     sineLimiterThresholdSmoothed.setTargetValue (juce::Decibels::decibelsToGain (sineLimiterThresholdParam->load()));
+
+    // The engine is shared with the message thread (mid-playback FFT-size changes), so the
+    // whole render block runs under the engine lock; it is released at function exit.
+    juce::ScopedLock lock (engineLock);
 
     engine.setSeed (static_cast<int> (seedParam->load() + 0.5f));
     engine.setBankSize (2 << juce::jlimit (0, 8, static_cast<int> (bankSizeParam->load() + 0.5f)));

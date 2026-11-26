@@ -13,10 +13,12 @@ namespace ss
 {
 
 // ------------------------------------------------------------------ setup
-void SpectralEngine::prepare (double sampleRate, int numChannels, int fftSize, double maxZoneSeconds)
+// Allocates every N-dependent structure (long window + FFT, peak buffers, short/noise
+// analysis, and the per-channel bank/tracking/noise + a fresh input-history buffer) for
+// the current fs / nCh. It intentionally leaves writeCount, the playhead, the detune table
+// and the seed untouched, so it can be re-run to change the FFT size mid-playback.
+void SpectralEngine::allocate (int fftSize)
 {
-    fs = sampleRate > 0.0 ? sampleRate : 48000.0;
-    nCh = std::max (1, std::min (kMaxChannels, numChannels));
     // fftSize is snapped to a power of two in [256, 8192]
     int order = 8;
     while (order < 13 && (1 << order) < fftSize) ++order;
@@ -78,9 +80,6 @@ void SpectralEngine::prepare (double sampleRate, int numChannels, int fftSize, d
     prepareShortAnalysis();
     prepareNoise();
 
-    detune.assign (kMaxPartials, 0.0f);
-    setSeed (seed, true);
-
     for (int c = 0; c < nCh; ++c)
     {
         auto& ch = chan[static_cast<size_t> (c)];
@@ -98,10 +97,54 @@ void SpectralEngine::prepare (double sampleRate, int numChannels, int fftSize, d
         ch->noise.init (ringSize);
         ch->noise.rng = 0x9E3779B9u * static_cast<uint32_t> (c + 1) + 12345u;
     }
+}
 
+void SpectralEngine::prepare (double sampleRate, int numChannels, int fftSize, double maxZone)
+{
+    fs = sampleRate > 0.0 ? sampleRate : 48000.0;
+    nCh = std::max (1, std::min (kMaxChannels, numChannels));
+    maxZoneSeconds = maxZone > 0.0 ? maxZone : 30.0;
+    detune.assign (kMaxPartials, 0.0f);
+    setSeed (seed, true);
+    if (fftSize <= 0) fftSize = autoFFTSize (fs);   // 0 (or negative) == "Auto"
+    allocate (fftSize);
     writeCount = 0;
     outCount = 0;
     resetSynth();
+}
+
+void SpectralEngine::reprepare (int fftSize)
+{
+    // Mid-playback FFT-size change: preserve the input history and the playhead.
+    const int64_t W = writeCount;   // samples written so far (kept, so the history stays valid)
+    std::vector<std::vector<float>> saved (static_cast<size_t> (nCh));
+    for (int c = 0; c < nCh; ++c)
+        saved[static_cast<size_t> (c)] = std::move (chan[static_cast<size_t> (c)]->buf);
+
+    if (fftSize <= 0) fftSize = autoFFTSize (fs);
+    allocate (fftSize);   // re-allocates the channels (fresh, zeroed input-history buffers)
+
+    // restore the most recent history into the new buffers, at the same absolute positions
+    for (int c = 0; c < nCh; ++c)
+    {
+        auto& nb = chan[static_cast<size_t> (c)]->buf;
+        const int64_t oldMask = static_cast<int64_t> (saved[static_cast<size_t> (c)].size()) - 1;
+        const int64_t K = std::min<int64_t> (W, static_cast<int64_t> (nb.size()));
+        const int64_t start = W - K;
+        for (int64_t i = start; i < W; ++i)
+            nb[static_cast<size_t> (i & mask)] = saved[static_cast<size_t> (c)][static_cast<size_t> (i & oldMask)];
+    }
+
+    resetSynth();   // clears the (stale) synthesis state and re-syncs the playhead to W
+}
+
+int SpectralEngine::autoFFTSize (double sampleRate)
+{
+    const double fsr = sampleRate > 0.0 ? sampleRate : 48000.0;
+    const double target = kWindowSeconds * fsr;   // keep the analysis window ~constant in time
+    int order = 8;                                // 256
+    while (order < 13 && (1 << order) < target) ++order;   // cap at 8192
+    return 1 << order;
 }
 
 void SpectralEngine::resetSynth()

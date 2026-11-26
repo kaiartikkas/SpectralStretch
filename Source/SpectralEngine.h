@@ -73,6 +73,18 @@ public:
     // ------------------------------------------------------------------ setup
     void prepare (double sampleRate, int numChannels, int fftSize, double maxZoneSeconds = 30.0);
 
+    // Re-select the FFT size mid-playback WITHOUT wiping the input history or losing the
+    // playhead (a plain prepare() would zero writeCount and recreate the channel buffers).
+    // Preserves the most recent input samples and the write count; clears the (now stale)
+    // synthesis state via resetSynth(). Safe to call from a non-audio thread while audio
+    // continues, provided it is excluded from the audio thread (see the plugin's lock).
+    void reprepare (int fftSize);
+
+    // v4's rate-based FFT sizing (the "Auto" default): keeps the long analysis window
+    // (~kWindowSeconds) constant in time, so N scales with the sample rate.
+    //   44.1/48 kHz -> 2048,  88.2/96 kHz -> 4096,  176.4/192 kHz -> 8192.
+    static int autoFFTSize (double sampleRate);
+
     // Clears all synthesis state (not the input history) and re-syncs the playhead.
     // Call it right AFTER writeFrame() of the current sample.
     void resetSynth();
@@ -124,6 +136,7 @@ private:
     };
 
     // EngineCore.cpp
+    void allocate (int fftSize);   // (re)creates all N-dependent state; leaves history/playhead alone
     void advancePlayhead (double speed) noexcept;
     void copyRange (const Channel& ch, int64_t start, int count, float* dst) const noexcept;
     void loadFrameN (const Channel& ch, double center, int n, const float* win, float* dst, bool interpolationCubic);
@@ -164,6 +177,7 @@ private:
     int64_t outCount = 0;
     double readPos = 0.0;
     double effSpeed = 1.0;
+    double maxZoneSeconds = 30.0;   // playback look-back horizon (kept stable across re-prepares)
     double lagMax = 0.0;
     int hopCounter = 0;
 

@@ -1,7 +1,9 @@
 // SpectralStretch offline test tool (no JUCE needed).
 //
-//   run_tests                       -> 1. IDENTITY: v5 engine vs the v4 engine (SpectralEngineOLD.h) at default
-//                                         artistic settings, several bank/residual/speed/pitch/refractor setups
+//   run_tests                       -> 1. RECONSTRUCTION: v5 vs v4, both measured against the DRY input -
+//                                         v5 must never be WORSE than v4 (better is fine), across several
+//                                         bank/residual/speed/pitch/refractor setups. v4 is a reference
+//                                         baseline, not the target; the target is the incoming stream.
 //                                      2. synthetic quality table (SNR / level / CPU)
 //                                      3. sanity checks of the new artistic controls
 //                                      exit code != 0 if anything fails
@@ -233,6 +235,28 @@ namespace
         return a;
     }
 
+    struct Test { const char* name; Audio a; };
+
+    // The standard test signals, generated at a given sample rate (so the multi-rate
+    // reconstruction battery can regenerate them for each rate it exercises).
+    std::vector<Test> makeTests (double fs, double seconds = 4.0)
+    {
+        std::vector<Test> tests;
+        tests.push_back ({ "sine 440 Hz", makeSig (fs, seconds, [&] (size_t i, float& l, float& r) { l = r = 0.5f * static_cast<float> (std::sin (2 * kPi * 440.0 * static_cast<double> (i) / fs)); }) });
+        tests.push_back ({ "square 220 Hz (band-limited)", makeSig (fs, seconds, [&] (size_t i, float& l, float& r) { double v = 0; for (int h = 1; h * 220.0 < fs * 0.49; h += 2) v += std::sin (2 * kPi * 220.0 * h * static_cast<double> (i) / fs) / h; l = r = static_cast<float> (0.5 * 4 / kPi * v); }) });
+        tests.push_back ({ "square 110 Hz (naive, hard edges)", makeSig (fs, seconds, [&] (size_t i, float& l, float& r) { l = r = std::fmod (110.0 * static_cast<double> (i) / fs, 1.0) < 0.5 ? 0.4f : -0.4f; }) });
+        tests.push_back ({ "saw-like 110 Hz, 40 harmonics", makeSig (fs, seconds, [&] (size_t i, float& l, float& r) { double v = 0; for (int h = 1; h <= 40; ++h) v += std::sin (2 * kPi * 110.0 * h * static_cast<double> (i) / fs + h) / h; l = r = static_cast<float> (0.3 * v); }) });
+        tests.push_back ({ "bass sine 60 Hz", makeSig (fs, seconds, [&] (size_t i, float& l, float& r) { l = r = 0.7f * static_cast<float> (std::sin (2 * kPi * 60.0 * static_cast<double> (i) / fs)); }) });
+        tests.push_back ({ "clicks (4 per second)", makeSig (fs, seconds, [&] (size_t i, float& l, float& r) { l = r = (i % static_cast<size_t> (fs / 4) == 100) ? 0.8f : 0.0f; }) });
+        {
+            Test t { "white noise", make (fs, seconds) };
+            uint32_t x = 12345u;
+            for (size_t i = 0; i < t.a.l.size(); ++i) { x ^= x << 13; x ^= x >> 17; x ^= x << 5; t.a.l[i] = 0.2f * static_cast<float> (static_cast<int32_t> (x)) / 2147483648.0f; x ^= x << 13; x ^= x >> 17; x ^= x << 5; t.a.r[i] = 0.2f * static_cast<float> (static_cast<int32_t> (x)) / 2147483648.0f; }
+            tests.push_back (std::move (t));
+        }
+        return tests;
+    }
+
     int g_fail = 0, g_known = 0;
     void check (bool ok, const char* what, const char* detail = "")
     {
@@ -281,24 +305,16 @@ int main (int argc, char** argv)
 
     // ---- synthetic signals ---------------------------------------------------------------
     const double fs = 48000.0;
-    struct Test { const char* name; Audio a; };
-    std::vector<Test> tests;
+    std::vector<Test> tests = makeTests (fs);
 
-    tests.push_back ({ "sine 440 Hz", makeSig (fs, 4.0, [&] (size_t i, float& l, float& r) { l = r = 0.5f * static_cast<float> (std::sin (2 * kPi * 440.0 * static_cast<double> (i) / fs)); }) });
-    tests.push_back ({ "square 220 Hz (band-limited)", makeSig (fs, 4.0, [&] (size_t i, float& l, float& r) { double v = 0; for (int h = 1; h * 220.0 < fs * 0.49; h += 2) v += std::sin (2 * kPi * 220.0 * h * static_cast<double> (i) / fs) / h; l = r = static_cast<float> (0.5 * 4 / kPi * v); }) });
-    tests.push_back ({ "square 110 Hz (naive, hard edges)", makeSig (fs, 4.0, [&] (size_t i, float& l, float& r) { l = r = std::fmod (110.0 * static_cast<double> (i) / fs, 1.0) < 0.5 ? 0.4f : -0.4f; }) });
-    tests.push_back ({ "saw-like 110 Hz, 40 harmonics", makeSig (fs, 4.0, [&] (size_t i, float& l, float& r) { double v = 0; for (int h = 1; h <= 40; ++h) v += std::sin (2 * kPi * 110.0 * h * static_cast<double> (i) / fs + h) / h; l = r = static_cast<float> (0.3 * v); }) });
-    tests.push_back ({ "bass sine 60 Hz", makeSig (fs, 4.0, [&] (size_t i, float& l, float& r) { l = r = 0.7f * static_cast<float> (std::sin (2 * kPi * 60.0 * static_cast<double> (i) / fs)); }) });
-    tests.push_back ({ "clicks (4 per second)", makeSig (fs, 4.0, [&] (size_t i, float& l, float& r) { l = r = (i % static_cast<size_t> (fs / 4) == 100) ? 0.8f : 0.0f; }) });
-    {
-        Test t { "white noise", make (fs, 4.0) };
-        uint32_t x = 12345u;
-        for (size_t i = 0; i < t.a.l.size(); ++i) { x ^= x << 13; x ^= x >> 17; x ^= x << 5; t.a.l[i] = 0.2f * static_cast<float> (static_cast<int32_t> (x)) / 2147483648.0f; x ^= x << 13; x ^= x >> 17; x ^= x << 5; t.a.r[i] = 0.2f * static_cast<float> (static_cast<int32_t> (x)) / 2147483648.0f; }
-        tests.push_back (std::move (t));
-    }
-
-    // ---- 1. identity vs v4 ---------------------------------------------------------------
-    std::printf ("== 1. IDENTITY: v5 (artistic controls at default) vs v4 engine ==\n");
+    // ---- 1. reconstruction quality: v5 must never be worse than v4 (better is fine) --------
+    // v4 is a reference baseline, not the target: the target is the dry input ("reconstruct the
+    // best wet audio from the incoming stream"). Quality = wet-vs-dry, measured for BOTH engines:
+    // SNR (dB, higher is better) and level deviation (dB re dry, closer to 0 is better).
+    // v5 passes if it is not worse than v4 by more than a small numerical tolerance.
+    // The v5-vs-v4 output diff is printed for information only (it used to be the bit-exact gate).
+    constexpr double kNeverWorseTolDb = 0.25;
+    std::printf ("== 1. RECONSTRUCTION: v5 vs v4, both against the dry input (v5 never worse) ==\n");
     struct Cfg { const char* name; Settings s; };
     std::vector<Cfg> cfgs;
     { Settings s; cfgs.push_back ({ "defaults (bank 512)", s }); }
@@ -307,21 +323,62 @@ int main (int argc, char** argv)
     { Settings s; s.speed = -1.0f; s.refractor = 0.3f; cfgs.push_back ({ "speed -100%, refractor 30%", s }); }
     { Settings s; s.pitch = 7.0f; s.residual = 1.0f; cfgs.push_back ({ "pitch +7 st, residual 100%", s }); }
 
-    double worstAbs = 0;
+    const size_t skipSettle = static_cast<size_t> (fs * 0.3);   // skip engine settling, as in the quality table
     for (const auto& c : cfgs)
     {
-        double cfgWorst = 0, cfgRel = -300;
+        double worstSnrDrop = -300.0, worstLevGrow = -300.0, worstAbs = 0.0;
         for (auto& t : tests)
         {
-            Audio w5, w4; double maxAbs, relDb;
+            Audio w5, w4;
             renderNew (t.a, c.s, w5); renderOld (t.a, c.s, w4);
-            diffStats (w4, w5, maxAbs, relDb);
-            cfgWorst = std::max (cfgWorst, maxAbs); cfgRel = std::max (cfgRel, relDb);
-            if (maxAbs > 0.0) std::printf ("      %-34s max|diff| %.3g (%.1f dB)\n", t.name, maxAbs, relDb);
+            double snr5, lev5, snr4, lev4;
+            compare (t.a, w5, snr5, lev5, skipSettle);
+            compare (t.a, w4, snr4, lev4, skipSettle);
+            worstSnrDrop = std::max (worstSnrDrop, snr4 - snr5);                        // >0 -> v5 worse
+            worstLevGrow = std::max (worstLevGrow, std::fabs (lev5) - std::fabs (lev4)); // >0 -> v5 worse
+            double maxAbs, relDb; diffStats (w4, w5, maxAbs, relDb);                    // informational
+            worstAbs = std::max (worstAbs, maxAbs);
         }
-        worstAbs = std::max (worstAbs, cfgWorst);
-        char detail[96]; std::snprintf (detail, sizeof detail, "(worst max|diff| %.3g over %zu signals)", cfgWorst, tests.size());
-        check (cfgWorst <= 1.0e-6, c.name, detail);
+        char detail[190];
+        std::snprintf (detail, sizeof detail,
+            "SNR drop %+.2f dB (tol %+.2f) | |level| growth %+.2f dB (tol %+.2f) | max|diff vs v4| %.3g (info)",
+            worstSnrDrop, kNeverWorseTolDb, worstLevGrow, kNeverWorseTolDb, worstAbs);
+        check (worstSnrDrop <= kNeverWorseTolDb && worstLevGrow <= kNeverWorseTolDb, c.name, detail);
+    }
+    std::printf ("rule: v5 may be better or equal to v4, never worse; tolerance %+.2f dB on SNR and on |level|.\n", kNeverWorseTolDb);
+
+    // ---- 1b. multi-rate reconstruction battery: Auto FFT size must track v4's sizing -------
+    // v5's default "Auto" (fftSize = 0) picks N from the sample rate, exactly like v4 did.
+    // At every common rate v5 (Auto) must reconstruct no worse than v4 (auto).
+    std::printf ("\n== 1b. RECONSTRUCTION, multi-rate: v5 Auto vs v4 auto ==\n");
+    {
+        const double rates[] = { 44100.0, 48000.0, 88200.0, 96000.0, 192000.0 };
+        for (double r : rates)
+        {
+            std::vector<Test> mtests = makeTests (r, 2.0);   // signals generated at the target rate
+            Settings s; s.fftSize = 0;                        // "Auto"
+            double worstSnrDrop = -300.0, worstLevGrow = -300.0, worstAbs = 0.0;
+            for (auto& t : mtests)
+            {
+                Audio w5, w4;
+                renderNew (t.a, s, w5); renderOld (t.a, s, w4);
+                double snr5, lev5, snr4, lev4;
+                const size_t skip = static_cast<size_t> (r * 0.3);
+                compare (t.a, w5, snr5, lev5, skip);
+                compare (t.a, w4, snr4, lev4, skip);
+                worstSnrDrop = std::max (worstSnrDrop, snr4 - snr5);
+                worstLevGrow = std::max (worstLevGrow, std::fabs (lev5) - std::fabs (lev4));
+                double maxAbs, relDb; diffStats (w4, w5, maxAbs, relDb);   // informational
+                worstAbs = std::max (worstAbs, maxAbs);
+            }
+            char detail[170];
+            std::snprintf (detail, sizeof detail,
+                "N=%d | SNR drop %+.2f dB (tol %+.2f) | |level| growth %+.2f dB (tol %+.2f) | max|diff vs v4| %.3g (info)",
+                ss::SpectralEngine::autoFFTSize (r), worstSnrDrop, kNeverWorseTolDb, worstLevGrow, kNeverWorseTolDb, worstAbs);
+            check (worstSnrDrop <= kNeverWorseTolDb && worstLevGrow <= kNeverWorseTolDb,
+                   ("Auto FFT size at " + std::to_string (static_cast<int> (r)) + " Hz is never worse than v4").c_str(), detail);
+        }
+        std::printf ("rule: same as section 1 - v5 (Auto) may be better or equal to v4 (auto), never worse.\n");
     }
 
     // ---- 2. quality table ----------------------------------------------------------------
@@ -361,6 +418,77 @@ int main (int argc, char** argv)
             const std::string nm = "FFT size " + std::to_string (n) + " is stable and level-matched";
             check (allFinite (w) && std::fabs (level) < 1.0 && snr > 15.0, nm.c_str(), buf);
         }
+    }
+    { // Auto FFT size = v4's rate-based mapping
+        std::snprintf (buf, sizeof buf,
+            "(44.1k->%d, 48k->%d, 88.2k->%d, 96k->%d, 192k->%d)",
+            ss::SpectralEngine::autoFFTSize (44100.0), ss::SpectralEngine::autoFFTSize (48000.0),
+            ss::SpectralEngine::autoFFTSize (88200.0),  ss::SpectralEngine::autoFFTSize (96000.0),
+            ss::SpectralEngine::autoFFTSize (192000.0));
+        check (ss::SpectralEngine::autoFFTSize (44100.0) == 2048 &&
+               ss::SpectralEngine::autoFFTSize (48000.0) == 2048 &&
+               ss::SpectralEngine::autoFFTSize (88200.0) == 4096 &&
+               ss::SpectralEngine::autoFFTSize (96000.0) == 4096 &&
+               ss::SpectralEngine::autoFFTSize (192000.0) == 8192,
+               "Auto FFT size matches v4's rate-based mapping", buf);
+        {
+            ss::SpectralEngine e;
+            e.prepare (48000.0, 2, 0);
+            std::snprintf (buf, sizeof buf, "(N=%d, expected %d)", e.getFFTSize (), ss::SpectralEngine::autoFFTSize (48000.0));
+            check (e.getFFTSize () == ss::SpectralEngine::autoFFTSize (48000.0),
+                   "prepare(fftSize=0) resolves to the Auto size", buf);
+        }
+    }
+    { // FFT-size change during playback: reprepare() must not wipe the input history
+        // (Phase-4 trap: a re-prepare that zeroed writeCount / desynced the playhead went silent)
+        const double fsr = 48000.0;
+        const Audio dryR = makeSig (fsr, 2.0, [&] (size_t i, float& l, float& r)
+        { l = r = 0.5f * static_cast<float> (std::sin (2 * kPi * 440.0 * static_cast<double> (i) / fsr)); });
+        ss::SpectralEngine e;
+        e.prepare (fsr, 2, 0);                       // Auto -> 2048 at 48 kHz
+        const size_t lat0 = static_cast<size_t> (e.getLatencySamples());
+        ss::Params p;
+        const size_t n = dryR.l.size(), half = n / 2, threeQuarters = n - n / 4;
+        Audio wet; wet.fs = fsr; wet.l.assign (n, 0.0f); wet.r = wet.l;
+        for (size_t i = 0; i < n; ++i)
+        {
+            e.writeFrame (&dryR.l[i]);
+            if (i == half)           e.reprepare (4096);    // 2048 -> 4096 mid-stream
+            if (i == threeQuarters) e.reprepare (1024);    // 4096 -> 1024 mid-stream
+            float w[2];
+            e.renderSample (p, w);
+            // align each segment with the latency the engine had while it was rendered
+            const size_t lat = (i < half) ? lat0 : static_cast<size_t> (e.getLatencySamples());
+            if (i >= lat) { wet.l[i - lat] = w[0]; wet.r[i - lat] = w[1]; }
+        }
+        check (e.getFFTSize () == 1024, "reprepare() switches the FFT size (up and down)", "");
+        auto segDb = [&] (const std::vector<float>& v, size_t a, size_t b)
+        {
+            double en = 0.0;
+            for (size_t i = a; i < b; ++i) en += static_cast<double> (v[i]) * v[i];
+            return 10.0 * std::log10 (en / static_cast<double> (b - a) + 1e-30);
+        };
+        const size_t q = n / 4, s1 = half + static_cast<size_t> (fsr * 0.1);
+        const double dBefore = segDb (dryR.l, q, q + static_cast<size_t> (fsr * 0.2));
+        const double wBefore = segDb (wet.l, q, q + static_cast<size_t> (fsr * 0.2));
+        const double dAfter  = segDb (dryR.l, s1, s1 + static_cast<size_t> (fsr * 0.2));
+        const double wAfter  = segDb (wet.l, s1, s1 + static_cast<size_t> (fsr * 0.2));
+        std::snprintf (buf, sizeof buf, "(wet level %+.1f dB before, %+.1f dB after the size change, re dry)",
+                       wBefore - dBefore, wAfter - dAfter);
+        check (allFinite (wet) && wAfter > dAfter - 6.0 && wAfter < dAfter + 6.0,
+               "engine is not silent after a mid-playback FFT-size change", buf);
+        double snr = 0.0;
+        {
+            double eD = 0.0, eE = 0.0;
+            for (size_t i = s1; i < s1 + static_cast<size_t> (fsr * 0.2); ++i)
+            {
+                eD += static_cast<double> (dryR.l[i]) * dryR.l[i];
+                eE += (static_cast<double> (wet.l[i]) - dryR.l[i]) * (static_cast<double> (wet.l[i]) - dryR.l[i]);
+            }
+            snr = 10.0 * std::log10 (eD / (eE + 1e-30));
+        }
+        std::snprintf (buf, sizeof buf, "(SNR right after the 2048->4096 change: %.1f dB)", snr);
+        check (snr > 15.0, "input history survives reprepare() (wet still follows dry after the change)", buf);
     }
     { // linear interpolation
         Settings s; s.cubic = false; Audio w; renderNew (tests[1].a, s, w);
