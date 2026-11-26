@@ -500,17 +500,73 @@ int main (int argc, char** argv)
         double maxAbs, relDb; diffStats (wc, w, maxAbs, relDb);
         check (maxAbs <= 1.0e-6, "interpolation mode has no effect at 100% speed / 0 st", "");
     }
-    { // floor gate removes the quiet 3 kHz tone, keeps the loud one
+    // The two tones sit ~40 dB apart (440 Hz ~ -6 dBFS, 3 kHz ~ -46 dBFS), so a gate
+    // threshold anywhere in the -15..-45 dB band sits cleanly between them: the floor gate
+    // must drop only the quiet tone, the loudness gate only the loud one. These checks pin
+    // each control to its exact expected value (not merely "it moved").
+    auto tone  = [&] (const Audio& w, double f) { return toneDb (w, f, from, to); };
+    auto bal   = [&] (const Audio& w) { return tone (w, 3000.0) - tone (w, 440.0); };
+    const double baseBal   = base3k - base440;                    // ~ -40 dB
+    const double tiltShift = 20.0 * std::log10 (440.0 / 3000.0);  // ~ -16.7 dB per unit of tilt
+    const size_t skipSet   = static_cast<size_t> (fs * 0.3);      // settle-skip for wet-vs-dry level
+
+    // ---- floor gate: silence partials below a dB threshold (low-magnitude killer) ------
+    { // -30 dB: quiet 3 kHz drops by > 20 dB; loud 440 Hz stays within 1.5 dB of base
         Settings s; s.floorGate = -30.0f; Audio w; renderNew (two, s, w);
-        const double a = toneDb (w, 440.0, from, to), b = toneDb (w, 3000.0, from, to);
-        std::snprintf (buf, sizeof buf, "(440 Hz %.1f dB, 3 kHz %.1f dB, was %.1f)", a, b, base3k);
-        check (allFinite (w) && b < base3k - 20.0 && std::fabs (a - base440) < 3.0, "floor gate -30 dB removes quiet partial only", buf);
+        const double a = tone (w, 440.0), b = tone (w, 3000.0);
+        std::snprintf (buf, sizeof buf, "(440 Hz %.2f dB [base %.1f], 3 kHz %.1f dB [base %.1f])", a, base440, b, base3k);
+        check (allFinite (w) && b < base3k - 20.0 && std::fabs (a - base440) < 1.5,
+               "floor gate -30 dB: quiet < base-20 dB, loud within 1.5 dB of base", buf);
     }
-    { // loudness gate removes the loud 440 Hz
+    { // full range: the loud partial survives every threshold; the quiet one is dropped as the gate rises
+        bool ok = true;
+        for (float thr : { -15.0f, -30.0f, -45.0f })
+        {
+            Settings s; s.floorGate = thr; Audio w; renderNew (two, s, w);
+            const double a = tone (w, 440.0), b = tone (w, 3000.0);
+            const double qfloor = (thr <= -30.0f) ? base3k - 20.0 : base3k - 6.0;
+            std::snprintf (buf, sizeof buf, "(%.0f dB: 440 Hz %.1f, 3 kHz %.1f)", thr, a, b);
+            if (!(allFinite (w) && std::fabs (a - base440) < 3.0 && b < qfloor)) ok = false;
+        }
+        check (ok, "floor gate -15/-30/-45 dB: loud survives, quiet dropped", buf);
+    }
+    // ---- loudness gate: peak killer (silences partials ABOVE a dB threshold) ------------
+    { // -20 dB: loud 440 Hz drops by > 30 dB; quiet 3 kHz survives within 1.5 dB of base
         Settings s; s.loudnessGate = -20.0f; Audio w; renderNew (two, s, w);
-        const double a = toneDb (w, 440.0, from, to), b = toneDb (w, 3000.0, from, to);
-        std::snprintf (buf, sizeof buf, "(440 Hz %.1f dB, was %.1f; 3 kHz %.1f dB)", a, base440, b);
-        check (allFinite (w) && a < base440 - 30.0 && b > -90.0, "loudness gate -20 dB removes loud partial only", buf);
+        const double a = tone (w, 440.0), b = tone (w, 3000.0);
+        std::snprintf (buf, sizeof buf, "(440 Hz %.1f dB [base %.1f], 3 kHz %.2f dB [base %.1f])", a, base440, b, base3k);
+        check (allFinite (w) && a < base440 - 30.0 && std::fabs (b - base3k) < 1.5,
+               "loudness gate -20 dB: loud < base-30 dB, quiet within 1.5 dB of base", buf);
+    }
+    { // full range: the loud partial is silenced at every threshold; the quiet one survives
+        bool ok = true;
+        for (float thr : { -15.0f, -30.0f, -45.0f })
+        {
+            Settings s; s.loudnessGate = thr; Audio w; renderNew (two, s, w);
+            const double a = tone (w, 440.0), b = tone (w, 3000.0);
+            std::snprintf (buf, sizeof buf, "(%.0f dB: 440 Hz %.1f, 3 kHz %.1f)", thr, a, b);
+            if (!(allFinite (w) && a < base440 - 30.0 && std::fabs (b - base3k) < 4.0)) ok = false;
+        }
+        check (ok, "loudness gate -15/-30/-45 dB: loud silenced, quiet survives", buf);
+    }
+    { // both gates at once: floor drops the quiet, loudness kills the loud -> near silence
+        Settings s; s.floorGate = -30.0f; s.loudnessGate = -20.0f; Audio w; renderNew (two, s, w);
+        const double a = tone (w, 440.0), b = tone (w, 3000.0);
+        std::snprintf (buf, sizeof buf, "(440 Hz %.1f dB, 3 kHz %.1f dB)", a, b);
+        check (allFinite (w) && a < base440 - 30.0 && b < base3k - 20.0,
+               "both gates at once: loud AND quiet partials removed", buf);
+    }
+    { // gates with the noise residual active (50%): the gating behaviour is preserved
+        Settings sf; sf.floorGate = -30.0f; sf.residual = 0.5f; Audio wf; renderNew (two, sf, wf);
+        Settings sl; sl.loudnessGate = -20.0f; sl.residual = 0.5f; Audio wl; renderNew (two, sl, wl);
+        const double aF = tone (wf, 440.0), bF = tone (wf, 3000.0);
+        const double aL = tone (wl, 440.0), bL = tone (wl, 3000.0);
+        std::snprintf (buf, sizeof buf,
+            "(resid50 floor-30: 440 %.1f, 3k %.1f | resid50 loud-20: 440 %.1f, 3k %.1f)", aF, bF, aL, bL);
+        check (allFinite (wf) && allFinite (wl)
+                 && bF < base3k - 20.0 && std::fabs (aF - base440) < 3.0
+                 && aL < base440 - 30.0 && std::fabs (bL - base3k) < 4.0,
+               "gates still gate correctly with residual 50%", buf);
     }
     { // limiter: output stays finite and compresses the loud partial relative to the quiet one
         Settings s; s.sineLimiter = std::pow (10.0f, -24.0f / 20.0f); Audio w; renderNew (two, s, w);
@@ -518,15 +574,42 @@ int main (int argc, char** argv)
         std::snprintf (buf, sizeof buf, "(440-3k spread %.1f dB, was %.1f)", a - b, base440 - base3k);
         checkKnown (allFinite (w) && (a - b) < (base440 - base3k) - 6.0, "sine limiter -24 dB compresses the spectral spread", buf);
     }
-    { // tilt
+    { // tilt: exact spectral balance shift. Negative tilt is exact; positive is owned by task 03.
         Settings s; s.spectralTilt = -1.0f; Audio w; renderNew (two, s, w);
-        const double a = toneDb (w, 440.0, from, to), b = toneDb (w, 3000.0, from, to);
-        std::snprintf (buf, sizeof buf, "(3k-440 balance %+.1f dB, was %+.1f)", b - a, base3k - base440);
-        check (allFinite (w) && (b - a) < (base3k - base440) - 6.0, "spectral tilt -1 darkens", buf);
+        const double shift1 = bal (w) - baseBal;
+        std::snprintf (buf, sizeof buf, "(tilt -1: 3k-440 shift %+.2f dB, expected %+.2f)", shift1, tiltShift);
+        check (allFinite (w) && std::fabs (shift1 - tiltShift) < 2.5,
+               "spectral tilt -1: balance shift = 20*log10(440/3000) = -16.7 dB", buf);
+        s.spectralTilt = -2.0f; renderNew (two, s, w);
+        const double shift2 = bal (w) - baseBal;
+        std::snprintf (buf, sizeof buf, "(tilt -2: 3k-440 shift %+.2f dB, expected %+.2f)", shift2, 2.0 * tiltShift);
+        check (allFinite (w) && std::fabs (shift2 - 2.0 * tiltShift) < 4.0,
+               "spectral tilt -2: balance shift = 2x the -1 shift", buf);
         s.spectralTilt = 1.0f; renderNew (two, s, w);
-        const double a2 = toneDb (w, 440.0, from, to), b2 = toneDb (w, 3000.0, from, to);
+        const double a2 = tone (w, 440.0), b2 = tone (w, 3000.0);
         std::snprintf (buf, sizeof buf, "(3k-440 balance %+.1f dB, was %+.1f)", b2 - a2, base3k - base440);
         checkKnown (allFinite (w) && (b2 - a2) > (base3k - base440) + 6.0, "spectral tilt +1 brightens", buf);
+    }
+    { // energy preservation: a gate must not add energy the source lacks, and the floor gate
+      // (which only removes inaudible content) must keep the output level within ~1 dB of defaults.
+        double snrD, levD; compare (two, base, snrD, levD, skipSet);
+        const double levDefaults = levD;
+        const float cfgFG[7] = { -30.0f, -15.0f, -45.0f, 0.0f, 0.0f, 0.0f, -30.0f };
+        const float cfgLG[7] = {   0.0f,   0.0f,   0.0f, -20.0f, -15.0f, -45.0f, -20.0f };
+        bool neverAdd = true;
+        for (int i = 0; i < 7; ++i)
+        {
+            Settings s; s.floorGate = cfgFG[i]; s.loudnessGate = cfgLG[i]; Audio w; renderNew (two, s, w);
+            double snrX, levX; compare (two, w, snrX, levX, skipSet);
+            std::snprintf (buf, sizeof buf, "(floor %+.0f dB, loud %+.0f dB: level %+.2f dB, defaults %+.2f)",
+                           cfgFG[i], cfgLG[i], levX, levDefaults);
+            if (!(allFinite (w) && levX <= levDefaults + 1.0)) neverAdd = false;
+        }
+        check (neverAdd, "gates never add energy: level with a gate <= defaults level + 1 dB", buf);
+        Settings sf; sf.floorGate = -30.0f; Audio wf; renderNew (two, sf, wf);
+        double snrF, levF; compare (two, wf, snrF, levF, skipSet);
+        std::snprintf (buf, sizeof buf, "(floor -30 dB level %+.2f dB vs defaults %+.2f dB)", levF, levDefaults);
+        check (std::fabs (levF - levDefaults) < 1.0, "floor gate -30 dB: level preserved within 1 dB of defaults", buf);
     }
     { // everything on at once, plus stress signals: must stay finite
         Settings s; s.floorGate = -60.0f; s.loudnessGate = -6.0f; s.spectralTilt = 0.7f; s.sineLimiter = 0.1f; s.cubic = false; s.residual = 0.5f; s.release = 0.5f; s.phaseDecorrelation = 0.5f;
