@@ -12,9 +12,10 @@
 //                                      (time-aligned with the original) and reports the difference to v4
 //
 // Build (Windows, Developer Command Prompt):  cl /O2 /std:c++17 /arch:AVX2 /EHsc run_tests.cpp
-// Build (Linux/macOS):                        g++ -O2 -std=c++17 -mavx2 -mfma run_tests.cpp -o run_tests
+// Build (Linux/macOS):                        g++ -O2 -std=c++17 -mavx2 -mfma -pthread run_tests.cpp -o run_tests
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -22,9 +23,11 @@
 #include <cstdlib>
 #include <cstring>
 #include <functional>
+#include <map>
 #include <memory>
 #include <random>
 #include <string>
+#include <thread>
 #include <type_traits>
 #include <vector>
 
@@ -179,6 +182,114 @@ namespace
         });
     }
 
+    // ---- render pool ----------------------------------------------------------------------
+    // Every render is a fresh engine instance with fixed input, and the engine keeps all state
+    // per instance (no mutable globals, no time/rand), so independent renders are thread-safe
+    // and bit-identical to a serial run. runJobs() renders each unique (signal, settings,
+    // engine) combination once, caches the result for the whole suite, and fans the fresh
+    // renders out over a small worker pool. Callers add their jobs in the order they later
+    // consume them, so `res()` hands the results back in the original order.
+    struct RenderEntry { Audio wet; double secs = 0.0; };
+
+    struct Key
+    {
+        const Audio* a;
+        int engine;
+        Settings s;
+        bool operator< (const Key& o) const
+        {
+            if (a != o.a) return a < o.a;
+            if (engine != o.engine) return engine < o.engine;
+            if (s.bank != o.s.bank) return s.bank < o.s.bank;
+            if (s.fftSize != o.s.fftSize) return s.fftSize < o.s.fftSize;
+            // field by field (Settings is a plain struct but may contain padding, so no memcmp)
+            const float f[10] = { s.residual, s.speed, s.pitch, s.refractor, s.release, s.floorGate,
+                                 s.loudnessGate, s.spectralTilt, s.phaseDecorrelation, s.sineLimiter };
+            const float g[10] = { o.s.residual, o.s.speed, o.s.pitch, o.s.refractor, o.s.release, o.s.floorGate,
+                                 o.s.loudnessGate, o.s.spectralTilt, o.s.phaseDecorrelation, o.s.sineLimiter };
+            for (int i = 0; i < 10; ++i) if (f[i] != g[i]) return f[i] < g[i];
+            return static_cast<int> (s.interp) < static_cast<int> (o.s.interp);
+        }
+    };
+
+    struct Job
+    {
+        const Audio* in = nullptr;
+        Settings s;
+        int engine = 0;      // 0 = v5 engine, 1 = frozen v4 reference
+        bool force = false;  // bypass the cache: the determinism check needs two real renders
+        bool fresh = false;  // runJobs: this job executes a render
+        int slot = -1;       // runJobs: index into g_entries
+    };
+
+    std::vector<RenderEntry> g_entries;
+    std::map<Key, int> g_cache;
+    size_t g_requested = 0, g_executed = 0;
+
+    void runJobs (std::vector<Job>& jobs)
+    {
+        g_requested += jobs.size ();
+        // 1. resolve each job against the shared cache and against earlier misses in this batch
+        std::map<Key, int> pending;
+        for (auto& j : jobs)
+        {
+            if (j.force)
+            {
+                j.slot = static_cast<int> (g_entries.size ());
+                g_entries.emplace_back ();
+                j.fresh = true;
+                continue;
+            }
+            const Key k { j.in, j.engine, j.s };
+            int slot = -1;
+            bool execute = true;
+            if (auto it = g_cache.find (k); it != g_cache.end ()) { slot = it->second; execute = false; }
+            else if (auto it = pending.find (k); it != pending.end ()) { slot = it->second; execute = false; }
+            if (slot < 0)
+            {
+                slot = static_cast<int> (g_entries.size ());
+                g_entries.emplace_back ();
+                pending.emplace (k, slot);
+            }
+            j.slot = slot;
+            j.fresh = execute;
+        }
+        // 2. execute the fresh renders on a worker pool (each render owns its engine instance)
+        std::vector<size_t> todo;
+        for (size_t i = 0; i < jobs.size (); ++i) if (jobs[i].fresh) todo.push_back (i);
+        if (!todo.empty ())
+        {
+            const size_t hw = std::thread::hardware_concurrency ();
+            const size_t nt = std::min ({ static_cast<size_t> (hw ? hw : 4), static_cast<size_t> (16), todo.size () });
+            std::atomic<size_t> next { 0 };
+            auto work = [&]
+            {
+                for (;;)
+                {
+                    const size_t t = next.fetch_add (1);
+                    if (t >= todo.size ()) break;
+                    Job& j = jobs [todo[t]];
+                    Audio wet;
+                    const double secs = (j.engine == 0) ? renderNew (*j.in, j.s, wet)
+                                                       : renderOld (*j.in, j.s, wet);
+                    g_entries[j.slot].wet = std::move (wet);
+                    g_entries[j.slot].secs = secs;
+                }
+            };
+            if (nt == 1) work ();
+            else
+            {
+                std::vector<std::thread> pool;
+                for (size_t t = 0; t < nt; ++t) pool.emplace_back (work);
+                for (auto& th : pool) th.join ();
+            }
+        }
+        g_executed += todo.size ();
+        // 3. publish the fresh results into the shared cache
+        for (auto& j : jobs)
+            if (j.fresh) g_cache.emplace (Key { j.in, j.engine, j.s }, j.slot);
+    }
+
     void compare (const Audio& dry, const Audio& wet, double& snr, double& level, size_t skip)
     {
         // the last 4096 samples are ignored: the signal just stops there, which is not what playback sounds like
@@ -323,27 +434,47 @@ int main (int argc, char** argv)
     { Settings s; s.speed = -1.0f; s.refractor = 0.3f; cfgs.push_back ({ "speed -100%, refractor 30%", s }); }
     { Settings s; s.pitch = 7.0f; s.residual = 1.0f; cfgs.push_back ({ "pitch +7 st, residual 100%", s }); }
 
-    const size_t skipSettle = static_cast<size_t> (fs * 0.3);   // skip engine settling, as in the quality table
-    for (const auto& c : cfgs)
     {
-        double worstSnrDrop = -300.0, worstLevGrow = -300.0, worstAbs = 0.0;
-        for (auto& t : tests)
+        // render phase: all (signal x cfg x engine) renders, deduped and run in parallel
+        std::vector<Job> jobs;
+        auto addJob = [&] (const Audio& in, const Settings& s, int engine)
         {
-            Audio w5, w4;
-            renderNew (t.a, c.s, w5); renderOld (t.a, c.s, w4);
-            double snr5, lev5, snr4, lev4;
-            compare (t.a, w5, snr5, lev5, skipSettle);
-            compare (t.a, w4, snr4, lev4, skipSettle);
-            worstSnrDrop = std::max (worstSnrDrop, snr4 - snr5);                        // >0 -> v5 worse
-            worstLevGrow = std::max (worstLevGrow, std::fabs (lev5) - std::fabs (lev4)); // >0 -> v5 worse
-            double maxAbs, relDb; diffStats (w4, w5, maxAbs, relDb);                    // informational
-            worstAbs = std::max (worstAbs, maxAbs);
+            Job j; j.in = &in; j.s = s; j.engine = engine;
+            jobs.push_back (j);
+        };
+        for (const auto& c : cfgs)
+            for (auto& t : tests)
+            {
+                addJob (t.a, c.s, 0);   // v5
+                addJob (t.a, c.s, 1);   // v4
+            }
+        runJobs (jobs);
+
+        // evaluate phase: consume the results in the original order
+        const size_t skipSettle = static_cast<size_t> (fs * 0.3);   // skip engine settling, as in the quality table
+        size_t ji = 0;
+        const auto res = [&] () -> RenderEntry& { return g_entries [jobs[ji++].slot]; };
+        for (const auto& c : cfgs)
+        {
+            double worstSnrDrop = -300.0, worstLevGrow = -300.0, worstAbs = 0.0;
+            for (auto& t : tests)
+            {
+                RenderEntry& w5 = res ();
+                RenderEntry& w4 = res ();
+                double snr5, lev5, snr4, lev4;
+                compare (t.a, w5.wet, snr5, lev5, skipSettle);
+                compare (t.a, w4.wet, snr4, lev4, skipSettle);
+                worstSnrDrop = std::max (worstSnrDrop, snr4 - snr5);                        // >0 -> v5 worse
+                worstLevGrow = std::max (worstLevGrow, std::fabs (lev5) - std::fabs (lev4)); // >0 -> v5 worse
+                double maxAbs, relDb; diffStats (w4.wet, w5.wet, maxAbs, relDb);            // informational
+                worstAbs = std::max (worstAbs, maxAbs);
+            }
+            char detail[190];
+            std::snprintf (detail, sizeof detail,
+                "SNR drop %+.2f dB (tol %+.2f) | |level| growth %+.2f dB (tol %+.2f) | max|diff vs v4| %.3g (info)",
+                worstSnrDrop, kNeverWorseTolDb, worstLevGrow, kNeverWorseTolDb, worstAbs);
+            check (worstSnrDrop <= kNeverWorseTolDb && worstLevGrow <= kNeverWorseTolDb, c.name, detail);
         }
-        char detail[190];
-        std::snprintf (detail, sizeof detail,
-            "SNR drop %+.2f dB (tol %+.2f) | |level| growth %+.2f dB (tol %+.2f) | max|diff vs v4| %.3g (info)",
-            worstSnrDrop, kNeverWorseTolDb, worstLevGrow, kNeverWorseTolDb, worstAbs);
-        check (worstSnrDrop <= kNeverWorseTolDb && worstLevGrow <= kNeverWorseTolDb, c.name, detail);
     }
     std::printf ("rule: v5 may be better or equal to v4, never worse; tolerance %+.2f dB on SNR and on |level|.\n", kNeverWorseTolDb);
 
@@ -353,22 +484,46 @@ int main (int argc, char** argv)
     std::printf ("\n== 1b. RECONSTRUCTION, multi-rate: v5 Auto vs v4 auto ==\n");
     {
         const double rates[] = { 44100.0, 48000.0, 88200.0, 96000.0, 192000.0 };
-        for (double r : rates)
+        Settings s; s.fftSize = 0;                        // "Auto"
+        const size_t nrates = sizeof (rates) / sizeof (rates[0]);
+        std::vector<std::vector<Test>> mtests (nrates);   // signals generated at the target rate
+
+        // render phase: all (signal x rate x engine) renders, deduped and run in parallel
+        std::vector<Job> jobs;
+        auto addJob = [&] (const Audio& in, const Settings& st, int engine)
         {
-            std::vector<Test> mtests = makeTests (r, 2.0);   // signals generated at the target rate
-            Settings s; s.fftSize = 0;                        // "Auto"
-            double worstSnrDrop = -300.0, worstLevGrow = -300.0, worstAbs = 0.0;
-            for (auto& t : mtests)
+            Job j; j.in = &in; j.s = st; j.engine = engine;
+            jobs.push_back (j);
+        };
+        for (size_t k = 0; k < nrates; ++k)
+        {
+            mtests[k] = makeTests (rates[k], 2.0);
+            for (auto& t : mtests[k])
             {
-                Audio w5, w4;
-                renderNew (t.a, s, w5); renderOld (t.a, s, w4);
+                addJob (t.a, s, 0);   // v5
+                addJob (t.a, s, 1);   // v4
+            }
+        }
+        runJobs (jobs);
+
+        // evaluate phase: consume the results in the original order
+        size_t ji = 0;
+        const auto res = [&] () -> RenderEntry& { return g_entries [jobs[ji++].slot]; };
+        for (size_t k = 0; k < nrates; ++k)
+        {
+            const double r = rates[k];
+            double worstSnrDrop = -300.0, worstLevGrow = -300.0, worstAbs = 0.0;
+            for (auto& t : mtests[k])
+            {
+                RenderEntry& w5 = res ();
+                RenderEntry& w4 = res ();
                 double snr5, lev5, snr4, lev4;
                 const size_t skip = static_cast<size_t> (r * 0.3);
-                compare (t.a, w5, snr5, lev5, skip);
-                compare (t.a, w4, snr4, lev4, skip);
+                compare (t.a, w5.wet, snr5, lev5, skip);
+                compare (t.a, w4.wet, snr4, lev4, skip);
                 worstSnrDrop = std::max (worstSnrDrop, snr4 - snr5);
                 worstLevGrow = std::max (worstLevGrow, std::fabs (lev5) - std::fabs (lev4));
-                double maxAbs, relDb; diffStats (w4, w5, maxAbs, relDb);   // informational
+                double maxAbs, relDb; diffStats (w4.wet, w5.wet, maxAbs, relDb);   // informational
                 worstAbs = std::max (worstAbs, maxAbs);
             }
             char detail[170];
@@ -384,14 +539,30 @@ int main (int argc, char** argv)
     // ---- 2. quality table ----------------------------------------------------------------
     std::printf ("\n== 2. quality at defaults (bank 512, residual 0) ==\n");
     std::printf ("%-36s %10s %12s %10s %10s\n", "signal", "SNR (dB)", "level (dB)", "CPU v5 %", "CPU v4 %");
-    for (auto& t : tests)
     {
-        Audio w5, w4;
-        const double s5 = renderNew (t.a, Settings(), w5);
-        const double s4 = renderOld (t.a, Settings(), w4);
-        double snr, level;
-        compare (t.a, w5, snr, level, static_cast<size_t> (fs * 0.3));
-        std::printf ("%-36s %10.1f %+12.2f %10.1f %10.1f\n", t.name, snr, level, 100.0 * s5 / 4.0, 100.0 * s4 / 4.0);
+        // all these renders were already done in section 1 (defaults cfg) - served from the cache
+        std::vector<Job> jobs;
+        auto addJob = [&] (const Audio& in, const Settings& st, int engine)
+        {
+            Job j; j.in = &in; j.s = st; j.engine = engine;
+            jobs.push_back (j);
+        };
+        for (auto& t : tests)
+        {
+            addJob (t.a, Settings (), 0);   // v5
+            addJob (t.a, Settings (), 1);   // v4
+        }
+        runJobs (jobs);
+        size_t ji = 0;
+        const auto res = [&] () -> RenderEntry& { return g_entries [jobs[ji++].slot]; };
+        for (auto& t : tests)
+        {
+            RenderEntry& e5 = res ();
+            RenderEntry& e4 = res ();
+            double snr, level;
+            compare (t.a, e5.wet, snr, level, static_cast<size_t> (fs * 0.3));
+            std::printf ("%-36s %10.1f %+12.2f %10.1f %10.1f\n", t.name, snr, level, 100.0 * e5.secs / 4.0, 100.0 * e4.secs / 4.0);
+        }
     }
     std::printf ("SNR: how closely the wet follows the dry waveform (higher = better; noise cannot be matched by sines).\nlevel: wet vs dry loudness (should be close to 0).\n");
 
@@ -403,16 +574,69 @@ int main (int argc, char** argv)
         const double t = static_cast<double> (i) / fs;
         l = r = static_cast<float> (0.5 * std::sin (2 * kPi * 440.0 * t) + 0.005 * std::sin (2 * kPi * 3000.0 * t));
     });
+    // 440 Hz with slow amplitude modulation for the partial-release check: it crosses the
+    // loudness-gate threshold, so a gated peak decays (release) instead of vanishing
+    const Audio burst = makeSig (fs, 1.0, [&] (size_t i, float& l, float& r)
+    {
+        const double t = static_cast<double> (i) / fs;
+        const double amp = 0.1 + 0.4 * (0.5 + 0.5 * std::cos (2 * kPi * 4.0 * t));
+        l = r = static_cast<float> (amp * std::sin (2 * kPi * 440.0 * t));
+    });
     const size_t from = static_cast<size_t> (fs * 1.5), to = static_cast<size_t> (fs * 2.9);
     char buf[160];
-    Audio base; renderNew (two, Settings(), base);
+
+    // render phase: every section-3 render, in the exact order the checks below consume it
+    // (identical (signal, settings) pairs - e.g. the energy-preservation re-checks - are
+    // deduped against each other and against sections 1/2, and the fresh renders run in parallel)
+    std::vector<Job> jobs;
+    auto addJob = [&] (const Audio& in, const Settings& s, int engine = 0, bool force = false)
+    {
+        Job j; j.in = &in; j.s = s; j.engine = engine; j.force = force;
+        jobs.push_back (j);
+    };
+    addJob (two, Settings ());                                                            // base (defaults)
+    { Settings s; s.fftSize = 1024; addJob (tests[1].a, s); }
+    { Settings s; s.fftSize = 4096; addJob (tests[1].a, s); }
+    { Settings s; s.fftSize = 8192; addJob (tests[1].a, s); }
+    { Settings s; s.interp = ss::Interp::linear; addJob (tests[1].a, s); }
+    addJob (tests[1].a, Settings ());                                                     // cubic (default) reference
+    { Settings so; so.interp = ss::Interp::off; so.speed = 0.5f; addJob (tests[1].a, so); }
+    { Settings sc; sc.speed = 0.5f; addJob (tests[1].a, sc); }
+    { Settings sl; sl.interp = ss::Interp::linear; sl.speed = 0.5f; addJob (tests[1].a, sl); }
+    { Settings s100; s100.interp = ss::Interp::off; addJob (tests[1].a, s100); }
+    { Settings s; s.floorGate = -30.0f; addJob (two, s); }
+    for (float thr : { -15.0f, -30.0f, -45.0f }) { Settings s; s.floorGate = thr; addJob (two, s); }
+    { Settings s; s.loudnessGate = -20.0f; addJob (two, s); }
+    for (float thr : { -15.0f, -30.0f, -45.0f }) { Settings s; s.loudnessGate = thr; addJob (two, s); }
+    { Settings s; s.floorGate = -30.0f; s.loudnessGate = -20.0f; addJob (two, s); }
+    { Settings s; s.floorGate = -30.0f; s.residual = 0.5f; addJob (two, s); }
+    { Settings s; s.loudnessGate = -20.0f; s.residual = 0.5f; addJob (two, s); }
+    { Settings s; s.sineLimiter = std::pow (10.0f, -24.0f / 20.0f); addJob (two, s); }
+    { Settings s; s.spectralTilt = -1.0f; addJob (two, s); }
+    { Settings s; s.spectralTilt = -2.0f; addJob (two, s); }
+    { Settings s; s.spectralTilt = 1.0f; addJob (two, s); }
+    { Settings s0; s0.loudnessGate = -12.0f; s0.release = 0.0f; addJob (burst, s0); }
+    { Settings s5; s5.loudnessGate = -12.0f; s5.release = 0.5f; addJob (burst, s5); }
+    { const float fg[7] = { -30.0f, -15.0f, -45.0f, 0.0f, 0.0f, 0.0f, -30.0f };
+      const float lg[7] = {   0.0f,   0.0f,   0.0f, -20.0f, -15.0f, -45.0f, -20.0f };
+      for (int i = 0; i < 7; ++i) { Settings s; s.floorGate = fg[i]; s.loudnessGate = lg[i]; addJob (two, s); } }
+    { Settings s; s.floorGate = -30.0f; addJob (two, s); }
+    { Settings s; s.floorGate = -60.0f; s.loudnessGate = -6.0f; s.spectralTilt = 0.7f; s.sineLimiter = 0.1f;
+      s.interp = ss::Interp::linear; s.residual = 0.5f; s.release = 0.5f; s.phaseDecorrelation = 0.5f;
+      for (auto& t : tests) addJob (t.a, s); }
+    runJobs (jobs);
+
+    // evaluate phase: original check order, values from the renders above
+    size_t ji = 0;
+    const auto res = [&] () -> RenderEntry& { return g_entries [jobs[ji++].slot]; };
+    Audio& base = res ().wet;
     const double base440 = toneDb (base, 440.0, from, to), base3k = toneDb (base, 3000.0, from, to);
     std::printf ("  reference: 440 Hz %.1f dB, 3 kHz %.1f dB\n", base440, base3k);
 
     { // FFT sizes
         for (int n : { 1024, 4096, 8192 })
         {
-            Settings s; s.fftSize = n; Audio w; renderNew (tests[1].a, s, w);
+            Audio& w = res ().wet;
             double snr, level; compare (tests[1].a, w, snr, level, static_cast<size_t> (fs * 0.4));
             std::snprintf (buf, sizeof buf, "(square 220 Hz: SNR %.1f dB, level %+.2f dB)", snr, level);
             const std::string nm = "FFT size " + std::to_string (n) + " is stable and level-matched";
@@ -491,12 +715,12 @@ int main (int argc, char** argv)
         check (snr > 15.0, "input history survives reprepare() (wet still follows dry after the change)", buf);
     }
     { // linear interpolation
-        Settings s; s.interp = ss::Interp::linear; Audio w; renderNew (tests[1].a, s, w);
+        Audio& w = res ().wet;
         double snr, level; compare (tests[1].a, w, snr, level, static_cast<size_t> (fs * 0.4));
         std::snprintf (buf, sizeof buf, "(SNR %.1f dB, level %+.2f dB)", snr, level);
         check (allFinite (w) && std::fabs (level) < 1.5, "linear interpolation mode runs", buf);
         // with speed 100% the playhead is on integer positions, so both modes must be identical there
-        Audio wc; renderNew (tests[1].a, Settings(), wc);
+        Audio& wc = res ().wet;
         double maxAbs, relDb; diffStats (wc, w, maxAbs, relDb);
         check (maxAbs <= 1.0e-6, "interpolation mode has no effect at 100% speed / 0 st", "");
 
@@ -504,7 +728,7 @@ int main (int argc, char** argv)
         // The playhead reads whole integer samples (no blending): the granule jumps in 1-sample
         // steps. At a fractional playhead (50% speed) this must still reconstruct the tone, and
         // it must actually differ from linear (an audible mechanism, not a silent no-op).
-        Settings so; so.interp = ss::Interp::off; so.speed = 0.5f; Audio wo; renderNew (tests[1].a, so, wo);
+        Audio& wo = res ().wet;
         double snrO, levelO; compare (tests[1].a, wo, snrO, levelO, static_cast<size_t> (fs * 0.4));
         // Reference: the default (cubic = v4-equivalent) mode at the SAME fractional playhead.
         // NOTE (task 05, deliberate deviation from the brief's literal "SNR > 15 dB" here): at a
@@ -519,19 +743,19 @@ int main (int argc, char** argv)
         // enforces by comparing v5 against v4, not against a floor). So the new mode's fidelity is
         // checked the way this project checks fidelity everywhere else: it must be no worse than
         // its v4-equivalent reference at the same operating point.
-        Settings sc; sc.speed = 0.5f; Audio wc50; renderNew (tests[1].a, sc, wc50);
+        Audio& wc50 = res ().wet;
         double snrC, levC; compare (tests[1].a, wc50, snrC, levC, static_cast<size_t> (fs * 0.4));
         std::snprintf (buf, sizeof buf, "(50%% speed: off SNR %.1f dB [cubic ref %.1f dB], off level %+.2f dB)", snrO, snrC, levelO);
         check (allFinite (wo) && std::fabs (levelO) < 1.5 && snrO >= snrC - 0.25, "interpolation off (stepped) runs", buf);
 
         {   // same signal at 50% speed: the mode changes the analysis frames, so it must show up
-            Settings sl; sl.interp = ss::Interp::linear; sl.speed = 0.5f; Audio wl; renderNew (tests[1].a, sl, wl);
+            Audio& wl = res ().wet;
             double maxDiff, relDb2; diffStats (wl, wo, maxDiff, relDb2);
             std::snprintf (buf, sizeof buf, "(50%% speed: max|diff| linear vs off %.3g)", maxDiff);
             check (maxDiff > 1.0e-5, "stepped actually differs from linear", buf);
         }
         {   // at 100% speed / 0 st all three modes must coincide (integer playhead positions)
-            Settings s100; s100.interp = ss::Interp::off; Audio wo100; renderNew (tests[1].a, s100, wo100);
+            Audio& wo100 = res ().wet;
             double m1, m2, r1, r2;
             diffStats (wc, wo100, m1, r1);
             diffStats (w, wo100, m2, r2);
@@ -551,7 +775,7 @@ int main (int argc, char** argv)
 
     // ---- floor gate: silence partials below a dB threshold (low-magnitude killer) ------
     { // -30 dB: quiet 3 kHz drops by > 20 dB; loud 440 Hz stays within 1.5 dB of base
-        Settings s; s.floorGate = -30.0f; Audio w; renderNew (two, s, w);
+        Audio& w = res ().wet;
         const double a = tone (w, 440.0), b = tone (w, 3000.0);
         std::snprintf (buf, sizeof buf, "(440 Hz %.2f dB [base %.1f], 3 kHz %.1f dB [base %.1f])", a, base440, b, base3k);
         check (allFinite (w) && b < base3k - 20.0 && std::fabs (a - base440) < 1.5,
@@ -561,7 +785,7 @@ int main (int argc, char** argv)
         bool ok = true;
         for (float thr : { -15.0f, -30.0f, -45.0f })
         {
-            Settings s; s.floorGate = thr; Audio w; renderNew (two, s, w);
+            Audio& w = res ().wet;
             const double a = tone (w, 440.0), b = tone (w, 3000.0);
             const double qfloor = (thr <= -30.0f) ? base3k - 20.0 : base3k - 6.0;
             std::snprintf (buf, sizeof buf, "(%.0f dB: 440 Hz %.1f, 3 kHz %.1f)", thr, a, b);
@@ -571,7 +795,7 @@ int main (int argc, char** argv)
     }
     // ---- loudness gate: peak killer (silences partials ABOVE a dB threshold) ------------
     { // -20 dB: loud 440 Hz drops by > 30 dB; quiet 3 kHz survives within 1.5 dB of base
-        Settings s; s.loudnessGate = -20.0f; Audio w; renderNew (two, s, w);
+        Audio& w = res ().wet;
         const double a = tone (w, 440.0), b = tone (w, 3000.0);
         std::snprintf (buf, sizeof buf, "(440 Hz %.1f dB [base %.1f], 3 kHz %.2f dB [base %.1f])", a, base440, b, base3k);
         check (allFinite (w) && a < base440 - 30.0 && std::fabs (b - base3k) < 1.5,
@@ -581,7 +805,7 @@ int main (int argc, char** argv)
         bool ok = true;
         for (float thr : { -15.0f, -30.0f, -45.0f })
         {
-            Settings s; s.loudnessGate = thr; Audio w; renderNew (two, s, w);
+            Audio& w = res ().wet;
             const double a = tone (w, 440.0), b = tone (w, 3000.0);
             std::snprintf (buf, sizeof buf, "(%.0f dB: 440 Hz %.1f, 3 kHz %.1f)", thr, a, b);
             if (!(allFinite (w) && a < base440 - 30.0 && std::fabs (b - base3k) < 4.0)) ok = false;
@@ -589,15 +813,15 @@ int main (int argc, char** argv)
         check (ok, "loudness gate -15/-30/-45 dB: loud silenced, quiet survives", buf);
     }
     { // both gates at once: floor drops the quiet, loudness kills the loud -> near silence
-        Settings s; s.floorGate = -30.0f; s.loudnessGate = -20.0f; Audio w; renderNew (two, s, w);
+        Audio& w = res ().wet;
         const double a = tone (w, 440.0), b = tone (w, 3000.0);
         std::snprintf (buf, sizeof buf, "(440 Hz %.1f dB, 3 kHz %.1f dB)", a, b);
         check (allFinite (w) && a < base440 - 30.0 && b < base3k - 20.0,
                "both gates at once: loud AND quiet partials removed", buf);
     }
     { // gates with the noise residual active (50%): the gating behaviour is preserved
-        Settings sf; sf.floorGate = -30.0f; sf.residual = 0.5f; Audio wf; renderNew (two, sf, wf);
-        Settings sl; sl.loudnessGate = -20.0f; sl.residual = 0.5f; Audio wl; renderNew (two, sl, wl);
+        Audio& wf = res ().wet;
+        Audio& wl = res ().wet;
         const double aF = tone (wf, 440.0), bF = tone (wf, 3000.0);
         const double aL = tone (wl, 440.0), bL = tone (wl, 3000.0);
         std::snprintf (buf, sizeof buf,
@@ -608,26 +832,26 @@ int main (int argc, char** argv)
                "gates still gate correctly with residual 50%", buf);
     }
     { // limiter: output stays finite and compresses the loud partial relative to the quiet one
-        Settings s; s.sineLimiter = std::pow (10.0f, -24.0f / 20.0f); Audio w; renderNew (two, s, w);
+        Audio& w = res ().wet;
         const double a = toneDb (w, 440.0, from, to), b = toneDb (w, 3000.0, from, to);
         std::snprintf (buf, sizeof buf, "(440-3k spread %.1f dB, was %.1f)", a - b, base440 - base3k);
         check (allFinite (w) && (a - b) < (base440 - base3k) - 6.0, "sine limiter -24 dB compresses the spectral spread", buf);
     }
     { // tilt: exact spectral balance shift. Negative tilt is exact; positive is owned by task 03.
-        Settings s; s.spectralTilt = -1.0f; Audio w; renderNew (two, s, w);
+        Audio& w = res ().wet;
         const double shift1 = bal (w) - baseBal;
         std::snprintf (buf, sizeof buf, "(tilt -1: 3k-440 shift %+.2f dB, expected %+.2f)", shift1, tiltShift);
         check (allFinite (w) && std::fabs (shift1 - tiltShift) < 2.5,
                "spectral tilt -1: balance shift = 20*log10(440/3000) = -16.7 dB", buf);
-        s.spectralTilt = -2.0f; renderNew (two, s, w);
-        const double shift2 = bal (w) - baseBal;
+        Audio& w2 = res ().wet;
+        const double shift2 = bal (w2) - baseBal;
         std::snprintf (buf, sizeof buf, "(tilt -2: 3k-440 shift %+.2f dB, expected %+.2f)", shift2, 2.0 * tiltShift);
-        check (allFinite (w) && std::fabs (shift2 - 2.0 * tiltShift) < 4.0,
+        check (allFinite (w2) && std::fabs (shift2 - 2.0 * tiltShift) < 4.0,
                "spectral tilt -2: balance shift = 2x the -1 shift", buf);
-        s.spectralTilt = 1.0f; renderNew (two, s, w);
-        const double a2 = tone (w, 440.0), b2 = tone (w, 3000.0);
+        Audio& w3 = res ().wet;
+        const double a2 = tone (w3, 440.0), b2 = tone (w3, 3000.0);
         std::snprintf (buf, sizeof buf, "(3k-440 balance %+.1f dB, was %+.1f)", b2 - a2, base3k - base440);
-        check (allFinite (w) && (b2 - a2) > (base3k - base440) + 6.0, "spectral tilt +1 brightens", buf);
+        check (allFinite (w3) && (b2 - a2) > (base3k - base440) + 6.0, "spectral tilt +1 brightens", buf);
     }
     { // partial release: a hard-gated tone decays exponentially instead of the v4 linear one-hop fade.
       // 440 Hz with slow amplitude modulation crosses the loudness-gate threshold (-12 dB):
@@ -635,15 +859,9 @@ int main (int argc, char** argv)
       // decays. With release = 0 it fades linearly to zero within one hop, so ~80 ms into a
       // gated peak the tail is gone; with release = 0.5 (tau = 0.75 s) the same tail is still
       // clearly audible. (The tail starts at the gate-crossing level, by construction.)
-        const Audio burst = makeSig (fs, 1.0, [&] (size_t i, float& l, float& r)
-        {
-            const double t = static_cast<double> (i) / fs;
-            const double amp = 0.1 + 0.4 * (0.5 + 0.5 * std::cos (2 * kPi * 4.0 * t));
-            l = r = static_cast<float> (amp * std::sin (2 * kPi * 440.0 * t));
-        });
         const size_t peak = static_cast<size_t> (fs * 0.25), win = static_cast<size_t> (fs * 0.015);
-        Settings s0; s0.loudnessGate = -12.0f; s0.release = 0.0f; Audio w0; renderNew (burst, s0, w0);
-        Settings s5; s5.loudnessGate = -12.0f; s5.release = 0.5f; Audio w5; renderNew (burst, s5, w5);
+        Audio& w0 = res ().wet;
+        Audio& w5 = res ().wet;
         const double l0 = toneDb (w0, 440.0, peak - win, peak + win);
         const double l5 = toneDb (w5, 440.0, peak - win, peak + win);
         std::snprintf (buf, sizeof buf, "(440 Hz in a gated peak: release 0 %.1f dB, release 0.5 %+.1f dB)", l0, l5);
@@ -659,22 +877,23 @@ int main (int argc, char** argv)
         bool neverAdd = true;
         for (int i = 0; i < 7; ++i)
         {
-            Settings s; s.floorGate = cfgFG[i]; s.loudnessGate = cfgLG[i]; Audio w; renderNew (two, s, w);
+            Audio& w = res ().wet;
             double snrX, levX; compare (two, w, snrX, levX, skipSet);
             std::snprintf (buf, sizeof buf, "(floor %+.0f dB, loud %+.0f dB: level %+.2f dB, defaults %+.2f)",
                            cfgFG[i], cfgLG[i], levX, levDefaults);
             if (!(allFinite (w) && levX <= levDefaults + 1.0)) neverAdd = false;
         }
         check (neverAdd, "gates never add energy: level with a gate <= defaults level + 1 dB", buf);
-        Settings sf; sf.floorGate = -30.0f; Audio wf; renderNew (two, sf, wf);
+        Audio& wf = res ().wet;
         double snrF, levF; compare (two, wf, snrF, levF, skipSet);
         std::snprintf (buf, sizeof buf, "(floor -30 dB level %+.2f dB vs defaults %+.2f dB)", levF, levDefaults);
         check (std::fabs (levF - levDefaults) < 1.0, "floor gate -30 dB: level preserved within 1 dB of defaults", buf);
     }
     { // everything on at once, plus stress signals: must stay finite
-        Settings s; s.floorGate = -60.0f; s.loudnessGate = -6.0f; s.spectralTilt = 0.7f; s.sineLimiter = 0.1f; s.interp = ss::Interp::linear; s.residual = 0.5f; s.release = 0.5f; s.phaseDecorrelation = 0.5f;
+      // (settings already submitted to the pool above: floor -60 / loud -6 / tilt +0.7 /
+      //  limiter 0.1 / linear / residual 50% / release 0.5 / decorrelation 50%)
         bool ok = true;
-        for (auto& t : tests) { Audio w; renderNew (t.a, s, w); ok = ok && allFinite (w); }
+        for (auto& t : tests) { Audio& w = res ().wet; ok = ok && allFinite (w); }
         check (ok, "all controls extreme at once: output finite on every test signal", "");
     }
 
@@ -686,42 +905,61 @@ int main (int argc, char** argv)
     //       the output stays finite, and a steady tone stays well above the noise floor
     //       (phase jitter must not cancel a tone to silence).
     std::printf ("\n== 4. phase decorrelation (task 04) ==\n");
+    // render phase (section-4 names to avoid clashing with section 3's pool locals):
+    // all renders in the exact order the checks below consume them. The two determinism
+    // renders are forced so they are two genuine executions, not two reads of one cache entry.
+    std::vector<Job> jobs4;
+    auto addJob4 = [&] (const Audio& in, const Settings& s, bool force = false)
+    {
+        Job j; j.in = &in; j.s = s; j.engine = 0; j.force = force;
+        jobs4.push_back (j);
+    };
+    { Settings s; s.phaseDecorrelation = 0.7f; addJob4 (tests[1].a, s, true); }  // (a) forced
+    { Settings s; s.phaseDecorrelation = 0.7f; addJob4 (tests[1].a, s, true); }  // (a) forced
+    addJob4 (tests[0].a, Settings ());                                           // (b) defaults
+    { Settings s; s.phaseDecorrelation = 0.7f; addJob4 (tests[0].a, s); }        // (b) dec
+    for (auto& t : tests)                                                        // (c)
+    {
+        addJob4 (t.a, Settings ());
+        Settings s; s.phaseDecorrelation = 0.7f; addJob4 (t.a, s);
+    }
+    addJob4 (tests[0].a, Settings ());                                           // (c2) defaults
+    { Settings s; s.phaseDecorrelation = 0.7f; addJob4 (tests[0].a, s); }        // (c2) dec
+    runJobs (jobs4);
+    size_t ji4 = 0;
+    const auto res4 = [&] () -> RenderEntry& { return g_entries [jobs4[ji4++].slot]; };
+
     { // (a) determinism: same seed, two consecutive renders -> bit-identical wet
-        Settings s; s.phaseDecorrelation = 0.7f;
-        Audio wA, wB;
-        renderNew (tests[1].a, s, wA);
-        renderNew (tests[1].a, s, wB);
+        Audio& wA = res4 ().wet;
+        Audio& wB = res4 ().wet;
         double maxAbs = 0.0, relDb = 0.0;
         diffStats (wA, wB, maxAbs, relDb);
         std::snprintf (buf, sizeof buf, "(max|diff| between two runs: %.3g)", maxAbs);
         check (maxAbs == 0.0, "phase decorrelation is deterministic (same seed -> bit-identical wet)", buf);
     }
     { // (b) L/R decorrelation: mono input (L == R) decorrelates the two channels at depth > 0
-        const Audio mono = tests[0].a;   // 440 Hz sine, L == R
+        // input is tests[0].a (440 Hz sine, L == R) - submitted to the pool above
         const auto lrMax = [] (const Audio& w)
         {
             double m = 0.0;
             for (size_t i = 0; i < w.l.size(); ++i) m = std::max (m, std::fabs (static_cast<double> (w.l[i]) - w.r[i]));
             return m;
         };
-        Audio w0; renderNew (mono, Settings (), w0);
+        Audio& w0 = res4 ().wet;
         const double d0 = lrMax (w0);
-        Settings s1; s1.phaseDecorrelation = 0.7f;
-        Audio w1; renderNew (mono, s1, w1);
+        Audio& w1 = res4 ().wet;
         const double d1 = lrMax (w1);
         std::snprintf (buf, sizeof buf, "(mono max|L-R|: depth 0 = %.3g, depth 0.7 = %.3g)", d0, d1);
         check (d0 == 0.0 && d1 > 1.0e-6, "phase decorrelation: mono L==R at depth 0, L!=R at depth > 0", buf);
     }
     { // (c) energy preservation: wet-vs-dry level within ~1 dB of the default render on every signal
-        Settings sDec; sDec.phaseDecorrelation = 0.7f;
         bool ok = true;
         double worstDev = -300.0;
         const char* worstName = "";
         for (auto& t : tests)
         {
-            Audio wD, wX;
-            renderNew (t.a, Settings (), wD);
-            renderNew (t.a, sDec, wX);
+            Audio& wD = res4 ().wet;
+            Audio& wX = res4 ().wet;
             double snrD, levD, snrX, levX;
             compare (t.a, wD, snrD, levD, skipSet);
             compare (t.a, wX, snrX, levX, skipSet);
@@ -733,11 +971,9 @@ int main (int argc, char** argv)
         check (ok, "phase decorrelation preserves energy: level within 1 dB of defaults on every signal", buf);
     }
     { // (c) steady tone stays well above the noise floor (no cancellation to silence)
-        const Audio tone = tests[0].a;   // 440 Hz sine
-        Audio wD, wX;
-        renderNew (tone, Settings (), wD);
-        Settings sDec; sDec.phaseDecorrelation = 0.7f;
-        renderNew (tone, sDec, wX);
+        // input is tests[0].a (440 Hz sine) - submitted to the pool above
+        Audio& wD = res4 ().wet;
+        Audio& wX = res4 ().wet;
         const double d440 = toneDb (wD, 440.0, from, to);
         const double x440 = toneDb (wX, 440.0, from, to);
         std::snprintf (buf, sizeof buf, "(440 Hz: defaults %.1f dB, decorrelated %.1f dB)", d440, x440);
@@ -746,5 +982,6 @@ int main (int argc, char** argv)
     }
 
     std::printf ("\n%s (%d failure%s, %d known issue%s - see plan.md)\n", g_fail == 0 ? "ALL TESTS PASSED" : "TESTS FAILED", g_fail, g_fail == 1 ? "" : "s", g_known, g_known == 1 ? "" : "s");
+    std::printf ("render pool: %zu requested, %zu executed, %zu reused from cache\n", g_requested, g_executed, g_requested - g_executed);
     return g_fail == 0 ? 0 : 1;
 }

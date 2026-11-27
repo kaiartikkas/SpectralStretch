@@ -75,12 +75,16 @@ endif()
 option(SPECTRALSTRETCH_BUILD_TESTS "Build the offline test tool" OFF)
 if(SPECTRALSTRETCH_BUILD_TESTS)
     # run_tests.cpp compares the engine against tests/SpectralEngineOLD.h (the frozen v4 engine)
+    find_package(Threads REQUIRED)
     add_executable(SpectralStretch5Tests
         Source/run_tests.cpp
         Source/EngineCore.cpp
         Source/Analysis.cpp
         Source/Partials.cpp
         Source/Shaping.cpp)
+    target_link_libraries(SpectralStretch5Tests
+        PRIVATE
+            Threads::Threads)
     enable_testing()
     add_test(NAME engine_tests COMMAND SpectralStretch5Tests)
     if(SPECTRALSTRETCH_AVX2 AND CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64|amd64")
