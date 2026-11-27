@@ -70,6 +70,10 @@ public:
     static constexpr float  kEnvMinDb      = -40.0f;  // max attenuation (pre-/post-echo removal)
     static constexpr float  kEnvRiseDb     = 2.0f;    // rise above recent average that counts as an attack
     static constexpr float  kReleaseMaxSecs = 1.5f;   // release = 1 -> this exponential decay time constant
+    // Phase decorrelation: per-hop jitter half-width (radians) at depth 1. Coherent structures
+    // (a click spike, a tone's in-band energy) lose level ~(1 - (sin j / j)^2), so j is capped
+    // where that stays inside the ~1 dB energy budget: j = 0.8 rad -> -0.95 dB at full depth.
+    static constexpr float  kPhaseJitterRad = 0.8f;
 
     // ------------------------------------------------------------------ setup
     void prepare (double sampleRate, int numChannels, int fftSize, double maxZoneSeconds = 30.0);
@@ -130,6 +134,7 @@ private:
         int orderCount = 0;
         int loopCount = 8;
         NoiseLayer noise;
+        uint32_t phaseRng = 1u;   // per-channel stream for phase decorrelation (seeded per channel, so L != R)
         float comp = 1.0f;
         bool compInit = false;
         std::vector<float> bandRms;     // smoothed noise-floor shape (fine bands)

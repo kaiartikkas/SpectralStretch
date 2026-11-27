@@ -320,6 +320,27 @@ void SpectralEngine::updateRotors (Channel& ch, int np, const Params& p)
             ampEnd = target + (ampStart - target) * decay;
         }
         step[s] = (ampEnd - ampStart) * invHop;
+
+        // Phase decorrelation (task 04): per-hop phase jitter, drawn from THIS channel's own
+        // seeded stream (so L and R diverge) and scaled by the depth. It is applied by rotating
+        // the unit rotor state, which is phase-only: the state keeps unit magnitude, so the
+        // partial amplitudes, the per-sample steps and the total energy are all unchanged.
+        // The half-width is capped (kPhaseJitterRad) so coherent structures keep their level
+        // inside the ~1 dB energy budget. Guarded so depth == 0 leaves it bit-identical.
+        if (p.phaseDecorrelation > 0.0f)
+        {
+            const float depth = std::clamp (p.phaseDecorrelation, 0.0f, 1.0f);
+            uint32_t& g = ch.phaseRng;
+            g ^= g << 13;
+            g ^= g >> 17;
+            g ^= g << 5;
+            const float phi = static_cast<float> (static_cast<int32_t> (g)) * (kPhaseJitterRad / 2147483648.0f) * depth;
+            float sn, cs;
+            fastSinCos (phi, sn, cs);
+            const float zr0 = bank.zr[static_cast<size_t> (s)], zi0 = bank.zi[static_cast<size_t> (s)];
+            bank.zr[static_cast<size_t> (s)] = zr0 * cs - zi0 * sn;
+            bank.zi[static_cast<size_t> (s)] = zi0 * cs + zr0 * sn;
+        }
     }
 }
 

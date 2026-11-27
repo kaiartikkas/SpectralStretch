@@ -97,6 +97,9 @@ void SpectralEngine::allocate (int fftSize)
         ch->envSlow.assign (static_cast<size_t> (nEnv + 1), 0.0f);
         ch->noise.init (ringSize);
         ch->noise.rng = 0x9E3779B9u * static_cast<uint32_t> (c + 1) + 12345u;
+        // Phase-decorrelation stream: seeded from the engine seed AND the channel index so it is
+        // deterministic per seed (same seed -> same jitter) yet independent per channel (L != R).
+        ch->phaseRng = static_cast<uint32_t> (seed) * 2654435761u + 0x9E3779B9u * static_cast<uint32_t> (c + 1) + 1u;
     }
 }
 

@@ -639,6 +639,73 @@ int main (int argc, char** argv)
         check (ok, "all controls extreme at once: output finite on every test signal", "");
     }
 
+    // ---- 4. phase decorrelation (task 04) -------------------------------------------------
+    // Per-hop phase jitter: a phase-only, energy-preserving "cloud". Acceptance:
+    //   (a) deterministic for a given seed (two consecutive renders -> bit-identical wet),
+    //   (b) a mono input (L == R) decorrelates L vs R (differ at depth > 0, identical at 0),
+    //   (c) energy preserved: level within ~1 dB of the default render on every test signal,
+    //       the output stays finite, and a steady tone stays well above the noise floor
+    //       (phase jitter must not cancel a tone to silence).
+    std::printf ("\n== 4. phase decorrelation (task 04) ==\n");
+    { // (a) determinism: same seed, two consecutive renders -> bit-identical wet
+        Settings s; s.phaseDecorrelation = 0.7f;
+        Audio wA, wB;
+        renderNew (tests[1].a, s, wA);
+        renderNew (tests[1].a, s, wB);
+        double maxAbs = 0.0, relDb = 0.0;
+        diffStats (wA, wB, maxAbs, relDb);
+        std::snprintf (buf, sizeof buf, "(max|diff| between two runs: %.3g)", maxAbs);
+        check (maxAbs == 0.0, "phase decorrelation is deterministic (same seed -> bit-identical wet)", buf);
+    }
+    { // (b) L/R decorrelation: mono input (L == R) decorrelates the two channels at depth > 0
+        const Audio mono = tests[0].a;   // 440 Hz sine, L == R
+        const auto lrMax = [] (const Audio& w)
+        {
+            double m = 0.0;
+            for (size_t i = 0; i < w.l.size(); ++i) m = std::max (m, std::fabs (static_cast<double> (w.l[i]) - w.r[i]));
+            return m;
+        };
+        Audio w0; renderNew (mono, Settings (), w0);
+        const double d0 = lrMax (w0);
+        Settings s1; s1.phaseDecorrelation = 0.7f;
+        Audio w1; renderNew (mono, s1, w1);
+        const double d1 = lrMax (w1);
+        std::snprintf (buf, sizeof buf, "(mono max|L-R|: depth 0 = %.3g, depth 0.7 = %.3g)", d0, d1);
+        check (d0 == 0.0 && d1 > 1.0e-6, "phase decorrelation: mono L==R at depth 0, L!=R at depth > 0", buf);
+    }
+    { // (c) energy preservation: wet-vs-dry level within ~1 dB of the default render on every signal
+        Settings sDec; sDec.phaseDecorrelation = 0.7f;
+        bool ok = true;
+        double worstDev = -300.0;
+        const char* worstName = "";
+        for (auto& t : tests)
+        {
+            Audio wD, wX;
+            renderNew (t.a, Settings (), wD);
+            renderNew (t.a, sDec, wX);
+            double snrD, levD, snrX, levX;
+            compare (t.a, wD, snrD, levD, skipSet);
+            compare (t.a, wX, snrX, levX, skipSet);
+            const double dev = std::fabs (levX - levD);
+            if (dev > worstDev) { worstDev = dev; worstName = t.name; }
+            if (!(allFinite (wX) && dev < 1.0)) ok = false;
+        }
+        std::snprintf (buf, sizeof buf, "(worst |level| deviation: %.2f dB on %s, tol < 1.0 dB)", worstDev, worstName);
+        check (ok, "phase decorrelation preserves energy: level within 1 dB of defaults on every signal", buf);
+    }
+    { // (c) steady tone stays well above the noise floor (no cancellation to silence)
+        const Audio tone = tests[0].a;   // 440 Hz sine
+        Audio wD, wX;
+        renderNew (tone, Settings (), wD);
+        Settings sDec; sDec.phaseDecorrelation = 0.7f;
+        renderNew (tone, sDec, wX);
+        const double d440 = toneDb (wD, 440.0, from, to);
+        const double x440 = toneDb (wX, 440.0, from, to);
+        std::snprintf (buf, sizeof buf, "(440 Hz: defaults %.1f dB, decorrelated %.1f dB)", d440, x440);
+        check (allFinite (wX) && x440 > d440 - 3.0 && x440 > -30.0,
+               "phase decorrelation: steady tone stays well above the noise floor", buf);
+    }
+
     std::printf ("\n%s (%d failure%s, %d known issue%s - see plan.md)\n", g_fail == 0 ? "ALL TESTS PASSED" : "TESTS FAILED", g_fail, g_fail == 1 ? "" : "s", g_known, g_known == 1 ? "" : "s");
     return g_fail == 0 ? 0 : 1;
 }

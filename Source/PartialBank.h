@@ -46,7 +46,10 @@ struct PartialBank
     }
 
     // n must be a multiple of 8 and <= size.
-    float render (int n, [[maybe_unused]] float phaseDecorrelation = 0.0f) noexcept   // phaseDecorrelation: reserved (Phase 3)
+    // phaseDecorrelation is applied per-hop in updateRotors() (Partials.cpp, step 8), not here:
+    // jittering the unit rotor state once per hop is phase-only and energy-preserving. The
+    // parameter is kept for API stability and is intentionally unused in the per-sample loop.
+    float render (int n, [[maybe_unused]] float phaseDecorrelation = 0.0f) noexcept
     {
         float* Zr = zr.data();
         float* Zi = zi.data();
