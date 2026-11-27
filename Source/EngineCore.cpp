@@ -267,9 +267,10 @@ void SpectralEngine::copyRange (const Channel& ch, int64_t start, int count, flo
     }
 }
 
-// Loads n samples centred on `center` (fractional positions use cubic or linear interpolation),
-// multiplied by `win` (a window of length n that is symmetric around index n/2).
-void SpectralEngine::loadFrameN (const Channel& ch, double center, int n, const float* win, float* dst, bool interpolationCubic)
+// Loads n samples centred on `center`, multiplied by `win` (a window of length n that is
+// symmetric around index n/2). interp selects how fractional positions are resolved:
+// off (stepped, nearest integer sample) or linear or cubic (v4) interpolation.
+void SpectralEngine::loadFrameN (const Channel& ch, double center, int n, const float* win, float* dst, Interp interp)
 {
     const double base = std::floor (center);
     const float frac = static_cast<float> (center - base);
@@ -279,12 +280,13 @@ void SpectralEngine::loadFrameN (const Channel& ch, double center, int n, const 
 
     const float* t = tmp.data();
 
-    if (frac < 1.0e-6f)
+    if (interp == Interp::off || frac < 1.0e-6f)
     {
+        // "off" = the fast path: whole integer samples anchored at floor(center) -> the stepped sound
         for (int i = 0; i < n; ++i)
             dst[i] = t[i + 1] * win[i];
     }
-    else if (!interpolationCubic)
+    else if (interp == Interp::linear)
     {
         for (int i = 0; i < n; ++i)
             dst[i] = (t[i] * (1.0f - frac) + t[i + 1] * frac) * win[i];

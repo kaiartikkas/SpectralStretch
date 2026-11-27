@@ -24,7 +24,7 @@ namespace ss
 // --------------------------------------------------- analysis + tracking
 void SpectralEngine::analyseAndPrepare (Channel& ch, double center, double nCenter, const Params& p)
 {
-    loadFrameN (ch, center, N, window.data(), frame.data(), p.interpolationCubic);
+    loadFrameN (ch, center, N, window.data(), frame.data(), p.interpolation);
     fft.forward (frame.data(), re.data(), im.data());
 
     const float* R = re.data();

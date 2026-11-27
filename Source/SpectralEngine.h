@@ -38,7 +38,10 @@ namespace ss
 //   release (0), floorGate dB (<= -90 = built-in gate only),
 //   loudnessGate dB (>= 0 = off), spectralTilt (0 = flat),
 //   phaseDecorrelation (0), sineLimiterThreshold linear amplitude (>= 1 or <= 0 = off),
-//   interpolationCubic (true = v4 behaviour).
+//   interpolation (cubic = v4 behaviour).
+// Interpolation of the analysis frames: off = stepped (no interpolation, granular sound),
+// linear, cubic (default, v4 behaviour).
+enum class Interp { off, linear, cubic };
 struct Params
 {
     float speed = 1.0f;
@@ -50,7 +53,7 @@ struct Params
     float spectralTilt = 0.0f;
     float phaseDecorrelation = 0.0f;
     float sineLimiterThreshold = 1.0f;
-    bool  interpolationCubic = true;
+    Interp interpolation = Interp::cubic;
 };
 
 // ============================================================================
@@ -145,7 +148,7 @@ private:
     void allocate (int fftSize);   // (re)creates all N-dependent state; leaves history/playhead alone
     void advancePlayhead (double speed) noexcept;
     void copyRange (const Channel& ch, int64_t start, int count, float* dst) const noexcept;
-    void loadFrameN (const Channel& ch, double center, int n, const float* win, float* dst, bool interpolationCubic);
+    void loadFrameN (const Channel& ch, double center, int n, const float* win, float* dst, Interp interp);
 
     // Partials.cpp
     void analyseAndPrepare (Channel& ch, double center, double nCenter, const Params& p);
@@ -161,7 +164,7 @@ private:
     // Analysis.cpp
     float hannKernelLut (float d) const noexcept;
     void addBandPower (int bin, float a, float* out) const noexcept;
-    void shortBandPower (const Channel& ch, double center, float* out, bool interpolationCubic = true);
+    void shortBandPower (const Channel& ch, double center, float* out, Interp interp = Interp::cubic);
     void estimateNoiseShape (Channel& ch, int np);
     void updateNoise (Channel& ch, int np, double nCenter);
 

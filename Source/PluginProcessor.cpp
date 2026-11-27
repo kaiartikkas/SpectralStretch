@@ -95,8 +95,11 @@ juce::AudioProcessorValueTreeState::ParameterLayout SpectralStretchAudioProcesso
         juce::ParameterID { "fftSize", 1 }, "FFT Size",
         juce::StringArray { "1024", "2048", "4096", "8192", "Auto" }, 4));
 
-    params.push_back (std::make_unique<juce::AudioParameterBool> (
-        juce::ParameterID { "interpolationMode", 1 }, "Interpolation Mode (Cubic)", true));
+    // Choices ordered so saved states from the old bool parameter keep their meaning:
+    // old 0.0 -> Linear, old 1.0 -> Cubic. "Off (stepped)" is new, at index 2. Default = Cubic.
+    params.push_back (std::make_unique<juce::AudioParameterChoice> (
+        juce::ParameterID { "interpolationMode", 1 }, "Interpolation",
+        juce::StringArray { "Linear", "Cubic", "Off (stepped)" }, 1));
 
     params.push_back (std::make_unique<juce::AudioParameterFloat> (
         juce::ParameterID { "release", 1 }, "Partial Release",
@@ -251,7 +254,10 @@ void SpectralStretchAudioProcessor::processBlock (juce::AudioBuffer<float>& buff
     engine.setBankSize (2 << juce::jlimit (0, 8, static_cast<int> (bankSizeParam->load() + 0.5f)));
     engine.setResidual (residualParam->load() * 0.01f);
 
-    const bool interpolate = interpolationModeParam->load() > 0.5f;
+    const int interpIndex = juce::jlimit (0, 2, static_cast<int> (interpolationModeParam->load() + 0.5f));
+    const ss::Interp interp = interpIndex == 0 ? ss::Interp::linear
+                          : interpIndex == 1 ? ss::Interp::cubic
+                                             : ss::Interp::off;
 
     float* data[2] = { buffer.getWritePointer (0), numCh > 1 ? buffer.getWritePointer (1) : nullptr };
 
@@ -289,7 +295,7 @@ void SpectralStretchAudioProcessor::processBlock (juce::AudioBuffer<float>& buff
             p.spectralTilt = spectralTiltSmoothed.getNextValue();
             p.phaseDecorrelation = phaseDecorrelationSmoothed.getNextValue();
             p.sineLimiterThreshold = sineLimiterThresholdSmoothed.getNextValue();
-            p.interpolationCubic = interpolate;
+            p.interpolation = interp;
             engine.renderSample (p, wet);
         }
         else

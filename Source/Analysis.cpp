@@ -42,9 +42,9 @@ void SpectralEngine::addBandPower (int bin, float a, float* out) const noexcept
 }
 
 // Short-window signal power per coarse band (same units as a sinusoid's A^2/2).
-void SpectralEngine::shortBandPower (const Channel& ch, double center, float* out, bool interpolationCubic)
+void SpectralEngine::shortBandPower (const Channel& ch, double center, float* out, Interp interp)
 {
-    loadFrameN (ch, center, sN, swin.data(), sframe.data(), interpolationCubic);
+    loadFrameN (ch, center, sN, swin.data(), sframe.data(), interp);
     sfft.forward (sframe.data(), sre.data(), sim.data());
     const float scale = 16.0f / (3.0f * static_cast<float> (sN) * static_cast<float> (sN));
     for (int b = 0; b < nEnv; ++b)

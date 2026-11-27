@@ -119,7 +119,7 @@ void SpectralEngine::applyLoudnessGate (Channel& ch, const float* P, int np, flo
 // reconstruction is bit-identical.
 void SpectralEngine::envelopeLock (Channel& ch, double center, int np, const Params& p)
 {
-    shortBandPower (ch, center, envPsrc.data(), p.interpolationCubic);
+    shortBandPower (ch, center, envPsrc.data(), p.interpolation);
 
     // What the short window would measure from the sines themselves (coherent sum, so the
     // beating between close partials is included - the sines already reproduce it).

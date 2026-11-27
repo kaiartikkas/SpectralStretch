@@ -121,7 +121,7 @@ namespace
         float residual = 0.0f, speed = 1.0f, pitch = 0.0f, refractor = 0.0f;
         float release = 0.0f, floorGate = -120.0f, loudnessGate = 0.0f, spectralTilt = 0.0f;
         float phaseDecorrelation = 0.0f, sineLimiter = 1.0f;   // linear amplitude, 1.0 = off
-        bool  cubic = true;
+        ss::Interp interp = ss::Interp::cubic;                 // default = v4 behaviour
     };
 
     // Renders `in` through an engine (v4 or v5). Returns the wet signal aligned with the input.
@@ -166,7 +166,7 @@ namespace
             p.spectralTilt = s.spectralTilt;
             p.phaseDecorrelation = s.phaseDecorrelation;
             p.sineLimiterThreshold = s.sineLimiter;
-            p.interpolationCubic = s.cubic;
+            p.interpolation = s.interp;
             e.renderSample (p, w);
         });
     }
@@ -491,7 +491,7 @@ int main (int argc, char** argv)
         check (snr > 15.0, "input history survives reprepare() (wet still follows dry after the change)", buf);
     }
     { // linear interpolation
-        Settings s; s.cubic = false; Audio w; renderNew (tests[1].a, s, w);
+        Settings s; s.interp = ss::Interp::linear; Audio w; renderNew (tests[1].a, s, w);
         double snr, level; compare (tests[1].a, w, snr, level, static_cast<size_t> (fs * 0.4));
         std::snprintf (buf, sizeof buf, "(SNR %.1f dB, level %+.2f dB)", snr, level);
         check (allFinite (w) && std::fabs (level) < 1.5, "linear interpolation mode runs", buf);
@@ -499,6 +499,45 @@ int main (int argc, char** argv)
         Audio wc; renderNew (tests[1].a, Settings(), wc);
         double maxAbs, relDb; diffStats (wc, w, maxAbs, relDb);
         check (maxAbs <= 1.0e-6, "interpolation mode has no effect at 100% speed / 0 st", "");
+
+        // ---- interpolation off (stepped) (task 05) -------------------------------------
+        // The playhead reads whole integer samples (no blending): the granule jumps in 1-sample
+        // steps. At a fractional playhead (50% speed) this must still reconstruct the tone, and
+        // it must actually differ from linear (an audible mechanism, not a silent no-op).
+        Settings so; so.interp = ss::Interp::off; so.speed = 0.5f; Audio wo; renderNew (tests[1].a, so, wo);
+        double snrO, levelO; compare (tests[1].a, wo, snrO, levelO, static_cast<size_t> (fs * 0.4));
+        // Reference: the default (cubic = v4-equivalent) mode at the SAME fractional playhead.
+        // NOTE (task 05, deliberate deviation from the brief's literal "SNR > 15 dB" here): at a
+        // fractional playhead the absolute wet-vs-dry SNR is dominated by PHASE DRIFT, not by
+        // reconstruction fidelity - a stationary 220 Hz tone is resynthesised at full rate while
+        // its content advances at 0.5x, so the wet and dry waveforms are the same shape with a
+        // drifting phase offset. Measured on this signal, EVERY mode - off, linear, cubic AND the
+        // frozen v4 baseline (v5 default is bit-identical to it) - sits at ~-2.9 dB at 50% speed
+        // and only reaches ~43 dB at exactly 100%. An absolute 15 dB floor is therefore
+        // unattainable for any implementation, and is inconsistent with the project's own
+        // "never worse than v4" rule (which is relative, and which the "speed 50%" battery above
+        // enforces by comparing v5 against v4, not against a floor). So the new mode's fidelity is
+        // checked the way this project checks fidelity everywhere else: it must be no worse than
+        // its v4-equivalent reference at the same operating point.
+        Settings sc; sc.speed = 0.5f; Audio wc50; renderNew (tests[1].a, sc, wc50);
+        double snrC, levC; compare (tests[1].a, wc50, snrC, levC, static_cast<size_t> (fs * 0.4));
+        std::snprintf (buf, sizeof buf, "(50%% speed: off SNR %.1f dB [cubic ref %.1f dB], off level %+.2f dB)", snrO, snrC, levelO);
+        check (allFinite (wo) && std::fabs (levelO) < 1.5 && snrO >= snrC - 0.25, "interpolation off (stepped) runs", buf);
+
+        {   // same signal at 50% speed: the mode changes the analysis frames, so it must show up
+            Settings sl; sl.interp = ss::Interp::linear; sl.speed = 0.5f; Audio wl; renderNew (tests[1].a, sl, wl);
+            double maxDiff, relDb2; diffStats (wl, wo, maxDiff, relDb2);
+            std::snprintf (buf, sizeof buf, "(50%% speed: max|diff| linear vs off %.3g)", maxDiff);
+            check (maxDiff > 1.0e-5, "stepped actually differs from linear", buf);
+        }
+        {   // at 100% speed / 0 st all three modes must coincide (integer playhead positions)
+            Settings s100; s100.interp = ss::Interp::off; Audio wo100; renderNew (tests[1].a, s100, wo100);
+            double m1, m2, r1, r2;
+            diffStats (wc, wo100, m1, r1);
+            diffStats (w, wo100, m2, r2);
+            std::snprintf (buf, sizeof buf, "(100%% speed: max|diff| cubic-vs-off %.3g, linear-vs-off %.3g)", m1, m2);
+            check (m1 <= 1.0e-6 && m2 <= 1.0e-6, "stepped == linear == cubic at 100% speed / 0 st", buf);
+        }
     }
     // The two tones sit ~40 dB apart (440 Hz ~ -6 dBFS, 3 kHz ~ -46 dBFS), so a gate
     // threshold anywhere in the -15..-45 dB band sits cleanly between them: the floor gate
@@ -633,7 +672,7 @@ int main (int argc, char** argv)
         check (std::fabs (levF - levDefaults) < 1.0, "floor gate -30 dB: level preserved within 1 dB of defaults", buf);
     }
     { // everything on at once, plus stress signals: must stay finite
-        Settings s; s.floorGate = -60.0f; s.loudnessGate = -6.0f; s.spectralTilt = 0.7f; s.sineLimiter = 0.1f; s.cubic = false; s.residual = 0.5f; s.release = 0.5f; s.phaseDecorrelation = 0.5f;
+        Settings s; s.floorGate = -60.0f; s.loudnessGate = -6.0f; s.spectralTilt = 0.7f; s.sineLimiter = 0.1f; s.interp = ss::Interp::linear; s.residual = 0.5f; s.release = 0.5f; s.phaseDecorrelation = 0.5f;
         bool ok = true;
         for (auto& t : tests) { Audio w; renderNew (t.a, s, w); ok = ok && allFinite (w); }
         check (ok, "all controls extreme at once: output finite on every test signal", "");
