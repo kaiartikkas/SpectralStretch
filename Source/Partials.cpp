@@ -22,17 +22,6 @@
 namespace ss
 {
 
-// (task 04) Per-rank FM emphasis: linear in the 0-based ascending-frequency rank at
-// High-Emphasis 1, flat 1.0 at 0. The division (not a reciprocal multiply) makes the
-// highest rank exactly 1.0f, so at fmDepth 1 / High-Emphasis 1 its peak deviation is
-// exactly kPhaseJitterRad (0.8 rad). nPartials <= 0 is defensively flat.
-float SpectralEngine::fmEmphasis (int rank, int nPartials, float highEmp) noexcept
-{
-    if (nPartials <= 0) return 1.0f;
-    const float linear = static_cast<float> (rank + 1) / static_cast<float> (nPartials);
-    return 1.0f + std::clamp (highEmp, 0.0f, 1.0f) * (linear - 1.0f);
-}
-
 // --------------------------------------------------- analysis + tracking
 void SpectralEngine::analyseAndPrepare (Channel& ch, double center, double nCenter, const Params& p)
 {
@@ -394,20 +383,6 @@ void SpectralEngine::updateRotors (Channel& ch, int np, const Params& p)
     const float invHop = 1.0f / static_cast<float> (hop);
     const float maxC = 0.49f;   // cycles/sample
 
-    // (task 04) Coherent FM: sin(φ) from the shared per-hop accumulator is computed ONCE per
-    // hop here (the same value for every partial and both channels); the per-partial offset
-    // δ_j = kPhaseJitterRad·fmDepth·empha(j)·sin(φ) is a phase-only unit-rotor rotation below.
-    // fmDepth 0 skips the whole block (no sin, no rotation -> exact no-op default path).
-    const bool fmOn = p.fmDepth > 0.0f;
-    float fmScale = 0.0f;
-    if (fmOn)
-    {
-        float fmSin, fmCos;
-        fastSinCos (static_cast<float> (fmPhase), fmSin, fmCos);
-        fmScale = kPhaseJitterRad * std::clamp (p.fmDepth, 0.0f, 1.0f) * fmSin;
-    }
-    const float fmHighEmp = std::clamp (p.fmHighEmp, 0.0f, 1.0f);
-
     for (int b = 0; b < nEnv; ++b) envPsin[static_cast<size_t> (b)] = 0.0f;
 
     for (int j = 0; j < np; ++j)
@@ -440,24 +415,6 @@ void SpectralEngine::updateRotors (Channel& ch, int np, const Params& p)
         const float fAvgC = born ? fEffC : 0.5f * (ch.prevEffC[static_cast<size_t> (s)] + fEffC);
         ch.prevEffC[static_cast<size_t> (s)] = fEffC;
         ch.trkFreq[static_cast<size_t> (s)] = f;
-
-        // (task 04 fix) Undo the previous hop's temporary FM rotation BEFORE the phase-lock
-        // prediction sees the rotor state. This keeps the coherent offset out of the lock's
-        // error (no depth amplification at lockW = 1) and out of the free-running paths
-        // (lockW = 0 at speed != 1, pitch != 0 and for ghosts), where carrying it would
-        // integrate into a runaway vibrato. A born slot is re-seeded from the measured phase
-        // below, so it has no pending offset.
-        if (!born && ch.fmPrevActive)
-        {
-            const float pc = ch.fmPrevCos[static_cast<size_t> (s)];
-            const float ps = ch.fmPrevSin[static_cast<size_t> (s)];
-            const float zr0 = bank.zr[static_cast<size_t> (s)];
-            const float zi0 = bank.zi[static_cast<size_t> (s)];
-            bank.zr[static_cast<size_t> (s)] = zr0 * pc + zi0 * ps;   // rotate by -delta
-            bank.zi[static_cast<size_t> (s)] = zi0 * pc - zr0 * ps;
-        }
-        ch.fmPrevCos[static_cast<size_t> (s)] = 1.0f;
-        ch.fmPrevSin[static_cast<size_t> (s)] = 0.0f;
 
         float sw, cw;
         fastSinCos (kTwoPi * fAvgC, sw, cw);
@@ -543,26 +500,7 @@ void SpectralEngine::updateRotors (Channel& ch, int np, const Params& p)
             bank.zr[static_cast<size_t> (s)] = zr0 * cs - zi0 * sn;
             bank.zi[static_cast<size_t> (s)] = zi0 * cs + zr0 * sn;
         }
-
-        // (task 04) Partial FM, composed AFTER the random decorrelation rotation: the coherent
-        // depth uses the shared φ (identical for both channels and every partial), scaled by
-        // this partial's rank emphasis. Phase-only: rotate the unit rotor state, never the
-        // amplitude/step. Ghosts (task 03) are ordinary peaks in this loop, so clones wobble too.
-        // The rotation is TEMPORARY: stored here and undone before the lock on the next hop
-        // (see the undo block above), so it neither accumulates nor feeds the phase-lock error.
-        if (fmOn)
-        {
-            const float delta = fmScale * fmEmphasis (j, np, fmHighEmp);
-            float sn, cs;
-            fastSinCos (delta, sn, cs);
-            const float zr0 = bank.zr[static_cast<size_t> (s)], zi0 = bank.zi[static_cast<size_t> (s)];
-            bank.zr[static_cast<size_t> (s)] = zr0 * cs - zi0 * sn;
-            bank.zi[static_cast<size_t> (s)] = zi0 * cs + zr0 * sn;
-            ch.fmPrevCos[static_cast<size_t> (s)] = cs;
-            ch.fmPrevSin[static_cast<size_t> (s)] = sn;
-        }
     }
-    ch.fmPrevActive = fmOn;
 }
 
 } // namespace ss

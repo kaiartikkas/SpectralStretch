@@ -125,7 +125,6 @@ namespace
         float release = 0.0f, floorGate = -120.0f, loudnessGate = 0.0f, spectralTilt = 0.0f;
         float phaseDecorrelation = 0.0f, sineLimiter = 1.0f;   // linear amplitude, 1.0 = off
         float cloneAmount = 0.0f, cloneShift = 12.0f, cloneSpread = 0.15f;   // (task 03) 0 = off
-        float fmDepth = 0.0f, fmRate = 5.0f, fmHighEmp = 1.0f;               // (task 04) depth 0 = off
         ss::Interp interp = ss::Interp::cubic;                 // default = v4 behaviour
     };
 
@@ -168,9 +167,6 @@ namespace
             p.cloneAmount = s.cloneAmount;
             p.cloneShift = s.cloneShift;
             p.cloneSpread = s.cloneSpread;
-            p.fmDepth = s.fmDepth;
-            p.fmRate = s.fmRate;
-            p.fmHighEmp = s.fmHighEmp;
             p.refractor = s.refractor;
             p.release = s.release;
             p.floorGate = s.floorGate;
@@ -212,15 +208,13 @@ namespace
             if (s.bank != o.s.bank) return s.bank < o.s.bank;
             if (s.fftSize != o.s.fftSize) return s.fftSize < o.s.fftSize;
             // field by field (Settings is a plain struct but may contain padding, so no memcmp)
-            const float f[17] = { s.residual, s.speed, s.pitch, s.formant, s.refractor, s.release, s.floorGate,
+            const float f[14] = { s.residual, s.speed, s.pitch, s.formant, s.refractor, s.release, s.floorGate,
                                  s.loudnessGate, s.spectralTilt, s.phaseDecorrelation, s.sineLimiter,
-                                 s.cloneAmount, s.cloneShift, s.cloneSpread,
-                                 s.fmDepth, s.fmRate, s.fmHighEmp };
-            const float g[17] = { o.s.residual, o.s.speed, o.s.pitch, o.s.formant, o.s.refractor, o.s.release, o.s.floorGate,
+                                 s.cloneAmount, s.cloneShift, s.cloneSpread };
+            const float g[14] = { o.s.residual, o.s.speed, o.s.pitch, o.s.formant, o.s.refractor, o.s.release, o.s.floorGate,
                                  o.s.loudnessGate, o.s.spectralTilt, o.s.phaseDecorrelation, o.s.sineLimiter,
-                                 o.s.cloneAmount, o.s.cloneShift, o.s.cloneSpread,
-                                 o.s.fmDepth, o.s.fmRate, o.s.fmHighEmp };
-            for (int i = 0; i < 17; ++i) if (f[i] != g[i]) return f[i] < g[i];
+                                 o.s.cloneAmount, o.s.cloneShift, o.s.cloneSpread };
+            for (int i = 0; i < 14; ++i) if (f[i] != g[i]) return f[i] < g[i];
             return static_cast<int> (s.interp) < static_cast<int> (o.s.interp);
         }
     };
@@ -662,7 +656,6 @@ int main (int argc, char** argv)
       s.sineLimiter = std::pow (10.0f, -96.0f / 20.0f);   // deepest (task 01b gate)
       s.interp = ss::Interp::linear; s.residual = 0.5f; s.release = 0.5f; s.phaseDecorrelation = 0.5f;
       s.cloneAmount = 1.0f; s.cloneShift = -24.0f; s.cloneSpread = 1.0f;   // (task 03) cloning extreme
-      s.fmDepth = 1.0f; s.fmRate = 25.0f; s.fmHighEmp = 1.0f;              // (task 04) FM extreme
       s.formant = 12.0f;                                                    // (task 02b) envelope-warp extreme
       for (auto& t : tests) addJob (t.a, s); }
     runJobs (jobs);
@@ -965,11 +958,11 @@ int main (int argc, char** argv)
     { // everything on at once, plus stress signals: must stay finite
       // (settings already submitted to the pool above: floor -60 / loud -6 / tilt +0.7 /
       //  limiter -96 dB (deepest, task 01b) / linear / residual 50% / release 0.5 /
-      //  decorrelation 50% / clone 100% at -24 st with 100% spread (task 03) / FM 100% (task 04)
+      //  decorrelation 50% / clone 100% at -24 st with 100% spread (task 03)
       //  / formant +12 (task 02b envelope-warp extreme))
         bool ok = true;
         for (auto& t : tests) { Audio& w = res ().wet; ok = ok && allFinite (w); }
-        check (ok, "all controls extreme at once: output finite on every test signal (incl. cloning, FM, formant)", "");
+        check (ok, "all controls extreme at once: output finite on every test signal (incl. cloning, formant)", "");
     }
 
     // ---- 3b. fractional-speed stationary tone (task 07) ----------------------------------
@@ -1519,176 +1512,6 @@ int main (int argc, char** argv)
             check (allFinite (twoCl) && allFinite (sawCl)
                    && (lTwoC - lTwoB) <= 6.0 && (lSawC - lSawB) <= 6.0,
                    "level ceiling: wet <= no-clone wet + 6 dB at Clone 100 % / Spread 100 %", buf6);
-        }
-    }
-
-    // ---- 7. partial FM / spectral vibrato (task 04) ---------------------------------------
-    // Coherent per-partial phase modulation: one shared accumulator φ advanced once per hop,
-    // the same sin(φ) for both channels and every partial, scaled by rank emphasis
-    // ((rank+1)/np at High-Emphasis 100 %, flat at 0 %). Phase-only (unit rotor rotation).
-    // Acceptance: (2) Depth 0 -> bit-identical to the default render (Rate/High-Emp inert);
-    // (3) 440 Hz @ 100 %/5 Hz: finite, level within 1 dB of no-FM, output differs;
-    // (4) mono -> L == R (coherent vibrato) within float epsilon; (5) two consecutive renders
-    // at Rate 5 Hz and 0.1 Hz -> bit-identical; (6) 40-harmonic saw @ Depth 100 %, High-Emp
-    // 0 % and 100 %: both finite, both within level tolerance, measurable difference
-    // (emphasis keeps the low partials closer to their un-modulated level). Plus the pin:
-    // the highest partial's peak deviation at Depth 100 %/High-Emp 100 % is exactly 0.8 rad.
-    std::printf ("\n== 7. partial FM / spectral vibrato (task 04) ==\n");
-    {
-        std::vector<Job> jobs7;
-        auto addJob7 = [&] (const Audio& in, const Settings& s, bool force = false)
-        {
-            Job j; j.in = &in; j.s = s; j.engine = 0; j.force = force;
-            jobs7.push_back (j);
-        };
-        addJob7 (tests[0].a, Settings ());                                          // (2) cached default
-        { Settings s; s.fmDepth = 0.0f; addJob7 (tests[0].a, s, true); }            // (2) forced off
-        { Settings s; s.fmDepth = 0.0f; s.fmRate = 25.0f; s.fmHighEmp = 0.0f;
-          addJob7 (tests[0].a, s, true); }                                          // (2) rate/emp inert
-        { Settings s; s.fmDepth = 1.0f; s.fmRate = 5.0f; addJob7 (tests[0].a, s); } // (3)/(4) tone FM
-        { Settings s; s.fmDepth = 1.0f; s.fmRate = 5.0f; addJob7 (tests[0].a, s, true); }   // (5) 5 Hz A
-        { Settings s; s.fmDepth = 1.0f; s.fmRate = 5.0f; addJob7 (tests[0].a, s, true); }   // (5) 5 Hz B
-        { Settings s; s.fmDepth = 1.0f; s.fmRate = 0.1f; addJob7 (tests[0].a, s, true); }   // (5) 0.1 Hz A
-        { Settings s; s.fmDepth = 1.0f; s.fmRate = 0.1f; addJob7 (tests[0].a, s, true); }   // (5) 0.1 Hz B
-        addJob7 (tests[3].a, Settings ());                                          // (6) saw no-FM
-        { Settings s; s.fmDepth = 1.0f; s.fmHighEmp = 1.0f; addJob7 (tests[3].a, s); } // (6) HE 100 %
-        { Settings s; s.fmDepth = 1.0f; s.fmHighEmp = 0.0f; addJob7 (tests[3].a, s); } // (6) HE 0 %
-        // (7) invariance under the phase-lock state: speed 0.5, pitch +2 and a clone ghost all
-        // have lockW == 0 (the rotor free-runs), where a state-carrying FM offset accumulates.
-        // (speed 2 cannot be used: the playhead clamps to the write head, so effSpeed -> 1.)
-        { Settings s; s.speed = 0.5f; addJob7 (tests[0].a, s); }
-        { Settings s; s.speed = 0.5f; s.fmDepth = 1.0f; s.fmRate = 5.0f; addJob7 (tests[0].a, s); }
-        { Settings s; s.pitch = 2.0f; addJob7 (tests[0].a, s); }
-        { Settings s; s.pitch = 2.0f; s.fmDepth = 1.0f; s.fmRate = 5.0f; addJob7 (tests[0].a, s); }
-        { Settings s; s.cloneAmount = 0.5f; s.cloneSpread = 0.0f; addJob7 (tests[0].a, s); }
-        { Settings s; s.cloneAmount = 0.5f; s.cloneSpread = 0.0f;
-          s.fmDepth = 1.0f; s.fmRate = 5.0f; addJob7 (tests[0].a, s); }
-        runJobs (jobs7);
-        size_t ji7 = 0;
-        const auto res7 = [&] () -> RenderEntry& { return g_entries[jobs7[ji7++].slot]; };
-        char buf7[420];
-
-        { // (2) Depth 0 = exact no-op; Rate and High-Emphasis are inert while Depth is 0
-            Audio& wDef = res7 ().wet;
-            Audio& wA = res7 ().wet;
-            Audio& wB = res7 ().wet;
-            double mA = 0.0, rA = 0.0, mB = 0.0, rB = 0.0;
-            diffStats (wDef, wA, mA, rA);
-            diffStats (wDef, wB, mB, rB);
-            std::snprintf (buf7, sizeof buf7,
-                           "(max|diff| vs default: forced Depth 0 %.3g, Depth 0 + Rate 25 Hz/HE 0 %% %.3g)", mA, mB);
-            check (mA == 0.0 && mB == 0.0,
-                   "FM Depth 0 is an exact no-op (Rate/High-Emphasis inert, wet bit-identical to default)", buf7);
-        }
-        { // pin: rank emphasis — highest partial = 1.0 exactly at HE 100 %, flat 1.0 at 0 %
-            const float top = ss::SpectralEngine::fmEmphasis (39, 40, 1.0f);
-            const float low = ss::SpectralEngine::fmEmphasis (0, 40, 1.0f);
-            const float flat0 = ss::SpectralEngine::fmEmphasis (0, 40, 0.0f);
-            const float flatTop = ss::SpectralEngine::fmEmphasis (39, 40, 0.0f);
-            const float peakTop = ss::SpectralEngine::kPhaseJitterRad * 1.0f * top;
-            std::snprintf (buf7, sizeof buf7,
-                           "(HE 100 %%: low %.4f, top %.4f -> peak %.4f rad (kPhaseJitterRad %.4f) | HE 0 %%: %.4f/%.4f)",
-                           low, top, peakTop, ss::SpectralEngine::kPhaseJitterRad, flat0, flatTop);
-            check (top == 1.0f && flat0 == 1.0f && flatTop == 1.0f && peakTop == ss::SpectralEngine::kPhaseJitterRad,
-                   "FM emphasis pins the highest partial at kPhaseJitterRad (0.8 rad); flat = 1.0", buf7);
-        }
-        { // (3) 440 Hz tone @ Depth 100 %/Rate 5 Hz: finite, level within 1 dB of no-FM, differs
-            Audio& wDef = g_entries[jobs7[0].slot].wet;
-            Audio& w = res7 ().wet;
-            double snrD, levD, snrX, levX;
-            compare (tests[0].a, wDef, snrD, levD, skipSet);
-            compare (tests[0].a, w, snrX, levX, skipSet);
-            double maxAbs = 0.0, relDb = 0.0;
-            diffStats (wDef, w, maxAbs, relDb);
-            const double d440 = toneDb (wDef, 440.0, from, to);
-            const double x440 = toneDb (w, 440.0, from, to);
-            std::snprintf (buf7, sizeof buf7,
-                           "(level no-FM %+.2f dB, FM %+.2f dB, dev %+.2f dB; 440 Hz carrier %.1f -> %.1f; "
-                           "max|diff| %.3g, diff %.1f dB)",
-                           levD, levX, levX - levD, d440, x440, maxAbs, relDb);
-            check (allFinite (w) && std::fabs (levX - levD) < 1.0 && maxAbs > 1.0e-6 && x440 > -50.0,
-                   "440 Hz, FM Depth 100 %/Rate 5 Hz: finite, level within 1 dB of no-FM, modulation present", buf7);
-        }
-        { // (4) coherence: mono 440 Hz input -> the shared vibrato keeps L and R identical
-            Audio& w = g_entries[jobs7[3].slot].wet;
-            double lr = 0.0;
-            for (size_t i = 0; i < w.l.size(); ++i)
-                lr = std::max (lr, std::fabs (static_cast<double> (w.l[i]) - w.r[i]));
-            std::snprintf (buf7, sizeof buf7, "(mono max|L-R| with FM: %.3g)", lr);
-            check (lr <= 1.0e-6,
-                   "FM is coherent: mono input keeps L == R (within float epsilon)", buf7);
-        }
-        { // (5) determinism: two consecutive renders at Rate 5 Hz, and two at Rate 0.1 Hz
-            Audio& a5 = res7 ().wet;
-            Audio& b5 = res7 ().wet;
-            Audio& a01 = res7 ().wet;
-            Audio& b01 = res7 ().wet;
-            double m5 = 0.0, m01 = 0.0, r = 0.0;
-            diffStats (a5, b5, m5, r);
-            diffStats (a01, b01, m01, r);
-            std::snprintf (buf7, sizeof buf7,
-                           "(max|diff| between consecutive runs: Rate 5 Hz %.3g, Rate 0.1 Hz %.3g)", m5, m01);
-            check (m5 == 0.0 && m01 == 0.0,
-                   "FM is deterministic (two consecutive renders at Rate 5 Hz and 0.1 Hz are bit-identical)", buf7);
-        }
-        { // (6) 40-harmonic saw @ Depth 100 %: High-Emphasis 100 % vs 0 %, both finite and
-          // level-matched; the measurable difference is the low-partial carrier level (the
-          // rank ramp leaves the fundamental almost un-modulated at HE 100 %, while flat
-          // applies the full 0.8 rad depth to every partial).
-            Audio& wBase = res7 ().wet;
-            Audio& wHe1 = res7 ().wet;
-            Audio& wHe0 = res7 ().wet;
-            double sB, lB, s1, l1, s0, l0;
-            compare (tests[3].a, wBase, sB, lB, skipSet);
-            compare (tests[3].a, wHe1, s1, l1, skipSet);
-            compare (tests[3].a, wHe0, s0, l0, skipSet);
-            double maxDiff = 0.0, relDb = 0.0;
-            diffStats (wHe0, wHe1, maxDiff, relDb);
-            const double b110 = toneDb (wBase, 110.0, from, to);
-            const double h110 = toneDb (wHe1, 110.0, from, to);
-            const double f110 = toneDb (wHe0, 110.0, from, to);
-            const double bTop = toneDb (wBase, 4400.0, from, to);
-            const double hTop = toneDb (wHe1, 4400.0, from, to);
-            const double fTop = toneDb (wHe0, 4400.0, from, to);
-            std::snprintf (buf7, sizeof buf7,
-                           "(level dev vs no-FM: HE 100 %% %+.2f dB, HE 0 %% %+.2f dB | 110 Hz carrier "
-                           "base %.1f, HE 100 %.1f, HE 0 %.1f | top 4400 Hz base %.1f, HE 100 %.1f, HE 0 %.1f | "
-                           "max|HE0-HE100| %.3g)",
-                           l1 - lB, l0 - lB, b110, h110, f110, bTop, hTop, fTop, maxDiff);
-            check (allFinite (wHe1) && allFinite (wHe0)
-                   && std::fabs (l1 - lB) < 1.0 && std::fabs (l0 - lB) < 1.0
-                   && maxDiff > 1.0e-6,
-                   "40-harmonic saw, FM Depth 100 %: HE 0 % and 100 % finite, level-matched, measurably different", buf7);
-        }
-        { // (7) the RENDERED modulation depth is the nominal 0.8 rad and does not depend on the
-          // phase-lock state. A 0.8-rad phase modulation leaves a carrier of J0(0.8) = -1.45 dB.
-          // Before the task-04 fix the per-hop offset was carried in the locked rotor state, so
-          // the lock amplified it at defaults (~1.5x -> -3.5 dB) and, wherever lockW == 0
-          // (speed != 1, pitch != 0, free-running ghosts), integrated it into a runaway vibrato
-          // (carrier collapse). The four cases must now agree with each other and with J0(0.8).
-            Audio& wS2  = res7 ().wet;
-            Audio& wS2f = res7 ().wet;
-            Audio& wP2  = res7 ().wet;
-            Audio& wP2f = res7 ().wet;
-            Audio& wCl  = res7 ().wet;
-            Audio& wClf = res7 ().wet;
-            const double d440 = toneDb (g_entries[jobs7[3].slot].wet, 440.0, from, to)
-                              - toneDb (g_entries[jobs7[0].slot].wet, 440.0, from, to);
-            const double dS2  = toneDb (wS2f, 440.0, from, to) - toneDb (wS2, 440.0, from, to);
-            const double fP   = 440.0 * std::pow (2.0, 2.0 / 12.0);
-            const double dP2  = toneDb (wP2f, fP, from, to) - toneDb (wP2, fP, from, to);
-            const double dCl  = toneDb (wClf, 880.0, from, to) - toneDb (wCl, 880.0, from, to);
-            const double j0   = -1.4548;   // 20*log10(J0(0.8))
-            std::snprintf (buf7, sizeof buf7,
-                           "(carrier drop vs no-FM: depth 0.8 nominal %.2f dB (J0 %.2f) | speed 0.5 %.2f | "
-                           "pitch +2 %.2f | clone %.2f dB)",
-                           d440, j0, dS2, dP2, dCl);
-            check (allFinite (wS2f) && allFinite (wP2f) && allFinite (wClf)
-                   && std::fabs (d440 - j0) < 0.6
-                   && std::fabs (dS2 - d440) < 0.5
-                   && std::fabs (dP2 - d440) < 0.5
-                   && std::fabs (dCl - d440) < 0.7,
-                   "FM depth is the nominal 0.8 rad and invariant to speed/pitch/clones (no accumulation)", buf7);
         }
     }
 

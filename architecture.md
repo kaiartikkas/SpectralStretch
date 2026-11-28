@@ -84,7 +84,7 @@ canonical — reproduced here:
 | 5 | `applyLoudnessGate` | `Shaping.cpp` | loudness gate ("peak killer") + output energy compensation `ch.comp` |
 | 6 | `envelopeLock` | `Shaping.cpp` | short-window band-energy lock (attack boost / echo cut) → per-band `envGain` |
 | 7 | `trackPartials` | `Partials.cpp` | match peaks to tracked slots, births, frequency-sorted order, dying-slot fades |
-| 8 | `updateRotors` | `Partials.cpp` | phase lock, amplitude steps (release hook); **phase decorrelation + coherent FM live here** |
+| 8 | `updateRotors` | `Partials.cpp` | phase lock, amplitude steps (release hook); **phase decorrelation lives here** |
 | 9 | `updateNoise` | `Analysis.cpp` | noise-layer frame: random-phase spectra → iFFT → Hann → overlap-add into the ring |
 
 All nine steps run from `analyseAndPrepare` (`Partials.cpp`) once per hop, in that order.
@@ -259,30 +259,6 @@ latency `M + hop` = 1088):
      click spike) lose level ≈ `1 − (sin j / j)²` against a phase-uniform cloud; at
      j = 0.8 rad that is ≈ −0.95 dB, inside the ~1 dB energy budget. The `> 0` guard keeps
      the default bit-identical.
-   * **Partial FM / spectral vibrato** (task 04). If `fmDepth > 0`, the SAME coherent phase
-     offset is added to every partial (measured **and** clone ghost — they are ordinary peaks
-     in this loop) **after** the decorrelation rotation (so random depth and coherent depth
-     compose). One shared accumulator `fmPhase` is advanced **once per hop in `renderSample`
-     (before the channel loop)**: `φ += 2π·clamp(fmRate, 0.1, 25)·hop/fs`, so both channels
-     read the same φ and a mono input stays exactly L == R. Per-partial deviation
-     `δ_j = kPhaseJitterRad · fmDepth · fmEmphasis(j, np, fmHighEmp) · sin(φ)` is applied by
-     rotating the **unit** rotor state (`zr/zi`), never `amp`/`step` → energy invariant.
-     `fmEmphasis` (`SpectralEngine.h`) is the linear rank ramp `(j+1)/np` at High-Emphasis
-     1 and flat `1.0` at 0; the division makes the top rank exactly 1.0, so at `fmDepth 1`
-     / High-Emphasis 100 % the highest partial peaks at exactly `kPhaseJitterRad` (0.8 rad).
-     **The rotation is temporary:** the applied `(cos, sin)` is stored per slot and **undone
-     at the start of the next hop, before the phase-lock prediction** (`ch.fmPrevCos/Sin`).
-     This is load-bearing: if the offset stayed in the locked state the lock would read the
-     previous hop's δ as phase error (depth ≈ 1.5× at `lockW = 1`, the measured 440 Hz carrier
-     fell −3.5 dB instead of the nominal −1.45 dB) and wherever `lockW = 0` — `effSpeed ≠ 1`,
-     `|pitchSemis| > 0.02`, and free-running ghosts — the state would **integrate** it into a
-     runaway vibrato (measured carrier collapse to −16 dB at speed 0.5, pitch +2 and a
-     ghost). With the undo the rendered depth is the nominal PM depth in every lock state
-     (measured carrier drop = `J0(0.8)` = −1.45 dB at speed 1, speed 0.5, pitch +2 and a
-     clone). See §9 (task 04 note).
-     `fmDepth == 0` skips the whole block (no `sin`, no rotation → exact no-op); `fmRate`
-     and `fmHighEmp` are inert while it is 0. Deterministic by construction: `fmPhase` is a
-     pure function of hop count and the rate stream (reset by `resetSynth`).
 8. **Step 9, noise layer** (`updateNoise`, `Analysis.cpp`) — active only for `residual > 0`
    (engine setter, not `Params`). Per fine band (log-spaced from 40 Hz) the noise-floor shape
    is a robust percentile (25th of non-tonal long-FFT bin powers, `estimateNoiseShape`) of
@@ -320,9 +296,6 @@ asserts the expected behaviour.
 | `cloneAmount` (Clone %, 0…1) | 0.0 (exact no-op: no ghost spawn) | `appendClonePeaks` step 6b (`Partials.cpp`) | §6 (no-op bit-identity, 50 %/+12 st clone level + original kept, saw originals, slot budget) |
 | `cloneShift` (st, −24…24; inert while `cloneAmount == 0`) | +12.0 (octave up) | `appendClonePeaks` ghost frequency `f·2^(shift/12)` (step 6b) | §6 (880 Hz clone for a 440 Hz source; L/R; determinism) |
 | `cloneSpread` (0…1; max detune `kCloneMaxDetuneSt = 0.5 st`) | 0.15 (15 %) | `updateRotors` `fEff` ghost term × `ch.cloneSign` (step 8) | §6 (Spread 15 % → L≠R, Spread 0 % → L==R; deterministic) |
-| `fmDepth` (FM Depth %, 0…1) | 0.0 (exact no-op: no `sin`, no rotation; `fmRate`/`fmHighEmp` inert) | `updateRotors` coherent FM block, step 8 (`Partials.cpp`); shared `fmPhase` advanced in `renderSample` (`EngineCore.cpp`); temporary offset undone before the lock (`ch.fmPrevCos/Sin`) | §7 (no-op bit-identity, 440 Hz level within 1 dB and modulation present, mono L==R, determinism at 5 Hz/0.1 Hz, saw HE 0 %/100 %, rendered depth = `J0(0.8)` and invariant to speed 0.5 / pitch +2 / clone) |
-| `fmRate` (Hz, 0.1…25; inert while `fmDepth == 0`) | 5.0 | `renderSample` accumulator advance (once per hop, `EngineCore.cpp`) | §7 (determinism at 5 Hz and 0.1 Hz) |
-| `fmHighEmp` (0…1; inert while `fmDepth == 0`) | 1.0 (full rank emphasis; 0 = flat) | `updateRotors` via `fmEmphasis(j, np, fmHighEmp)` (step 8) | §7 (top partial peaks at exactly `kPhaseJitterRad`; flat = 1.0; saw HE 0 % vs 100 % measurably different) |
 | `refractor` | 0.0 | `updateRotors` `fEff` (per-slot detune, step 8) | §1 "speed −100%, refractor 30%" |
 | `release` | 0.0 (v4 one-hop ramp) | `updateRotors` amplitude ramp (step 8) | §3 "partial release: gated tone leaves a longer exponential tail" |
 | `floorGate` dB | −120 (off; built-in ≈ −90 dBFS gate always active) | `pickPeaks` step 1 (`Partials.cpp`) | §3 floor-gate block (−30 exact, −15/−30/−45 range, both gates, +residual, energy) |
@@ -344,11 +317,7 @@ the limiter is a spectral distortion, not a volume drop.
 **Clone (task 03):** `cloneAmount` is "Clone (%)" 0…100 step 0.1 (×0.01, default **0 = off**),
 `cloneShift` is "Clone Shift (st)" −24…24 step 0.1 (default **+12**, inert while Clone is 0),
 `cloneSpread` is "Clone Spread (%)" 0…100 step 1 (×0.01, default **15**); all three are
-smoothed over 20 ms (`kSmoothSeconds`) exactly like `pitch`/`formant`,
-**FM (task 04):** `fmDepth` is "FM Depth (%)" 0…100 step 1 (×0.01, default **0 = off**),
-`fmRate` is "FM Rate (Hz)" 0.1…25 step 0.1 (default **5**, inert while Depth is 0),
-`fmHighEmp` is "FM High-Emphasis (%)" 0…100 step 1 (×0.01, default **100**); all three are
-smoothed over 20 ms exactly like `pitch`/`formant`,
+smoothed over 20 ms (`kSmoothSeconds`) exactly like `pitch`/`formant`.
 `fftSize` choices are `1024/2048/4096/8192/Auto` (default **Auto**, index 4, so saved
 states with 0–3 keep their meaning), `interpolationMode` choices are `Linear/Cubic/Off
 (stepped)` (default **Cubic**, index 1, so old bool states 0.0→Linear / 1.0→Cubic survive).
@@ -858,10 +827,6 @@ plugin (VST3 + Standalone) builds clean.
   * `detune[]` — `std::mt19937(seed)` uniform [−1, 1], per slot (engine-wide);
   * `Channel::phaseRng` — 32-bit xorshift, seeded in `allocate` as `seed·2654435761u + 0x9E3779B9u·(c+1) + 1u`: deterministic per seed, **independent per channel** (so L ≠ R);
   * `Channel::noise.rng` — 32-bit xorshift, `0x9E3779B9u·(c+1) + 12345u` (fixed per channel, independent of the engine seed).
-* (task 04) The FM phase accumulator `fmPhase` is **not random**: it is advanced once per
-  hop from `fmRate` (before the channel loop, so L/R share it) and zeroed by `resetSynth`,
-  so it too is a pure function of hop count + the parameter stream. The temporary per-hop
-  offset `(ch.fmPrevCos/Sin, ch.fmPrevActive)` is also cleared by `resetSynth`.
 * Consequence: a render is a pure function of (input, settings, seed, sample rate, FFT
   size). Two renders of the same setup are **bit-identical** (asserted in section 4(a) with
   two forced, cache-bypassing renders), and independent renders are thread-safe — this is
@@ -927,7 +892,7 @@ Two modes: the synthetic suite (no args) and a CLI WAV renderer.
    strongly flattened** — task 01b's make-up gain), tilt (exact −1 and −2 shifts, +1
    brightens), partial release (gated 440 Hz tail: release 0 gone, release 0.5 clearly
    audible), energy preservation (gates never add energy; floor gate keeps level within 1 dB),
-   all controls extreme at once (finite, **including the −96 dB limiter, cloning and FM**).
+   all controls extreme at once (finite, **including the −96 dB limiter and cloning**).
 * **3b. fractional-speed stationary tone** (task 07) — a stationary 220 Hz tone stretched to
   0.5×, measured phase-invariantly (`toneDb` energy at 220/110 Hz, `tonePhase` offset vs dry
   in 50 ms windows): asserts the wet is the correct pitch (220 Hz) within 1 dB of the dry,
@@ -960,21 +925,6 @@ Two modes: the synthetic suite (no args) and a CLI WAV renderer.
   and 440/3 k/5 k originals are unchanged; (7) level ceiling — Clone/Spread 100 % on the
   two-tone and the saw → wet ≤ no-clone wet + 6 dB (documented: a coherent equal-amplitude
   copy adds at most 6.02 dB).
-* **7. partial FM / spectral vibrato (task 04)** — (2) FM Depth 0 → wet bit-identical to the
-  default-settings render, and Rate/High-Emphasis are inert (forced renders, max|diff| == 0);
-  the pin — `fmEmphasis` gives the highest partial exactly 1.0 (peak deviation exactly
-  `kPhaseJitterRad` = 0.8 rad at Depth 100 %) and flat 1.0 at High-Emphasis 0 %;
-  (3) 440 Hz at Depth 100 %/Rate 5 Hz → finite, level within 1 dB of no-FM (measured
-  −0.00 dB), output measurably different (max|diff| 0.71; the 440 Hz carrier reads −6.0 →
-  −9.5 dB while the total energy is unchanged — the sidebands carry the difference);
-  (4) mono input → L == R exactly (shared accumulator / coherent vibrato); (5) two
-  consecutive forced renders at Rate 5 Hz and at Rate 0.1 Hz → max|diff| == 0;
-  (6) 40-harmonic saw at Depth 100 %, High-Emphasis 0 % and 100 % → both finite, both
-  within 1 dB of the no-FM level (measured +0.00 / −0.15 dB), and measurably different
-  (max|diff| 1.14). The **measured** rank effect is on the low partials: at HE 100 % the
-  110 Hz carrier stays at −10.5 dB (unchanged) because its emphasis is 1/np, while flat
-  HE 0 % applies the full depth and drops it to −14.0 dB; the top partial is ≈ 1.0 in
-  both cases by construction (reported for information).
 
 **`compare()` semantics — precisely.** `compare(dry, wet, &snr, &level, skip)` accumulates
 over sample indices `i ∈ [skip, end)` where `end = dry.length − 4096` (the last 4096 dry
@@ -1109,29 +1059,22 @@ that size (~0.2–0.5 s @ 48 kHz for a 2–4 s signal), not ~20 s.
   clone-on-harmonic stacking is the expected coherent +6 dB. The no-starvation gate now
   **asserts** 330 Hz (within 2 dB) instead of printing it as information. Slot budget:
   `ghosts ≤ bankSize − np`, quietest sources lose their clone first; level is a musical stack
-  with a **documented +6 dB ceiling** (coherent equal-amplitude copy). All 55 battery checks
+  with a **documented +6 dB ceiling** (coherent equal-amplitude copy). The task-03 checks
   pass (0 FAIL / 0 KNOWN-ISSUE).
 
-* **Task 04 (feature note — FM rank emphasis + temporary-offset fix).** Partial FM is
-  phase-only, so the wet-vs-dry **total** level is invariant (measured level deviation
-  −0.00 dB on the 440 Hz tone, −0.00/−0.02 dB on the 40-harmonic saw). A phase-modulated
-  partial loses **carrier** level (energy moves into sidebands), and that loss is a
-  quantitative gate: at the nominal 0.8 rad it is `J0(0.8)` = **−1.45 dB**. The original
-  implementation carried the offset in the locked rotor state, so the lock read the previous
-  hop's δ as phase error and **amplified** it (~1.5×; the 440 Hz carrier read −6.0 → −9.5 dB,
-  not the expected −7.5 dB), while at `lockW = 0` (speed ≠ 1, pitch ≠ 0, free-running ghosts)
-  the state **integrated** the offset into a runaway vibrato (carrier collapse to −16 dB).
-  **Fix:** each hop's rotation is stored (`ch.fmPrevCos/Sin`) and undone at the start of the
-  next hop, **before** the phase-lock prediction, so the lock never sees it and a
-  free-running rotor never carries it. Measured carrier drop is exactly **−1.45 dB** at
-  speed 1, speed 0.5, pitch +2 and a clone ghost; the no-FM/default path remains
-  bit-identical. With `fmEmphasis(j, np, he) = 1 + he·((j+1)/np − 1)`, the **highest**
-  partial is 1.0 at both High-Emphasis 0 % and 100 %; the measurable rank effect is on the
-  **low** partials (flat applies the full depth everywhere): on the 40-harmonic saw the
-  110 Hz carrier is −10.5 dB at HE 100 % (essentially the no-FM level) vs −11.9 dB at
-  HE 0 %. The brief's parenthetical "top partials wobble less in the flat case" is therefore
-  inverted relative to the code (code wins, as documented): it is the *low* partials that
-  wobble more in the flat case. All 64 battery checks pass (0 FAIL / 0 KNOWN-ISSUE).
+* **Task 04 (WITHDRAWN — partial FM / spectral vibrato removed, 2026-11-28).** The feature
+  was deleted. Reasons: (a) at the default High-Emphasis it was a uniform-cents frequency
+  modulation, i.e. mathematically the same audible effect as a host LFO on the Pitch control
+  (not a distinct per-partial effect); (b) the depth was `/np`-normalised and capped at
+  `kPhaseJitterRad` (0.8 rad, a *random*-phase bound), so the relative (cents) deviation
+  collapsed on rich/high-frequency material (e.g. ~2.4 cents at a 10 kHz partial @ 17 Hz) and
+  was inaudible; (c) the per-hop zero-order-hold phase offset produced phase steps at 17–25 Hz
+  (visible/audible kinks on a scope). The natural-vibrato use case is served by a host LFO on
+  Pitch; a genuinely engine-only effect would require a *differential* per-partial
+  (non-uniform-cents) spectral modulation, which is a different feature (closer to the
+  spectral comb, report §2.4). All FM parameters, DSP, tests and documentation were removed;
+  the suite is back to 57 checks (0 FAIL / 0 KNOWN-ISSUE). `kPhaseJitterRad` and phase
+  decorrelation are untouched.
 
 * **Task 08 (PARKED)** — `tasks/archive/08-bigger-diffuse-doc.md`: a more aggressive phase
   decorrelation than the shipped 0.8 rad × depth cap. Parked, not on the queue; documentation

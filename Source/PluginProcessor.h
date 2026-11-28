@@ -76,9 +76,6 @@ private:
     std::atomic<float>* cloneAmountParam = nullptr;
     std::atomic<float>* cloneShiftParam  = nullptr;
     std::atomic<float>* cloneSpreadParam = nullptr;
-    std::atomic<float>* fmDepthParam    = nullptr;
-    std::atomic<float>* fmRateParam     = nullptr;
-    std::atomic<float>* fmHighEmpParam  = nullptr;
     std::atomic<float>* refractorParam = nullptr;
     std::atomic<float>* seedParam      = nullptr;
     std::atomic<float>* bankSizeParam  = nullptr;
@@ -112,9 +109,6 @@ private:
     juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> cloneAmountSmoothed;
     juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> cloneShiftSmoothed;
     juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> cloneSpreadSmoothed;
-    juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> fmDepthSmoothed;
-    juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> fmRateSmoothed;
-    juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> fmHighEmpSmoothed;
     juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> refractorSmoothed;
     juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> mixSmoothed;
     juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> enableSmoothed;
