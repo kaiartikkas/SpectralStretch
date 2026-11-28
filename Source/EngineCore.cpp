@@ -361,4 +361,40 @@ SpectrumView SpectralEngine::takeSpectrumView() const noexcept
     return v;
 }
 
+// ---------------------------------------------------------- read-only UI
+// Playhead / buffer extension (task 18, spec §4): the analysis playhead
+// position (readPos / writeCount / effSpeed), the lookback horizon
+// (lagMax), and the last H samples of the input history per channel —
+// the raw audio in the buffer, copied with the existing const copyRange
+// (wrap-around + zero-fill already handled). Pure reads of the same
+// members the audio path writes; no writes, no non-const calls, no new
+// engine state (only v.historyL / v.historyR allocate).
+void SpectralEngine::extendWithPlayhead (SpectrumView& v, int historyLength) const noexcept
+{
+    v.writeCount = writeCount;
+    v.readPos = readPos;
+    v.effSpeed = effSpeed;
+    v.lagMax = lagMax;
+
+    if (historyLength <= 0)
+        return;
+
+    const int H = historyLength;
+    const int64_t start = writeCount - H;   // copyRange zero-fills below 0
+
+    if (chan[0] != nullptr)
+    {
+        v.historyL.resize (static_cast<size_t> (H));
+        copyRange (*chan[0], start, H, v.historyL.data());
+    }
+    if (nCh >= 2 && chan[1] != nullptr)
+    {
+        v.historyR.resize (static_cast<size_t> (H));
+        copyRange (*chan[1], start, H, v.historyR.data());
+    }
+
+    if (! v.historyL.empty() || ! v.historyR.empty())
+        v.historyLength = H;
+}
+
 } // namespace ss

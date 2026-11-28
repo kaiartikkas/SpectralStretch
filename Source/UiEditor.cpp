@@ -1,6 +1,7 @@
 #include "UiEditor.h"
 #include "PluginProcessor.h"
 #include "UiSpectrum.h"
+#include "UiPlayhead.h"
 
 #include <cmath>
 
@@ -286,6 +287,17 @@ SpectralStretchEditor::SpectralStretchEditor (SpectralStretchAudioProcessor& p)
     // placeholder caption; the slot (and thus the editor) owns it.
     auto* spectrumDisplay = new UiSpectrum (p);
     spectrumSlot.install (*spectrumDisplay);
+
+    // Task 18 — the PLAYHEAD / buffer strip (spec §4): the analysis
+    // playhead + write head + analysis-window bracket + latency tick over
+    // the waveform of the input history (what the buffer contains), with
+    // the lookback gap shaded and the tabular readout on the right. It
+    // fills the reserved slot (full width; the slot's reserved height is
+    // 120px and its layout share keeps it ≥64px tall at the preferred
+    // size). install() keeps it filling the slot on every resize and hides
+    // the placeholder caption; the slot (and thus the editor) owns it.
+    auto* playheadDisplay = new UiPlayhead (p);
+    playheadSlot.install (*playheadDisplay);
     addChildComponent (&timePitchPanel);   // 3 TIME & PITCH   (task 15 fills)
     addChildComponent (&partialsPanel);    // 4 PARTIALS       (task 15 fills)
     addChildComponent (&residualPanel);    // 5 RESIDUAL       (task 16 fills)

@@ -72,6 +72,16 @@ struct SpectrumView
     int latency = 0;
     int numChannels = 0;
     std::vector<ChannelView> channels;
+
+    // ---- playhead / buffer fields (task 18, spec §4) ----------------------
+    // Filled by extendWithPlayhead() (below); zero/empty until then.
+    int64_t writeCount = 0;     // head of the input history
+    double  readPos      = 0.0; // analysis playhead (sample index into history)
+    double  effSpeed     = 1.0; // actual playhead advance last hop
+    double  lagMax       = 0.0; // lookback horizon (maxZoneSeconds * fs)
+    std::vector<float> historyL;   // chan[0].buf, last H samples
+    std::vector<float> historyR;   // chan[1].buf, last H samples (empty if mono)
+    int historyLength = 0;         // H (the number of samples copied)
 };
 
 enum class Interp { off, linear, cubic };
@@ -139,6 +149,15 @@ public:
     // existing members — no state writes, no non-const calls, no engine-state
     // allocation (only the returned copy allocates). See EngineCore.cpp.
     SpectrumView takeSpectrumView() const noexcept;
+
+    // Read-only UI snapshot extension (task 18, spec §4): fills the
+    // playhead/buffer fields of a SpectrumView — writeCount, readPos,
+    // effSpeed, lagMax, plus the last `historyLength` samples of the input
+    // history per channel, via the existing const copyRange (it already
+    // handles ring wrap-around and zero-fills out-of-range). Pure reads of
+    // existing members — no state writes, no non-const calls, no new state
+    // (only the caller's view copy allocates). See EngineCore.cpp.
+    void extendWithPlayhead (SpectrumView& v, int historyLength) const noexcept;
 
     void setSeed (int newSeed, bool force = false);
     void setBankSize (int n) noexcept { bankSize = std::clamp (n, 2, kMaxPartials); }

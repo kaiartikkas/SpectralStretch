@@ -50,13 +50,15 @@ public:
     int getEngineLatencySamples() const;   // engine.getLatencySamples()
     int getBankSize() const;               // configured partial count (2..512, the `bankSize` choice)
 
-    // ---- Read-only live-spectrum snapshot for the editor (task 17, spec §3) ----
-    // The single lock-serialised read the spectrograph uses (task 18 will
-    // extend the same pattern with buffer/playhead fields): takes
-    // engineLock (the audio thread holds it during a render block) and
-    // returns a copy of the engine's live analysis state. engine
-    // .takeSpectrumView() is a const pure read — no writes, no behaviour
-    // change, no audio-path involvement.
+    // ---- Read-only live-spectrum + playhead snapshot for the editor ----
+    // (task 17, spec §3; extended in task 18, spec §4). The single
+    // lock-serialised read both displays use: takes engineLock (the audio
+    // thread holds it during a render block) and returns a copy of the
+    // engine's live analysis state — the spectrum (task 17) plus the
+    // playhead fields and the last 2.0 s of the input history (task 18).
+    // Both engine getters (takeSpectrumView / extendWithPlayhead) are
+    // const pure reads — no writes, no behaviour change, no audio-path
+    // involvement.
     ss::SpectrumView getEngineSpectrumView() const;
 
 private:

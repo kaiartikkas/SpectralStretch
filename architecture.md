@@ -43,7 +43,7 @@ its `checkKnown` was promoted to a real phase-invariant + drift-free `check` (se
 
 | File | Role | Key functions |
 |---|---|---|
-| `SpectralEngine.h` | API surface, `Params` struct, per-channel `Channel` state, tuning constants | `prepare` / `reprepare`, `renderSample`, `setSeed` / `setBankSize` / `setResidual`, `autoFFTSize`, `writeFrame` / `delayedDry`, `resetSynth`, `SpectrumView` / `takeSpectrumView()` (task 17, const pure-read UI snapshot) |
+| `SpectralEngine.h` | API surface, `Params` struct, per-channel `Channel` state, tuning constants | `prepare` / `reprepare`, `renderSample`, `setSeed` / `setBankSize` / `setResidual`, `autoFFTSize`, `writeFrame` / `delayedDry`, `resetSynth`, `SpectrumView` / `takeSpectrumView()` (task 17, const pure-read UI snapshot) / `extendWithPlayhead()` (task 18, const pure-read playhead/buffer snapshot extension) |
 | `SpectralMath.h` | Fast math + real FFT (stable, rarely touched) | `fastSinCos`, `fastAtan2`, `fastLog`, `softLimit` (sine limiter), `RealFFT` (radix-2 + split, `forward`/`inverse`) |
 | `PartialBank.h` | Per-channel synthesis voices | `PartialBank::render` (AVX2/FMA or scalar), `NoiseLayer` (overlap-add ring, `nextAngle` xorshift) |
 | `EngineCore.cpp` | Setup, reset, per-sample render, playhead, frame loading | `allocate`, `prepare`, `reprepare`, `autoFFTSize`, `resetSynth`, `renderSample`, `advancePlayhead`, `copyRange`, `loadFrameN` |
@@ -56,6 +56,7 @@ its `checkKnown` was promoted to a real phase-invariant + drift-free `check` (se
 | `UiControls.h/.cpp` | Sharp control primitives (task 13) — APVTS-bound widgets for the UI | `UiBound` (value get/set + repaint), `UiSquareKnob`, `UiMeter`, `UiSwitch`, `UiSegmented`, `UiStepper`, `UiSectionPanel` |
 | `UiEditor.h/.cpp` | The custom editor (task 14) — the spec §2 vertical section stack, sizes, slots | `SpectralStretchEditor` (8-section column, 560×760 / 420×560), `UiEditor::PlaceholderSlot` (task 17/18 slots, `install()`), `UiEditor::StatusReadout` (HEADER readout), `UiEditor::HeaderRow` (`enabled` switch) |
 | `UiSpectrum.h/.cpp` | SPECTRUM hero display (task 17) — live partials + residual spectrograph from a read-only engine snapshot | `UiSpectrum` (30 fps `juce::Timer` → `getEngineSpectrumView()`, log-Hz grid + linear bonus axis, accent partial bars, residual band fill, top-right readout; `paint` reads only the stored `SpectrumView`) |
+| `UiPlayhead.h/.cpp` | PLAYHEAD / buffer strip (task 18) — playhead position + buffer contents from the same read-only snapshot (spec §4, R7) | `UiPlayhead` (30 fps `juce::Timer` → `getEngineSpectrumView()`, 2.0 s window tab 0.5–8 s; one x-mapping `x = right − (writeCount − i)/(W·fs)·width`; buffer waveform, write head, playhead + 2px cap, M-sample analysis-window bracket, latency tick, lookback-gap shading, right-side tabular readout; `paint` reads only the stored `SpectrumView`) |
 
 The per-hop pipeline is **one method per step**; the header comment in `Partials.cpp` is
 canonical — reproduced here:
@@ -245,9 +246,10 @@ eight full-width sections, top → bottom, in exactly this order** (the construc
    (right-aligned readout: `FFT N · hop H · B partials · L ms`, from the processor's new
    read-only getters, repainting on `fftSize`/`bankSize` changes).
 2. **SPECTRUM** — `UiEditor::PlaceholderSlot("SPECTRUM (task 17)")`, 1px `line` border,
-   `panel` fill, muted caption, **reserved min-height 120px** (layout weight 132).
+   `panel` fill, muted caption, **reserved min-height 120px** (layout weight 132);
+   filled by the task-17 `UiSpectrum` display (`install()`).
 3. **PLAYHEAD** — `UiEditor::PlaceholderSlot("PLAYHEAD (task 18)")`, same anatomy
-   (min-height 120px, weight 120).
+   (min-height 120px, weight 120); filled by the task-18 `UiPlayhead` strip (`install()`).
 4. **TIME & PITCH** — `UiSectionPanel` with two `UiEditor::ControlRow` rows
    (task 15, below).
 5. **PARTIALS** — `UiSectionPanel` with three `UiEditor::ControlRow` rows
@@ -468,6 +470,106 @@ obviously want `empty()`, not `isEmpty()`. (Both stock-JUCE habits, absent here.
 glow` on `Source/Ui*.*`) → 0 hits; colour-literal grep (`0x…`) → only `UiTheme.cpp`;
 engine/processor `git diff` → insertions only (the 1 deletion is the
 `target_sources` closing line in `CMakeLists.txt`). ctest **0 FAIL / 0 KNOWN-ISSUE**;
+plugin (VST3 + Standalone) builds clean.
+
+### Playhead / buffer strip (task 18)
+
+The PLAYHEAD slot is now the **buffer visual** (spec §4, requirement R7): where the
+analysis playhead sits relative to the incoming audio, and what the audio buffer
+contains — the raw input history the engine is re-synthesizing. New file
+`UiPlayhead.h/.cpp`; installed by the editor via the same task-14 slot API
+(`playheadSlot.install (*new UiPlayhead (p))`), so the slot/editor owns it and it keeps
+filling the slot on every resize; the placeholder caption disappears. The slot's layout
+share keeps it ≥64 px tall at the preferred size (reserved min 120 px, weight 120).
+
+**Engine side — one additive `const` accessor (guardrail §8, same exception as 17).**
+`SpectralEngine` gained the playhead/buffer fields on the existing task-17 snapshot and
+a second pure-read getter — **the only engine diff in the task**:
+
+* `SpectralEngine.h`: `SpectrumView` extended (task-18 block, zero/empty by default):
+  `int64_t writeCount`, `double readPos`, `double effSpeed`, `double lagMax`,
+  `std::vector<float> historyL`, `std::vector<float> historyR` (empty if mono),
+  `int historyLength`; and `void extendWithPlayhead (SpectrumView& v, int historyLength)
+  const noexcept;`.
+* `EngineCore.cpp`: the `extendWithPlayhead()` body — reads `writeCount`, `readPos`,
+  `effSpeed`, `lagMax` (the same members `advancePlayhead` / `prepare` write), then copies
+  the last `historyLength` samples of `chan[0].buf` / `chan[1].buf` via the **existing
+  const `copyRange`** (wrap-around + zero-fill already handled — no new ring-buffer code).
+  No state writes, no non-const calls, no new engine state (only `v.historyL` /
+  `v.historyR` allocate); unprepared channels yield empty history. `processBlock` and the
+  per-hop path are untouched.
+* `PluginProcessor.h/.cpp`: `getEngineSpectrumView()` (task 17) now calls the extension
+  with a fixed `historyLength = 2.0 s · sampleRate` (the §4 default display window) —
+  still **one** lock-serialised read on the message thread; the `.h` doc comment is
+  reworded accordingly. `createParameterLayout()` byte-unchanged.
+
+**Threading (spec §4 refresh):** `UiPlayhead` is a `juce::Timer` at **30 fps** on the
+message thread (the task-17 pattern — **each display runs its own timer**, so there are
+two 30 fps snapshot calls, one per display; both are trivial locked copies on the message
+thread). `timerCallback()` → `view = proc.getEngineSpectrumView(); repaint();`.
+`paint()` reads **only the stored `view`** — lock-free, never touches the engine or the
+APVTS. The audio thread is not touched by anything in the file.
+
+**Drawing (all UiTheme tokens, radius 0, 1px lines) — one shared x-mapping for every
+marker:** `x = right − (writeCount − i) / (W·fs) · width`, clamped to the window (§4).
+Displayed window `W` = **2.0 s default**, top-left tab cycles 0.5 / 1 / 2 / 4 / 8 s
+(§4 "allow 0.5–8 s"):
+
+* `bg` background, 1px `line` border, muted "standby" caption when the engine is
+  unprepared.
+* **Lookback gap (R7a):** the region between the playhead and the write head — the
+  delay/buffer at non-1.0 speeds — shaded flat `panel` (drawn first, as the highlight
+  under the waveform).
+* **Buffer contents (R7b):** waveform of the last H samples of `chan[0].buf` (L) — a
+  1px `text` polyline (per-pixel min/max over the mapped sample range), on `bg`.
+* **Analysis window:** a 1px `line` bracket (bar + two end ticks) spanning `M = N/2`
+  samples centred on `readPos + (hop−1)·effSpeed` — the same centre `renderSample` uses
+  (EngineCore.cpp) — the frame the engine actually FFTs this hop.
+* **Latency marker:** a 1px `muted` 8px tick at `writeCount − latency` (where the dry
+  is aligned — the engine's own `delayedDry` anchor).
+* **Write head (R7a):** a 1px `accent` vertical line at the right edge = `writeCount`.
+* **Playhead (R7a):** a 1px `accent` vertical line + a 2px `accent` cap at `readPos`.
+* **Readout (right, tabular, `muted` labels / `accent` values):** `speed = effSpeed×`,
+  `playhead = writeCount − readPos` samples (and ms), `window = M` samples,
+  `latency = X ms`, `buffer = lagMax` samples; separated by a 1px `line` divider.
+
+**§4 conformance (line by line):** data source ✓ (true `writeCount` / `readPos` /
+`effSpeed` / `lagMax` + the real input history via `copyRange`); buffer waveform ✓
+(last H samples of `chan[0].buf`, 1px `text` polyline); write head ✓ (1px `accent` at
+the right edge = `writeCount`); playhead ✓ (1px `accent` line + 2px cap at `readPos`);
+analysis window ✓ (1px `line` bracket, M samples centred on
+`readPos + (hop−1)·effSpeed`); latency marker ✓ (1px `muted` tick at
+`writeCount − latency`); lookback gap ✓ (shaded `panel` between playhead and write
+head); readout ✓ (all five §4 fields, tabular `muted`/`accent`); one x-mapping ✓ (the
+`sampleToX` helper is the only mapping, shared by waveform + all markers); W ✓ (2.0 s
+default, 0.5–8 s allowed, tab-cycled); refresh ✓ (30 fps message-thread snapshot,
+`paint` reads only the stored copy); colours ✓ (tokens only, radius 0, 1px borders —
+the sharpness audit greps find nothing in `Source/Ui*.*`). Honesty clause: headless —
+verified by the audits + this table, not by sight.
+
+**Non-1.0-speed behaviour (snapshot scenario, honesty-clause bonus):** a unit-style
+drive at 48 kHz (1 s fed) through the exact processor snapshot path (`takeSpectrumView`
++ `extendWithPlayhead`) — **0.5×:** `effSpeed = 0.5`, playhead lag
+`writeCount − readPos = 24544` samples (≈ 511 ms, the visible lookback gap, under the
+`lagMax = 1 440 000` far clamp), history L/R bit-equal to the input, second snapshot
+identical (pure read). **2.0×:** the playhead cannot lead the write head — the engine
+clamps it at the near limit (`lag = latency = 1088`, `effSpeed` reports 1.0). Both
+regimes are reported faithfully by the accessor; the visual is most interesting at
+speed < 1.0, where the gap grows.
+
+**JUCE 8.0.4 quirks hit (task 18):** `Graphics::fillRect` has **no `(rect, colour)`
+overload** — `setColour` then `fillRect` (same as task 14); the plugin target's
+`-Wsign-conversion` flags `std::vector<float>` indexing with an `int` — index through
+`static_cast<size_t>`; `juce::String` has no `removeSuffix`/`dropLast` (task 17,
+re-verified).
+
+**Audit results:** sharpness grep (`roundRect|CornerRadii|setRadius|Gradient|dropShadow|
+glow` on `Source/Ui*.*`) → 0 hits; colour-literal grep (`0x…`) → only `UiTheme.cpp`;
+`paint()` touches no `engine`/`apvts`/lock (the only `proc.` call in `UiPlayhead.cpp`
+is in `timerCallback`); engine `git diff` insertions-only — `SpectralEngine.h` +19/−0,
+`EngineCore.cpp` +36/−0 — the processor diff is the brief-mandated
+`getEngineSpectrumView()` extension (+10/−4) and doc-comment rewording (+9/−7),
+`processBlock` byte-unchanged, no new `Params` field. ctest **0 FAIL** (17.40 s);
 plugin (VST3 + Standalone) builds clean.
 
 ## 6. Determinism & threading

@@ -346,11 +346,17 @@ int SpectralStretchAudioProcessor::getBankSize() const
 
 ss::SpectrumView SpectralStretchAudioProcessor::getEngineSpectrumView() const
 {
-    // The single lock-serialised UI read (task 17, spec §3): the engine
-    // getter is a const pure read (EngineCore.cpp) — this only adds the
-    // lock, never a write.
+    // The single lock-serialised UI read (task 17, spec §3; extended in
+    // task 18, spec §4): both engine getters are const pure reads
+    // (EngineCore.cpp) — this only adds the lock, never a write.
     juce::ScopedLock lock (engineLock);
-    return engine.takeSpectrumView();
+    ss::SpectrumView v = engine.takeSpectrumView();
+    // Task 18 (spec §4): the playhead fields + the last 2.0 s of the input
+    // history (the §4 default display window) via the engine's existing
+    // const copyRange — a pure read, no new state.
+    const int historyLength = v.sampleRate > 0.0 ? (int) (2.0 * v.sampleRate) : 0;
+    engine.extendWithPlayhead (v, historyLength);
+    return v;
 }
 
 //==============================================================================
