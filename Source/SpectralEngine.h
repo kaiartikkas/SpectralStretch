@@ -138,6 +138,11 @@ public:
     // (task 03) Clone spread: max detune (semitones) at cloneSpread 1. Drawn from the seeded
     // per-slot detune[] stream, mirrored per channel (ch.cloneSign) so L != R when spread > 0.
     static constexpr float  kCloneMaxDetuneSt = 0.5f;
+    // (task 01b) Sine-limiter makeup-gain cap. At the deepest setting (-96 dB, threshold
+    // 10^(-96/20) = 1.585e-5) a full-scale partial is limited to ~0.1*t = 1.585e-6, so the
+    // amplitude ratio can reach ~6.3e5 (~116 dB). 1e7 (140 dB) leaves margin for a partial far
+    // above the threshold and bounds a near-silent ePost (division safety).
+    static constexpr float  kMakeupMax = 1.0e7f;
 
     // (task 04) Per-rank FM emphasis. rank is the 0-based ascending-frequency index of a
     // peak, nPartials the current peak count. With High-Emphasis 1 the emphasis is the

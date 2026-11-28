@@ -99,6 +99,9 @@ void SpectralEngine::refinePeaks (const float* P, const float* R, const float* I
 {
     const float ampScale = 4.0f / static_cast<float> (N);   // Hann coherent gain
     ePart = 0.0f;
+    // (task 01b) Post-limiter energy, accumulated alongside the pre-limiter ePart. Their ratio
+    // is the limiter's energy reduction, undone by the makeup gain after the loop below.
+    float ePost = 0.0f;
     for (int j = 0; j < np; ++j)
     {
         const int k = pkBin[static_cast<size_t> (j)];
@@ -173,6 +176,20 @@ void SpectralEngine::refinePeaks (const float* P, const float* R, const float* I
         // (The loudness gate's own compensation is unaffected: when it is on,
         // applyLoudnessGate recomputes ePart from the gated partials below.)
         ePart += 0.5f * A_preLimit * A_preLimit;
+        ePost += 0.5f * A * A;
+    }
+
+    // (task 01b) Makeup gain: the limiter squashes the peaks, so without this the total
+    // level drops by its energy reduction. Restore the pre-limiter partial energy
+    // (ePost * makeup^2 == ePart) so the total stays put while the spectral balance
+    // distorts ("compress + makeup gain"). Step 5 still references the pre-limiter ePart,
+    // so its compensation normalises to eFrame at every limiter setting.
+    // At 0 dB (off) softLimit returns x exactly, so ePost == ePart bit-for-bit,
+    // sqrt(ePart/ePost) == 1 exactly and the multiply below is an exact no-op.
+    if (ePost > 0.0f)
+    {
+        const float makeup = std::clamp (std::sqrt (ePart / ePost), 1.0f, kMakeupMax);
+        for (int j = 0; j < np; ++j) pkAmp[static_cast<size_t> (j)] *= makeup;
     }
 }
 

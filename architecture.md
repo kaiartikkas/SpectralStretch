@@ -116,33 +116,36 @@ latency `M + hop` = 1088):
     the sinusoid phase *at the window centre* (`arg X[k] + πk`) is unchanged. The **unshaped**
     amplitude is stored as `pkAmpRaw` **before** the Spectral Tilt
     (`Gain(f) = (f/1 kHz)^tilt`) and the Sine Limiter (task 01, below).
-  4a. **Sine Limiter knee (task 01).** The limiter range was extended from a −24 dB ceiling
-    to **−128 dB** (`PluginProcessor.cpp`), and `softLimit` (`SpectralMath.h`) was changed from
-    a soft knee (leveling off *toward* 2× threshold, never reaching it) to a **hard knee with a
-    floor at 0.1× threshold**: for `x > threshold`,
-    `out = F + (threshold − F)/(1 + (x − threshold)/threshold)` with `F = 0.1·threshold` —
-    continuous at the knee, strictly monotone, `out → F` as `x → ∞`. The floor is what caps the
-    **output level**: at the deepest setting (threshold = 10^(−128/20) = −128 dBFS) a partial
-    well above the threshold is clamped to F = 0.1·threshold = 10^(−148/20) = −148 dBFS, so a
-    −6 dBFS tone takes ≥ 142 dB of reduction (measured **−142 dB** on the 440 Hz tone, §8) and
-    a full-scale tone 148 dB — both clearing the ≥ 126 dB gate and the user's −128 dB target.
-    (The old soft knee asymptoted at 2× threshold and never reached it, capping the max
-    reduction ≈ 122 dB at the −128 dB setting, ~6 dB short of the target.) Stage order is now
-    **tilt first, then limiter**: the limiter caps the final
-    (post-tilt) level. Off-rule unchanged: threshold ≥ 1 or ≤ 0 (0 dB) returns `x` unchanged,
-    so the default render is bit-identical.
+  4a. **Sine Limiter knee + makeup (task 01, range capped in task 01b).** The plugin range is
+    **−96…0 dB** (`PluginProcessor.cpp`; task 01b capped the earlier −128 dB range because the
+    0.1×t floor pushes deeper settings into inaudibility with no further audible change), and
+    `softLimit` (`SpectralMath.h`) is a **hard knee with a floor at 0.1× threshold**: for
+    `x > threshold`, `out = F + (threshold − F)/(1 + (x − threshold)/threshold)` with
+    `F = 0.1·threshold` — continuous at the knee, strictly monotone, `out → F` as `x → ∞`.
+    At the deepest setting (threshold = 10^(−96/20) = −96 dBFS) a partial well above the
+    threshold is clamped to F = 10^(−116/20) = −116 dBFS.
+    **Makeup gain (task 01b):** `refinePeaks` accumulates the post-limit partial energy
+    `ePost = Σ 0.5·A_shaped²` next to the pre-limit `ePart` and, after the loop, scales every
+    `pkAmp` by `makeup = clamp(sqrt(ePart/ePost), 1, kMakeupMax = 1e7)` (140 dB cap). The
+    limiter's energy reduction is thus undone (`ePost·makeup² = ePart`), so the total level
+    stays put while the spectral balance distorts — "compress + makeup gain", not a volume
+    drop. `pkAmpRaw` is untouched, so the envelope lock keeps seeing the unshaped energy and
+    does not fight the makeup. Stage order is **tilt first, then limiter** (the limiter caps
+    the final, post-tilt level). Off-rule unchanged: threshold ≥ 1 or ≤ 0 (0 dB) returns `x`
+    unchanged, so `ePost == ePart` bit-for-bit, `makeup == 1` exactly, and the default render
+    is bit-identical (pinned by an explicit max|diff| == 0 row in §8).
 4. **Step 5, loudness gate + compensation** (`applyLoudnessGate`) — partials louder than
    `10^(loudnessGate/20)` are hard-killed (amplitude and `pkAmpRaw` zeroed). Then the output
    compensation `ch.comp` is set per frame: target = √(wanted/ePart) clamped to [0.25, 8],
    where `wanted = ePart + (1−residual)·(eFrame−ePart)` (the sines make up the part the
-   residual doesn't), smoothed over hops (`comp += 0.3·(target−comp)`). **Comp exemption
-   (task 01):** `ePart` is the **post-tilt, pre-limiter** partial energy (`A_preLimit`), not
-   the shaped `pkAmp`. That keeps this re-boost from cancelling the Sine Limiter's
-   intentional reduction (it now normalises to the *unlimited* partials, and the limiter's
-   cut stays on top), while the tilt's own normalisation is unchanged — with the limiter off,
-   pre- == post-limit, so every default/tilt render is bit-identical. (The loudness gate's
-   own compensation is unaffected: when it is on it recomputes `ePart` from the gated
-   partials.)
+   residual doesn't), smoothed over hops (`comp += 0.3·(target−comp)`). **Comp exemption +
+   makeup (task 01/01b):** `ePart` is the **post-tilt, pre-limiter** partial energy
+   (`A_preLimit`), not the shaped `pkAmp` — and the limiter's energy reduction is undone by
+   the step-4 makeup gain, so the final partial energy is `ePost·makeup² = ePart` and this
+   compensation normalises it to `eFrame` at every limiter setting (the "volume is made up"
+   invariant). With the limiter off, pre- == post-limit, so every default/tilt render is
+   bit-identical. (The loudness gate's own compensation is unaffected: when it is on it
+   recomputes `ePart` from the gated partials.)
 5. **Step 6, envelope lock** (`envelopeLock`) — a short window (~5 ms, `kShortSeconds`) at
    the same centre measures the source's true short-time energy per coarse band
    (`shortBandPower`, ~half-octave bands from 250 Hz) and compares it against the energy the
@@ -264,7 +267,10 @@ unchanged. Likewise `ch.comp` (step 5) is the actual output scaling, and both st
 the `residual` split to avoid double-counting the noise layer's energy. (task 01) `ch.comp`'s
 reference `ePart` is the post-tilt, **pre-limiter** energy, so the limiter's reduction is
 exempt from the step-5 re-boost — and, since step 6 uses `pkAmpRaw × ch.comp`, that exemption
-also keeps the envelope lock from fighting a deep limiter setting.
+also keeps the envelope lock from fighting a deep limiter setting. (task 01b) the step-4
+**makeup gain** restores the limiter's energy loss (`ePost·makeup² = ePart`) *before* this
+reference is used, so the level is preserved at every limiter setting while `pkAmpRaw` (and
+thus the lock) stays on the unshaped amplitude.
 
 ## 4. Controls map (the golden reference)
 
@@ -289,7 +295,7 @@ asserts the expected behaviour.
 | `loudnessGate` dB | 0.0 (off; ≥ 0 = off) | `applyLoudnessGate` step 5 (`Shaping.cpp`) | §3 loudness-gate block (−20 exact, range, both gates, +residual) |
 | `spectralTilt` | 0.0 (flat) | `refinePeaks` step 4 (`Shaping.cpp`) | §3 "spectral tilt −1/−2" (exact dB shift), "tilt +1 brightens" |
 | `phaseDecorrelation` | 0.0 | `updateRotors` step 8 (`Partials.cpp`) | §4 (a)–(c2) determinism / L-R / energy / tone |
-| `sineLimiterThreshold` (linear amp) | 1.0 (off; ≥ 1 or ≤ 0 = off) | `refinePeaks` step 4 via `softLimit` (`Shaping.cpp` / `SpectralMath.h`); comp exemption in step 5 | §3 "sine limiter −24 dB … quiet within 1.5 dB of dry" (loud limited, quiet passes), **§3 "sine limiter −128 dB: loud ≥ 126 dB reduction"** (task 01 deepest gate) |
+| `sineLimiterThreshold` (linear amp) | 1.0 (off; ≥ 1 or ≤ 0 = off) | `refinePeaks` step 4 via `softLimit` (`Shaping.cpp` / `SpectralMath.h`) + post-limit ePost makeup gain (task 01b); comp exemption in step 5 | §3 "sine limiter 0 dB … exact no-op"; "−24 dB: total RMS within 1.5 dB of no-limiter, spread narrows > 6 dB"; "−96 dB: total RMS within 1.5 dB, spectrum strongly flattened" (task 01b) |
 | `interpolation` (`enum Interp`) | `cubic` (= v4 behaviour) | `loadFrameN` (`EngineCore.cpp`); also `shortBandPower` (`Analysis.cpp`) | §3 "linear… runs", "stepped runs / differs / == at 100%" |
 | engine `setBankSize` | 512 (`kMaxPartials`) | `pickPeaks` step 3 + `trackPartials` slot limit | §1 "bank 32, residual 50%" |
 | engine `setResidual` | 0.0 | `updateNoise` step 9 + `applyLoudnessGate` compensation | §1 "bank 32, residual 50%"; §3 "gates … with residual 50%" |
@@ -297,8 +303,10 @@ asserts the expected behaviour.
 
 Plugin-level (`PluginProcessor.cpp`): `speed`/`refractor`/`residual`/`phaseDecorrelation`
 are % sliders (×0.01), `sineLimiterThreshold` is a dB slider (→ linear gain), range
-**−128…0 dB** (step 0.1, default 0 = off) — extended from −24…0 in task 01 so the deepest
-setting can drive a loud partial's gain reduction to at least −128 dB,
+**−96…0 dB** (step 0.1, default 0 = off) — extended from −24…0 in task 01 and then
+**capped at −96 dB in task 01b** (task 01 had gone to −128…0): deeper settings hit
+`softLimit`'s inaudible 0.1×t floor, and the makeup gain keeps the total level constant, so
+the limiter is a spectral distortion, not a volume drop.
 **Clone (task 03):** `cloneAmount` is "Clone (%)" 0…100 step 0.1 (×0.01, default **0 = off**),
 `cloneShift` is "Clone Shift (st)" −24…24 step 0.1 (default **+12**, inert while Clone is 0),
 `cloneSpread` is "Clone Spread (%)" 0…100 step 1 (×0.01, default **15**); all three are
@@ -576,7 +584,7 @@ what the readouts initially report:
 | `floorGate` | `UiSquareKnob` | −120…0 dB; the far-end **corner detent at −120 is the "off" state** (the default) — corner notch + muted default readout mark it, double-click returns to it |
 | `loudnessGate` | `UiSquareKnob` | −120…0 dB; far-end corner detent at 0 = off (default), same marking |
 | `spectralTilt` | `UiSquareKnob` | bipolar −2…+2; `setBipolar (true)` → the 0-flat **centre detent** (centre notch) |
-| `sineLimiterThreshold` | `UiSquareKnob` | −24…0 dB; far-end corner detent at 0 = off (default), same marking. **Note (task 01):** the *frozen* prototype knob shows −24…0, but the fork's parameter range is now **−128…0 dB** — the knob range must be extended at the UI merge |
+| `sineLimiterThreshold` | `UiSquareKnob` | −24…0 dB; far-end corner detent at 0 = off (default), same marking. **Note (task 01b):** the *frozen* prototype knob shows −24…0, but the fork's parameter range is now **−96…0 dB** — the knob range must be extended at the UI merge |
 | `mix` | `UiSquareKnob` | 0…100 %, default 100 %; the muted default readout carries the 100 % marker, double-click returns (same resolution task 15 used for `speed`) |
 | `gain` | `UiSquareKnob` | bipolar −24…+24 dB; `setBipolar (true)` → the 0-dB **centre detent** |
 
@@ -878,13 +886,13 @@ Two modes: the synthetic suite (no args) and a CLI WAV renderer.
   not silent, SNR > 15 dB after the change), interpolation (linear runs; stepped is no
   worse than its cubic reference at 50% speed; stepped ≠ linear at 50%; all three identical
   at 100%), floor gate (exact −30 dB behaviour + range), loudness gate (exact −20 dB +
-  range), both gates, gates with residual 50%, sine limiter (−24 dB compresses the
-  440-vs-3 kHz spread **with the quiet tone within 1.5 dB of dry**; **−128 dB: the loud
-  partial takes ≥ 126 dB reduction and the quiet tone is limited, not boosted** — task 01's
-  deepest gate), tilt (exact −1 and −2 shifts, +1 brightens), partial release (gated
-  440 Hz tail: release 0 gone, release 0.5 clearly audible), energy preservation (gates
-  never add energy; floor gate keeps level within 1 dB), all controls extreme at once
-  (finite, **including the −128 dB limiter, cloning and FM**).
+  range), both gates, gates with residual 50%, sine limiter (0 dB is an exact no-op —
+   bit-identical render; **−24 dB: total RMS within 1.5 dB of the no-limiter RMS and the
+   440-vs-3 kHz spread narrows > 6 dB; −96 dB: total RMS within 1.5 dB and the spectrum is
+   strongly flattened** — task 01b's make-up gain), tilt (exact −1 and −2 shifts, +1
+   brightens), partial release (gated 440 Hz tail: release 0 gone, release 0.5 clearly
+   audible), energy preservation (gates never add energy; floor gate keeps level within 1 dB),
+   all controls extreme at once (finite, **including the −96 dB limiter, cloning and FM**).
 * **3b. fractional-speed stationary tone** (task 07) — a stationary 220 Hz tone stretched to
   0.5×, measured phase-invariantly (`toneDb` energy at 220/110 Hz, `tonePhase` offset vs dry
   in 50 ms windows): asserts the wet is the correct pitch (220 Hz) within 1 dB of the dry,
@@ -972,27 +980,34 @@ that size (~0.2–0.5 s @ 48 kHz for a 2–4 s signal), not ~20 s.
 
 ## 9. Known issues & parked work
 
-* **Fork task 01 (FIXED) — Sine Limiter too weak at the default bank size (BUG retired).**
-  User report: the limiter "isn't powerful enough on the default bank size to do anything"
-  (bank 2 "audible but faint"). **Root cause (measured):** two compounding limits — (1) the
-  range ceiling was −24 dB (t = 0.063) and (2) `softLimit` was a soft knee *asymptoting at
-  2×t* (never reached), capping the max reduction ~6 dB short of any deep target; (3) the
-  step-5 `ch.comp` re-boost (up to 8×/+18 dB) against the *post-limit* `ePart` cancelled most
-  of the visible reduction on sparse tonal material (this is why it was "faint", and why bank
-  2 — fewer rotors/noise — sounded more affected: with bank 512 the lock/comp interact with a
-  wider rotor + noise spread). **Fix (task 01, 2026-11-28):** (a) range **−128…0 dB**
-  (`PluginProcessor.cpp`); (b) `softLimit` (`SpectralMath.h`) now a **hard knee with a floor
-  at 0.1×t** (bounded, so at t = 10^(−128/20) the output is capped at ≤ 10^(−148/20) =
-  −148 dBFS — ≥ 142 dB reduction on the −6 dBFS test tone, 148 dB on a full-scale one); (c) stage order **tilt → limiter** and the step-5
-  comp exemption — `ePart` is now the **post-tilt, pre-limiter** energy, so the re-boost no
-  longer cancels the limiter's cut while the tilt's normalisation stays bit-identical.
-  Default (0 dB) unchanged → exact no-op, bit-identical default render. **Retired here —
-  pinned as a real assertion** (§8: "sine limiter −128 dB: loud ≥ 126 dB reduction; quiet
-  limited, not boosted"; and the tightened "−24 dB … quiet within 1.5 dB of dry"). The brief's
-  "quiet within a tight tolerance of dry *at the deepest setting*" is physically unsatisfiable
-  (the −46 dB tone is 82 dB **above** the −128 dB threshold, so a correct limiter limits it);
-  per AGENTS.md the correct limiter behaviour (code) wins and the "quiet passes" intent is
-  instead pinned where it is valid (the −24 dB row).
+* **Fork task 01 + 01b (FIXED) — Sine Limiter too weak / inaudible when deep (BUG retired).**
+  User report (task 01): the limiter "isn't powerful enough on the default bank size to do
+  anything" (bank 2 "audible but faint"). **Root cause (measured):** two compounding limits —
+  (1) the range ceiling was −24 dB (t = 0.063) and (2) `softLimit` was a soft knee
+  *asymptoting at 2×t* (never reached), capping the max reduction ~6 dB short of any deep
+  target; (3) the step-5 `ch.comp` re-boost (up to 8×/+18 dB) against the *post-limit*
+  `ePart` cancelled most of the visible reduction on sparse tonal material (this is why it
+  was "faint", and why bank 2 — fewer rotors/noise — sounded more affected: with bank 512 the
+  lock/comp interact with a wider rotor + noise spread).
+  **Task 01 fix (2026-11-28):** (a) range **−128…0 dB** (`PluginProcessor.cpp`); (b)
+  `softLimit` (`SpectralMath.h`) now a **hard knee with a floor at 0.1×t** (bounded, so at
+  t = 10^(−128/20) the output was capped at ≤ 10^(−148/20) = −148 dBFS); (c) stage order
+  **tilt → limiter** and the step-5 comp exemption — `ePart` is the **post-tilt, pre-limiter**
+  energy, so the re-boost no longer cancels the limiter's cut while the tilt's normalisation
+  stays bit-identical.
+  **Task 01b rework (2026-11-28, user bug):** at −100 dB and below the limiter was inaudible
+  ("plays as if disabled") because the 0.1×t floor had already pushed the limited partials
+  below hearing, and the overall volume dropped by the limiter's reduction. (a) Range **capped
+  at −96…0 dB** (the useful floor); (b) **post-limit makeup gain** in `refinePeaks`
+  (`ePost = Σ0.5·A_shaped²`, `makeup = clamp(sqrt(ePart/ePost), 1, 1e7)`, second pass
+  `pkAmp *= makeup`) restores the total level while the spectral balance distorts — "compress
+  + makeup gain". `pkAmpRaw` stays the unshaped amplitude, so the envelope lock does not fight
+  the makeup, and the step-5 comp (still pre-limit) normalises to `eFrame` at every setting.
+  **Retired and pinned as real assertions** (§8): "0 dB is an exact no-op (bit-identical)",
+  "−24 dB: total RMS within 1.5 dB of no-limiter, spread narrows > 6 dB", "−96 dB: total RMS
+  within 1.5 dB, spectrum strongly flattened". The old "−128 dB ≥ 126 dB reduction" and the
+  task-01 "quiet partial within 1.5 dB of dry" rows are gone (the former out of range, the
+  latter wrong once the makeup boosts the quiet partial).
 
 * **Task 07 (FIXED) — fractional-speed sub-bin bias.** A stationary tone at 0.5× scored
   ~−3 dB wet-vs-dry SNR in **every** interpolation mode, *including the v4-equivalent

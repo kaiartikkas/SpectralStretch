@@ -337,6 +337,16 @@ namespace
         return true;
     }
 
+    // broadband RMS level (dB re full scale) of the wet signal between [from, to):
+    // 20*log10(sqrt(mean((L^2 + R^2)/2))). Unlike toneDb this is not narrowband.
+    double rmsDb (const Audio& a, size_t from, size_t to)
+    {
+        double e = 0.0;
+        for (size_t i = from; i < to; ++i)
+            e += 0.5 * (static_cast<double> (a.l[i]) * a.l[i] + static_cast<double> (a.r[i]) * a.r[i]);
+        return 10.0 * std::log10 (e / static_cast<double> (to - from) + 1e-30);
+    }
+
     // level (dB re 1.0, amplitude) of one frequency in the wet signal between [from, to) samples
     double toneDb (const Audio& a, double freq, size_t from, size_t to)
     {
@@ -620,6 +630,7 @@ int main (int argc, char** argv)
         jobs.push_back (j);
     };
     addJob (two, Settings ());                                                            // base (defaults)
+    addJob (two, Settings (), 0, true);                                                   // default no-op (forced re-render)
     { Settings s; s.fftSize = 1024; addJob (tests[1].a, s); }
     { Settings s; s.fftSize = 4096; addJob (tests[1].a, s); }
     { Settings s; s.fftSize = 8192; addJob (tests[1].a, s); }
@@ -637,7 +648,7 @@ int main (int argc, char** argv)
     { Settings s; s.floorGate = -30.0f; s.residual = 0.5f; addJob (two, s); }
     { Settings s; s.loudnessGate = -20.0f; s.residual = 0.5f; addJob (two, s); }
     { Settings s; s.sineLimiter = std::pow (10.0f, -24.0f / 20.0f); addJob (two, s); }
-    { Settings s; s.sineLimiter = std::pow (10.0f, -128.0f / 20.0f); addJob (two, s); }   // deepest (task 01)
+    { Settings s; s.sineLimiter = std::pow (10.0f, -96.0f / 20.0f); addJob (two, s); }    // deepest (task 01b)
     { Settings s; s.spectralTilt = -1.0f; addJob (two, s); }
     { Settings s; s.spectralTilt = -2.0f; addJob (two, s); }
     { Settings s; s.spectralTilt = 1.0f; addJob (two, s); }
@@ -648,7 +659,7 @@ int main (int argc, char** argv)
       for (int i = 0; i < 7; ++i) { Settings s; s.floorGate = fg[i]; s.loudnessGate = lg[i]; addJob (two, s); } }
     { Settings s; s.floorGate = -30.0f; addJob (two, s); }
     { Settings s; s.floorGate = -60.0f; s.loudnessGate = -6.0f; s.spectralTilt = 0.7f;
-      s.sineLimiter = std::pow (10.0f, -128.0f / 20.0f);   // deepest (task 01 gate 4)
+      s.sineLimiter = std::pow (10.0f, -96.0f / 20.0f);   // deepest (task 01b gate)
       s.interp = ss::Interp::linear; s.residual = 0.5f; s.release = 0.5f; s.phaseDecorrelation = 0.5f;
       s.cloneAmount = 1.0f; s.cloneShift = -24.0f; s.cloneSpread = 1.0f;   // (task 03) cloning extreme
       s.fmDepth = 1.0f; s.fmRate = 25.0f; s.fmHighEmp = 1.0f;              // (task 04) FM extreme
@@ -660,7 +671,16 @@ int main (int argc, char** argv)
     const auto res = [&] () -> RenderEntry& { return g_entries [jobs[ji++].slot]; };
     Audio& base = res ().wet;
     const double base440 = toneDb (base, 440.0, from, to), base3k = toneDb (base, 3000.0, from, to);
-    std::printf ("  reference: 440 Hz %.1f dB, 3 kHz %.1f dB\n", base440, base3k);
+    const double baseRms = rmsDb (base, from, to);   // broadband no-limiter wet RMS (task 01b)
+    std::printf ("  reference: 440 Hz %.1f dB, 3 kHz %.1f dB, RMS %.1f dB\n", base440, base3k, baseRms);
+    { // (task 01b) the default (0 dB) limiter is an exact no-op: softLimit returns x for
+      // threshold >= 1, so ePost == ePart and the makeup gain is exactly 1. A fresh forced
+      // render must be bit-identical to the cached default (the makeup adds no rounding).
+        Audio& wd = res ().wet;
+        double maxAbs, relDb; diffStats (wd, base, maxAbs, relDb);
+        std::snprintf (buf, sizeof buf, "(max|diff| fresh default render vs cached default: %.3g)", maxAbs);
+        check (maxAbs == 0.0, "sine limiter 0 dB (default) is an exact no-op (bit-identical render)", buf);
+    }
 
     { // FFT sizes
         for (int n : { 1024, 4096, 8192 })
@@ -860,31 +880,34 @@ int main (int argc, char** argv)
                  && aL < base440 - 30.0 && std::fabs (bL - base3k) < 4.0,
                "gates still gate correctly with residual 50%", buf);
     }
-    { // limiter -24 dB: the loud partial is limited (spread narrows) while the quiet
-      // partial - sitting BELOW the -24 dB threshold - passes within a tight tolerance of
-      // dry. (task 01 tightened: the original check only asserted the spread narrowing.)
+    { // limiter -24 dB (task 01b): makeup restores the total level while the spectral balance
+      // distorts. Assert: total wet RMS within 1.5 dB of the no-limiter wet RMS, AND the
+      // 440/3k spread narrows by > 6 dB. (The quiet partial is boosted by the makeup now, so
+      // the old "quiet within 1.5 dB of dry" clause is wrong and removed.)
         Audio& w = res ().wet;
         const double a = toneDb (w, 440.0, from, to), b = toneDb (w, 3000.0, from, to);
+        const double rw = rmsDb (w, from, to);
         std::snprintf (buf, sizeof buf,
-                       "(440 Hz %.1f [reduction %.1f], 3 kHz %.1f [reduction %.1f], spread was %.1f)",
-                       a, a - base440, b, b - base3k, base440 - base3k);
-        check (allFinite (w) && (a - b) < (base440 - base3k) - 6.0 && std::fabs (b - base3k) < 1.5,
-               "sine limiter -24 dB: loud limited (spread narrows > 6 dB), quiet within 1.5 dB of dry", buf);
+                       "(440 Hz %.1f [%+.1f], 3 kHz %.1f [%+.1f], spread %.1f -> %.1f dB, RMS %.2f vs %.2f dB)",
+                       a, a - base440, b, b - base3k, base440 - base3k, a - b, rw, baseRms);
+        check (allFinite (w) && std::fabs (rw - baseRms) < 1.5
+                 && (base440 - base3k) - (a - b) > 6.0,
+               "sine limiter -24 dB: total RMS within 1.5 dB of no-limiter, spread narrows > 6 dB", buf);
     }
-    { // limiter at the deepest setting (-128 dB): the loud partial's gain reduction must
-      // reach at least 126 dB relative to its dry level - the core gate of the bug. The
-      // quiet partial (-46 dB) sits 82 dB ABOVE the -128 dB threshold, so it is (correctly)
-      // limited too and is pinned at its measured attenuation. The brief's "quiet partial
-      // within a tight tolerance of dry" only holds when the threshold is BELOW the tone
-      // (as at -24 dB above) and is physically unsatisfiable at the deepest setting; per
-      // AGENTS.md the correct limiter behaviour (code) wins and the discrepancy is recorded.
+    { // limiter at the deepest setting (-96 dB, task 01b): the makeup gain restores the total
+      // level and the spectrum is strongly flattened (both partials are far above the threshold,
+      // so softLimit's 0.1*t floor maps them to nearly the same amplitude). No >126 dB reduction
+      // assertion any more: the range stops at -96 dB and the level is restored by design.
         Audio& w = res ().wet;
         const double a = toneDb (w, 440.0, from, to), b = toneDb (w, 3000.0, from, to);
+        const double rw = rmsDb (w, from, to);
+        const double spread = a - b;
         std::snprintf (buf, sizeof buf,
-                       "(440 Hz %.1f [reduction %.1f, base %.1f], 3 kHz %.1f [reduction %.1f, base %.1f])",
-                       a, a - base440, base440, b, b - base3k, base3k);
-        check (allFinite (w) && a < base440 - 126.0 && b < base3k - 40.0,
-               "sine limiter -128 dB: loud partial >= 126 dB reduction; quiet partial limited (not boosted)", buf);
+                       "(440 Hz %.1f, 3 kHz %.1f, spread %.1f -> %.1f dB, RMS %.2f vs %.2f dB)",
+                       a, b, base440 - base3k, spread, rw, baseRms);
+        check (allFinite (w) && std::fabs (rw - baseRms) < 1.5
+                 && (spread < 5.0 || (base440 - base3k) - spread > 20.0),
+               "sine limiter -96 dB: total RMS within 1.5 dB of no-limiter, spectrum strongly flattened", buf);
     }
     { // tilt: exact spectral balance shift. Negative tilt is exact; positive is owned by task 03.
         Audio& w = res ().wet;
@@ -940,7 +963,7 @@ int main (int argc, char** argv)
     }
     { // everything on at once, plus stress signals: must stay finite
       // (settings already submitted to the pool above: floor -60 / loud -6 / tilt +0.7 /
-      //  limiter -128 dB (deepest, task 01) / linear / residual 50% / release 0.5 /
+      //  limiter -96 dB (deepest, task 01b) / linear / residual 50% / release 0.5 /
       //  decorrelation 50% / clone 100% at -24 st with 100% spread (task 03))
         bool ok = true;
         for (auto& t : tests) { Audio& w = res ().wet; ok = ok && allFinite (w); }

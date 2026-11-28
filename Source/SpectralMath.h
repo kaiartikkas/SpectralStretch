@@ -84,15 +84,16 @@ inline float fastLog (float x) noexcept
     return ln + static_cast<float> (e) * 0.69314718f;
 }
 
-// Sine Limiter knee (task 01): linear up to `threshold`, then a hard-knee roll-off that
-// is bounded by a FLOOR at 0.1 * threshold (20 dB below the knee). The value is
-// continuous at the knee (out = threshold there) and strictly monotone down to the floor
-// as x -> inf. Bounding the output by the floor is what makes the deepest setting able to
-// drive a full-scale partial to <= 10^(threshold_dB - 20 dB): at the deepest setting
-// (threshold = 10^(-128/20), i.e. -128 dBFS) that is <= 10^(-148/20) = -148 dBFS, clearing
-// the >= 126 dB reduction gate on a -6 dBFS tone (measured -142 dB). (The old soft knee
-// asymptoted at 2*threshold and never reached it, capping the reduction short of any deep
-// target.)
+// Sine Limiter knee (task 01; the range is capped at -96 dB in task 01b). Linear up to
+// `threshold`, then a hard-knee roll-off that is bounded by a FLOOR at 0.1 * threshold
+// (20 dB below the knee). The value is continuous at the knee (out = threshold there) and
+// strictly monotone down to the floor as x -> inf. Bounding the output by the floor is what
+// makes the deepest setting able to drive a full-scale partial to <= 10^(threshold_dB - 20 dB):
+// at the deepest setting (threshold = 10^(-96/20), i.e. -96 dBFS) that is
+// <= 10^(-116/20) = -116 dBFS. The makeup gain in refinePeaks (task 01b) then restores the
+// overall level, so the limiter is heard as a spectral distortion, not a volume drop.
+// (The old soft knee asymptoted at 2*threshold and never reached it, capping the reduction
+// short of any deep target.)
 // threshold <= 0 or >= 1 (i.e. 0 dB = full scale) means "off" and returns x unchanged.
 inline float softLimit (float x, float threshold) noexcept
 {
