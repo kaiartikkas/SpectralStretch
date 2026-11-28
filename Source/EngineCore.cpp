@@ -305,4 +305,60 @@ void SpectralEngine::loadFrameN (const Channel& ch, double center, int n, const 
     }
 }
 
+// ---------------------------------------------------------- read-only UI
+// A pure read of existing state for the editor's spectrograph (task 17,
+// spec §3): the live partials of the sine bank (freq/amp — the same state
+// renderSample() renders) and the smoothed noise-floor shape between them.
+// No writes, no non-const calls, no engine-state allocation (only the
+// returned copy allocates). Null channels (engine not prepared yet) yield
+// an empty view. The audio path is structurally unaffected — run_tests
+// compiles this TU but never calls it.
+SpectrumView SpectralEngine::takeSpectrumView() const noexcept
+{
+    SpectrumView v;
+    v.sampleRate = fs;
+    v.fftSize = N;
+    v.hop = hop;
+    v.latency = latency;
+
+    for (int c = 0; c < nCh; ++c)
+    {
+        const auto* ch = chan[static_cast<size_t> (c)].get();
+        if (ch == nullptr)
+            continue;   // not prepared yet — no state to read
+
+        ChannelView cv;
+        cv.residual = residual;
+
+        // Live slots in render order: s in [0, loopCount), alive[s] != 0.
+        cv.partials.reserve (static_cast<size_t> (ch->loopCount));
+        for (int s = 0; s < ch->loopCount; ++s)
+        {
+            if (ch->alive[static_cast<size_t> (s)] == 0)
+                continue;
+            PartialInfo pi;
+            pi.freq = ch->trkFreq[static_cast<size_t> (s)];
+            pi.amp = ch->bank.amp[static_cast<size_t> (s)];
+            cv.partials.push_back (pi);
+        }
+
+        // Smoothed noise-floor shape, one entry per fine band (the first
+        // bandLoHz.size() of bandRms are the real bands).
+        const size_t nBands = bandLoHz.size();
+        cv.noiseBandHz.resize (nBands);
+        cv.noiseBandRms.resize (nBands);
+        for (size_t b = 0; b < nBands; ++b)
+        {
+            cv.noiseBandHz[static_cast<size_t> (b)] =
+                std::sqrt (bandLoHz[static_cast<size_t> (b)] * bandHiHz[static_cast<size_t> (b)]);
+            cv.noiseBandRms[static_cast<size_t> (b)] = ch->bandRms[static_cast<size_t> (b)];
+        }
+
+        v.channels.push_back (std::move (cv));
+        ++v.numChannels;
+    }
+
+    return v;
+}
+
 } // namespace ss

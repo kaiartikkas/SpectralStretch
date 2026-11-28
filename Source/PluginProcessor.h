@@ -50,6 +50,15 @@ public:
     int getEngineLatencySamples() const;   // engine.getLatencySamples()
     int getBankSize() const;               // configured partial count (2..512, the `bankSize` choice)
 
+    // ---- Read-only live-spectrum snapshot for the editor (task 17, spec §3) ----
+    // The single lock-serialised read the spectrograph uses (task 18 will
+    // extend the same pattern with buffer/playhead fields): takes
+    // engineLock (the audio thread holds it during a render block) and
+    // returns a copy of the engine's live analysis state. engine
+    // .takeSpectrumView() is a const pure read — no writes, no behaviour
+    // change, no audio-path involvement.
+    ss::SpectrumView getEngineSpectrumView() const;
+
 private:
     static juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout();
 

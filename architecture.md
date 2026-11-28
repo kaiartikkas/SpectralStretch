@@ -43,7 +43,7 @@ its `checkKnown` was promoted to a real phase-invariant + drift-free `check` (se
 
 | File | Role | Key functions |
 |---|---|---|
-| `SpectralEngine.h` | API surface, `Params` struct, per-channel `Channel` state, tuning constants | `prepare` / `reprepare`, `renderSample`, `setSeed` / `setBankSize` / `setResidual`, `autoFFTSize`, `writeFrame` / `delayedDry`, `resetSynth` |
+| `SpectralEngine.h` | API surface, `Params` struct, per-channel `Channel` state, tuning constants | `prepare` / `reprepare`, `renderSample`, `setSeed` / `setBankSize` / `setResidual`, `autoFFTSize`, `writeFrame` / `delayedDry`, `resetSynth`, `SpectrumView` / `takeSpectrumView()` (task 17, const pure-read UI snapshot) |
 | `SpectralMath.h` | Fast math + real FFT (stable, rarely touched) | `fastSinCos`, `fastAtan2`, `fastLog`, `softLimit` (sine limiter), `RealFFT` (radix-2 + split, `forward`/`inverse`) |
 | `PartialBank.h` | Per-channel synthesis voices | `PartialBank::render` (AVX2/FMA or scalar), `NoiseLayer` (overlap-add ring, `nextAngle` xorshift) |
 | `EngineCore.cpp` | Setup, reset, per-sample render, playhead, frame loading | `allocate`, `prepare`, `reprepare`, `autoFFTSize`, `resetSynth`, `renderSample`, `advancePlayhead`, `copyRange`, `loadFrameN` |
@@ -55,6 +55,7 @@ its `checkKnown` was promoted to a real phase-invariant + drift-free `check` (se
 | `UiTheme.h/.cpp` | Standing UI theme (task 13) — palette tokens, fonts, spacing, shared drawing helpers | `drawSharpBox`, `drawText`, `drawSectionTitle`, `bg/panel/line/text/muted/accent`, `s1..s4` |
 | `UiControls.h/.cpp` | Sharp control primitives (task 13) — APVTS-bound widgets for the UI | `UiBound` (value get/set + repaint), `UiSquareKnob`, `UiMeter`, `UiSwitch`, `UiSegmented`, `UiStepper`, `UiSectionPanel` |
 | `UiEditor.h/.cpp` | The custom editor (task 14) — the spec §2 vertical section stack, sizes, slots | `SpectralStretchEditor` (8-section column, 560×760 / 420×560), `UiEditor::PlaceholderSlot` (task 17/18 slots, `install()`), `UiEditor::StatusReadout` (HEADER readout), `UiEditor::HeaderRow` (`enabled` switch) |
+| `UiSpectrum.h/.cpp` | SPECTRUM hero display (task 17) — live partials + residual spectrograph from a read-only engine snapshot | `UiSpectrum` (30 fps `juce::Timer` → `getEngineSpectrumView()`, log-Hz grid + linear bonus axis, accent partial bars, residual band fill, top-right readout; `paint` reads only the stored `SpectrumView`) |
 
 The per-hop pipeline is **one method per step**; the header comment in `Partials.cpp` is
 canonical — reproduced here:
@@ -398,6 +399,76 @@ does not exist — use `OwnedArray<Component>`; `jround` is absent — use `std:
 `Graphics::fillRect` has no `(rect, colour)` overload — `setColour` then `fillRect`;
 `Font(String, float, int)` and `Font::getStringWidth` are deprecated — use `FontOptions`
 (+ `.boldened()`) and `GlyphArrangement::getStringWidthInt`.
+
+### Spectrograph (task 17)
+
+The SPECTRUM slot is now the **live analysis display** — a real-time view of the
+spectrum: the peak partials (the sine bank being synthesized) plus the residual/noise
+band. New file `UiSpectrum.h/.cpp`; installed by the editor via the task-14 slot API
+(`spectrumSlot.install (*new UiSpectrum (p))`, so the slot/editor owns it and it keeps
+filling the slot on every resize).
+
+**Engine side — one additive `const` accessor (guardrail §8).**
+`SpectralEngine` gained a read-only snapshot type and getter — **the only engine diff
+in the task** (verified: `git diff` on the engine/processor files is insertions-only,
+`processBlock` and the per-hop path are untouched, ctest green):
+
+* `SpectralEngine.h`: `struct PartialInfo { freq, amp }`, `struct ChannelView
+  { partials, noiseBandHz, noiseBandRms, residual }`, `struct SpectrumView
+  { sampleRate, fftSize, hop, latency, numChannels, channels }` — plain values,
+  declared above `Params`; and `SpectrumView takeSpectrumView() const noexcept;`.
+* `EngineCore.cpp`: the `takeSpectrumView()` body — a pure read per channel: the live
+  sine-bank slots (`s ∈ [0, loopCount)` with `alive[s] != 0`; `trkFreq[s]` / `bank.amp[s]`
+  — the same state `renderSample` renders), plus the smoothed noise-floor shape
+  (`bandRms` per fine band, band-centre Hz = `sqrt(bandLoHz·bandHiHz)`, the engine's
+  own `prepareNoise` geometric-mean convention) and the engine `residual`. No state
+  writes, no non-const calls, no engine-state allocation (only the returned copy
+  allocates). Unprepared channels (null) yield an empty view.
+* `PluginProcessor.h/.cpp`: `ss::SpectrumView getEngineSpectrumView() const` — the
+  task-14 getter pattern (takes `engineLock`, forwards to the const engine getter);
+  the single lock-serialised UI read. `createParameterLayout()` byte-unchanged.
+
+**Threading (spec §3 refresh):** `UiSpectrum` is a `juce::Timer` at **30 fps** on the
+message thread: `timerCallback()` → `view = proc.getEngineSpectrumView(); repaint();`.
+`paint()` reads **only the stored `view`** — lock-free, never touches the engine or the
+APVTS. The audio thread is not touched by anything in the file.
+
+**Drawing (all UiTheme tokens, radius 0, 1px lines):**
+* `bg` background, 1px `line` border.
+* **Axis tab (top-left):** LOG (the required default) / HZ bonus toggle (spec §3 bonus;
+  the Harmor "Oct / Hz" switch, §6) — click to switch, active mode in `accent`.
+* **Grid:** vertical 1px `line` ticks, 20 Hz → Nyquist; octaves full-height + labels
+  (muted, 10px, collision-skipped); 1 kHz minor ticks; 1px baseline. Linear bonus axis:
+  adaptive 1k/2k/4k…-multiple ticks.
+* **Residual band:** flat fill per fine band, height ∝ `bandRms × residual` on the
+  0…−60 dB scale; colour = `accent` at low alpha (0.25) **only when `residual > 0`**,
+  else `panel` (the §3 conditional). No gradient.
+* **Partial bars:** one 2px `accent` vertical bar per live partial at x = axis(f)
+  (log-Hz default), height ∝ `20·log10(amp)` clamped to 0…−60 dB, 1px `accent` cap.
+  No area fill between partials, no smoothing.
+* **Readout (top-right):** `N part · R% · FFT nnnn` in `readoutFont()` (the 11px
+  monospace tabular font), `text` colour.
+* Standby (engine unprepared): muted "standby" caption in the plot area.
+
+**§3 conformance (line by line):** data source ✓ (live partials + residual band, the
+Harmor visual-feedback borrow); axis ✓ (20 Hz→Nyquist, log-Hz default + linear bonus);
+grid ✓ (octave + 1 kHz minor, 1px lines); partials ✓ (one bar per live partial,
+x = log f, height ∝ 20·log10 amp, accent + 1px cap, no area/smoothing); residual ✓
+(flat translucent fill, `bandRms × residual`, accent low-alpha iff residual > 0 else
+panel); refresh ✓ (30 fps message-thread snapshot, paint lock-free); readout ✓ (partial
+count, residual %, applied FFT, tabular); style ✓ (tokens only, radius 0, 1px borders —
+the sharpness audit greps find nothing in `Source/Ui*.*`). Honesty clause: headless —
+verified by the audits + this table, not by sight.
+
+**JUCE 8.0.4 quirks hit (task 17):** `juce::String` in this checkout has **no
+`removeSuffix` and no `dropLast`** — substring/`endsWith` it; `std::vector` members
+obviously want `empty()`, not `isEmpty()`. (Both stock-JUCE habits, absent here.)
+
+**Audit results:** sharpness grep (`roundRect|CornerRadii|setRadius|Gradient|dropShadow|
+glow` on `Source/Ui*.*`) → 0 hits; colour-literal grep (`0x…`) → only `UiTheme.cpp`;
+engine/processor `git diff` → insertions only (the 1 deletion is the
+`target_sources` closing line in `CMakeLists.txt`). ctest **0 FAIL / 0 KNOWN-ISSUE**;
+plugin (VST3 + Standalone) builds clean.
 
 ## 6. Determinism & threading
 

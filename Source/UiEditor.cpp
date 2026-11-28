@@ -1,5 +1,6 @@
 #include "UiEditor.h"
 #include "PluginProcessor.h"
+#include "UiSpectrum.h"
 
 #include <cmath>
 
@@ -278,6 +279,13 @@ SpectralStretchEditor::SpectralStretchEditor (SpectralStretchAudioProcessor& p)
     headerPanel.addRow (headerRow);        //    the HEADER's one 32px row
     addChildComponent (&spectrumSlot);     // 1 SPECTRUM  (task 17 slot)
     addChildComponent (&playheadSlot);     // 2 PLAYHEAD  (task 18 slot)
+
+    // Task 17 — the SPECTRUM hero display (spec §3): the live partials +
+    // residual spectrograph fills the reserved slot (full width, ≥120px).
+    // install() keeps it filling the slot on every resize and hides the
+    // placeholder caption; the slot (and thus the editor) owns it.
+    auto* spectrumDisplay = new UiSpectrum (p);
+    spectrumSlot.install (*spectrumDisplay);
     addChildComponent (&timePitchPanel);   // 3 TIME & PITCH   (task 15 fills)
     addChildComponent (&partialsPanel);    // 4 PARTIALS       (task 15 fills)
     addChildComponent (&residualPanel);    // 5 RESIDUAL       (task 16 fills)

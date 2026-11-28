@@ -344,6 +344,15 @@ int SpectralStretchAudioProcessor::getBankSize() const
     return 2 << index;
 }
 
+ss::SpectrumView SpectralStretchAudioProcessor::getEngineSpectrumView() const
+{
+    // The single lock-serialised UI read (task 17, spec §3): the engine
+    // getter is a const pure read (EngineCore.cpp) — this only adds the
+    // lock, never a write.
+    juce::ScopedLock lock (engineLock);
+    return engine.takeSpectrumView();
+}
+
 //==============================================================================
 juce::AudioProcessorEditor* SpectralStretchAudioProcessor::createEditor()
 {

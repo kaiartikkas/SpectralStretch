@@ -45,7 +45,9 @@ target_sources(SpectralStretch5
         Source/UiControls.h
         Source/UiControls.cpp
         Source/UiEditor.h
-        Source/UiEditor.cpp)
+        Source/UiEditor.cpp
+        Source/UiSpectrum.h
+        Source/UiSpectrum.cpp)
 
 target_compile_definitions(SpectralStretch5
     PUBLIC

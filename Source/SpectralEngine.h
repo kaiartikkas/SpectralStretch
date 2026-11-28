@@ -41,6 +41,39 @@ namespace ss
 //   interpolation (cubic = v4 behaviour).
 // Interpolation of the analysis frames: off = stepped (no interpolation, granular sound),
 // linear, cubic (default, v4 behaviour).
+// ============================================================================
+// Read-only analysis snapshot for the UI (task 17, spec §3).
+// A plain copy of existing per-channel state for the editor's spectrograph —
+// the live partials being synthesized and the smoothed noise-floor shape.
+// NO new engine state and NO behaviour change: `takeSpectrumView()` (below)
+// is a `const noexcept` pure read of the members the audio path already
+// writes (EngineCore.cpp), so the audio path and the ctest oracle are
+// structurally unaffected. This is the guardrail's one exception (spec §8).
+// ============================================================================
+struct PartialInfo
+{
+    float freq = 0.0f;   // Hz
+    float amp = 0.0f;    // linear amplitude (already shaped by comp/envGain)
+};
+
+struct ChannelView
+{
+    std::vector<PartialInfo> partials;   // live partials, in render order
+    std::vector<float> noiseBandHz;      // fine-band centre Hz
+    std::vector<float> noiseBandRms;     // smoothed noise-floor shape (linear)
+    float residual = 0.0f;               // engine residual, 0..1
+};
+
+struct SpectrumView
+{
+    double sampleRate = 0.0;
+    int fftSize = 0;
+    int hop = 0;
+    int latency = 0;
+    int numChannels = 0;
+    std::vector<ChannelView> channels;
+};
+
 enum class Interp { off, linear, cubic };
 struct Params
 {
@@ -100,6 +133,12 @@ public:
     int getLatencySamples() const noexcept { return latency; }
     int getFFTSize() const noexcept { return N; }
     int getHopSize() const noexcept { return hop; }
+
+    // Read-only UI snapshot (task 17, spec §3): copies the live partials
+    // (freq/amp per channel) + the smoothed noise-floor shape. Pure reads of
+    // existing members — no state writes, no non-const calls, no engine-state
+    // allocation (only the returned copy allocates). See EngineCore.cpp.
+    SpectrumView takeSpectrumView() const noexcept;
 
     void setSeed (int newSeed, bool force = false);
     void setBankSize (int n) noexcept { bankSize = std::clamp (n, 2, kMaxPartials); }
