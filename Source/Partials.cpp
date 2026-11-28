@@ -441,6 +441,24 @@ void SpectralEngine::updateRotors (Channel& ch, int np, const Params& p)
         ch.prevEffC[static_cast<size_t> (s)] = fEffC;
         ch.trkFreq[static_cast<size_t> (s)] = f;
 
+        // (task 04 fix) Undo the previous hop's temporary FM rotation BEFORE the phase-lock
+        // prediction sees the rotor state. This keeps the coherent offset out of the lock's
+        // error (no depth amplification at lockW = 1) and out of the free-running paths
+        // (lockW = 0 at speed != 1, pitch != 0 and for ghosts), where carrying it would
+        // integrate into a runaway vibrato. A born slot is re-seeded from the measured phase
+        // below, so it has no pending offset.
+        if (!born && ch.fmPrevActive)
+        {
+            const float pc = ch.fmPrevCos[static_cast<size_t> (s)];
+            const float ps = ch.fmPrevSin[static_cast<size_t> (s)];
+            const float zr0 = bank.zr[static_cast<size_t> (s)];
+            const float zi0 = bank.zi[static_cast<size_t> (s)];
+            bank.zr[static_cast<size_t> (s)] = zr0 * pc + zi0 * ps;   // rotate by -delta
+            bank.zi[static_cast<size_t> (s)] = zi0 * pc - zr0 * ps;
+        }
+        ch.fmPrevCos[static_cast<size_t> (s)] = 1.0f;
+        ch.fmPrevSin[static_cast<size_t> (s)] = 0.0f;
+
         float sw, cw;
         fastSinCos (kTwoPi * fAvgC, sw, cw);
 
@@ -530,6 +548,8 @@ void SpectralEngine::updateRotors (Channel& ch, int np, const Params& p)
         // depth uses the shared φ (identical for both channels and every partial), scaled by
         // this partial's rank emphasis. Phase-only: rotate the unit rotor state, never the
         // amplitude/step. Ghosts (task 03) are ordinary peaks in this loop, so clones wobble too.
+        // The rotation is TEMPORARY: stored here and undone before the lock on the next hop
+        // (see the undo block above), so it neither accumulates nor feeds the phase-lock error.
         if (fmOn)
         {
             const float delta = fmScale * fmEmphasis (j, np, fmHighEmp);
@@ -538,8 +558,11 @@ void SpectralEngine::updateRotors (Channel& ch, int np, const Params& p)
             const float zr0 = bank.zr[static_cast<size_t> (s)], zi0 = bank.zi[static_cast<size_t> (s)];
             bank.zr[static_cast<size_t> (s)] = zr0 * cs - zi0 * sn;
             bank.zi[static_cast<size_t> (s)] = zi0 * cs + zr0 * sn;
+            ch.fmPrevCos[static_cast<size_t> (s)] = cs;
+            ch.fmPrevSin[static_cast<size_t> (s)] = sn;
         }
     }
+    ch.fmPrevActive = fmOn;
 }
 
 } // namespace ss

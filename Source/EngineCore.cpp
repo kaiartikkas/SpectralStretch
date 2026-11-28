@@ -108,6 +108,10 @@ void SpectralEngine::allocate (int fftSize)
         // (task 03) Clone spread: the per-slot detune is mirrored per channel, so a mono input's
         // L and R clones detune in opposite directions (identical at cloneSpread 0).
         ch->cloneSign = (c == 0) ? 1.0f : -1.0f;
+        // (task 04 fix) no pending FM rotation on a fresh engine
+        ch->fmPrevCos.assign (kMaxPartials, 1.0f);
+        ch->fmPrevSin.assign (kMaxPartials, 0.0f);
+        ch->fmPrevActive = false;
     }
 }
 
@@ -169,6 +173,10 @@ void SpectralEngine::resetSynth()
         std::fill (ch.matched.begin(), ch.matched.end(), static_cast<uint8_t> (0));
         std::fill (ch.prevEffC.begin(), ch.prevEffC.end(), 0.0f);
         std::fill (ch.trkFreq.begin(), ch.trkFreq.end(), 0.0f);
+        // (task 04 fix) clear the pending FM rotation (identity) and its flag
+        std::fill (ch.fmPrevCos.begin(), ch.fmPrevCos.end(), 1.0f);
+        std::fill (ch.fmPrevSin.begin(), ch.fmPrevSin.end(), 0.0f);
+        ch.fmPrevActive = false;
         std::fill (ch.bandRms.begin(), ch.bandRms.end(), 0.0f);
         std::fill (ch.envSlow.begin(), ch.envSlow.end(), 0.0f);
         ch.orderCount = 0;

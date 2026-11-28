@@ -229,6 +229,14 @@ private:
         NoiseLayer noise;
         uint32_t phaseRng = 1u;   // per-channel stream for phase decorrelation (seeded per channel, so L != R)
         float cloneSign = 1.0f;   // (task 03) +1 (L) / -1 (R): mirrors the clone-spread detune per channel (L != R)
+        // (task 04 fix) The coherent FM offset is a TEMPORARY per-hop rotation of the unit rotor
+        // state: applied for the hop, then undone at the start of the next updateRotors BEFORE
+        // the phase-lock prediction. Without the undo the lock both amplifies the offset (it
+        // reads the previous hop's δ as phase error at lockW = 1) and, wherever lockW == 0
+        // (speed != 1, pitch != 0, free-running ghosts), integrates it into a runaway vibrato.
+        // Stored per slot as the applied (cos, sin); identity (1, 0) = no pending offset.
+        std::vector<float> fmPrevCos, fmPrevSin;
+        bool fmPrevActive = false;   // any slot carries a pending rotation from the last hop
         float comp = 1.0f;
         bool compInit = false;
         std::vector<float> bandRms;     // smoothed noise-floor shape (fine bands)

@@ -1553,6 +1553,16 @@ int main (int argc, char** argv)
         addJob7 (tests[3].a, Settings ());                                          // (6) saw no-FM
         { Settings s; s.fmDepth = 1.0f; s.fmHighEmp = 1.0f; addJob7 (tests[3].a, s); } // (6) HE 100 %
         { Settings s; s.fmDepth = 1.0f; s.fmHighEmp = 0.0f; addJob7 (tests[3].a, s); } // (6) HE 0 %
+        // (7) invariance under the phase-lock state: speed 0.5, pitch +2 and a clone ghost all
+        // have lockW == 0 (the rotor free-runs), where a state-carrying FM offset accumulates.
+        // (speed 2 cannot be used: the playhead clamps to the write head, so effSpeed -> 1.)
+        { Settings s; s.speed = 0.5f; addJob7 (tests[0].a, s); }
+        { Settings s; s.speed = 0.5f; s.fmDepth = 1.0f; s.fmRate = 5.0f; addJob7 (tests[0].a, s); }
+        { Settings s; s.pitch = 2.0f; addJob7 (tests[0].a, s); }
+        { Settings s; s.pitch = 2.0f; s.fmDepth = 1.0f; s.fmRate = 5.0f; addJob7 (tests[0].a, s); }
+        { Settings s; s.cloneAmount = 0.5f; s.cloneSpread = 0.0f; addJob7 (tests[0].a, s); }
+        { Settings s; s.cloneAmount = 0.5f; s.cloneSpread = 0.0f;
+          s.fmDepth = 1.0f; s.fmRate = 5.0f; addJob7 (tests[0].a, s); }
         runJobs (jobs7);
         size_t ji7 = 0;
         const auto res7 = [&] () -> RenderEntry& { return g_entries[jobs7[ji7++].slot]; };
@@ -1649,6 +1659,36 @@ int main (int argc, char** argv)
                    && std::fabs (l1 - lB) < 1.0 && std::fabs (l0 - lB) < 1.0
                    && maxDiff > 1.0e-6,
                    "40-harmonic saw, FM Depth 100 %: HE 0 % and 100 % finite, level-matched, measurably different", buf7);
+        }
+        { // (7) the RENDERED modulation depth is the nominal 0.8 rad and does not depend on the
+          // phase-lock state. A 0.8-rad phase modulation leaves a carrier of J0(0.8) = -1.45 dB.
+          // Before the task-04 fix the per-hop offset was carried in the locked rotor state, so
+          // the lock amplified it at defaults (~1.5x -> -3.5 dB) and, wherever lockW == 0
+          // (speed != 1, pitch != 0, free-running ghosts), integrated it into a runaway vibrato
+          // (carrier collapse). The four cases must now agree with each other and with J0(0.8).
+            Audio& wS2  = res7 ().wet;
+            Audio& wS2f = res7 ().wet;
+            Audio& wP2  = res7 ().wet;
+            Audio& wP2f = res7 ().wet;
+            Audio& wCl  = res7 ().wet;
+            Audio& wClf = res7 ().wet;
+            const double d440 = toneDb (g_entries[jobs7[3].slot].wet, 440.0, from, to)
+                              - toneDb (g_entries[jobs7[0].slot].wet, 440.0, from, to);
+            const double dS2  = toneDb (wS2f, 440.0, from, to) - toneDb (wS2, 440.0, from, to);
+            const double fP   = 440.0 * std::pow (2.0, 2.0 / 12.0);
+            const double dP2  = toneDb (wP2f, fP, from, to) - toneDb (wP2, fP, from, to);
+            const double dCl  = toneDb (wClf, 880.0, from, to) - toneDb (wCl, 880.0, from, to);
+            const double j0   = -1.4548;   // 20*log10(J0(0.8))
+            std::snprintf (buf7, sizeof buf7,
+                           "(carrier drop vs no-FM: depth 0.8 nominal %.2f dB (J0 %.2f) | speed 0.5 %.2f | "
+                           "pitch +2 %.2f | clone %.2f dB)",
+                           d440, j0, dS2, dP2, dCl);
+            check (allFinite (wS2f) && allFinite (wP2f) && allFinite (wClf)
+                   && std::fabs (d440 - j0) < 0.6
+                   && std::fabs (dS2 - d440) < 0.5
+                   && std::fabs (dP2 - d440) < 0.5
+                   && std::fabs (dCl - d440) < 0.7,
+                   "FM depth is the nominal 0.8 rad and invariant to speed/pitch/clones (no accumulation)", buf7);
         }
     }
 
