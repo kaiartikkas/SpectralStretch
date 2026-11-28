@@ -40,6 +40,16 @@ public:
 
     juce::AudioProcessorValueTreeState apvts;
 
+    // ---- Read-only status for the editor (task 14, spec §2 HEADER readout) ----
+    // Thin const forwards of the engine's existing getters (message thread
+    // only; they take engineLock, which the audio thread holds during a
+    // render block — the lock is const-correct, enter() is const). They
+    // change no audio path and are not part of the frozen parameter layout.
+    int getAppliedFFTSize() const;         // engine.getFFTSize()
+    int getEngineHop() const;              // engine.getHopSize()
+    int getEngineLatencySamples() const;   // engine.getLatencySamples()
+    int getBankSize() const;               // configured partial count (2..512, the `bankSize` choice)
+
 private:
     static juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout();
 

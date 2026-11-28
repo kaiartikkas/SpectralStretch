@@ -54,6 +54,7 @@ its `checkKnown` was promoted to a real phase-invariant + drift-free `check` (se
 | `PluginProcessor.cpp/.h` | JUCE APW glue | APVTS params + 20 ms smoothing, `prepareToPlay`, `timerCallback` (deferred FFT-size swap), `processBlock` (mix/gain/enable) |
 | `UiTheme.h/.cpp` | Standing UI theme (task 13) — palette tokens, fonts, spacing, shared drawing helpers | `drawSharpBox`, `drawText`, `drawSectionTitle`, `bg/panel/line/text/muted/accent`, `s1..s4` |
 | `UiControls.h/.cpp` | Sharp control primitives (task 13) — APVTS-bound widgets for the UI | `UiBound` (value get/set + repaint), `UiSquareKnob`, `UiMeter`, `UiSwitch`, `UiSegmented`, `UiStepper`, `UiSectionPanel` |
+| `UiEditor.h/.cpp` | The custom editor (task 14) — the spec §2 vertical section stack, sizes, slots | `SpectralStretchEditor` (8-section column, 560×760 / 420×560), `UiEditor::PlaceholderSlot` (task 17/18 slots, `install()`), `UiEditor::StatusReadout` (HEADER readout), `UiEditor::HeaderRow` (`enabled` switch) |
 
 The per-hop pipeline is **one method per step**; the header comment in `Partials.cpp` is
 canonical — reproduced here:
@@ -229,6 +230,63 @@ are the six token definitions in `UiTheme.cpp`.
     s2 gaps (rows owned by the panel via `OwnedArray<Component>`).
 * **States** per §1.4: hover = accent border (fill unchanged); pressed/selected = accent
   fill with bg text. No animation, no radius, no shadow anywhere.
+
+### Editor skeleton (task 14)
+
+`createEditor()` now returns a custom **`SpectralStretchEditor`** (`UiEditor.h/.cpp`) —
+`GenericAudioProcessorEditor` is gone. It is the spec §2 stack: **one vertical column of
+eight full-width sections, top → bottom, in exactly this order** (the constructor's
+`addChildComponent` chain is the conformance anchor — audit greps it):
+
+1. **HEADER** — `UiSectionPanel` (title = the plugin name) with one 32px row
+   (`UiEditor::HeaderRow`): a muted "ENABLED" caption, a **`UiSwitch` bound to `enabled`**
+   (the only parameter control wired in task 14), and `UiEditor::StatusReadout`
+   (right-aligned readout: `FFT N · hop H · B partials · L ms`, from the processor's new
+   read-only getters, repainting on `fftSize`/`bankSize` changes).
+2. **SPECTRUM** — `UiEditor::PlaceholderSlot("SPECTRUM (task 17)")`, 1px `line` border,
+   `panel` fill, muted caption, **reserved min-height 120px** (layout weight 132).
+3. **PLAYHEAD** — `UiEditor::PlaceholderSlot("PLAYHEAD (task 18)")`, same anatomy
+   (min-height 120px, weight 120).
+4. **TIME & PITCH** — `UiSectionPanel` shell, title only (controls: task 15).
+5. **PARTIALS** — `UiSectionPanel` shell (task 15).
+6. **RESIDUAL** — `UiSectionPanel` shell (task 16).
+7. **ENVELOPE & SHAPE** — `UiSectionPanel` shell (task 16).
+8. **OUTPUT** — `UiSectionPanel` shell (task 16).
+
+**Sizing (R1):** preferred **560×760**, minimum **420×560** — `SpectralStretchEditor::
+getPreferredBoundsSize()` / `getMinimumBoundsSize()` (static anchors, audited in code);
+`setResizable(true, true)` + `setResizeLimits(420, 560, 8192, 8192)` enforce the floor
+(the host window owns the drag; JUCE 8's `setResizeLimits` treats max == min as *fixed*,
+so the maximum is given generously — see the notes below). **Layout:** `resized()` gives
+each section its proportional share of the available height using per-section weights
+(`sectionWeights`, the §2 min-heights, sum 644 = 760 − margins − gaps), with s4 outer
+margin and s3 gaps — so the stack keeps its order and proportions at any window size and
+DPI scale (integer math only; JUCE scales the component tree).
+
+**Task 17/18 slot API:** `getSpectrumSlot()` / `getPlayheadSlot()` return the
+`PlaceholderSlot`; its `install(Component&)` adds the display filling the slot (kept
+filling on every resize) and hides the placeholder caption. The slots are already in the
+column, so 17/18 drop their components in with no re-layout.
+
+**Processor surface (read-only, guardrail-clean):** `SpectralStretchAudioProcessor` gained
+four `const` status getters — `getAppliedFFTSize()` / `getEngineHop()` /
+`getEngineLatencySamples()` (each takes `engineLock` and forwards to the engine's existing
+`getFFTSize()` / `getHopSize()` / `getLatencySamples()`) and `getBankSize()` (the
+`bankSize` choice → 2…512, same mapping as `processBlock`). Message-thread only, no audio
+path, and `createParameterLayout()` is **byte-unchanged** (saved-state guardrail).
+
+**JUCE 8.0.4 checkout notes (task 14 additions; these APIs differ from stock — verify
+before use):** `AudioProcessorValueTreeState` has **per-ID parameter listeners only**
+(`addParameterListener (StringRef, Listener*)`; there is no whole-state `addParameterListener
+(Listener*)` overload) — register per parameter id. `Rectangle::withTrimmed (x, y)` does
+not exist — use `withTrimmedTop` / `withTrimmedLeft`. `Component` exposes **no
+preferred-size virtuals** in this build — the editor reports its sizes through the static
+`getPreferredBoundsSize()` / `getMinimumBoundsSize()` accessors instead.
+`AudioProcessorEditor::setResizable (bool, bool)` and `setResizeLimits (minW, minH, maxW,
+maxH)` do exist (the editor class lives in `juce_audio_processors` in JUCE 8), but
+`setResizeLimits` clamps `max = max(min, max)`, so passing 0 as "no maximum" makes the
+window a *fixed* 420×560 — pass an explicit generous maximum. `CriticalSection::enter()`
+is `const`, so a `ScopedLock` works from a `const` getter on a non-mutable lock.
 
 **JUCE 8.0.4 checkout notes** (these APIs differ from stock — verify before use):
 `PopupMenu::showMenu` is compiled out (modal loops not permitted in plugin builds) —

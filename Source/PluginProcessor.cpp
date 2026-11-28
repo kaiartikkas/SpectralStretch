@@ -1,4 +1,5 @@
 #include "PluginProcessor.h"
+#include "UiEditor.h"
 
 const char* SpectralStretchAudioProcessor::version = "5.0.0";
 const juce::StringArray SpectralStretchAudioProcessor::bankSizeChoices { "2", "4", "8", "16", "32", "64", "128", "256", "512" };
@@ -315,9 +316,38 @@ void SpectralStretchAudioProcessor::processBlock (juce::AudioBuffer<float>& buff
 }
 
 //==============================================================================
+// Read-only status getters for the editor's HEADER readout (task 14).
+// Message-thread only; each takes engineLock (the audio thread holds it
+// during a render block) and reads engine state — no audio path, no writes.
+int SpectralStretchAudioProcessor::getAppliedFFTSize() const
+{
+    juce::ScopedLock lock (engineLock);
+    return engine.getFFTSize();
+}
+
+int SpectralStretchAudioProcessor::getEngineHop() const
+{
+    juce::ScopedLock lock (engineLock);
+    return engine.getHopSize();
+}
+
+int SpectralStretchAudioProcessor::getEngineLatencySamples() const
+{
+    juce::ScopedLock lock (engineLock);
+    return engine.getLatencySamples();
+}
+
+int SpectralStretchAudioProcessor::getBankSize() const
+{
+    // The configured partial count, same mapping as processBlock's setBankSize.
+    const int index = juce::jlimit (0, 8, static_cast<int> (bankSizeParam->load() + 0.5f));
+    return 2 << index;
+}
+
+//==============================================================================
 juce::AudioProcessorEditor* SpectralStretchAudioProcessor::createEditor()
 {
-    return new juce::GenericAudioProcessorEditor (*this);
+    return new SpectralStretchEditor (*this);
 }
 
 void SpectralStretchAudioProcessor::getStateInformation (juce::MemoryBlock& destData)
