@@ -483,7 +483,9 @@ namespace UiControls
         // Show the current value (the parameter's default) on first paint —
         // parameterChanged only fires on later changes (task 15).
         field.setText (getText(), false);
-        addChildComponent (field);
+        // addAndMakeVisible — JUCE 8 children are invisible until made
+        // visible (task 01; architecture.md §5).
+        addAndMakeVisible (field);
     }
 
     void UiStepper::paint (juce::Graphics& g)
@@ -613,6 +615,13 @@ namespace UiControls
         // Non-owning: the panel displays the row; the caller (the editor)
         // owns it. This OwnedArray-free build has no takeOwnership option,
         // and an owning add would double-delete a member row on shutdown.
+        // Task 01 (root cause A, part 2): the row must actually be a child
+        // component of the panel — before the fix this only tracked it for
+        // layout, so the row (and every control inside it) was outside the
+        // paint tree entirely: never painted, never receiving mouse events.
+        // addAndMakeVisible(Component&) is the non-owning overload, so
+        // ownership stays with the editor as documented.
+        addAndMakeVisible (&row);
         rows.add (&row);
         return rows.size() - 1;
     }

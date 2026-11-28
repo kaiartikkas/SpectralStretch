@@ -267,9 +267,10 @@ eight full-width sections, top → bottom, in exactly this order** (the construc
 
 **Sizing (R1):** preferred **560×760**, minimum **420×560** — `SpectralStretchEditor::
 getPreferredBoundsSize()` / `getMinimumBoundsSize()` (static anchors, audited in code);
-`setResizable(true, true)` + `setResizeLimits(420, 560, 8192, 8192)` enforce the floor
-(the host window owns the drag; JUCE 8's `setResizeLimits` treats max == min as *fixed*,
-so the maximum is given generously — see the notes below). **Layout (final, task 19):**
+`setResizable(true, false)` (task 01 — host/WM resize only, no plugin-side grip; see the
+"Rendering & resize (task 01)" note below) + `setResizeLimits(420, 560, 8192, 8192)`
+enforce the floor (JUCE 8's `setResizeLimits` treats max == min as *fixed*, so the
+maximum is given generously — see the notes below). **Layout (final, task 19):**
 the stack is the content of a `juce::Viewport` — spec §2's own fit mechanism — sized by
 the editor's `resized()`: the viewport fills the s4-margin-inset area, and the column
 is set to `max(viewport height, 992px)` tall and to the viewport width minus the 8px
@@ -304,6 +305,84 @@ filling on every resize by the slot's `resized()`, and JUCE repaints a component
 bounds changed; both displays also repaint at 30 fps on their timers) and hides the
 placeholder caption. The slots are already in the column, so 17/18 drop their components
 in with no re-layout.
+
+### Rendering & resize (task 01)
+
+**Root cause A — the blank render was a paint-tree bug, not a layout/clip bug.** The
+reported symptom (a live host drawing only the editor background + the bottom-right grip,
+none of the eight sections) came from two compounding defects:
+
+1. **Invisible children (this JUCE 8.0.4's default).** A fresh `Component` is *invisible*
+   until explicitly made visible: `Component::Component()` leaves `componentFlags(0)`
+   (juce_Component.cpp:220), `visibleFlag` is bit 0 (juce_Component.h:2659; `isVisible()`
+   reads it, :131), and the child-paint loop gates every child on `child.isVisible()`
+   (juce_Component.cpp:1699). The constructor used `addChildComponent(...)` for the
+   viewport, the five section panels, the header switch/status, the row controls and the
+   stepper field — so all of them sat in the tree but never painted. JUCE's own `Viewport`
+   constructor shows the intended usage: `addAndMakeVisible(contentHolder)`
+   (juce_Viewport.cpp:159).
+2. **Rows never parented.** `UiSectionPanel::addRow` only did `rows.add(&row)` (layout
+   tracking); the `HeaderRow` and all seven `ControlRow`s (+ knobs/switches/meters/
+   steppers) were never added as child components, so they were outside the paint tree
+   regardless of visibility.
+
+**Fix A (`UiEditor.cpp`, `UiControls.cpp`):** replace `addChildComponent` with the
+non-owning `addAndMakeVisible(Component&)` overload (juce_Component.h:759) at the eight
+sites (PlaceholderSlot::install, the HeaderRow ctor, ControlRow::addControl, the viewport,
+the five column panels, the stepper field), and have `UiSectionPanel::addRow` call
+`addAndMakeVisible(&row)` *before* `rows.add(&row)` (ownership stays with the editor, as
+documented). `UiSegmented`'s `fallback` child is deliberately left hidden
+(`addChildComponent`, toggled visible on demand).
+
+**Root cause B — the grip.** `setResizable(true, true)` attached a
+`ResizableCornerComponent` (juce_AudioProcessorEditor.cpp:72-85) whose `mouseDrag` calls
+`constrainBoundsAndResizeForComponent` on **every mouse-move**. In a hosted VST3 editor
+(Bitwig external hosting = the plugin is its own process with its own X window) that is a
+*synchronous VST3 window-resize IPC round-trip per pixel* — the "slow, traces the cursor"
+lag — and the newly exposed X area stays black until the repaint lands a few ms later —
+the artefacts. Host/WM-driven resize is batched, which is why "expanding via the window
+manager works fine". **Fix B (`UiEditor.cpp`):** `setResizable(true, false)` —
+`resizableByHost` stays true (the host window and the Standalone holder keep driving our
+`resized()`; `StandalonePluginHolder` checks `editor->isResizable()` ==
+`resizableByHost`, juce_AudioProcessorEditor.h:153) but the grip is not attached
+(`resizableCorner = nullptr`), so there is no plugin-side resize path. `setResizeLimits`
+is unchanged and still **last** in the constructor (task-20 ordering preserved).
+
+**Root cause C — a latent font-shaper segfault, found once A made the UI paint.**
+`UiTheme::readoutFont()` passed the literal string `"monospace"` as a face name.
+`"monospace"` is a *fontconfig alias*, not an installed family (probe: `'monospace' in
+families: NO`; `'DejaVu Sans Mono' in families: yes`), so it resolved to a null native
+typeface; the first text shape then hit `nativeFont == nullptr` in `lowLevelShape`
+(juce_SimpleShapedText.cpp:470-473, `jassertfalse; return {}` — silent in release) and
+`beyondEnd` ran `--it` on the resulting empty vector (juce_SimpleShapedText.cpp:1107-1121)
+→ SIGSEGV. It was latent while the UI was blank (no text was ever shaped); fixing the
+visibility made it fire on the first paint. **Fix C (`UiTheme.cpp`):** a `monoFace()`
+helper returning `juce::Font::getDefaultMonospacedFontName()` (the `<Monospaced>`
+placeholder, mapped per-platform by `DefaultFontInfo::getRealFontName`,
+juce_Fonts_linux.cpp:117-124); `readoutFont()` now builds on `monoFace()`, mirroring the
+existing `sansFace()` pattern.
+
+**Verification (ladder + gates).** `vst3smoke` phase 5 (the task-01 extension) dumps the
+live tree at 420×560 / 560×760 / 900×900: all eight sections non-zero and inside the
+editor, both displays installed and non-zero, the grip **ABSENT**, and at 560×760 the
+HEADER + SPECTRUM + PLAYHEAD + first control section all on-screen. The ladder A/B (column
+as a direct child, no Viewport, scratch branch) left the sections *still* invisible —
+confirming the cause was visibility/parenting, not the Viewport. Headless
+`createComponentSnapshot` renders the full UI to PNG (677 distinct colours at 560×760,
+including the `accent` token); the pre-fix snapshot was a uniform `bg` fill + the 18×18
+grip — i.e. the user's screenshot, reproduced. Engine battery unchanged (0 FAIL / 0
+KNOWN-ISSUE); `createParameterLayout()` and all engine sources byte-identical;
+sharpness/colour audits 0. The `vst3smoke` editor is also made visible
+(`setVisible(true)`) to match the hosted path, where a real host installs the editor as a
+visible child.
+
+> **Note on the saved-state log line.** The first-paint sanity check logs
+> `saved-state OK — 17/17 frozen parameter ids present (missing: %d)` with the argument
+> `17 - missing` (UiEditor.cpp:546-548). The **logic is correct** — `missing` counts ids
+> that failed `apvts.getParameter()`, and `jassert(missing == 0)` (which passes) proves all
+> 17 are present. But the **message text is inverted**: it prints the *present* count
+> under the "missing:" label, so a healthy run reads "(missing: 17)". Pre-existing (task
+> 19), out of scope for task 01, left as-is per "no speculative fixes"; flag for a follow-up.
 
 ### Controls: TIME & PITCH + PARTIALS (task 15)
 
@@ -785,6 +864,35 @@ that size (~0.2–0.5 s @ 48 kHz for a 2–4 s signal), not ~20 s.
   `ComponentPeer`, so no display is needed. Evidence: pre-fix bundle → SIGSEGV in
   `getWidth()` (exit 139, identical to the Bitwig cores); post-fix bundle → all checks pass,
   exit 0.
+* **Task 01 (FIXED) — UI rendered blank in a live host; plugin-side grip resize slow +
+  artefacts.** The editor painted only its background + the bottom-right grip; none of the
+  eight sections. **Root cause A (blank):** a paint-tree bug, not layout/clip — (1) in this
+  JUCE 8.0.4 a fresh `Component` is invisible until made visible
+  (`Component::Component()` leaves `visibleFlag==0`, juce_Component.cpp:220 /
+  juce_Component.h:2659; the paint loop gates children on `isVisible()`,
+  juce_Component.cpp:1699) and the constructor used `addChildComponent` (not
+  `addAndMakeVisible`) for the viewport + all sections + controls; and (2)
+  `UiSectionPanel::addRow` tracked rows for layout but never parented them, so the rows
+  and their controls were outside the paint tree entirely. **Fix A:** `addChildComponent`
+  → non-owning `addAndMakeVisible` at the eight sites, and `addRow` now parents the row
+  (`UiEditor.cpp`, `UiControls.cpp`). **Root cause B (grip):** `setResizable(true,true)`
+  attached a `ResizableCornerComponent` whose drag does a synchronous VST3 window-resize IPC
+  round-trip per mouse-move (hosted = its own X window) → the lag; the freshly exposed X
+  area is black until repaint → the artefacts. **Fix B:** `setResizable(true,false)` —
+  `resizableByHost` stays true (host/WM + Standalone still drive `resized()`), grip not
+  attached; `setResizeLimits` unchanged, still last (task-20 ordering kept). **Root cause C
+  (font, surfaced once A made the UI paint):** `UiTheme::readoutFont()` used the literal
+  `"monospace"` (a fontconfig *alias*, not an installed family) → null native typeface →
+  shaper `return {}` on empty (juce_SimpleShapedText.cpp:470-473) → `--it` on an empty
+  vector (:1107-1121) → SIGSEGV on the first text shape. **Fix C:** `monoFace()` =
+  `juce::Font::getDefaultMonospacedFontName()` (the `<Monospaced>` placeholder,
+  juce_Fonts_linux.cpp:117-124), mirroring `sansFace()`. **No engine change** —
+  `createParameterLayout()` + all engine sources byte-identical; battery 0 FAIL / 0
+  KNOWN-ISSUE. **Verification:** `vst3smoke` tree dump (8 sections non-zero inside the
+  editor, both displays installed, grip ABSENT, HEADER/SPECTRUM/PLAYHEAD/first-control
+  on-screen @560×760) + headless snapshot PNGs render the full UI (pre-fix snapshot =
+  uniform bg + 18×18 grip = the user's screenshot). Full walkthrough: §5 "Rendering &
+  resize (task 01)".
 * **Two intentional `-Wfloat-equal` warnings** — the `!= 0.0f` fast-path comparisons in
   `Shaping.cpp::refinePeaks` (`spectralTilt`) and `Partials.cpp::updateRotors`
   (`pitchSemis`/`refractor` `needRatio` guard). They pick the exact-v4 code path; **do not

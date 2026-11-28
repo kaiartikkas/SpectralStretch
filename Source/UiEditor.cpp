@@ -20,8 +20,13 @@ namespace UiEditor
     void PlaceholderSlot::install (juce::Component& c)
     {
         // Task 17/18 entry point: the display component takes over the slot.
+        // addAndMakeVisible, NOT addChildComponent: in this JUCE 8.0.4 a
+        // new Component is invisible until made visible (Component::Component()
+        // leaves visibleFlag == 0 — see the task 01 diagnosis in
+        // architecture.md §5). addChildComponent would add it to the paint
+        // tree but never draw it.
         c.setBounds (getLocalBounds());
-        addChildComponent (&c);
+        addAndMakeVisible (&c);
         installed = &c;
         repaint();
     }
@@ -116,8 +121,10 @@ namespace UiEditor
         : enabledSwitch (p.apvts, "enabled"),
           status (p, p.apvts)
     {
-        addChildComponent (&enabledSwitch);
-        addChildComponent (&status);
+        // addAndMakeVisible — JUCE 8: children are invisible until made
+        // visible (task 01; see architecture.md §5).
+        addAndMakeVisible (&enabledSwitch);
+        addAndMakeVisible (&status);
     }
 
     void HeaderRow::paint (juce::Graphics& g)
@@ -160,7 +167,10 @@ namespace UiEditor
         it.preferredHeight = preferredHeight;
         items.add (it);
         controls.add (&c);      // the row owns the control (heap-allocated by the caller)
-        addChildComponent (&c);
+        // addAndMakeVisible — the control must both be in the paint tree and
+        // be visible; in JUCE 8 a plain addChildComponent stays invisible
+        // (task 01; architecture.md §5).
+        addAndMakeVisible (&c);
     }
 
     void ControlRow::resized()
@@ -284,16 +294,25 @@ SpectralStretchEditor::SpectralStretchEditor (SpectralStretchAudioProcessor& p)
     setLookAndFeel (&sharpLaf);
     viewport.setScrollBarsShown (true, false);
     viewport.setViewedComponent (&column, false);
-    addChildComponent (&viewport);
+    // Task 01 (root cause A): addAndMakeVisible, not addChildComponent — in
+    // this JUCE 8.0.4 a child is invisible until made visible (the Component
+    // ctor leaves visibleFlag == 0; JUCE's own Viewport ctor does exactly
+    // this: addAndMakeVisible(contentHolder), juce_Viewport.cpp:159). The
+    // old addChildComponent left the viewport — and with it the whole
+    // content tree — invisible, so the live host painted only the editor's
+    // background + the base-class grip (the reported blank-UI screenshot).
+    addAndMakeVisible (&viewport);
 
     // The single vertical column, top -> bottom, in the exact spec §2
     // order. This add chain (into the Column, the Viewport's content) IS
     // the R6 conformance audit (one column, no 2-D grid, no horizontal
     // flat list); Column::resized() lays them out in this order.
-    column.addChildComponent (&headerPanel);  // 0 HEADER (plugin name + enabled + status)
+    // Task 01 (root cause A): addAndMakeVisible — JUCE 8 children are
+    // invisible until made visible (see the viewport note above).
+    column.addAndMakeVisible (&headerPanel);  // 0 HEADER (plugin name + enabled + status)
     headerPanel.addRow (headerRow);           //    the HEADER's one 32px row
-    column.addChildComponent (&spectrumSlot); // 1 SPECTRUM  (task 17 slot)
-    column.addChildComponent (&playheadSlot); // 2 PLAYHEAD  (task 18 slot)
+    column.addAndMakeVisible (&spectrumSlot); // 1 SPECTRUM  (task 17 slot)
+    column.addAndMakeVisible (&playheadSlot); // 2 PLAYHEAD  (task 18 slot)
 
     // Task 17 — the SPECTRUM hero display (spec §3): the live partials +
     // residual spectrograph fills the reserved slot (full width, ≥120px).
@@ -312,11 +331,11 @@ SpectralStretchEditor::SpectralStretchEditor (SpectralStretchAudioProcessor& p)
     // the placeholder caption; the slot (and thus the editor) owns it.
     auto* playheadDisplay = new UiPlayhead (p);
     playheadSlot.install (*playheadDisplay);
-    column.addChildComponent (&timePitchPanel);   // 3 TIME & PITCH   (task 15 fills)
-    column.addChildComponent (&partialsPanel);    // 4 PARTIALS       (task 15 fills)
-    column.addChildComponent (&residualPanel);    // 5 RESIDUAL       (task 16 fills)
-    column.addChildComponent (&envelopePanel);    // 6 ENVELOPE & SHAPE (task 16 fills)
-    column.addChildComponent (&outputPanel);      // 7 OUTPUT         (task 16 fills)
+    column.addAndMakeVisible (&timePitchPanel);   // 3 TIME & PITCH   (task 15 fills)
+    column.addAndMakeVisible (&partialsPanel);    // 4 PARTIALS       (task 15 fills)
+    column.addAndMakeVisible (&residualPanel);    // 5 RESIDUAL       (task 16 fills)
+    column.addAndMakeVisible (&envelopePanel);    // 6 ENVELOPE & SHAPE (task 16 fills)
+    column.addAndMakeVisible (&outputPanel);      // 7 OUTPUT         (task 16 fills)
 
     //======================================================================
     // Task 15 — fill the TIME & PITCH + PARTIALS shells per spec §2
@@ -479,7 +498,17 @@ SpectralStretchEditor::SpectralStretchEditor (SpectralStretchAudioProcessor& p)
     // so getSection(i) dereferenced a null Component and the plugin crashed
     // in every live host on editor creation (Bitwig: "Plugin host died").
     // After the add chain the layout pass resolves all eight sections.
-    setResizable (true, true);
+    //
+    // Task 01 (root cause B): resizableByHost stays TRUE (the host window
+    // and the standalone holder keep driving our resized()), but the grip
+    // is NOT attached: setResizable(true, true) adds a
+    // ResizableCornerComponent whose mouseDrag calls
+    // constrainBoundsAndResizeForComponent on every mouse-move — in a
+    // hosted VST3 editor that is a synchronous COM round-trip to Bitwig per
+    // pixel (the "slow, traces the cursor" lag) and the newly exposed X
+    // window area stays black until the repaint arrives (the artefacts).
+    // Host/WM resize is batched by the host and was already smooth.
+    setResizable (true, false);
     setResizeLimits (minimumWidth, minimumHeight, 8192, 8192);
 }
 

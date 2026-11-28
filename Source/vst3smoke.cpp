@@ -1,5 +1,5 @@
 /*
-  vst3smoke — host-side VST3 smoke test (task 20).
+  vst3smoke — host-side VST3 smoke test (task 20) + editor tree dump (task 01).
 
   Loads the freshly built SpectralStretch5.vst3 in-process the way a DAW host
   does (VST3PluginFormat -> createInstanceFromDescription), prepares it,
@@ -26,6 +26,9 @@
 */
 
 #include <juce_audio_utils/juce_audio_utils.h>
+
+#include "PluginProcessor.h"
+#include "UiEditor.h"
 
 #include <cmath>
 #include <cstdio>
@@ -155,6 +158,225 @@ int main (int argc, char** argv)
         const juce::MessageManagerLock mmLock;
         check (instance->hasEditor() == true,
                "createView path runs clean (editor built and torn down)");
+    }
+
+    //======================================================================
+    // 5. (task 01) the plugin-side editor's component tree, inspected
+    //    directly. This binary compiles the plugin's own sources (see
+    //    CMakeLists), so we can hold a handle on the editor — which the
+    //    COM path above creates and immediately destroys, never exposing
+    //    — and dump/assert its layout at three window sizes.
+    //
+    //    Direct construction is faithful to the hosted path: the VST3
+    //    client's ContentWrapperComponent only ever calls
+    //    pluginEditor->setBounds(...) on the editor (juce_audio_plugin_
+    //    client_VST3.cpp:2195-2340 in the checkout) and never touches the
+    //    editor's children; our layout depends only on the editor's own
+    //    bounds. Nothing here creates a ComponentPeer, so it runs headless
+    //    (no X display needed).
+    //
+    //    Note on the gate's `isOnScreen()`: this JUCE 8.0.4 checkout has
+    //    no Component::isOnScreen (Label::isTextOnScreen is the closest),
+    //    so the equivalent is implemented here: the section is visible,
+    //    every ancestor up to the editor is visible, and the section's
+    //    bounds (in editor coordinates) intersect the Viewport's
+    //    contentHolder — the innermost frame of the paint clip chain.
+    {
+        SpectralStretchAudioProcessor proc;
+        proc.prepareToPlay (sampleRate, blockSize);   // readout/displays pull real engine values
+        SpectralStretchEditor editor (proc);
+        // Faithful to the hosted path: a real host (VST3 ContentWrapperComponent)
+        // makes the editor visible when it installs it into its window. This
+        // JUCE 8.0.4 leaves a fresh Component invisible (visibleFlag == 0), so
+        // without this the dump below would show `editor visible=NO` — a harness
+        // artefact, not a plugin defect (the paint chain paints the root via
+        // paintEntireComponent and only gates *children* on visibility).
+        editor.setVisible (true);
+
+        const juce::File snapshotDir = (argc > 2) ? juce::File (argv[2])
+                                                  : juce::File::getCurrentWorkingDirectory();
+
+        // The two layout nodes we need, by type (public API only).
+        auto findViewport = [&] (juce::Component& ed) -> juce::Viewport*
+        {
+            for (int i = 0; i < ed.getNumChildComponents(); ++i)
+                if (auto* vp = dynamic_cast<juce::Viewport*> (ed.getChildComponent (i)))
+                    return vp;
+            return nullptr;
+        };
+        auto findGrip = [&] (juce::Component& ed) -> juce::ResizableCornerComponent*
+        {
+            for (int i = 0; i < ed.getNumChildComponents(); ++i)
+                if (auto* rc = dynamic_cast<juce::ResizableCornerComponent*> (ed.getChildComponent (i)))
+                    return rc;
+            return nullptr;
+        };
+
+        // isOnScreen equivalent (see the note above).
+        auto onScreen = [&] (juce::Component& c, juce::Component& clip) -> bool
+        {
+            if (! c.isVisible() || c.getLocalBounds().isEmpty())
+                return false;
+            for (auto* a = c.getParentComponent(); a != nullptr && a != &editor; a = a->getParentComponent())
+                if (! a->isVisible())
+                    return false;
+            const auto inEditor   = editor.getLocalArea (&c, c.getLocalBounds()).toNearestInt();
+            const auto clipEditor = editor.getLocalArea (&clip, clip.getLocalBounds()).toNearestInt();
+            return inEditor.intersects (clipEditor);
+        };
+
+        auto printComp = [] (int indent, const char* label, juce::Component& c)
+        {
+            std::printf ("%*s%-14s bounds=(%5d,%5d,%5dx%5d)  visible=%-3s\n",
+                         indent, "", label,
+                         c.getX(), c.getY(), c.getWidth(), c.getHeight(),
+                         c.isVisible() ? "yes" : "NO");
+        };
+
+        const struct { int w, h; } sizes[] = { { 420, 560 }, { 560, 760 }, { 900, 900 } };
+        const char* const sectionNames[] = {
+            "HEADER", "SPECTRUM", "PLAYHEAD", "TIME&PITCH",
+            "PARTIALS", "RESIDUAL", "ENVELOPE", "OUTPUT"
+        };
+
+        for (const auto& sz : sizes)
+        {
+            editor.setSize (sz.w, sz.h);
+
+            auto* vp   = findViewport (editor);
+            auto* grip = findGrip (editor);
+
+            std::printf ("\ntree : ===== editor %dx%d =====\n", sz.w, sz.h);
+            check (editor.getWidth() == sz.w && editor.getHeight() == sz.h,
+                   "editor took the requested size");
+
+            // Column + its clip frame. Production layout: the Viewport's
+            // contentHolder (the innermost frame of the paint chain) holds
+            // the column. The ladder A/B variant (scratch branch) makes the
+            // column a direct child of the editor — the clip frame is then
+            // the editor itself. (This checkout has no clip-region API at
+            // all — pre-ClipRegion JUCE; a child is clipped to its own
+            // bounds by paintComponentAndChildren, so the innermost visible
+            // ancestor IS the clip frame.)
+            juce::Component* holder = nullptr;
+            juce::Component* column = nullptr;
+            if (vp != nullptr)
+            {
+                // Viewport child order (checkout juce_Viewport.cpp ctor:159):
+                // [0] contentHolder (private; the clip frame), then the bars.
+                holder = (vp->getNumChildComponents() > 0)
+                         ? vp->getChildComponent (0)
+                         : nullptr;
+                column = (holder != nullptr && holder->getNumChildComponents() > 0)
+                         ? holder->getChildComponent (0)
+                         : nullptr;
+            }
+            else
+            {
+                for (int i = 0; i < editor.getNumChildComponents(); ++i)
+                    if (auto* col = dynamic_cast<SpectralStretchEditor::Column*> (editor.getChildComponent (i)))
+                        column = col;
+                holder = &editor;
+            }
+            check (column != nullptr, "column present (Viewport content or direct child)");
+            if (column == nullptr)
+                continue;
+
+            printComp (2, "editor", editor);
+            if (vp != nullptr)
+            {
+                printComp (2, "viewport", *vp);
+                if (holder != nullptr)
+                    printComp (4, "contentHolder", *holder);
+                // ScrollBar/Viewport public API of this JUCE 8.0.4 checkout
+                // (no getMinimum/getMaximum/getVisibleArea — those are newer).
+                auto& vbar = vp->getVerticalScrollBar();
+                const auto vArea = vp->getViewArea();
+                std::printf ("%*s%-14s visible=%-3s  range=[%.0f..%.0f]  viewStart=%.0f  thickness=%d\n",
+                             4, "", "v-scrollbar",
+                             vbar.isVisible() ? "yes" : "no",
+                             vbar.getMinimumRangeLimit(), vbar.getMaximumRangeLimit(),
+                             vbar.getCurrentRangeStart(), vp->getScrollBarThickness());
+                std::printf ("%*s%-14s (%d,%d,%dx%d)\n",
+                             4, "", "viewArea",
+                             vArea.getX(), vArea.getY(), vArea.getWidth(), vArea.getHeight());
+            }
+            printComp (6, "column", *column);
+
+            check (column->getLocalBounds().isEmpty() == false,
+                   "column non-empty");
+            check (column->getHeight() >= SpectralStretchEditor::getContentMinHeight(),
+                   "column >= the 992px content minimum");
+
+            for (int i = 0; i < SpectralStretchEditor::numSections; ++i)
+            {
+                auto& s = editor.getSection (i);
+                printComp (8, sectionNames[i], s);
+            }
+            {
+                bool allOk = true;
+                for (int i = 0; i < SpectralStretchEditor::numSections; ++i)
+                {
+                    auto& s = editor.getSection (i);
+                    const auto inEditor = editor.getLocalArea (&s, s.getLocalBounds());
+                    allOk &= (s.getLocalBounds().isEmpty() == false)
+                             && (inEditor.getX() >= 0)
+                             && (inEditor.getRight() <= sz.w)
+                             && (inEditor.getY() >= 0);
+                }
+                check (allOk, "all 8 sections non-zero and inside the editor");
+            }
+
+            auto* spec = editor.getSpectrumSlot().getInstalled();
+            auto* play = editor.getPlayheadSlot().getInstalled();
+            check (spec != nullptr && spec->getLocalBounds().isEmpty() == false,
+                   "SPECTRUM display installed and non-zero");
+            check (play != nullptr && play->getLocalBounds().isEmpty() == false,
+                   "PLAYHEAD display installed and non-zero");
+
+            if (sz.w == 560 && sz.h == 760)
+            {
+                check (onScreen (editor.getSection (0), *holder),
+                       "HEADER on-screen at 560x760");
+                check (onScreen (editor.getSection (1), *holder),
+                       "SPECTRUM on-screen at 560x760");
+                check (onScreen (editor.getSection (2), *holder),
+                       "PLAYHEAD on-screen at 560x760");
+                check (onScreen (editor.getSection (3), *holder),
+                       "TIME & PITCH (first control section) on-screen at 560x760");
+            }
+
+            // The grip (task 01 fix B): a ResizableCornerComponent child of
+            // the editor, 18x18 bottom-right. Diagnostic for now — after
+            // the fix this is expected to be absent (see final report).
+            if (grip != nullptr)
+            {
+                printComp (2, "grip", *grip);
+                std::printf ("tree : grip PRESENT (ResizableCornerComponent) — "
+                             "plugin-side resize path active\n");
+            }
+            else
+            {
+                std::printf ("tree : grip ABSENT — no plugin-side resize path\n");
+            }
+        }
+
+        // Snapshot PNGs (task 01 ladder step 4): pure software paint of the
+        // whole tree into an Image — no peer, no display needed.
+        // saveAsPng() does not exist in this JUCE 8.0.4 checkout —
+        // PNGImageFormat is the public API here.
+        auto savePng = [&] (juce::Component& c, juce::File f, int w, int h)
+        {
+            c.setSize (w, h);
+            const auto img = c.createComponentSnapshot (c.getLocalBounds(), true, 1.0f);
+            auto out = f.createOutputStream();
+            juce::PNGImageFormat fmt;
+            return img.isValid() && out != nullptr && fmt.writeImageToStream (img, *out);
+        };
+        check (savePng (editor, snapshotDir.getChildFile ("ui-snapshot-560x760.png"), 560, 760),
+               ("snapshot PNG written (560x760): " + snapshotDir.getChildFile ("ui-snapshot-560x760.png").getFullPathName()).toRawUTF8());
+        check (savePng (editor, snapshotDir.getChildFile ("ui-snapshot-900x900.png"), 900, 900),
+               ("snapshot PNG written (900x900): " + snapshotDir.getChildFile ("ui-snapshot-900x900.png").getFullPathName()).toRawUTF8());
     }
 
     std::printf (failures == 0 ? "vst3smoke: PASS\n" : "vst3smoke: FAIL\n");

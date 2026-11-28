@@ -52,7 +52,20 @@ namespace UiTheme
 
     juce::Font labelFont()   { return baseFont (sansFace(), 11.0f); }
     juce::Font captionFont() { return baseFont (sansFace(), 10.0f); }
-    juce::Font readoutFont() { return baseFont ("monospace", 11.0f); }
+    // monoFace() — the JUCE *placeholder* name (<Monospaced>), NOT the
+    // fontconfig alias "monospace". JUCE's Linux typeface scan lists only
+    // real font-file families, and "monospace" is an alias, not one: a Font
+    // with an unresolvable name gets a null native typeface, and JUCE's
+    // text shaper then segfaults on the empty glyph run (task 01; see
+    // architecture.md §5). The placeholder is mapped to the system's best
+    // monospace family per platform — exactly what sansFace() already does
+    // for the sans faces.
+    static const juce::String& monoFace()
+    {
+        return juce::Font::getDefaultMonospacedFontName();
+    }
+
+    juce::Font readoutFont() { return baseFont (monoFace(), 11.0f); }
 
     void drawSharpBox (juce::Graphics& g, const juce::Rectangle<int>& r, juce::Colour fill, juce::Colour border)
     {

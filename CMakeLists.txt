@@ -102,13 +102,42 @@ if(SPECTRALSTRETCH_BUILD_TESTS)
     # discover, instantiate, render 1 s, and run the exact editor-creation
     # sequence that crashed at Bitwig startup (createView -> editor ctor).
     # Headless-safe: it never creates a ComponentPeer. Needs the plugin target.
-    add_executable(vst3smoke Source/vst3smoke.cpp)
+    #
+    # (task 01) the plugin's own processor + UI sources are ALSO compiled
+    # into this binary: phase 5 constructs the SpectralStretchEditor
+    # directly and dumps/asserts its component tree at three sizes. That
+    # is possible because JUCE dlopen()s the VST3 .so with RTLD_LOCAL
+    # (juce_SharedCode_posix.h:1076), so the two copies of the plugin
+    # classes (executable vs .so) never mix. Still headless-safe.
+    add_executable(vst3smoke
+        Source/vst3smoke.cpp
+        Source/PluginProcessor.h
+        Source/PluginProcessor.cpp
+        Source/SpectralEngine.h
+        Source/SpectralMath.h
+        Source/PartialBank.h
+        Source/EngineCore.cpp
+        Source/Analysis.cpp
+        Source/Partials.cpp
+        Source/Shaping.cpp
+        Source/UiTheme.h
+        Source/UiTheme.cpp
+        Source/UiControls.h
+        Source/UiControls.cpp
+        Source/UiEditor.h
+        Source/UiEditor.cpp
+        Source/UiSpectrum.h
+        Source/UiSpectrum.cpp
+        Source/UiPlayhead.h
+        Source/UiPlayhead.cpp)
     target_compile_definitions(vst3smoke
         PRIVATE
             JUCE_WEB_BROWSER=0
             JUCE_USE_CURL=0
             JUCE_PLUGINHOST_VST3=1
-            JUCE_VST3_CAN_REPLACE_VST2=0)
+            JUCE_VST3_CAN_REPLACE_VST2=0
+            # the plugin sources (task 01 phase 5) use this generated macro:
+            JucePlugin_Name="SpectralStretch5")
     target_link_libraries(vst3smoke
         PRIVATE
             juce::juce_audio_utils
@@ -118,12 +147,15 @@ if(SPECTRALSTRETCH_BUILD_TESTS)
             juce::juce_recommended_warning_flags)
     add_dependencies(vst3smoke SpectralStretch5_VST3)
     add_test(NAME vst3smoke
-             COMMAND vst3smoke "${CMAKE_BINARY_DIR}/SpectralStretch5_artefacts/VST3/SpectralStretch5.vst3")
+             COMMAND vst3smoke "${CMAKE_BINARY_DIR}/SpectralStretch5_artefacts/VST3/SpectralStretch5.vst3"
+                            "${CMAKE_BINARY_DIR}")
     if(SPECTRALSTRETCH_AVX2 AND CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64|amd64")
         if(MSVC)
             target_compile_options(SpectralStretch5Tests PRIVATE /arch:AVX2)
+            target_compile_options(vst3smoke PRIVATE /arch:AVX2)
         else()
             target_compile_options(SpectralStretch5Tests PRIVATE -mavx2 -mfma)
+            target_compile_options(vst3smoke PRIVATE -mavx2 -mfma)
         endif()
     endif()
 endif()
