@@ -126,9 +126,12 @@ juce::AudioProcessorValueTreeState::ParameterLayout SpectralStretchAudioProcesso
         juce::NormalisableRange<float> (0.0f, 100.0f, 0.1f), 0.0f,
         juce::AudioParameterFloatAttributes().withLabel ("%")));
 
+    // (task 01) range extended to -128 dB so the deepest setting can drive a loud partial's
+    // gain reduction to at least -128 dB (the user's requested power). 0 dB = off (exact
+    // no-op); step 0.1 unchanged.
     params.push_back (std::make_unique<juce::AudioParameterFloat> (
         juce::ParameterID { "sineLimiterThreshold", 1 }, "Sine Limiter (dB)",
-        juce::NormalisableRange<float> (-24.0f, 0.0f, 0.1f), 0.0f,
+        juce::NormalisableRange<float> (-128.0f, 0.0f, 0.1f), 0.0f,
         juce::AudioParameterFloatAttributes().withLabel ("dB")));
 
     return { params.begin(), params.end() };

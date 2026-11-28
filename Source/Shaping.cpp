@@ -129,21 +129,30 @@ void SpectralEngine::refinePeaks (const float* P, const float* R, const float* I
 
         const float freq = (static_cast<float> (k) + delta) * binHz;
 
-        // Unshaped amplitude (before the Sine Limiter + Spectral Tilt). At the default
-        // settings (limiter off, tilt 0) this is bit-identical to the shaped value below.
+        // Unshaped amplitude (before the Spectral Tilt + Sine Limiter). At the default
+        // settings (tilt 0, limiter off) this is bit-identical to the shaped value below.
         pkAmpRaw[static_cast<size_t> (j)] = A;
 
-        // Sine Limiter (saturation stage, before loudness compensation)
-        A = softLimit (A, p.sineLimiterThreshold);
-
-        // Spectral tilt: Gain(f) = (f / 1 kHz)^tilt. The == 0.0f test is
-        // intentional: spectralTilt is a host-supplied APVTS value where
-        // exactly 0.0 means "tilt off / no-op" — not a float-math result.
+        // Spectral tilt (artistic balance shift) is applied first, then the Sine Limiter
+        // caps the resulting (post-tilt) level. (task 01 reorder: the limiter now limits
+        // the final level, and the step-5 compensation references the post-tilt, pre-limiter
+        // energy below - so it exempts the limiter's reduction WITHOUT changing how the
+        // tilt normalises, which stays bit-identical to the old limiter-then-tilt order
+        // whenever the limiter is off, as in every default and tilt render.)
+        // The == 0.0f test is intentional: spectralTilt is a host-supplied APVTS value
+        // where exactly 0.0 means "tilt off / no-op" - not a float-math result.
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wfloat-equal"
         if (p.spectralTilt != 0.0f)
             A *= std::pow (freq * 0.001f, p.spectralTilt);
 #pragma GCC diagnostic pop
+
+        // Post-tilt, pre-limiter energy: the loudness-gate compensation's reference (see
+        // the ePart accumulation below).
+        const float A_preLimit = A;
+
+        // Sine Limiter (level cap, after the tilt, before loudness compensation)
+        A = softLimit (A, p.sineLimiterThreshold);
 
         pkFreq[static_cast<size_t> (j)] = freq;
         pkAmp[static_cast<size_t> (j)] = A;
@@ -155,7 +164,15 @@ void SpectralEngine::refinePeaks (const float* P, const float* R, const float* I
         pkCr[static_cast<size_t> (j)] = cr;
         pkCi[static_cast<size_t> (j)] = ci;
 
-        ePart += 0.5f * A * A;
+        // The compensation reference energy is the POST-TILT, PRE-LIMITER partial energy
+        // (A_preLimit), not the shaped A above. This keeps the step-5 loudness-gate
+        // compensation from re-boosting the limiter's intentional reduction (task 01) while
+        // leaving the tilt's normalisation exactly as before: with the limiter off,
+        // A_preLimit == the old shaped A, so every default and tilt render is bit-identical
+        // to before, and only the limiter's own reduction is now exempt from the re-boost.
+        // (The loudness gate's own compensation is unaffected: when it is on,
+        // applyLoudnessGate recomputes ePart from the gated partials below.)
+        ePart += 0.5f * A_preLimit * A_preLimit;
     }
 }
 

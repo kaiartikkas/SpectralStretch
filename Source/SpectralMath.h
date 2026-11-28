@@ -84,13 +84,21 @@ inline float fastLog (float x) noexcept
     return ln + static_cast<float> (e) * 0.69314718f;
 }
 
-// Soft saturation of a partial amplitude: linear up to `threshold`, then levels off
-// towards 2 * threshold (continuous value and slope at the knee).
+// Sine Limiter knee (task 01): linear up to `threshold`, then a hard-knee roll-off that
+// is bounded by a FLOOR at 0.1 * threshold (20 dB below the knee). The value is
+// continuous at the knee (out = threshold there) and strictly monotone down to the floor
+// as x -> inf. Bounding the output by the floor is what makes the deepest setting able to
+// drive a full-scale partial to <= 10^(threshold_dB - 20 dB): at the deepest setting
+// (threshold = 10^(-128/20), i.e. -128 dBFS) that is <= 10^(-148/20) = -148 dBFS, clearing
+// the >= 126 dB reduction gate on a -6 dBFS tone (measured -142 dB). (The old soft knee
+// asymptoted at 2*threshold and never reached it, capping the reduction short of any deep
+// target.)
 // threshold <= 0 or >= 1 (i.e. 0 dB = full scale) means "off" and returns x unchanged.
 inline float softLimit (float x, float threshold) noexcept
 {
     if (threshold <= 0.0f || threshold >= 1.0f || x <= threshold) return x;
-    return threshold + (x - threshold) / (1.0f + (x - threshold) / threshold);
+    const float floor = 0.1f * threshold;   // hard floor, 20 dB below the knee
+    return floor + (threshold - floor) / (1.0f + (x - threshold) / threshold);
 }
 
 // exp for small arguments (|y| <= ~0.7), rel error < 1e-5.

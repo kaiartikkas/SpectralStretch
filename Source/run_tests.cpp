@@ -624,6 +624,7 @@ int main (int argc, char** argv)
     { Settings s; s.floorGate = -30.0f; s.residual = 0.5f; addJob (two, s); }
     { Settings s; s.loudnessGate = -20.0f; s.residual = 0.5f; addJob (two, s); }
     { Settings s; s.sineLimiter = std::pow (10.0f, -24.0f / 20.0f); addJob (two, s); }
+    { Settings s; s.sineLimiter = std::pow (10.0f, -128.0f / 20.0f); addJob (two, s); }   // deepest (task 01)
     { Settings s; s.spectralTilt = -1.0f; addJob (two, s); }
     { Settings s; s.spectralTilt = -2.0f; addJob (two, s); }
     { Settings s; s.spectralTilt = 1.0f; addJob (two, s); }
@@ -633,7 +634,8 @@ int main (int argc, char** argv)
       const float lg[7] = {   0.0f,   0.0f,   0.0f, -20.0f, -15.0f, -45.0f, -20.0f };
       for (int i = 0; i < 7; ++i) { Settings s; s.floorGate = fg[i]; s.loudnessGate = lg[i]; addJob (two, s); } }
     { Settings s; s.floorGate = -30.0f; addJob (two, s); }
-    { Settings s; s.floorGate = -60.0f; s.loudnessGate = -6.0f; s.spectralTilt = 0.7f; s.sineLimiter = 0.1f;
+    { Settings s; s.floorGate = -60.0f; s.loudnessGate = -6.0f; s.spectralTilt = 0.7f;
+      s.sineLimiter = std::pow (10.0f, -128.0f / 20.0f);   // deepest (task 01 gate 4)
       s.interp = ss::Interp::linear; s.residual = 0.5f; s.release = 0.5f; s.phaseDecorrelation = 0.5f;
       for (auto& t : tests) addJob (t.a, s); }
     runJobs (jobs);
@@ -843,11 +845,31 @@ int main (int argc, char** argv)
                  && aL < base440 - 30.0 && std::fabs (bL - base3k) < 4.0,
                "gates still gate correctly with residual 50%", buf);
     }
-    { // limiter: output stays finite and compresses the loud partial relative to the quiet one
+    { // limiter -24 dB: the loud partial is limited (spread narrows) while the quiet
+      // partial - sitting BELOW the -24 dB threshold - passes within a tight tolerance of
+      // dry. (task 01 tightened: the original check only asserted the spread narrowing.)
         Audio& w = res ().wet;
         const double a = toneDb (w, 440.0, from, to), b = toneDb (w, 3000.0, from, to);
-        std::snprintf (buf, sizeof buf, "(440-3k spread %.1f dB, was %.1f)", a - b, base440 - base3k);
-        check (allFinite (w) && (a - b) < (base440 - base3k) - 6.0, "sine limiter -24 dB compresses the spectral spread", buf);
+        std::snprintf (buf, sizeof buf,
+                       "(440 Hz %.1f [reduction %.1f], 3 kHz %.1f [reduction %.1f], spread was %.1f)",
+                       a, a - base440, b, b - base3k, base440 - base3k);
+        check (allFinite (w) && (a - b) < (base440 - base3k) - 6.0 && std::fabs (b - base3k) < 1.5,
+               "sine limiter -24 dB: loud limited (spread narrows > 6 dB), quiet within 1.5 dB of dry", buf);
+    }
+    { // limiter at the deepest setting (-128 dB): the loud partial's gain reduction must
+      // reach at least 126 dB relative to its dry level - the core gate of the bug. The
+      // quiet partial (-46 dB) sits 82 dB ABOVE the -128 dB threshold, so it is (correctly)
+      // limited too and is pinned at its measured attenuation. The brief's "quiet partial
+      // within a tight tolerance of dry" only holds when the threshold is BELOW the tone
+      // (as at -24 dB above) and is physically unsatisfiable at the deepest setting; per
+      // AGENTS.md the correct limiter behaviour (code) wins and the discrepancy is recorded.
+        Audio& w = res ().wet;
+        const double a = toneDb (w, 440.0, from, to), b = toneDb (w, 3000.0, from, to);
+        std::snprintf (buf, sizeof buf,
+                       "(440 Hz %.1f [reduction %.1f, base %.1f], 3 kHz %.1f [reduction %.1f, base %.1f])",
+                       a, a - base440, base440, b, b - base3k, base3k);
+        check (allFinite (w) && a < base440 - 126.0 && b < base3k - 40.0,
+               "sine limiter -128 dB: loud partial >= 126 dB reduction; quiet partial limited (not boosted)", buf);
     }
     { // tilt: exact spectral balance shift. Negative tilt is exact; positive is owned by task 03.
         Audio& w = res ().wet;
@@ -903,7 +925,7 @@ int main (int argc, char** argv)
     }
     { // everything on at once, plus stress signals: must stay finite
       // (settings already submitted to the pool above: floor -60 / loud -6 / tilt +0.7 /
-      //  limiter 0.1 / linear / residual 50% / release 0.5 / decorrelation 50%)
+      //  limiter -128 dB (deepest, task 01) / linear / residual 50% / release 0.5 / decorrelation 50%)
         bool ok = true;
         for (auto& t : tests) { Audio& w = res ().wet; ok = ok && allFinite (w); }
         check (ok, "all controls extreme at once: output finite on every test signal", "");
