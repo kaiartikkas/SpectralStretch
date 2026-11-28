@@ -755,6 +755,36 @@ that size (~0.2–0.5 s @ 48 kHz for a 2–4 s signal), not ~20 s.
 * **Task 08 (PARKED)** — `tasks/archive/08-bigger-diffuse-doc.md`: a more aggressive phase
   decorrelation than the shipped 0.8 rad × depth cap. Parked, not on the queue; documentation
   only if ever picked up. Never treat `tasks/archive/` entries as briefs.
+* **Task 20 (FIXED) — VST3 died at startup in a live host** (Bitwig: "Plugin host died:
+  Could not read responses: End of stream"). First run in a real DAW — every earlier gate was
+  headless. **Crash (pinned):** 4 SIGSEGV cores of `BitwigPluginHost-X64-AVX2`
+  (2026-11-28 08:54/08:58), all faulting on the same instruction `mov eax,[rax+8]` with
+  `rax=rdi=0x38` — `juce::Rectangle<int>::getWidth()` on a *null* `Component` (JUCE 8 stores
+  `bounds` at offset 0x38 → read at 0x40, unmapped). Confirmed by live repro: Standalone
+  under gdb, and `vst3smoke` against the pre-fix bundle (exit 139):
+  `#0 juce::Rectangle<int>::getWidth ← #1 Component::getWidth ← #2 Component::setBounds ←
+  #3 SpectralStretchEditor::Column::resized ← … #7 SpectralStretchEditor::resized ←
+  … #15 AudioProcessorEditor::setResizeLimits ← #16 SpectralStretchEditor ctor ←
+  #17 createEditor()`. **Root cause:** the editor constructor called
+  `setResizable(true,true); setResizeLimits(420,560,8192,8192)` *before* the eight sections
+  were added to `column`; `setResizeLimits` clamps the pre-host 0×0 size up to the 420×560
+  floor → `setSize` → `resized()` → `Column::resized()` → `getSection(i)` =
+  `*column.getChildComponent(i)` = **nullptr** → `setBounds` on a null Component. **Fix
+  (`Source/UiEditor.cpp`):** (a) `setResizable`/`setResizeLimits` moved to the **end** of
+  the constructor (after the add chain, so the layout pass resolves all eight sections);
+  (b) hard guard in `Column::resized()`: `if (getNumChildComponents() == 0) return;` —
+  any future early-resize call can no longer become a crash. No engine change;
+  `createParameterLayout()` byte-identical. **Standing gate — `vst3smoke`** (new CMake
+  target, second ctest test, `Source/vst3smoke.cpp`): host-side in-process load of the fresh
+  `.vst3` — the same module-init path a DAW takes: `VST3PluginFormat::findAllTypesForFile` →
+  `createInstanceFromDescription` → `prepareToPlay(48000, 1024)` → 1 s of 440 Hz sine
+  through `processBlock` (output finite; peak 0.9989 — the engine reconstructs cleanly) →
+  `hasEditor()`, which runs exactly Bitwig's startup sequence `tryCreatingView()` →
+  plugin-side `createView` → `ContentWrapperComponent::createEditor()` → our
+  `createEditor()` — the frame that crashed pre-fix. Headless-safe: it never creates a
+  `ComponentPeer`, so no display is needed. Evidence: pre-fix bundle → SIGSEGV in
+  `getWidth()` (exit 139, identical to the Bitwig cores); post-fix bundle → all checks pass,
+  exit 0.
 * **Two intentional `-Wfloat-equal` warnings** — the `!= 0.0f` fast-path comparisons in
   `Shaping.cpp::refinePeaks` (`spectralTilt`) and `Partials.cpp::updateRotors`
   (`pitchSemis`/`refractor` `needRatio` guard). They pick the exact-v4 code path; **do not
@@ -768,13 +798,16 @@ that size (~0.2–0.5 s @ 48 kHz for a 2–4 s signal), not ~20 s.
 cd specfreeze5
 cmake -B build -DSPECTRALSTRETCH_BUILD_TESTS=ON        # one-time configure (JUCE via FetchContent; tests default OFF)
 cmake --build build --target SpectralStretch5Tests -j  # offline engine + tests (no JUCE)
-ctest --test-dir build --output-on-failure             # ~16 s; green = 0 FAIL (KNOWN-ISSUE lines allowed)
+ctest --test-dir build --output-on-failure             # ~18 s; two tests: engine_tests (0 FAIL, 0 KNOWN-ISSUE) + vst3smoke (host load, 1 s render, editor path)
 cmake --build build --target SpectralStretch5 -j       # JUCE plugin (VST3 + Standalone)
 ```
 
-* Test binary: `build/SpectralStretch5Tests`; ctest registers it as `engine_tests`. Run it
-  directly for the full PASS/FAIL/KNOWN-ISSUE transcript, or with a WAV file for A/B renders
-  (see §8 CLI mode).
+* Test binaries: `build/SpectralStretch5Tests` (ctest: `engine_tests`) and
+  `build/vst3smoke` (ctest: `vst3smoke`, task 20). Run `engine_tests` directly for the full
+  PASS/FAIL/KNOWN-ISSUE transcript, or with a WAV file for A/B renders (see §8 CLI mode).
+  `vst3smoke <path-to-SpectralStretch5.vst3>` loads a VST3 bundle the way a host does —
+  instantiate, render ~1 s, and run the editor-creation path — the standing "ran in a
+  host" regression test (see §9, task 20).
 * Plugin artefacts (copied after build): `build/SpectralStretch5_artefacts/VST3/SpectralStretch5.vst3`
   and `build/SpectralStretch5_artefacts/Standalone/SpectralStretch5`.
 * AVX2/FMA are on by default on x86-64 (`SPECTRALSTRETCH_AVX2`); the engine has a scalar

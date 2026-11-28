@@ -275,13 +275,6 @@ SpectralStretchEditor::SpectralStretchEditor (SpectralStretchAudioProcessor& p)
       envelopePanel ("ENVELOPE & SHAPE"),
       outputPanel ("OUTPUT")
 {
-    // §2 sizing: preferred 560x760 (see getPreferredBoundsSize), minimum
-    // 420x560, resizable on both axes. The host window (VST3 / standalone)
-    // owns the drag; setResizeLimits enforces the floor. (setResizeLimits
-    // treats max == min as "fixed", so the maximum is given generously.)
-    setResizable (true, true);
-    setResizeLimits (minimumWidth, minimumHeight, 8192, 8192);
-
     // Task 19 — spec §2's fit mechanism: the §2 stack (the Column) is the
     // content of the Viewport; below the column's content minimum (992px)
     // the window scrolls, so no section is ever below its min-height.
@@ -474,6 +467,20 @@ SpectralStretchEditor::SpectralStretchEditor (SpectralStretchAudioProcessor& p)
     outputRow1.addLabel ("Gain");
     outputRow1.addControl (*gainKnob, 1);
     outputPanel.addRow (outputRow1);
+
+    // §2 sizing: preferred 560x760 (see getPreferredBoundsSize), minimum
+    // 420x560, resizable on both axes. The host window (VST3 / standalone)
+    // owns the drag; setResizeLimits enforces the floor. (setResizeLimits
+    // treats max == min as "fixed", so the maximum is given generously.)
+    // Task 20 — this must stay LAST in the constructor: setResizeLimits
+    // clamps the pre-host 0x0 size up to the 420x560 floor, and that
+    // setSize() fires resized() -> Column::resized(). With this call where
+    // it used to sit (before the add chain), the column had no children yet,
+    // so getSection(i) dereferenced a null Component and the plugin crashed
+    // in every live host on editor creation (Bitwig: "Plugin host died").
+    // After the add chain the layout pass resolves all eight sections.
+    setResizable (true, true);
+    setResizeLimits (minimumWidth, minimumHeight, 8192, 8192);
 }
 
 juce::Component& SpectralStretchEditor::getSection (int index)
@@ -539,6 +546,14 @@ void SpectralStretchEditor::resized()
 
 void SpectralStretchEditor::Column::resized()
 {
+    // Task 20 — hard guard: a layout pass must never run against an empty
+    // column (getSection(i) would dereference a null Component). This is
+    // what made the constructor-time setResizeLimits crash live in every
+    // host; the constructor now orders itself correctly, but the guard
+    // keeps any future early-resize call from being a crash.
+    if (getNumChildComponents() == 0)
+        return;
+
     // The §2 stack, top -> bottom, in the add chain's order (child order).
     // Hard floor: no section is ever laid out below its sectionWeights
     // minimum. Proportion: height beyond the content minimum (992px) is

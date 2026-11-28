@@ -97,6 +97,28 @@ if(SPECTRALSTRETCH_BUILD_TESTS)
             Threads::Threads)
     enable_testing()
     add_test(NAME engine_tests COMMAND SpectralStretch5Tests)
+
+    # vst3smoke (task 20): host-side in-process load of the built VST3 bundle —
+    # discover, instantiate, render 1 s, and run the exact editor-creation
+    # sequence that crashed at Bitwig startup (createView -> editor ctor).
+    # Headless-safe: it never creates a ComponentPeer. Needs the plugin target.
+    add_executable(vst3smoke Source/vst3smoke.cpp)
+    target_compile_definitions(vst3smoke
+        PRIVATE
+            JUCE_WEB_BROWSER=0
+            JUCE_USE_CURL=0
+            JUCE_PLUGINHOST_VST3=1
+            JUCE_VST3_CAN_REPLACE_VST2=0)
+    target_link_libraries(vst3smoke
+        PRIVATE
+            juce::juce_audio_utils
+        PUBLIC
+            juce::juce_recommended_config_flags
+            juce::juce_recommended_lto_flags
+            juce::juce_recommended_warning_flags)
+    add_dependencies(vst3smoke SpectralStretch5_VST3)
+    add_test(NAME vst3smoke
+             COMMAND vst3smoke "${CMAKE_BINARY_DIR}/SpectralStretch5_artefacts/VST3/SpectralStretch5.vst3")
     if(SPECTRALSTRETCH_AVX2 AND CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64|amd64")
         if(MSVC)
             target_compile_options(SpectralStretch5Tests PRIVATE /arch:AVX2)
