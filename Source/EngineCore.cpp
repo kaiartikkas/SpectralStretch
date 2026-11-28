@@ -179,6 +179,7 @@ void SpectralEngine::resetSynth()
     }
     readPos = static_cast<double> (writeCount - 1 - latency);
     effSpeed = 1.0;
+    fmPhase = 0.0;   // (task 04) deterministic FM phase origin
     hopCounter = hop;   // analyse immediately
 }
 
@@ -206,6 +207,20 @@ void SpectralEngine::renderSample (const Params& p, float* wetOut)
         // noise: its overlap-add frame starts at the end of this hop, so it is analysed 2 hops later
         double nCenter = readPos + static_cast<double> (3 * hop - 1) * effSpeed;
         nCenter = std::min (nCenter, static_cast<double> (latest - sM - 2));
+
+        // (task 04) Advance the shared FM accumulator ONCE per hop, before the channel loop,
+        // so every channel uses the same phi (coherent vibrato). fmDepth == 0 leaves it
+        // untouched (no arithmetic in the default path). A pure function of hop count + the
+        // rate stream -> deterministic.
+        if (p.fmDepth > 0.0f)
+        {
+            fmPhase += static_cast<double> (kTwoPi) * static_cast<double> (std::clamp (p.fmRate, 0.1f, 25.0f))
+                       * static_cast<double> (hop) / fs;
+            // Keep the accumulator bounded so a long session retains float phase precision
+            // (fastSinCos takes a float). Wrapping by whole turns does not change sin(φ).
+            if (fmPhase >= static_cast<double> (kTwoPi))
+                fmPhase = std::fmod (fmPhase, static_cast<double> (kTwoPi));
+        }
 
         for (int c = 0; c < nCh; ++c)
             analyseAndPrepare (*chan[static_cast<size_t> (c)], center, nCenter, p);

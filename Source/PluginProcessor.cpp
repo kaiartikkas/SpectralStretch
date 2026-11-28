@@ -33,6 +33,9 @@ SpectralStretchAudioProcessor::SpectralStretchAudioProcessor()
     cloneAmountParam = apvts.getRawParameterValue ("cloneAmount");
     cloneShiftParam  = apvts.getRawParameterValue ("cloneShift");
     cloneSpreadParam = apvts.getRawParameterValue ("cloneSpread");
+    fmDepthParam    = apvts.getRawParameterValue ("fmDepth");
+    fmRateParam     = apvts.getRawParameterValue ("fmRate");
+    fmHighEmpParam  = apvts.getRawParameterValue ("fmHighEmp");
     refractorParam = apvts.getRawParameterValue ("refractor");
     seedParam      = apvts.getRawParameterValue ("seed");
     bankSizeParam  = apvts.getRawParameterValue ("bankSize");
@@ -93,6 +96,25 @@ juce::AudioProcessorValueTreeState::ParameterLayout SpectralStretchAudioProcesso
     params.push_back (std::make_unique<juce::AudioParameterFloat> (
         juce::ParameterID { "cloneSpread", 1 }, "Clone Spread (%)",
         juce::NormalisableRange<float> (0.0f, 100.0f, 1.0f), 15.0f,
+        juce::AudioParameterFloatAttributes().withLabel ("%")));
+
+    // (task 04) Partial FM: a coherent, rate-controlled per-partial phase modulation (spectral
+    // vibrato). Depth 0 = exact no-op; Rate and High-Emphasis are inert while Depth is 0.
+    // High-Emphasis scales the depth by partial rank ((rank+1)/np at 100 %, flat at 0 %) so
+    // the top partial gets the full kPhaseJitterRad (0.8 rad) cap at Depth 100 %.
+    params.push_back (std::make_unique<juce::AudioParameterFloat> (
+        juce::ParameterID { "fmDepth", 1 }, "FM Depth (%)",
+        juce::NormalisableRange<float> (0.0f, 100.0f, 1.0f), 0.0f,
+        juce::AudioParameterFloatAttributes().withLabel ("%")));
+
+    params.push_back (std::make_unique<juce::AudioParameterFloat> (
+        juce::ParameterID { "fmRate", 1 }, "FM Rate (Hz)",
+        juce::NormalisableRange<float> (0.1f, 25.0f, 0.1f), 5.0f,
+        juce::AudioParameterFloatAttributes().withLabel ("Hz")));
+
+    params.push_back (std::make_unique<juce::AudioParameterFloat> (
+        juce::ParameterID { "fmHighEmp", 1 }, "FM High-Emphasis (%)",
+        juce::NormalisableRange<float> (0.0f, 100.0f, 1.0f), 100.0f,
         juce::AudioParameterFloatAttributes().withLabel ("%")));
 
     params.push_back (std::make_unique<juce::AudioParameterFloat> (
@@ -196,6 +218,9 @@ void SpectralStretchAudioProcessor::prepareToPlay (double sampleRate, int)
     cloneAmountSmoothed.reset (sampleRate, kSmoothSeconds);
     cloneShiftSmoothed.reset (sampleRate, kSmoothSeconds);
     cloneSpreadSmoothed.reset (sampleRate, kSmoothSeconds);
+    fmDepthSmoothed.reset (sampleRate, kSmoothSeconds);
+    fmRateSmoothed.reset (sampleRate, kSmoothSeconds);
+    fmHighEmpSmoothed.reset (sampleRate, kSmoothSeconds);
     refractorSmoothed.reset (sampleRate, kSmoothSeconds);
     mixSmoothed.reset (sampleRate, kSmoothSeconds);
     enableSmoothed.reset (sampleRate, kEnableFadeSeconds);
@@ -213,6 +238,9 @@ void SpectralStretchAudioProcessor::prepareToPlay (double sampleRate, int)
     cloneAmountSmoothed.setCurrentAndTargetValue (cloneAmountParam->load() * 0.01f);
     cloneShiftSmoothed.setCurrentAndTargetValue (cloneShiftParam->load());
     cloneSpreadSmoothed.setCurrentAndTargetValue (cloneSpreadParam->load() * 0.01f);
+    fmDepthSmoothed.setCurrentAndTargetValue (fmDepthParam->load() * 0.01f);
+    fmRateSmoothed.setCurrentAndTargetValue (fmRateParam->load());
+    fmHighEmpSmoothed.setCurrentAndTargetValue (fmHighEmpParam->load() * 0.01f);
     refractorSmoothed.setCurrentAndTargetValue (refractorParam->load() * 0.01f);
     mixSmoothed.setCurrentAndTargetValue (mixParam->load() * 0.01f);
     enableSmoothed.setCurrentAndTargetValue (isEnabled ? 1.0f : 0.0f);
@@ -283,6 +311,9 @@ void SpectralStretchAudioProcessor::processBlock (juce::AudioBuffer<float>& buff
     cloneAmountSmoothed.setTargetValue (cloneAmountParam->load() * 0.01f);
     cloneShiftSmoothed.setTargetValue (cloneShiftParam->load());
     cloneSpreadSmoothed.setTargetValue (cloneSpreadParam->load() * 0.01f);
+    fmDepthSmoothed.setTargetValue (fmDepthParam->load() * 0.01f);
+    fmRateSmoothed.setTargetValue (fmRateParam->load());
+    fmHighEmpSmoothed.setTargetValue (fmHighEmpParam->load() * 0.01f);
     refractorSmoothed.setTargetValue (refractorParam->load() * 0.01f);
     mixSmoothed.setTargetValue (mixParam->load() * 0.01f);
     enableSmoothed.setTargetValue (isEnabled ? 1.0f : 0.0f);
@@ -320,6 +351,9 @@ void SpectralStretchAudioProcessor::processBlock (juce::AudioBuffer<float>& buff
         const float cloneAmt = cloneAmountSmoothed.getNextValue();
         const float cloneSh  = cloneShiftSmoothed.getNextValue();
         const float cloneSpd = cloneSpreadSmoothed.getNextValue();
+        const float fmDepth = fmDepthSmoothed.getNextValue();
+        const float fmRate  = fmRateSmoothed.getNextValue();
+        const float fmHi    = fmHighEmpSmoothed.getNextValue();
         const float refr    = refractorSmoothed.getNextValue();
         const float mix     = mixSmoothed.getNextValue();
         const float enableG = enableSmoothed.getNextValue();
@@ -344,6 +378,9 @@ void SpectralStretchAudioProcessor::processBlock (juce::AudioBuffer<float>& buff
             p.cloneAmount = cloneAmt;
             p.cloneShift = cloneSh;
             p.cloneSpread = cloneSpd;
+            p.fmDepth = fmDepth;
+            p.fmRate = fmRate;
+            p.fmHighEmp = fmHi;
             p.refractor = refr;
             p.release = releaseSmoothed.getNextValue();
             p.floorGate = floorGateSmoothed.getNextValue();

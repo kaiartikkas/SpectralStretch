@@ -103,6 +103,14 @@ struct Params
     float cloneAmount = 0.0f;      // 0..1 (plugin % · 0.01); 0 = off
     float cloneShift = 12.0f;      // semitones, -24..24; ghost freq = f · 2^(shift/12)
     float cloneSpread = 0.15f;     // 0..1 (plugin % · 0.01); stable per-clone detune depth
+    // (task 04) Partial FM: coherent, rate-controlled per-partial phase modulation. Every
+    // partial (measured + clone ghost) gets the SAME phase offset sin(φ) from one shared
+    // accumulator, scaled by its rank (High-Emphasis). Phase-only (unit rotor rotation), so
+    // energy is invariant. fmDepth 0 = exact no-op (no sin, no rotation); fmRate and
+    // fmHighEmp are then inert.
+    float fmDepth = 0.0f;     // 0..1 (plugin % · 0.01); 0 = off
+    float fmRate = 5.0f;      // Hz, 0.1..25 (coherent vibrato rate)
+    float fmHighEmp = 1.0f;   // 0..1 (plugin % · 0.01); 1 = full rank emphasis, 0 = flat
     Interp interpolation = Interp::cubic;
 };
 
@@ -130,6 +138,15 @@ public:
     // (task 03) Clone spread: max detune (semitones) at cloneSpread 1. Drawn from the seeded
     // per-slot detune[] stream, mirrored per channel (ch.cloneSign) so L != R when spread > 0.
     static constexpr float  kCloneMaxDetuneSt = 0.5f;
+
+    // (task 04) Per-rank FM emphasis. rank is the 0-based ascending-frequency index of a
+    // peak, nPartials the current peak count. With High-Emphasis 1 the emphasis is the
+    // linear rank (rank+1)/nPartials (highest partial = 1.0, lowest = 1/nPartials); with 0
+    // it is flat 1.0. The effective peak phase deviation of partial j is then
+    //   δ_j = kPhaseJitterRad · fmDepth · fmEmphasis(j, np, fmHighEmp)
+    // so at fmDepth 1 / High-Emphasis 1 the highest partial peaks at exactly
+    // kPhaseJitterRad (0.8 rad), reusing the bounded decorrelation cap.
+    static float fmEmphasis (int rank, int nPartials, float highEmp) noexcept;
 
     // ------------------------------------------------------------------ setup
     void prepare (double sampleRate, int numChannels, int fftSize, double maxZoneSeconds = 30.0);
@@ -261,6 +278,10 @@ private:
     double maxZoneSeconds = 30.0;   // playback look-back horizon (kept stable across re-prepares)
     double lagMax = 0.0;
     int hopCounter = 0;
+    // (task 04) Shared FM phase accumulator (radians). Advanced ONCE per hop in renderSample
+    // (not per channel), so both channels read the same φ: the vibrato is coherent (L == R
+    // for a mono input). A pure function of hop count + the rate stream -> deterministic.
+    double fmPhase = 0.0;
 
     int seed = 42;
     int bankSize = kMaxPartials;
