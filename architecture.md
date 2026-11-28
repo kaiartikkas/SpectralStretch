@@ -247,8 +247,10 @@ eight full-width sections, top → bottom, in exactly this order** (the construc
    `panel` fill, muted caption, **reserved min-height 120px** (layout weight 132).
 3. **PLAYHEAD** — `UiEditor::PlaceholderSlot("PLAYHEAD (task 18)")`, same anatomy
    (min-height 120px, weight 120).
-4. **TIME & PITCH** — `UiSectionPanel` shell, title only (controls: task 15).
-5. **PARTIALS** — `UiSectionPanel` shell (task 15).
+4. **TIME & PITCH** — `UiSectionPanel` with two `UiEditor::ControlRow` rows
+   (task 15, below).
+5. **PARTIALS** — `UiSectionPanel` with three `UiEditor::ControlRow` rows
+   (task 15, below).
 6. **RESIDUAL** — `UiSectionPanel` shell (task 16).
 7. **ENVELOPE & SHAPE** — `UiSectionPanel` shell (task 16).
 8. **OUTPUT** — `UiSectionPanel` shell (task 16).
@@ -267,6 +269,55 @@ DPI scale (integer math only; JUCE scales the component tree).
 `PlaceholderSlot`; its `install(Component&)` adds the display filling the slot (kept
 filling on every resize) and hides the placeholder caption. The slots are already in the
 column, so 17/18 drop their components in with no re-layout.
+
+### Controls: TIME & PITCH + PARTIALS (task 15)
+
+The two shells are filled with **task-13 primitives only** (`UiSquareKnob`,
+`UiSegmented`, `UiMeter`, `UiSwitch`, `UiStepper`) — **no `juce::Slider` anywhere**
+(R4). Rows are new `UiEditor::ControlRow` components (`UiEditor.h/.cpp`): an ordered
+run of inline labels (§1.2: 11px, `text`) and bound controls, left → right, s2 gaps;
+labels take their text width, controls share the rest by flex weight (each ≥ 16px),
+a control may be centred at a preferred height (the 18px switch). Ownership chain:
+the editor owns the rows (members), the panel only displays them, the row owns its
+controls. Every control binds to its exact frozen APVTS id through `UiBound`
+(get/set via the APVTS ⇒ automation + saved-state work); none sets a value at
+construction, so the frozen defaults apply:
+
+| Parameter (APVTS id) | Control (per spec §2/§5) | Notes |
+|---|---|---|
+| `speed` | `UiSquareKnob` | default 100% (= 1.0×); the knob's muted default readout carries the 1.0× marker, double-click resets (the frozen knob detents sit at its corners/centre only) |
+| `pitch` | `UiSquareKnob` | bipolar, centre notch = the 0 detent (`setBipolar(true)`) |
+| `interpolationMode` | `UiSegmented` | labels from the APVTS choices (Linear/Cubic/Off (stepped)), default Cubic |
+| `fftSize` | `UiSegmented` | 1024/2048/4096/8192/Auto, default Auto; flex 3:2 vs interpolation keeps both cell rows fitting at 560px |
+| `bankSize` | `UiSegmented` | 9 cells 2…512, default 512; themed-`ComboBox` fallback below ~420px window width (spec §1.4 allowance) |
+| `refractor` | `UiSquareKnob` | 0 = off |
+| `phaseDecorrelation` | `UiMeter` + `UiSwitch` pair | on/off + level: switch on = value > 0, meter = level (drag); both bound to the same id |
+| `seed` | `UiStepper` | 0…999999, default 42, step 1 |
+
+`createParameterLayout()` is **byte-unchanged** (saved-state guardrail); zero engine
+edits. `sectionWeights[3]/[4]` were raised to the filled sections' true minima
+(2 rows → 116, 3 rows → 156); sum is now 756, so at the 760px preferred height the
+column renders the stack at ~85% of the declared minima — the total-height-vs-content
+reconciliation is task 19's fit pass (the window is resizable, which also resolves it).
+
+**Task-13 widget tweaks (allowed by the brief; noted here):**
+* `UiMeter` gained the level half of the on/off+level pair: vertical drag
+  (200px = full range, up = increase; same feel as the knob) + double-click reset —
+  previously display-only, which would have made `phaseDecorrelation` (and, in task
+  16, `residual`/`release`) settable to 0/100 only.
+* `UiSwitch` "on" is now `value > 0` (was `>= 0.5`) — the spec-15 on/off+level
+  semantic; identical behaviour for the 0/1 `enabled` bool.
+* `UiStepper` shows the parameter's current value (its default) on first paint —
+  the text field was empty until the first change event.
+* `UiSectionPanel::addRow` is **non-owning** (rows tracked in a plain
+  `Array<Component*>`): this JUCE 8.0.4 checkout's `OwnedArray::add (T*)` has **no
+  `takeOwnership` option** (always owns), and task 14's `headerRow` — an editor
+  member added to the panel's owning array — was a latent double-free on shutdown
+  (unreachable in headless tests, which never instantiate the editor). Fixed here,
+  before multiplying the pattern.
+* `ControlRow` declares `ControlRow() = default;` explicitly — a user-declared
+  (deleted) copy ctor suppresses the implicit default ctor, so the
+  `JUCE_DECLARE_NON_COPYABLE*` macro set requires one.
 
 **Processor surface (read-only, guardrail-clean):** `SpectralStretchAudioProcessor` gained
 four `const` status getters — `getAppliedFFTSize()` / `getEngineHop()` /
@@ -287,6 +338,11 @@ maxH)` do exist (the editor class lives in `juce_audio_processors` in JUCE 8), b
 `setResizeLimits` clamps `max = max(min, max)`, so passing 0 as "no maximum" makes the
 window a *fixed* 420×560 — pass an explicit generous maximum. `CriticalSection::enter()`
 is `const`, so a `ScopedLock` works from a `const` getter on a non-mutable lock.
+
+**JUCE 8.0.4 checkout notes (task 15 addition):** `OwnedArray::add (T*)` **always takes
+ownership** — there is no `takeOwnership` parameter (checked in this checkout's
+`juce_ownership`/`juce_OwnedArray.h`) — so non-owning tracking needs a plain
+`Array<T*>`; see the task-15 `UiSectionPanel::addRow` fix above.
 
 **JUCE 8.0.4 checkout notes** (these APIs differ from stock — verify before use):
 `PopupMenu::showMenu` is compiled out (modal loops not permitted in plugin builds) —

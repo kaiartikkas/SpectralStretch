@@ -81,7 +81,10 @@ namespace UiControls
     //==========================================================================
     /** Rectangular meter — §1.4: vertical bar (1px line border, panel fill),
         accent fill from the bottom up to the value, 1px line grid at
-        25/50/75 %, value readout beside it. Bound to the 0..1 level. */
+        25/50/75 %, value readout beside it. Bound to the 0..1 level.
+        Vertical drag sets the level (200 px = full range, up increases);
+        double-click resets to the default (task 15: the level half of an
+        on/off+level pair must be settable, not just read). */
     class UiMeter : public UiBound
     {
     public:
@@ -89,12 +92,22 @@ namespace UiControls
             : UiBound (a, parameterId) {}
 
         void paint (juce::Graphics&) override;
+        void mouseDown (const juce::MouseEvent&) override;
+        void mouseDrag (const juce::MouseEvent&) override;
+        void mouseUp (const juce::MouseEvent&) override;
+
+    private:
+        bool dragging = false;
+        float dragStartValue = 0.0f;
+        int dragStartY = 0;
     };
 
     //==========================================================================
     /** On/off switch — §1.4: 1px line bordered rectangle, a bg square that
         slides left (off) / right (on); accent fill when on, muted when off.
-        Click toggles the bound parameter. */
+        Click toggles the bound parameter. "On" means the bound value is
+        greater than 0 (task 15: the on/off half of an on/off+level pair,
+        where a non-zero level means "live"); identical for a 0/1 bool. */
     class UiSwitch : public UiBound
     {
     public:
@@ -174,15 +187,19 @@ namespace UiControls
     //==========================================================================
     /** Section panel — §1.3/§2: a 20px title row (uppercase, +1px spacing)
         above a 1px line bordered, panel-filled body with s3 padding; rows
-        are stacked top to bottom at 32px, s2 apart. Rows are owned by the
-        panel (ComponentArray). */
+        are stacked top to bottom at 32px, s2 apart. Rows are DISPLAYED by
+        the panel but owned by the caller (the editor): this JUCE 8.0.4
+        checkout's OwnedArray::add has no non-owning overload, so the panel
+        tracks rows in a plain pointer array and never deletes them (task 15
+        fix — an editor member row added to an owning array would otherwise
+        be double-deleted on shutdown). */
     class UiSectionPanel : public juce::Component
     {
     public:
         explicit UiSectionPanel (const juce::String& sectionTitle)
             : title (sectionTitle) {}
 
-        int addRow (juce::Component& row);          // returns the row index
+        int addRow (juce::Component& row);          // returns the row index (non-owning)
         juce::Component* getRow (int index) const   { return rows[index]; }
         int getNumRows() const                      { return rows.size(); }
         const juce::String& getTitle() const        { return title; }
@@ -192,6 +209,6 @@ namespace UiControls
 
     private:
         juce::String title;
-        juce::OwnedArray<juce::Component> rows;   // rows are owned by the panel
+        juce::Array<juce::Component*> rows;         // non-owning: the caller owns the rows
     };
 }

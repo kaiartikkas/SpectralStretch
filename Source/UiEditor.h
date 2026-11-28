@@ -14,8 +14,8 @@ class SpectralStretchAudioProcessor;
 //   [0] HEADER            plugin name + `enabled` switch + status readout
 //   [1] SPECTRUM slot     full-width placeholder, reserved for task 17
 //   [2] PLAYHEAD slot     full-width placeholder, reserved for task 18
-//   [3] TIME & PITCH      UiSectionPanel shell (controls: task 15)
-//   [4] PARTIALS          UiSectionPanel shell (controls: task 15)
+//   [3] TIME & PITCH      task 15: two UiEditor::ControlRow rows (knobs + segmented)
+//   [4] PARTIALS          task 15: three UiEditor::ControlRow rows
 //   [5] RESIDUAL          UiSectionPanel shell (controls: task 16)
 //   [6] ENVELOPE & SHAPE  UiSectionPanel shell (controls: task 16)
 //   [7] OUTPUT            UiSectionPanel shell (controls: task 16)
@@ -106,6 +106,53 @@ namespace UiEditor
 
         JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (HeaderRow)
     };
+
+    //==========================================================================
+    /** One §2 control row for a filled section panel (task 15): an ordered
+        run of inline labels and bound controls, left -> right, s2 apart.
+        Labels are drawn by the row (§1.2 control labels: 11px, `text`);
+        the controls are children laid out in the space the labels leave,
+        sharing it by flex weight (each >= 16px). A control with a
+        preferred height below the 32px row height is centred (the 18px
+        UiSwitch). Ownership: the editor owns the row (member); the
+        UiSectionPanel only displays it (addRow is non-owning); the row
+        owns its controls (they are heap-allocated and handed in). */
+    class ControlRow : public juce::Component
+    {
+    public:
+        // Note: the deleted copy ctor (JUCE_DECLARE_NON_COPYABLE) suppresses
+        // the implicit default ctor — it must be declared explicitly.
+        ControlRow() = default;
+
+        /** Adds an inline label (drawn by the row, before/after controls). */
+        void addLabel (const juce::String& labelText);
+
+        /** Adds a bound control (the row takes ownership of `c`). `flex` is
+            its share of the width the labels leave; `preferredHeight` <
+            row height centres it vertically. */
+        void addControl (juce::Component& c, int flex = 1, int preferredHeight = 0);
+
+        int getNumControls() const { return (int) controls.size(); }
+
+        void paint (juce::Graphics&) override;
+        void resized() override;
+
+    private:
+        struct Item
+        {
+            bool isLabel = false;
+            juce::String text;
+            juce::Component* control = nullptr;
+            int flex = 1;
+            int preferredHeight = 0;
+        };
+
+        juce::Array<Item> items;
+        juce::OwnedArray<juce::Component> controls;   // owns the controls
+        juce::Array<juce::Rectangle<int>> labelRects; // written in resized(), read in paint()
+
+        JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (ControlRow)
+    };
 }
 
 /** The custom editor — replaces `juce::GenericAudioProcessorEditor`
@@ -169,6 +216,16 @@ private:
     UiControls::UiSectionPanel     residualPanel;
     UiControls::UiSectionPanel     envelopePanel;
     UiControls::UiSectionPanel     outputPanel;
+
+    // Task 15 — the §2 rows that fill TIME & PITCH (rows 1-2) and PARTIALS
+    // (rows 1-3). Owned here (the panels only display them); each row owns
+    // its bound controls. Declared after the panels so they are destroyed
+    // first (their children with them) — no panel outlives a row.
+    UiEditor::ControlRow           timePitchRow1;   // Speed [knob]  Pitch [knob]
+    UiEditor::ControlRow           timePitchRow2;   // Interpolation [segmented]  FFT [segmented]
+    UiEditor::ControlRow           partialsRow1;    // Bank Size [segmented]
+    UiEditor::ControlRow           partialsRow2;    // Refractor [knob]  Phase Dec [meter+switch]
+    UiEditor::ControlRow           partialsRow3;    // Seed [stepper]
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (SpectralStretchEditor)
 };

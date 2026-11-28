@@ -255,13 +255,41 @@ namespace UiControls
         UiTheme::drawText (g, getText(), readout.toFloat(), UiTheme::readoutFont(), UiTheme::text);
     }
 
+    void UiMeter::mouseDown (const juce::MouseEvent& e)
+    {
+        if (e.getNumberOfClicks() > 1)
+        {
+            setValue (getDefaultValue());   // double-click: reset to the default
+            return;
+        }
+
+        dragging = true;
+        dragStartValue = getValue();
+        dragStartY = e.getPosition().y;
+    }
+
+    void UiMeter::mouseDrag (const juce::MouseEvent& e)
+    {
+        if (! dragging)
+            return;
+        // Vertical drag, same feel as the knob: up increases, 200 px = full range.
+        setValue (dragStartValue + (float) (dragStartY - e.getPosition().y) * 0.005f);
+    }
+
+    void UiMeter::mouseUp (const juce::MouseEvent&)
+    {
+        dragging = false;
+    }
+
     //==========================================================================
     // UiSwitch
     //==========================================================================
     void UiSwitch::paint (juce::Graphics& g)
     {
         const auto bounds = getLocalBounds();
-        const bool on = getValue() >= 0.5f;
+        // On = the bound value is greater than 0 (task 15: on/off+level pair —
+        // any non-zero level is "live"); identical to >= 0.5 for a 0/1 bool.
+        const bool on = getValue() > 0.0f;
 
         // Track: accent fill when on, muted when off, 1px border.
         g.setColour (on ? UiTheme::accent : UiTheme::muted);
@@ -278,7 +306,8 @@ namespace UiControls
 
     void UiSwitch::mouseDown (const juce::MouseEvent&)
     {
-        setValue (getValue() >= 0.5f ? 0.0f : 1.0f);   // toggle
+        // Toggle: on (value > 0) -> off (0); off -> on (full value).
+        setValue (getValue() > 0.0f ? 0.0f : 1.0f);
     }
 
     void UiSwitch::mouseMove (const juce::MouseEvent&)
@@ -451,6 +480,9 @@ namespace UiControls
         field.onReturnKey  = [this] { commitText(); };
         field.onEscapeKey  = [this] { field.setText (getText(), false); };
         field.onFocusLost  = [this] { commitText(); };
+        // Show the current value (the parameter's default) on first paint —
+        // parameterChanged only fires on later changes (task 15).
+        field.setText (getText(), false);
         addChildComponent (field);
     }
 
@@ -578,6 +610,9 @@ namespace UiControls
     //==========================================================================
     int UiSectionPanel::addRow (juce::Component& row)
     {
+        // Non-owning: the panel displays the row; the caller (the editor)
+        // owns it. This OwnedArray-free build has no takeOwnership option,
+        // and an owning add would double-delete a member row on shutdown.
         rows.add (&row);
         return rows.size() - 1;
     }

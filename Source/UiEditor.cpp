@@ -138,6 +138,91 @@ namespace UiEditor
                           std::max (0, bounds.getWidth() - statusX),
                           bounds.getHeight());
     }
+
+    //==========================================================================
+    // ControlRow — one §2 row: inline labels + bound controls, left -> right
+    //==========================================================================
+    void ControlRow::addLabel (const juce::String& labelText)
+    {
+        Item it;
+        it.isLabel = true;
+        it.text = labelText;
+        items.add (it);
+    }
+
+    void ControlRow::addControl (juce::Component& c, int flex, int preferredHeight)
+    {
+        Item it;
+        it.control = &c;
+        it.flex = std::max (1, flex);
+        it.preferredHeight = preferredHeight;
+        items.add (it);
+        controls.add (&c);      // the row owns the control (heap-allocated by the caller)
+        addChildComponent (&c);
+    }
+
+    void ControlRow::resized()
+    {
+        labelRects.clear();
+        const auto bounds = getLocalBounds();
+        if (items.isEmpty())
+            return;
+
+        const int gap = UiTheme::s2;
+        const int n = (int) items.size();
+
+        int labelSpan = 0;
+        int totalFlex = 0;
+        for (const auto& it : items)
+        {
+            if (it.isLabel)
+                labelSpan += juce::GlyphArrangement::getStringWidthInt (UiTheme::labelFont(), it.text) + gap;
+            else
+                totalFlex += it.flex;
+        }
+
+        // Labels take their text width; the controls share the rest by flex.
+        const int controlSpan = std::max (0, bounds.getWidth() - (n > 1 ? (n - 1) * gap : 0) - labelSpan);
+
+        int x = bounds.getX();
+        for (const auto& it : items)
+        {
+            if (it.isLabel)
+            {
+                const int w = juce::GlyphArrangement::getStringWidthInt (UiTheme::labelFont(), it.text);
+                labelRects.add ({ x, 0, w, bounds.getHeight() });
+                x += w + gap;
+            }
+            else
+            {
+                const int w = std::max (16, (int) std::round ((double) controlSpan * it.flex / (double) std::max (1, totalFlex)));
+                const int h = (it.preferredHeight > 0 && it.preferredHeight < bounds.getHeight())
+                              ? it.preferredHeight
+                              : bounds.getHeight();
+                it.control->setBounds (x, (bounds.getHeight() - h) / 2, w, h);
+                x += w + gap;
+            }
+        }
+    }
+
+    void ControlRow::paint (juce::Graphics& g)
+    {
+        // The labels are the row's own drawing (the controls paint themselves).
+        // §1.2: control labels, 11px, colour `text`.
+        g.setColour (UiTheme::text);
+        g.setFont (UiTheme::labelFont());
+        int li = 0;
+        for (const auto& it : items)
+        {
+            if (! it.isLabel)
+                continue;
+            if (li >= labelRects.size())
+                continue;    // resized() has not run yet — nothing to draw
+            const auto& r = labelRects[li];
+            ++li;
+            g.drawText (it.text, r.toFloat(), juce::Justification::centredLeft, false);
+        }
+    }
 }
 
 //==============================================================================
@@ -146,16 +231,20 @@ namespace UiEditor
 // §2 min-heights per section, in stack order (top -> bottom). The column
 // distributes the available height proportionally to these weights, so the
 // stack keeps its order and relative proportions at any window size.
-// Sum = 644 = preferred height (760) - 2x outer margin (s4) - 7x gaps (s3).
-// SPECTRUM/PLAYHEAD reserve their >=120px slot heights; the other panels
-// each keep a min-height too (title row + at least one 32px row + padding).
+// Panel min = title 20 + padding 2x12 + rows x 32 + (rows-1) x 8.
+// Task 15 raised [3]/[4] from task 14's 2-row guesses to the filled
+// sections' true minima (2 rows -> 116, 3 rows -> 156).
+// Sum = 756; at the 760px preferred height the column holds 644px, so the
+// stack renders at ~85% of these minima until task 19's fit pass reconciles
+// total height vs content (the window is resizable, so stretching it also
+// resolves it). Task 14/16's sections keep their placeholder weights.
 const int SpectralStretchEditor::sectionWeights[SpectralStretchEditor::numSections] =
 {
     76,    // [0] HEADER            (title 20 + row 32 + padding 24)
     132,   // [1] SPECTRUM slot     (task 17; reserved >= 120)
     120,   // [2] PLAYHEAD slot     (task 18; reserved >= 120)
-    80,    // [3] TIME & PITCH      (task 15: two rows)
-    80,    // [4] PARTIALS          (task 15: two rows)
+    116,   // [3] TIME & PITCH      (task 15: two rows)
+    156,   // [4] PARTIALS          (task 15: three rows)
     44,    // [5] RESIDUAL          (task 16: one row)
     68,    // [6] ENVELOPE & SHAPE  (task 16: two rows)
     44     // [7] OUTPUT            (task 16: one row)
@@ -193,6 +282,77 @@ SpectralStretchEditor::SpectralStretchEditor (SpectralStretchAudioProcessor& p)
     addChildComponent (&residualPanel);    // 5 RESIDUAL       (task 16 fills)
     addChildComponent (&envelopePanel);    // 6 ENVELOPE & SHAPE (task 16 fills)
     addChildComponent (&outputPanel);      // 7 OUTPUT         (task 16 fills)
+
+    //======================================================================
+    // Task 15 — fill the TIME & PITCH + PARTIALS shells per spec §2
+    // (tasks/15-controls-time-pitch-partials.md). Every control is bound to
+    // its exact APVTS parameter id (frozen in createParameterLayout(),
+    // which is untouched); the UiBound base reads/writes through the APVTS,
+    // so automation + saved-state already work. No constructor below sets a
+    // value — the controls start at the frozen defaults (100 / 0 / Auto /
+    // Cubic / 512 / 0 / 0 / 42) and report them in their readouts.
+    //======================================================================
+
+    // TIME & PITCH, row 1 — spec §2: "Speed [knob]   Pitch [knob]".
+    // `speed` — square rotary, default 100% (= 1.0x): the knob's muted
+    // readout marks the default, double-click returns to it (the 1.0x
+    // detent is carried by the default state; the frozen knob detents sit
+    // at its corners/centre). `pitch` — square rotary, bipolar with the
+    // 0-st centre detent (setBipolar -> the centre notch).
+    auto* speedKnob = new UiControls::UiSquareKnob (p.apvts, "speed");
+    auto* pitchKnob = new UiControls::UiSquareKnob (p.apvts, "pitch");
+    pitchKnob->setBipolar (true);
+    timePitchRow1.addLabel ("Speed");
+    timePitchRow1.addControl (*speedKnob, 1);
+    timePitchRow1.addLabel ("Pitch");
+    timePitchRow1.addControl (*pitchKnob, 1);
+    timePitchPanel.addRow (timePitchRow1);
+
+    // TIME & PITCH, row 2 — spec §2: "Interpolation [Lin|Cub|Off]  FFT [...]".
+    // `interpolationMode` — segmented Linear/Cubic/Off (stepped), default
+    // Cubic; `fftSize` — segmented 1024/2048/4096/8192/Auto, default Auto.
+    // Both are AudioParameterChoice: UiSegmented pulls the cell labels from
+    // the APVTS choices and swaps to its themed ComboBox if a cell is too
+    // narrow for its label (the spec §1.4 fallback). Flex 3:2 keeps both
+    // sets of cells fitting at the 560px preferred width.
+    auto* interpolationSeg = new UiControls::UiSegmented (p.apvts, "interpolationMode");
+    auto* fftSeg = new UiControls::UiSegmented (p.apvts, "fftSize");
+    timePitchRow2.addLabel ("Interpolation");
+    timePitchRow2.addControl (*interpolationSeg, 3);
+    timePitchRow2.addLabel ("FFT");
+    timePitchRow2.addControl (*fftSeg, 2);
+    timePitchPanel.addRow (timePitchRow2);
+
+    // PARTIALS, row 1 — spec §2: "Bank Size [2|4|8|16|32|64|128|256|512]".
+    // `bankSize` — segmented 2…512, default 512 (9 cells; themed ComboBox
+    // fallback below ~420px window width, the spec §1.4 allowance).
+    auto* bankSeg = new UiControls::UiSegmented (p.apvts, "bankSize");
+    partialsRow1.addLabel ("Bank Size");
+    partialsRow1.addControl (*bankSeg, 3);
+    partialsPanel.addRow (partialsRow1);
+
+    // PARTIALS, row 2 — spec §2: "Refractor [knob]   Phase Dec [meter]".
+    // `refractor` — square rotary 0…100%, 0 = off (default).
+    // `phaseDecorrelation` — the on/off+level pair: UiSwitch is the on/off
+    // half (on = value > 0), UiMeter the level half (vertical drag; 0 =
+    // off); both are bound to the same id, so either one drives the other.
+    auto* refractorKnob = new UiControls::UiSquareKnob (p.apvts, "refractor");
+    auto* phaseMeter = new UiControls::UiMeter (p.apvts, "phaseDecorrelation");
+    auto* phaseSwitch = new UiControls::UiSwitch (p.apvts, "phaseDecorrelation");
+    partialsRow2.addLabel ("Refractor");
+    partialsRow2.addControl (*refractorKnob, 1);
+    partialsRow2.addLabel ("Phase Dec");
+    partialsRow2.addControl (*phaseMeter, 2);
+    partialsRow2.addControl (*phaseSwitch, 1, 18);   // 18px tall, centred (the header switch height)
+    partialsPanel.addRow (partialsRow2);
+
+    // PARTIALS, row 3 — spec §2: "Seed [-][ 42 ][+]" (0…999999, default 42).
+    // `seed` — stepper, step 1 in the parameter's own units, long-press
+    // repeats, click the value to type it (Enter commits, Escape reverts).
+    auto* seedStepper = new UiControls::UiStepper (p.apvts, "seed");
+    partialsRow3.addLabel ("Seed");
+    partialsRow3.addControl (*seedStepper, 2);
+    partialsPanel.addRow (partialsRow3);
 }
 
 juce::Component& SpectralStretchEditor::getSection (int index)
