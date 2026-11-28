@@ -90,9 +90,11 @@ if(SPECTRALSTRETCH_BUILD_TESTS)
     target_link_libraries(SpectralStretch6Tests
         PRIVATE
             Threads::Threads)
-    # (task 05a) the real-material benchmark (tests/data/prog-amen-8a.wav) finds its data here
+    # (task 05a) the real-material benchmark (tests/data/prog-amen-8a.wav) finds its data here;
+    # the absolute reconstruction baseline is the small golden file tests/reconstruction-baseline.txt
     target_compile_definitions(SpectralStretch6Tests PRIVATE
-        TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/data")
+        TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/data"
+        TEST_BASELINE_FILE="${CMAKE_CURRENT_SOURCE_DIR}/tests/reconstruction-baseline.txt")
     enable_testing()
     add_test(NAME engine_tests COMMAND SpectralStretch6Tests)
 

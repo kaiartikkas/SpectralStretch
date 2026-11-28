@@ -1,0 +1,20 @@
+# SpectralStretch absolute reconstruction baseline (wet vs dry)
+# Regenerate intentionally when reconstruction improves:
+#   SST_WRITE_BASELINE=1 ./build/SpectralStretch6Tests
+# Values are for the AVX2 test build; regenerate on a different code path.
+# key snr_db level_db
+defaults/0 111.6383 0.0000
+defaults/1 89.0929 -0.0002
+defaults/2 28.9576 0.0189
+defaults/3 43.8858 -0.0230
+defaults/4 57.7305 0.0061
+defaults/5 12.8852 -0.3203
+defaults/6 7.1329 -0.4562
+fft/1024/1 68.1601 0.0033
+fft/1024/3 20.3589 -0.3177
+fft/2048/1 89.0929 -0.0002
+fft/2048/3 43.8858 -0.0230
+fft/4096/1 104.3017 -0.0000
+fft/4096/3 45.0041 -0.0002
+fft/8192/1 106.1016 -0.0000
+fft/8192/3 33.4786 -0.0132

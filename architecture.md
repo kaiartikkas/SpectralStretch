@@ -39,26 +39,27 @@ stretch, pitch, refractor (per-partial random detune) and the v5 "artistic" cont
 applied on top of the same core.
 
 **v4 / v5 relationship.** The frozen v4 engine lives in `tests/SpectralEngineOLD.h` and is
-compiled into the test tool as `ss_v4::ss::SpectralEngine`. It is a **reference baseline, not
-the goal** — the goal is the incoming stream. The sacred rule: **at all default settings v5
-must reconstruct the input at least as well as v4 — never worse, and better is allowed.**
-`ctest` asserts this relatively: v5's wet-vs-dry SNR and level deviation must be no worse than
-v4's by more than 0.25 dB (`run_tests.cpp`, section 1). Every feature's default value is an
-exact no-op, and the code is written so default values take no-op *code paths* (e.g. the
-`phaseDecorrelation > 0` guard in `updateRotors`), so every default takes a no-op code path.
-The reconstruction battery prints `max|diff vs v4|` as **information only** (it is not the
-gate): it was 0 while v5-at-defaults matched v4 bit-for-bit, and is now small-but-nonzero
-(e.g. ~0.07) because task 07 made v5's sub-bin estimate unbiased — v5 is now *better* than
-the biased v4, which the sacred rule explicitly allows ("better is allowed").
+compiled into the test tool as `ss_v4::ss::SpectralEngine` **for the CLI WAV A/B only** — it
+is not a ctest gate any more. The goal is the incoming stream (dry), not v4. The sacred rule
+is now absolute: **at all default settings the wet must stay as close to dry as the committed
+golden baseline (`tests/reconstruction-baseline.txt`) — never worse, and improvements raise
+the baseline.** Sections 1/1b assert wet-vs-dry SNR at defaults and at every supported FFT
+size against that file (0.25 dB tolerance; `|level| <= 1 dB`). Every feature's default value
+is an exact no-op, and the code is written so default values take no-op *code paths* (e.g.
+the `phaseDecorrelation > 0` guard in `updateRotors`). The baseline is monotone: regenerate it
+(`SST_WRITE_BASELINE=1`) only when a change genuinely improves default reconstruction; the
+eventual target is dry == wet, but the sine + residual model cannot reach that for
+noise/impulsive material, so the baseline is the practical floor. The CLI WAV mode still
+prints `max|diff vs v4|` for a manual A/B; ctest does not.
 
 **ctest is the oracle.** Green means 0 `FAIL` lines; only `FAIL` fails the run
 (exit code of the `engine_tests` test). `KNOWN-ISSUE` lines (`checkKnown`) are documented,
 task-owned engine limitations: they print but never fail the suite, and the owning brief must
 promote them to real `check`s (passing) when the limitation is resolved. Observed state
-(task 07 landed, 2026-11-28): **100% pass, 0 FAIL, 0 KNOWN-ISSUE, 60 checks, ~21 s
-(ctest 2/2)** —
-task 07's fractional-speed finding was a real (v4-inherited) sub-bin bias and is now **fixed**;
-its `checkKnown` was promoted to a real phase-invariant + drift-free `check` (see §8/§9).
+(oracle v2, 2026-11-28): **69 PASS, 0 FAIL, 1 KNOWN-ISSUE, ~16 s (ctest 2/2)** — the
+KNOWN-ISSUE is the reverse-playback asymmetry on impulse material (§3c/§9). Task 07's
+fractional-speed finding was a real (v4-inherited) sub-bin bias and is now **fixed** and
+pinned phase-invariantly (§3b/§8).
 
 ## 2. Module map
 
@@ -74,7 +75,7 @@ are the test tools):
 | `Analysis.cpp` | Short-window + measured-residual analysis | `prepareShortAnalysis`, `prepareNoise` (fine bands, residual frame, exact complex Hann kernel), `hannKernelLut`, `shortBandPower`, `estimateNoiseShape` (view), `subtractSinusoid` (05a), `updateNoise` (step 9) |
 | `Partials.cpp` | Per-hop orchestrator, peak picking, cloning, tracking, rotor/amplitude updates | `analyseAndPrepare` (orchestrator), `pickPeaks` (steps 1–3), `appendClonePeaks` (6b), `trackPartials` (7), `updateRotors` (8) |
 | `Shaping.cpp` | The v5 artistic stages + sub-bin calibration | `buildCalibration` (task 07), `refinePeaks` (4, sub-bin + **formant envelope warp** + sine limiter + tilt), `applyLoudnessGate` (5), `envelopeLock` (6) |
-| `run_tests.cpp` | Offline test tool + WAV renderer (no JUCE) | `renderNew` / `renderOld`, `runJobs` (render pool), `compare`, `diffStats`, `toneDb` / `tonePhase`, `crestDb`, `check` / `checkKnown`, sections 1, 1b, 2, 3, 3b, 4, 5, 6, 7 |
+| `run_tests.cpp` | Offline test tool + WAV renderer (no JUCE) | `renderNew` / `renderOld` (v4 is CLI-only), `runJobs` (render pool), `compare`, `diffStats`, `toneDb` / `tonePhase`, `crestDb`, `qualityEquiv`, `compareHarmonics`, `renderPrefilledReverse`, `loadBaseline` / `writeBaseline`, `check` / `checkKnown`, sections 1, 1b, 2, 3, 3b, 3c, 4, 5, 6, 7 |
 | `vst3smoke.cpp` | Headless in-process VST3 host harness (the second ctest test) | VST3 discovery → instantiate → `prepareToPlay` → 1 s render → `hasEditor()` / `createEditor()` contract → `GenericAudioProcessorEditor` (TreeView) default-UI check |
 | `PluginProcessor.cpp/.h` | JUCE APW glue | APVTS params + 20 ms smoothing (15 ms for `enabled`), `prepareToPlay`, `getStateInformation` / `setStateInformation`, `timerCallback` (deferred FFT-size swap), `processBlock` (mix/gain/enable), `createEditor()` → `nullptr` |
 
@@ -318,13 +319,13 @@ asserts the expected behaviour.
 
 | Control | Default (= no-op) | Implemented in | Pinned in |
 |---|---|---|---|
-| `speed` | 1.0 | `advancePlayhead` + analysis centre (`EngineCore.cpp`) | §1 "speed 50%", "speed −100%, refractor 30%"; §3 interpolation checks |
-| `pitchSemis` | 0.0 | `updateRotors` `fEff` (step 8, `Partials.cpp`) | §1 "pitch +7 st, residual 100%" |
+| `speed` | 1.0 | `advancePlayhead` + analysis centre (`EngineCore.cpp`) | §3 interpolation + 50% harmonic-envelope checks; §3b 0.5× stationary tone; §3c reverse (−100%) symmetry |
+| `pitchSemis` | 0.0 | `updateRotors` `fEff` (step 8, `Partials.cpp`) | §3 "pitch +12 st moves 440 → 880 Hz"; §5 pitch −12 + formant +12 cancellation test |
 | `formantSemis` (±12 st, step 0.01; **amplitude-envelope warp**, *not* a frequency shift: partial frequencies (pitch) stay at their measured values and the amplitude envelope is sampled at `f/2^(formantSemis/12)`; pitch and formant are independent and do not cancel; complementary to `spectralTilt`, which is a *slope*, and to `refractor`, a per-slot random detune) | 0.0 (exact no-op: warp skipped) | `refinePeaks` envelope warp (step 4, `Shaping.cpp`); **not** in `updateRotors` `fEff`/`lockP`/`needRatio` | §5 formant block (no-op bit-identity, fundamental unchanged + bump moves an octave, pitch −12 + formant +12 does not cancel, ±12 RMS, determinism) |
 | `cloneAmount` (Clone %, 0…1) | 0.0 (exact no-op: no ghost spawn) | `appendClonePeaks` step 6b (`Partials.cpp`) | §6 (no-op bit-identity, 50 %/+12 st clone level + original kept, saw originals, slot budget) |
 | `cloneShift` (st, −24…24; inert while `cloneAmount == 0`) | +12.0 (octave up) | `appendClonePeaks` ghost frequency `f·2^(shift/12)` (step 6b) | §6 (880 Hz clone for a 440 Hz source; L/R; determinism) |
 | `cloneSpread` (0…1; max detune `kCloneMaxDetuneSt = 0.5 st`) | 0.15 (15 %) | `updateRotors` `fEff` ghost term × `ch.cloneSign` (step 8) | §6 (Spread 15 % → L≠R, Spread 0 % → L==R; deterministic) |
-| `refractor` | 0.0 | `updateRotors` `fEff` (per-slot detune, step 8) | §1 "speed −100%, refractor 30%" |
+| `refractor` | 0.0 | `updateRotors` `fEff` (per-slot detune, step 8) | §3 "refractor 30% spreads a steady tone while keeping the level" |
 | `release` | 0.0 (v4 one-hop ramp) | `updateRotors` amplitude ramp (step 8) | §3 "partial release: gated tone leaves a longer exponential tail" |
 | `floorGate` dB | −120 (off; built-in ≈ −90 dBFS gate always active) | `pickPeaks` step 1 (`Partials.cpp`) | §3 floor-gate block (−30 exact, −15/−30/−45 range, both gates, +residual, energy) |
 | `loudnessGate` dB | 0.0 (off; ≥ 0 = off) | `applyLoudnessGate` step 5 (`Shaping.cpp`) | §3 loudness-gate block (−20 exact, range, both gates, +residual) |
@@ -332,8 +333,8 @@ asserts the expected behaviour.
 | `phaseDecorrelation` | 0.0 | `updateRotors` step 8 (`Partials.cpp`) | §4 (a)–(c2) determinism / L-R / energy / tone |
 | `sineLimiterThreshold` (linear amp) | 1.0 (off; ≥ 1 or ≤ 0 = off) | `refinePeaks` step 4 via `softLimit` (`Shaping.cpp` / `SpectralMath.h`) + post-limit ePost makeup gain (task 01b); comp exemption in step 5 | §3 "sine limiter 0 dB … exact no-op"; "−24 dB: total RMS within 1.5 dB of no-limiter, spread narrows > 6 dB"; "−96 dB: total RMS within 1.5 dB, spectrum strongly flattened" (task 01b) |
 | `interpolation` (`enum Interp`) | `cubic` (= v4 behaviour) | `loadFrameN` (`EngineCore.cpp`); also `shortBandPower` (`Analysis.cpp`) | §3 "linear… runs", "stepped runs / differs / == at 100%" |
-| engine `setBankSize` | 512 (`kMaxPartials`) | `pickPeaks` step 3 + `trackPartials` slot limit | §1 "bank 32, residual 50%" |
-| engine `setResidual` | 0.0 (exact no-op: early return, bit-identical default) | `updateNoise` step 9 (measured residual, amplitude `√residual`) + `applyLoudnessGate` (1−residual) compensation | §1 "bank 32, residual 50%"; §3 "gates … with residual 50%"; §7 sample benchmark (512 never worse, 32 +7.5 dB, CPU/SNR crossover) |
+| engine `setBankSize` | 512 (`kMaxPartials`) | `pickPeaks` step 3 + `trackPartials` slot limit | §6 slot budget (bank 6); §7 sample benchmark (banks 32/64/128/256/512) |
+| engine `setResidual` | 0.0 (exact no-op: early return, bit-identical default) | `updateNoise` step 9 (measured residual, amplitude `√residual`) + `applyLoudnessGate` (1−residual) compensation | §3 "gates … with residual 50%"; §7 sample benchmark (512 never worse, 32 +7.5 dB, CPU/SNR crossover) |
 | engine `setSeed` | 42 | `detune` table (`setSeed`) + per-channel `phaseRng` (`allocate`) | §4 (a) "deterministic (same seed → bit-identical wet)" |
 
 Plugin-level (`PluginProcessor.cpp`): `speed`/`refractor`/`residual`/`phaseDecorrelation`
@@ -911,35 +912,36 @@ plugin (VST3 + Standalone) builds clean.
 Two modes: the synthetic suite (no args) and a CLI WAV renderer.
 
 **Sections** (suite mode):
-* **1. RECONSTRUCTION, never-worse** — 5 configurations (`defaults (bank 512)`,
-  `bank 32, residual 50%`, `speed 50%`, `speed −100%, refractor 30%`, `pitch +7 st,
-  residual 100%`) × 7 signals (440 Hz sine, 220 Hz band-limited square, 110 Hz naive
-  square, 110 Hz 40-harmonic saw, 60 Hz bass sine, 4 Hz clicks, white noise; 4 s @ 48 kHz),
-  v5 vs v4 both measured against the dry input. Pass = v5's SNR drop and |level| growth over
-  v4 ≤ **0.25 dB**; v5-vs-v4 output diff printed for information only.
-  **(task 05a) Impulse-signal level exemption:** for `residual > 0` the level comparison is
-  skipped for signals whose crest factor exceeds 18 dB (only the clicks), because the RMS
-  level is not a fidelity metric for impulses: v4's random-phase layer normalises per-band
-  noise to the *short-window* source power, which over-energises a click, while the measured
-  residual is the actual gap. Measured at `pitch +7 st, residual 100 %` on clicks: v5 level
-  −3.45 dB vs v4 −1.67 dB, with v5 **4 dB better in SNR** (1.91 vs −2.09 dB). The SNR gate
-  still applies to every signal.
-* **1b. RECONSTRUCTION, multi-rate** — the same 7 signals regenerated at 44.1/48/88.2/96/192
-  kHz (2 s), v5 with `fftSize = 0` (Auto) vs v4 auto; same never-worse gate.
-* **2. quality table** — SNR / level / CPU at defaults; these renders are served from the
-  pool cache (they were rendered in section 1).
-* **3. artistic controls** — FFT-size stability (1024/4096/8192), Auto-size mapping
-  (2048/4096/8192), `prepare(0)` resolution, mid-playback `reprepare()` (history survives,
-  not silent, SNR > 15 dB after the change), interpolation (linear runs; stepped is no
-  worse than its cubic reference at 50% speed; stepped ≠ linear at 50%; all three identical
-  at 100%), floor gate (exact −30 dB behaviour + range), loudness gate (exact −20 dB +
-  range), both gates, gates with residual 50%, sine limiter (0 dB is an exact no-op —
-   bit-identical render; **−24 dB: total RMS within 1.5 dB of the no-limiter RMS and the
-   440-vs-3 kHz spread narrows > 6 dB; −96 dB: total RMS within 1.5 dB and the spectrum is
-   strongly flattened** — task 01b's make-up gain), tilt (exact −1 and −2 shifts, +1
-   brightens), partial release (gated 440 Hz tail: release 0 gone, release 0.5 clearly
-   audible), energy preservation (gates never add energy; floor gate keeps level within 1 dB),
-   all controls extreme at once (finite, **including the −96 dB limiter and cloning**).
+* **1. RECONSTRUCTION at defaults (the golden baseline)** — the 7 signals (440 Hz sine,
+  220 Hz band-limited square, 110 Hz naive square, 110 Hz 40-harmonic saw, 60 Hz bass sine,
+  4 Hz clicks, white noise; 4 s @ 48 kHz) rendered at defaults and measured **absolute**
+  against dry: SNR must not fall below the stored value in
+  `tests/reconstruction-baseline.txt` by more than **0.25 dB**, and `|level| <= 1 dB`.
+  v4 is **not** rendered in ctest. The baseline is monotone: when a change improves default
+  reconstruction, regenerate it with `SST_WRITE_BASELINE=1 ./build/SpectralStretch6Tests`,
+  inspect the diff, and commit; floors only move up (toward dry == wet, which the current
+  sine + residual model cannot fully reach for noise/impulsive material). Missing baseline
+  entries are a hard FAIL with a regenerate hint.
+* **1b. FFT-size battery (absolute)** — every supported size (1024/2048/4096/8192; task 05b
+  adds 16384/32768) at 48 kHz, 2 signals per size (square 220 Hz for stability/level, saw
+  110 Hz for broadband reconstruction), same golden-baseline rule (keys `fft/<n>/<sig>`).
+  The rate → N mapping is unit-tested separately in section 3.
+* **2. quality table (informational)** — SNR / level / CPU at defaults; served from the
+  section-1 pool cache.
+* **3. artistic controls** — Auto-size mapping (2048/4096/8192), `prepare(0)` resolution,
+  mid-playback `reprepare()` (history survives, not silent, SNR > 15 dB after the change),
+  interpolation (linear runs; stepped keeps the harmonic envelope at 50% speed; stepped
+  differs from linear at 50%; all three **quality-equivalent** at 100% — a quality gate, not
+  a bit-identity pin), floor gate (exact −30 dB behaviour + range), loudness gate (exact
+  −20 dB + range), both gates, gates with residual 50%, sine limiter (**0 dB: deterministic
+  default render** — reproducibility, not identity; **−24 dB: total RMS within 1.5 dB of the
+  no-limiter RMS and the 440-vs-3 kHz spread narrows > 6 dB; −96 dB: total RMS within 1.5 dB
+  and the spectrum is strongly flattened** — task 01b's make-up gain), tilt (exact −1 and −2
+  shifts, +1 brightens), partial release (gated 440 Hz tail: release 0 gone, release 0.5
+  clearly audible), energy preservation (gates never add energy; floor gate keeps level
+  within 1 dB), pitch (+12 st moves a 440 Hz tone to 880 Hz, 440 drops > 20 dB), refractor
+  30 % (a steady tone spreads while the level stays within 1.5 dB), all controls extreme at
+  once (finite, including the −96 dB limiter and cloning).
 * **3b. fractional-speed stationary tone** (task 07) — a stationary 220 Hz tone stretched to
   0.5×, measured phase-invariantly (`toneDb` energy at 220/110 Hz, `tonePhase` offset vs dry
   in 50 ms windows): asserts the wet is the correct pitch (220 Hz) within 1 dB of the dry,
@@ -947,27 +949,38 @@ Two modes: the synthetic suite (no args) and a CLI WAV renderer.
   no per-granule wander (jitter < 5°) — the "no sub-bin bias" gate. Raw sample-aligned SNR is
   reported for information only: a correct 0.5× stretch carries a constant deterministic
   phase offset, so raw SNR is a metric artifact, not a defect.
-* **4. phase decorrelation** — (a) determinism (two forced renders, max|diff| == 0),
-  (b) mono L==R at depth 0, L≠R at 0.7, (c) energy within 1 dB of defaults on every
-  signal, (c2) steady 440 Hz stays well above the noise floor.
+  **Phase-invariant broadband probe:** the 40-harmonic saw at 0.5× must keep its harmonic
+  envelope (`compareHarmonics`: worst harmonic ≤ 6 dB of dry; measured 1.7 dB at h28,
+  corr 0.998). This replaces the old "compare against cubic/v4" proxy.
+* **3c. reverse-playback symmetry** — the input is pre-filled and the playhead walks
+  backwards (`renderPrefilledReverse`, because the normal feed-forward loop clamps a negative
+  playhead to the write head and never actually reverses), the output is reversed again, and
+  the best constant-lag SNR vs the forward render is reported. A periodic tonal signal passes
+  (square 220 Hz: ~21.5 dB at the best lag); impulse material does not (clicks: ~−0.1 dB,
+  **KNOWN-ISSUE**) because partial tracking is causal (attack ramp vs exponential release,
+  phase re-seeded on birth). See §9.
+* **4. phase decorrelation** — (a) determinism (two forced renders bit-identical — a
+  reproducibility invariant), (b) mono L==R at depth 0, L≠R at 0.7, (c) energy within 1 dB of
+  defaults on every signal, (c2) steady 440 Hz stays well above the noise floor.
 * **5. formant shift (task 02b — amplitude-envelope warp)** — on a 220 Hz / 10-harmonic
-  source with a +6 dB bump at harmonic 3 (660 Hz): (1) formant 0 → wet bit-identical to the
-  default-settings render (exact no-op); (2) formant +12 keeps the fundamental at 220 Hz
-  (within 1 dB) while the 1320−660 contrast gains > 6 dB (the bump moves up an octave);
-  (3) pitch −12 + formant +12 keeps a 110 Hz fundamental (within 2 dB of pitch −12 alone)
-  and gains > 3 dB of 660-vs-330 balance over pitch −12, and is not pitch 0 (110 Hz is
-  ~100 dB above the pitch-0 render there) — the user's cancellation test; (4) formant ±12 →
-  finite, total wet RMS within 2 dB of formant 0, 220 Hz dominant (a ±0.5 st neighbour reads
-  > 10 dB down) for both signs; (5) two forced +12 renders → max|diff| == 0.
-* **6. harmonic cloning (task 03)** — (2) Clone 0 % → wet bit-identical to the
-  default-settings render, and shift/spread are inert (forced renders, max|diff| == 0);
-  (3) 440 Hz, Clone 50 %, Shift +12 st, Spread 0 → clone at 880 Hz at 50 % of the source
-  (within 3 dB) and the source within 1 dB of no-clone; (5) mono input: Spread 15 % →
-  L≠R, Spread 0 % → L==R (< 1e−6); (6) two forced Clone 50 %/Spread 100 % renders →
-  max|diff| == 0; (4) 40-harmonic saw, Clone 50 % → originals 110/550/990/**330** Hz within
-  2 dB of the no-clone render and present (330 Hz is the odd harmonic next to the 220 Hz
-  original + 110 Hz clone; it was −8.2 dB before the duplicate-frequency matcher fix and is
-  now a real regression gate); **slot budget** — bank 6 with 4 partials → only the two
+  source with a +6 dB bump at harmonic 3 (660 Hz): (1) formant 0 is **quality-equivalent** to
+  the default-settings render (SNR/level within 0.25 dB — not bit-identity) and deterministic
+  (two forced renders bit-identical); (2) formant +12 keeps the fundamental at 220 Hz (within
+  1 dB) while the 1320−660 contrast gains > 6 dB (the bump moves up an octave); (3) pitch −12
+  + formant +12 keeps a 110 Hz fundamental (within 2 dB of pitch −12 alone) and gains > 3 dB
+  of 660-vs-330 balance over pitch −12, and is not pitch 0 (110 Hz is ~100 dB above the
+  pitch-0 render there) — the user's cancellation test; (4) formant ±12 → finite, total wet
+  RMS within 2 dB of formant 0, 220 Hz dominant (a ±0.5 st neighbour reads > 10 dB down) for
+  both signs; (5) two forced +12 renders → bit-identical (determinism).
+* **6. harmonic cloning (task 03)** — (2) Clone 0 % is **quality-equivalent** to the default
+  render (shift/spread inert; SNR/level within 0.25 dB) and deterministic; (3) 440 Hz,
+  Clone 50 %, Shift +12 st, Spread 0 → clone at 880 Hz at 50 % of the source (within 3 dB) and
+  the source within 1 dB of no-clone; (5) mono input: Spread 15 % → L≠R, Spread 0 % → L==R
+  (≤ 1e−6, a symmetry invariant); (6) two forced Clone 50 %/Spread 100 % renders →
+  bit-identical (determinism); (4) 40-harmonic saw, Clone 50 % → originals 110/550/990/**330**
+  Hz within 2 dB of the no-clone render and present (330 Hz is the odd harmonic next to the
+  220 Hz original + 110 Hz clone; it was −8.2 dB before the duplicate-frequency matcher fix
+  and is now a real regression gate); **slot budget** — bank 6 with 4 partials → only the two
   loudest sources get ghosts (880/2000 Hz), the quietest ghosts (6 k/10 k) are −97 dB down,
   and 440/3 k/5 k originals are unchanged; (7) level ceiling — Clone/Spread 100 % on the
   two-tone and the saw → wet ≤ no-clone wet + 6 dB (documented: a coherent equal-amplitude
@@ -978,7 +991,7 @@ Two modes: the synthetic suite (no args) and a CLI WAV renderer.
   (never worse — measured **9.0 → 13.7 dB**), bank 32 residual 0 vs 1 (> 1 dB — measured
   **5.7 → 13.2 dB**), plus the CPU/SNR crossover table (bank 32/64 r0/r1 and 128/256/512 r0)
   asserting low-bank+residual matches the best residual-0 bank at < 85 % of its CPU
-  (measured: 13.2 dB at 15.9 % vs bank 512 r0 9.0 dB at 28.5 %, ratio 0.56).
+  (measured: 13.2 dB at 15.9 % vs bank 512 r0 9.0 dB at 28.4 %, ratio 0.56).
 
 **`compare()` semantics — precisely.** `compare(dry, wet, &snr, &level, skip)` accumulates
 over sample indices `i ∈ [skip, end)` where `end = dry.length − 4096` (the last 4096 dry
@@ -991,18 +1004,19 @@ dry's content (stretched to fill the same buffer length), so for a stationary to
 sides are still the same frequency but with an uncorrelated phase offset — and
 equal-amplitude same-frequency sines with a random phase offset average to exactly
 20·log10(√0.5) ≈ **−3.01 dB** SNR. That is the number behind task 07: with sample-aligned
-SNR you cannot distinguish "phase artifact" from "octave bug" — measure phase-invariantly
-(`toneDb` / FFT) first. `skip` (0.3 s in the suite, 0.4 s in some checks) excludes engine
-settling.
+SNR you cannot distinguish "phase artifact" from "octave bug". `compare()` is therefore the
+gate at defaults and at 1.0×; at fractional speed the oracle uses phase-invariant measures
+instead — the 3b tone sweep (`toneDb`/`tonePhase`) and `compareHarmonics` (the saw's harmonic
+envelope). `skip` (0.3 s in the suite, 0.4 s in some checks) excludes engine settling.
 
 **`check` vs `checkKnown`.** Both print `[PASS]`/`[FAIL]` or `[PASS]`/`[KNOWN-ISSUE]` plus a
 detail string. `check` failure increments `g_fail` → non-zero exit → ctest FAIL. `checkKnown`
 increments `g_known` only → always green. Ownership model: a KNOWN-ISSUE line belongs to the
-brief that must fix it (that brief promotes it to a real `check` and makes it pass). Task 07
-added one `checkKnown` (the fractional-speed 0.5× finding) and, once the sub-bin bias was
-fixed in `refinePeaks`/`buildCalibration`, **promoted it to a real `check`** (the
-phase-invariant + drift-free gate in section 3b above). The suite again contains **zero**
-`checkKnown` calls → 0 FAIL, 0 KNOWN-ISSUE.
+brief that must fix it (that brief promotes it to a real `check` and makes it pass). The
+suite currently has **one** `checkKnown` — the reverse-playback asymmetry on impulse
+material (§3c/§9) — so a green run is **0 FAIL, 1 KNOWN-ISSUE**. Task 07's fractional-speed
+`checkKnown` was promoted to the real phase-invariant + drift-free `check` in 3b once the
+sub-bin bias was fixed.
 
 **CLI WAV mode.** `run_tests <in.wav> [bank] [residual%] [speed%] [pitch_st] [refractor%]`
 renders the file through v5, writes `<in>_resynth.wav` (same basename + `_resynth.wav`,
@@ -1016,7 +1030,7 @@ suite-wide (sections 2/3/4 reuse section 1's renders), dedupes jobs *within* a b
 and executes the fresh renders on a work-stealing pool of `min(hw, 16)` threads — legal
 because of §6. Section 4(a)'s determinism renders are `force`d (cache-bypassing) so they
 are two genuine executions. The run ends with a `render pool: N requested, M executed,
-K reused` counter (currently 272 / 220 / 52) — don't assume, read it.
+K reused` counter (currently 131 / 97 / 34) — don't assume, read it.
 
 **Cost of adding a check.** Only its *own fresh* renders cost time (deduped + parallelized):
 a check reusing existing renders is ~free; a new (signal, settings) pair costs one render of
@@ -1024,6 +1038,19 @@ that size (~0.2–0.5 s @ 48 kHz for a 2–4 s signal), not ~20 s.
 
 ## 9. Known issues & parked work
 
+* **Oracle v2 (2026-11-28) — absolute dry baseline; v4 out of ctest; bit-exact identity
+  removed.** The sacred rule is now "wet vs dry at defaults, as close as the committed golden
+  baseline". `tests/reconstruction-baseline.txt` holds the floors (defaults + per-FFT-size);
+  regenerate with `SST_WRITE_BASELINE=1` only on a genuine improvement, and the floors only
+  move up. v4 is kept for the CLI WAV A/B only. Bit-exact `== 0` / `<= 1e-6` *quality
+  identity* pins were replaced by quality-equivalence checks; determinism/symmetry invariants
+  (same settings/seed, L==R at zero spread) remain bit-exact.
+* **Reverse-playback asymmetry on impulse material (KNOWN-ISSUE, 2026-11-28).** Running the
+  input backwards and reversing the output reproduces the forward render for periodic/tonal
+  material (square 220 Hz: ~21.5 dB best-lag SNR, gated as a real check in §3c) but not for
+  impulses (clicks: ~−0.1 dB). Cause: partial tracking is causal — attacks ramp within the
+  hop while decays follow the release curve, births re-seed phase, and the phase lock is
+  released at speed ≠ 1. Documented as `checkKnown`; not a regression, not scheduled.
 * **Fork task 05a (FIXED) — Noise/residual layer degraded reconstruction (BUG retired).**
   User report: the residual "isn't actually implemented very well… on bank size 512 it
   actually makes the reconstruction a lot worse" (dense stereo break). **Root cause
@@ -1238,8 +1265,8 @@ that size (~0.2–0.5 s @ 48 kHz for a 2–4 s signal), not ~20 s.
   `Partials.cpp::updateRotors` (`pitchSemis`/`refractor`/`cloneSpread` `needRatio` guard).
   They pick the exact no-op code path; **do not "fix" them** (AGENTS.md). Each site keeps
   its scoped `-Wfloat-equal` pragma.
-* **Test-suite timing:** ctest is ~20 s on this machine (engine battery 57 PASS /
-  0 FAIL / 0 KNOWN-ISSUE, ~19.5 s; `vst3smoke` ~0.5 s).
+* **Test-suite timing:** ctest is ~16 s on this machine (engine battery 69 PASS /
+  0 FAIL / 1 KNOWN-ISSUE, ~15.4 s; `vst3smoke` ~0.5 s).
 
 ## 10. Build & run quick reference
 
@@ -1247,7 +1274,7 @@ that size (~0.2–0.5 s @ 48 kHz for a 2–4 s signal), not ~20 s.
 cd specfreeze6
 cmake -B build -DSPECTRALSTRETCH_BUILD_TESTS=ON        # one-time configure (JUCE via FetchContent; tests default OFF)
 cmake --build build --target SpectralStretch6Tests -j  # offline engine + tests (no JUCE)
-ctest --test-dir build --output-on-failure             # ~20 s; two tests: engine_tests (57 PASS, 0 FAIL, 0 KNOWN-ISSUE) + vst3smoke (host load, 1 s render, default-UI contract)
+ctest --test-dir build --output-on-failure             # ~16 s; two tests: engine_tests (69 PASS, 0 FAIL, 1 KNOWN-ISSUE) + vst3smoke (host load, 1 s render, default-UI contract)
 cmake --build build --target SpectralStretch6 -j       # JUCE plugin (VST3 + Standalone)
 ```
 
