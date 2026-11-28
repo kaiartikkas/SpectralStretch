@@ -157,15 +157,26 @@ latency `M + hop` = 1088):
    (`|amp| < 1e-4`) and start at zero amplitude; the new frequency-sorted order becomes the
    bank's `loopCount` range (rounded up to 8 for the SIMD loop).
 7. **Step 8, rotors + amplitudes** (`updateRotors`) — per kept peak:
-   * **Phase lock.** Effective rate `fEff = f·exp2((pitchSemis + detune[s]·refractor·36)/12)`
+   * **Phase lock.** Effective rate `fEff = f·exp2((pitchSemis + formantSemis + detune[s]·refractor·36)/12)`
      (refractor spreads slots by a seeded per-slot detune `detune[s] ∈ [−1, 1]` from
-     `setSeed`). The hop's rotation step is the nominal rate corrected by a fraction of the
+     `setSeed`; **formant (task 02)** folds a coherent per-partial *timbre* shift into the
+     same single `exp2` — no new transcendental, and at formant 0 the operand adds +0.0f,
+     so the expression is bit-identical to the pitch/refractor-only one. Pitch and formant
+     are now two independent frequency knobs: pitch moves note pitch, formant moves timbre).
+     The hop's rotation step is the nominal rate corrected by a fraction of the
      phase error vs the measured phase: `delta = lockW·e/hop`. **`lockW = lockS·lockP·lockR`
      fades this correction out** — `lockS` reaches 0 at |speed − 1| ≥ 0.01 (at non-1.0
      speeds the analysis centres advance faster/slower than 1 sample per output sample, so a
-     hard phase lock would fight the stretch), `lockP` at |pitch| ≥ 0.02 st, `lockR` at
+     hard phase lock would fight the stretch), `lockP` at |pitch| + |formant| ≥ 0.02 st
+     (task 02: the fade is on the **total coherent offset**, so a formant shift releases
+     the hard phase lock exactly like a pitch shift does; at formant 0 this term is
+     bit-identical to the old |pitch| fade), `lockR` at
      refractor ≥ 1/1800.
-   * **Amplitude ramp.** Target = `pkAmp·ch.comp·envGain[band]`. Attacks always reach the
+   * **Amplitude ramp.** Target = `pkAmp·ch.comp·envGain[band]`. **The band is the
+     *measured* (original) frequency's band** — a pitch/formant shift (task 02) moves the
+     *rotor* frequency while the amplitude and envelope stay locked to the original band;
+     that decoupling is the feature (a time-domain formant filter cannot do it).
+     Attacks always reach the
      target within the hop (linear one-hop ramp, exactly v4). **Decays** (target < current)
      follow an exponential release when `release > 0`:
      `ampEnd = target + (ampStart − target)·exp(−hop/τ)` with `τ = release × 1.5 s`
@@ -209,6 +220,7 @@ asserts the expected behaviour.
 |---|---|---|---|
 | `speed` | 1.0 | `advancePlayhead` + analysis centre (`EngineCore.cpp`) | §1 "speed 50%", "speed −100%, refractor 30%"; §3 interpolation checks |
 | `pitchSemis` | 0.0 | `updateRotors` `fEff` (step 8, `Partials.cpp`) | §1 "pitch +7 st, residual 100%" |
+| `formantSemis` (±12 st, step 0.01; pairs with `pitchSemis` as two independent frequency knobs — pitch = note pitch, formant = timbre; complementary to `spectralTilt`, which is an *amplitude* slope, and to `refractor`, a per-slot random detune) | 0.0 (exact no-op) | `updateRotors` `fEff` + `lockP` (step 8, `Partials.cpp`) | §5 formant block (no-op bit-identity, +12 st fundamental, composition, two-tone ±12 st, determinism) |
 | `refractor` | 0.0 | `updateRotors` `fEff` (per-slot detune, step 8) | §1 "speed −100%, refractor 30%" |
 | `release` | 0.0 (v4 one-hop ramp) | `updateRotors` amplitude ramp (step 8) | §3 "partial release: gated tone leaves a longer exponential tail" |
 | `floorGate` dB | −120 (off; built-in ≈ −90 dBFS gate always active) | `pickPeaks` step 1 (`Partials.cpp`) | §3 floor-gate block (−30 exact, −15/−30/−45 range, both gates, +residual, energy) |
@@ -810,6 +822,12 @@ Two modes: the synthetic suite (no args) and a CLI WAV renderer.
 * **4. phase decorrelation** — (a) determinism (two forced renders, max|diff| == 0),
   (b) mono L==R at depth 0, L≠R at 0.7, (c) energy within 1 dB of defaults on every
   signal, (c2) steady 440 Hz stays well above the noise floor.
+* **5. formant shift (task 02)** — (2) formant 0 → wet bit-identical to the
+  default-settings render (exact no-op); (3) 440 Hz at formant +12 st → fundamental at
+  880 Hz within 1 st, level within 1 dB of dry; (4) pitch +6 st + formant +6 st lands
+  the fundamental like pitch +12 st alone (additive in `fEff`, Δ < 1 dB); (5) two-tone
+  (440 Hz + 3 kHz) at ±12 st → finite, each shifted tone within 2 dB of its no-formant
+  level; (6) two forced +12 st renders → max|diff| == 0 (deterministic).
 
 **`compare()` semantics — precisely.** `compare(dry, wet, &snr, &level, skip)` accumulates
 over sample indices `i ∈ [skip, end)` where `end = dry.length − 4096` (the last 4096 dry

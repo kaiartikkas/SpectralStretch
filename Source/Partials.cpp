@@ -233,15 +233,17 @@ void SpectralEngine::updateRotors (Channel& ch, int np, const Params& p)
     float* step = bank.step.data();
 
     const float lockS = std::clamp (1.0f - static_cast<float> (std::fabs (effSpeed - 1.0)) / 0.01f, 0.0f, 1.0f);
-    const float lockP = std::clamp (1.0f - std::fabs (p.pitchSemis) / 0.02f, 0.0f, 1.0f);
+    // (task 02) lockP fades with the TOTAL coherent offset (pitch + formant): at
+    // formant 0 this is bit-identical to the old |pitchSemis| term (x + 0.0f == x).
+    const float lockP = std::clamp (1.0f - (std::fabs (p.pitchSemis) + std::fabs (p.formantSemis)) / 0.02f, 0.0f, 1.0f);
     const float lockR = std::clamp (1.0f - p.refractor * 1800.0f, 0.0f, 1.0f);
     const float lockW = lockS * lockP * lockR;
-    // The != 0.0f tests are intentional: pitchSemis/refractor are host-
-    // supplied APVTS values where exactly 0.0 means "feature off / no-op"
+    // The != 0.0f tests are intentional: pitchSemis/formantSemis/refractor are
+    // host-supplied APVTS values where exactly 0.0 means "feature off / no-op"
     // — not float-math results.
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wfloat-equal"
-    const bool needRatio = (p.pitchSemis != 0.0f) || (p.refractor != 0.0f);
+    const bool needRatio = (p.pitchSemis != 0.0f) || (p.formantSemis != 0.0f) || (p.refractor != 0.0f);
 #pragma GCC diagnostic pop
     const float invFs = static_cast<float> (1.0 / fs);
     const float invHop = 1.0f / static_cast<float> (hop);
@@ -257,7 +259,10 @@ void SpectralEngine::updateRotors (Channel& ch, int np, const Params& p)
         const float f = pkFreq[static_cast<size_t> (j)];
         float fEff = f;
         if (needRatio)
-            fEff *= std::exp2 ((p.pitchSemis + detune[static_cast<size_t> (s)] * p.refractor * 36.0f) * (1.0f / 12.0f));
+            // (task 02) formant folded into the same single exp2 (no new transcendental);
+            // at formant 0 the operand order adds a +0.0f, so this is bit-identical to
+            // the pitch/refractor-only expression.
+            fEff *= std::exp2 ((p.pitchSemis + p.formantSemis + detune[static_cast<size_t> (s)] * p.refractor * 36.0f) * (1.0f / 12.0f));
 
         const float fEffC = std::clamp (fEff * invFs, 5.0f * invFs, maxC);
         const bool born = pkBorn[static_cast<size_t> (j)] != 0;

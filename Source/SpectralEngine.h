@@ -35,7 +35,7 @@ namespace ss
 
 // All per-sample parameters in one struct. speed/pitch/refractor are v4 controls;
 // every artistic control is an exact identity at its default:
-//   release (0), floorGate dB (<= -90 = built-in gate only),
+//   formantSemis (0), release (0), floorGate dB (<= -90 = built-in gate only),
 //   loudnessGate dB (>= 0 = off), spectralTilt (0 = flat),
 //   phaseDecorrelation (0), sineLimiterThreshold linear amplitude (>= 1 or <= 0 = off),
 //   interpolation (cubic = v4 behaviour).
@@ -89,6 +89,7 @@ struct Params
 {
     float speed = 1.0f;
     float pitchSemis = 0.0f;
+    float formantSemis = 0.0f;   // (task 02) timbre shift in st; 0 = exact no-op (envelope stays on the measured band)
     float refractor = 0.0f;
     float release = 0.0f;
     float floorGate = -120.0f;

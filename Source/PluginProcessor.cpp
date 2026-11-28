@@ -29,6 +29,7 @@ SpectralStretchAudioProcessor::SpectralStretchAudioProcessor()
     enabledParam   = apvts.getRawParameterValue ("enabled");
     speedParam     = apvts.getRawParameterValue ("speed");
     pitchParam     = apvts.getRawParameterValue ("pitch");
+    formantParam   = apvts.getRawParameterValue ("formantSemis");
     refractorParam = apvts.getRawParameterValue ("refractor");
     seedParam      = apvts.getRawParameterValue ("seed");
     bankSizeParam  = apvts.getRawParameterValue ("bankSize");
@@ -60,6 +61,16 @@ juce::AudioProcessorValueTreeState::ParameterLayout SpectralStretchAudioProcesso
     params.push_back (std::make_unique<juce::AudioParameterFloat> (
         juce::ParameterID { "pitch", 1 }, "Pitch",
         juce::NormalisableRange<float> (-24.0f, 24.0f, 0.01f), 0.0f,
+        juce::AudioParameterFloatAttributes().withLabel ("st")));
+
+    // (task 02) Formant: shifts every partial's ROTOR frequency independently of its
+    // amplitude/envelope (those stay on the measured band — the sine-model decoupling a
+    // time-domain formant filter cannot do). Pairs with Pitch (two independent knobs:
+    // pitch vs timbre); deliberately separated from Tilt (amplitude slope, not frequency).
+    // 0 = exact no-op code path (no exp2).
+    params.push_back (std::make_unique<juce::AudioParameterFloat> (
+        juce::ParameterID { "formantSemis", 1 }, "Formant",
+        juce::NormalisableRange<float> (-12.0f, 12.0f, 0.01f), 0.0f,
         juce::AudioParameterFloatAttributes().withLabel ("st")));
 
     params.push_back (std::make_unique<juce::AudioParameterFloat> (
@@ -159,6 +170,7 @@ void SpectralStretchAudioProcessor::prepareToPlay (double sampleRate, int)
 
     speedSmoothed.reset (sampleRate, kSmoothSeconds);
     pitchSmoothed.reset (sampleRate, kSmoothSeconds);
+    formantSmoothed.reset (sampleRate, kSmoothSeconds);
     refractorSmoothed.reset (sampleRate, kSmoothSeconds);
     mixSmoothed.reset (sampleRate, kSmoothSeconds);
     enableSmoothed.reset (sampleRate, kEnableFadeSeconds);
@@ -172,6 +184,7 @@ void SpectralStretchAudioProcessor::prepareToPlay (double sampleRate, int)
 
     speedSmoothed.setCurrentAndTargetValue (speedParam->load() * 0.01f);
     pitchSmoothed.setCurrentAndTargetValue (pitchParam->load());
+    formantSmoothed.setCurrentAndTargetValue (formantParam->load());
     refractorSmoothed.setCurrentAndTargetValue (refractorParam->load() * 0.01f);
     mixSmoothed.setCurrentAndTargetValue (mixParam->load() * 0.01f);
     enableSmoothed.setCurrentAndTargetValue (isEnabled ? 1.0f : 0.0f);
@@ -238,6 +251,7 @@ void SpectralStretchAudioProcessor::processBlock (juce::AudioBuffer<float>& buff
 
     speedSmoothed.setTargetValue (speedParam->load() * 0.01f);
     pitchSmoothed.setTargetValue (pitchParam->load());
+    formantSmoothed.setTargetValue (formantParam->load());
     refractorSmoothed.setTargetValue (refractorParam->load() * 0.01f);
     mixSmoothed.setTargetValue (mixParam->load() * 0.01f);
     enableSmoothed.setTargetValue (isEnabled ? 1.0f : 0.0f);
@@ -271,6 +285,7 @@ void SpectralStretchAudioProcessor::processBlock (juce::AudioBuffer<float>& buff
 
         const float speed   = speedSmoothed.getNextValue();
         const float pitch   = pitchSmoothed.getNextValue();
+        const float formant = formantSmoothed.getNextValue();
         const float refr    = refractorSmoothed.getNextValue();
         const float mix     = mixSmoothed.getNextValue();
         const float enableG = enableSmoothed.getNextValue();
@@ -291,6 +306,7 @@ void SpectralStretchAudioProcessor::processBlock (juce::AudioBuffer<float>& buff
             ss::Params p;
             p.speed = speed;
             p.pitchSemis = pitch;
+            p.formantSemis = formant;
             p.refractor = refr;
             p.release = releaseSmoothed.getNextValue();
             p.floorGate = floorGateSmoothed.getNextValue();

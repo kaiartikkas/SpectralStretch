@@ -121,7 +121,7 @@ namespace
     struct Settings
     {
         int   bank = 512, fftSize = 2048;
-        float residual = 0.0f, speed = 1.0f, pitch = 0.0f, refractor = 0.0f;
+        float residual = 0.0f, speed = 1.0f, pitch = 0.0f, formant = 0.0f, refractor = 0.0f;
         float release = 0.0f, floorGate = -120.0f, loudnessGate = 0.0f, spectralTilt = 0.0f;
         float phaseDecorrelation = 0.0f, sineLimiter = 1.0f;   // linear amplitude, 1.0 = off
         ss::Interp interp = ss::Interp::cubic;                 // default = v4 behaviour
@@ -162,6 +162,7 @@ namespace
             ss::Params p;
             p.speed = s.speed;
             p.pitchSemis = s.pitch;
+            p.formantSemis = s.formant;
             p.refractor = s.refractor;
             p.release = s.release;
             p.floorGate = s.floorGate;
@@ -203,11 +204,11 @@ namespace
             if (s.bank != o.s.bank) return s.bank < o.s.bank;
             if (s.fftSize != o.s.fftSize) return s.fftSize < o.s.fftSize;
             // field by field (Settings is a plain struct but may contain padding, so no memcmp)
-            const float f[10] = { s.residual, s.speed, s.pitch, s.refractor, s.release, s.floorGate,
+            const float f[11] = { s.residual, s.speed, s.pitch, s.formant, s.refractor, s.release, s.floorGate,
                                  s.loudnessGate, s.spectralTilt, s.phaseDecorrelation, s.sineLimiter };
-            const float g[10] = { o.s.residual, o.s.speed, o.s.pitch, o.s.refractor, o.s.release, o.s.floorGate,
+            const float g[11] = { o.s.residual, o.s.speed, o.s.pitch, o.s.formant, o.s.refractor, o.s.release, o.s.floorGate,
                                  o.s.loudnessGate, o.s.spectralTilt, o.s.phaseDecorrelation, o.s.sineLimiter };
-            for (int i = 0; i < 10; ++i) if (f[i] != g[i]) return f[i] < g[i];
+            for (int i = 0; i < 11; ++i) if (f[i] != g[i]) return f[i] < g[i];
             return static_cast<int> (s.interp) < static_cast<int> (o.s.interp);
         }
     };
@@ -1156,6 +1157,113 @@ int main (int argc, char** argv)
         std::snprintf (buf, sizeof buf, "(440 Hz: defaults %.1f dB, decorrelated %.1f dB)", d440, x440);
         check (allFinite (wX) && x440 > d440 - 3.0 && x440 > -30.0,
                "phase decorrelation: steady tone stays well above the noise floor", buf);
+    }
+
+    // ---- 5. formant shift (task 02) -------------------------------------------------------
+    // Formant shifts every partial's ROTOR frequency independently of its amplitude/envelope
+    // (those stay on the MEASURED band — the sine-model decoupling a time-domain formant
+    // filter cannot do). Acceptance (brief): (2) formant 0 -> bit-identical wet to the
+    // default-settings render; (3) 440 Hz +12 st -> fundamental at ~880 Hz within 1 st, level
+    // within 1 dB of dry; (4) pitch +6 + formant +6 lands the fundamental like pitch +12
+    // alone (additive in fEff); (5) two-tone ±12 st -> each shifted tone within 2 dB of its
+    // no-formant level, finite; (6) two consecutive +12 st renders -> bit-identical wet.
+    std::printf ("\n== 5. formant shift (task 02) ==\n");
+    const Audio two02 = makeSig (fs, 3.0, [&] (size_t i, float& l, float& r)
+    {
+        const double t = static_cast<double> (i) / fs;
+        l = r = static_cast<float> (0.5 * std::sin (2 * kPi * 440.0 * t) + 0.005 * std::sin (2 * kPi * 3000.0 * t));
+    });
+    {
+        std::vector<Job> jobs5;
+        auto addJob5 = [&] (const Audio& in, const Settings& s, bool force = false)
+        {
+            Job j; j.in = &in; j.s = s; j.engine = 0; j.force = force;
+            jobs5.push_back (j);
+        };
+        addJob5 (tests[0].a, Settings ());                                            // (2) defaults (cache)
+        { Settings s; s.formant = 0.0f; addJob5 (tests[0].a, s, true); }              // (2) forced
+        { Settings s; s.formant = 0.0f; addJob5 (tests[0].a, s, true); }              // (2) forced
+        { Settings s; s.formant = 12.0f; addJob5 (tests[0].a, s); }                   // (3)
+        { Settings s; s.pitch = 6.0f; s.formant = 6.0f; addJob5 (tests[0].a, s); }    // (4)
+        { Settings s; s.pitch = 12.0f; addJob5 (tests[0].a, s); }                     // (4)
+        addJob5 (two02, Settings ());                                                 // (5) base (cache)
+        { Settings s; s.formant = 12.0f; addJob5 (two02, s); }                        // (5)
+        { Settings s; s.formant = -12.0f; addJob5 (two02, s); }                       // (5)
+        { Settings s; s.formant = 12.0f; addJob5 (tests[0].a, s, true); }             // (6) forced
+        { Settings s; s.formant = 12.0f; addJob5 (tests[0].a, s, true); }             // (6) forced
+        runJobs (jobs5);
+        size_t ji5 = 0;
+        const auto res5 = [&] () -> RenderEntry& { return g_entries [jobs5[ji5++].slot]; };
+
+        char buf5[256];
+        const double d440 = toneDb (tests[0].a, 440.0, from, to);
+        const double st1  = 1.0 / 12.0;   // one semitone
+
+        { // (2) formant 0 = exact no-op: bit-identical to the default-settings render
+            Audio& wDef = res5 ().wet;
+            Audio& wA = res5 ().wet;
+            Audio& wB = res5 ().wet;
+            double mDefA = 0.0, rDefA = 0.0, mAB = 0.0, rAB = 0.0;
+            diffStats (wDef, wA, mDefA, rDefA);
+            diffStats (wA, wB, mAB, rAB);
+            std::snprintf (buf5, sizeof buf5,
+                           "(max|diff|: defaults vs forced 0-st %.3g, two forced 0-st runs %.3g)", mDefA, mAB);
+            check (mDefA == 0.0 && mAB == 0.0,
+                   "formant 0 is an exact no-op (wet bit-identical to the default-settings render)", buf5);
+        }
+        { // (3) 440 Hz tone, formant +12 st: fundamental at ~880 Hz (within 1 st), level within 1 dB of dry
+            Audio& w = res5 ().wet;
+            const double w880 = toneDb (w, 880.0, from, to);
+            const double w440 = toneDb (w, 440.0, from, to);
+            const double wLo = toneDb (w, 880.0 / std::pow (2.0, st1), from, to);
+            const double wHi = toneDb (w, 880.0 * std::pow (2.0, st1), from, to);
+            std::snprintf (buf5, sizeof buf5,
+                           "(880 Hz %.1f [dry 440 %.1f, dev %+.2f], 440 Hz %.1f (%+.1f under 880), ±1 st %.1f / %.1f)",
+                           w880, d440, w880 - d440, w440, w440 - w880, wLo, wHi);
+            check (allFinite (w) && std::fabs (w880 - d440) < 1.0
+                   && w880 > w440 + 20.0 && w880 > wLo + 20.0 && w880 > wHi + 20.0,
+                   "formant +12 st on 440 Hz: fundamental at 880 Hz within 1 st, level within 1 dB of dry", buf5);
+        }
+        { // (4) composition: pitch +6 st + formant +6 st lands the fundamental like pitch +12 st alone
+            Audio& wA = res5 ().wet;
+            Audio& wB = res5 ().wet;
+            const double a880 = toneDb (wA, 880.0, from, to);
+            const double b880 = toneDb (wB, 880.0, from, to);
+            std::snprintf (buf5, sizeof buf5,
+                           "(pitch+6+formant+6: 880 Hz %.1f | pitch+12: 880 Hz %.1f | dry 440 %.1f | |Δ| %.2f dB)",
+                           a880, b880, d440, std::fabs (a880 - b880));
+            check (allFinite (wA) && allFinite (wB)
+                   && std::fabs (a880 - d440) < 1.0 && std::fabs (b880 - d440) < 1.0
+                   && std::fabs (a880 - b880) < 1.0,
+                   "pitch +6 st + formant +6 st lands the fundamental like pitch +12 st alone (additive in fEff)", buf5);
+        }
+        { // (5) two-tone (440 + 3 kHz), formant ±12 st, sustained: finite; each shifted tone
+          // within 2 dB of its no-formant level (the lockP fade keeps the hard phase lock
+          // out at large offsets - lockP = clamp(1 - (|pitch|+|formant|)/0.02, 0, 1) = 0 at ±6 st)
+            Audio& wBase = res5 ().wet;
+            const double b440 = toneDb (wBase, 440.0, from, to), b3k = toneDb (wBase, 3000.0, from, to);
+            Audio& wP = res5 ().wet;
+            const double p880 = toneDb (wP, 880.0, from, to), p6k = toneDb (wP, 6000.0, from, to);
+            Audio& wN = res5 ().wet;
+            const double n220 = toneDb (wN, 220.0, from, to), n15 = toneDb (wN, 1500.0, from, to);
+            std::snprintf (buf5, sizeof buf5,
+                           "(base: 440 %.1f / 3k %.1f | +12: 880 %.1f (dev %+.2f), 6k %.1f (dev %+.2f) | "
+                           "-12: 220 %.1f (dev %+.2f), 1.5k %.1f (dev %+.2f))",
+                           b440, b3k, p880, p880 - b440, p6k, p6k - b3k, n220, n220 - b440, n15, n15 - b3k);
+            check (allFinite (wP) && allFinite (wN)
+                   && std::fabs (p880 - b440) < 2.0 && std::fabs (p6k - b3k) < 2.0
+                   && std::fabs (n220 - b440) < 2.0 && std::fabs (n15 - b3k) < 2.0,
+                   "two-tone at formant ±12 st: finite, each tone within 2 dB of its no-formant level", buf5);
+        }
+        { // (6) determinism: two consecutive renders at formant +12 st -> bit-identical wet
+            Audio& wA = res5 ().wet;
+            Audio& wB = res5 ().wet;
+            double mAB = 0.0, rAB = 0.0;
+            diffStats (wA, wB, mAB, rAB);
+            std::snprintf (buf5, sizeof buf5, "(max|diff| between the two +12 st runs: %.3g)", mAB);
+            check (mAB == 0.0,
+                   "formant +12 st is deterministic (two consecutive renders -> bit-identical wet)", buf5);
+        }
     }
 
     std::printf ("\n%s (%d failure%s, %d known issue%s - see plan.md)\n", g_fail == 0 ? "ALL TESTS PASSED" : "TESTS FAILED", g_fail, g_fail == 1 ? "" : "s", g_known, g_known == 1 ? "" : "s");

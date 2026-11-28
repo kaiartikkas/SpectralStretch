@@ -72,6 +72,7 @@ private:
     std::atomic<float>* enabledParam   = nullptr;
     std::atomic<float>* speedParam     = nullptr;
     std::atomic<float>* pitchParam     = nullptr;
+    std::atomic<float>* formantParam   = nullptr;
     std::atomic<float>* refractorParam = nullptr;
     std::atomic<float>* seedParam      = nullptr;
     std::atomic<float>* bankSizeParam  = nullptr;
@@ -101,6 +102,7 @@ private:
 
     juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> speedSmoothed;
     juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> pitchSmoothed;
+    juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> formantSmoothed;
     juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> refractorSmoothed;
     juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> mixSmoothed;
     juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> enableSmoothed;
