@@ -4,3 +4,4 @@ SpectralStretch5Tests
 *.o
 *.a
 *.vst3
+tests/data/*_resynth.wav

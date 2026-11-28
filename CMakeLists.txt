@@ -90,6 +90,9 @@ if(SPECTRALSTRETCH_BUILD_TESTS)
     target_link_libraries(SpectralStretch6Tests
         PRIVATE
             Threads::Threads)
+    # (task 05a) the real-material benchmark (tests/data/prog-amen-8a.wav) finds its data here
+    target_compile_definitions(SpectralStretch6Tests PRIVATE
+        TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/data")
     enable_testing()
     add_test(NAME engine_tests COMMAND SpectralStretch6Tests)
 

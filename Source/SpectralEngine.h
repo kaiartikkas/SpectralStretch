@@ -240,10 +240,13 @@ private:
 
     // Analysis.cpp
     float hannKernelLut (float d) const noexcept;
-    void addBandPower (int bin, float a, float* out) const noexcept;
     void shortBandPower (const Channel& ch, double center, float* out, Interp interp = Interp::cubic);
     void estimateNoiseShape (Channel& ch, int np);
-    void updateNoise (Channel& ch, int np, double nCenter);
+    // (task 05a) Subtract one sinusoid's complex Hann-lobe spectrum from a spectrum of length n
+    // (measured freq/amp/phase, phase advanced by advSamples from the analysis centre).
+    void subtractSinusoid (int n, float freq, float amp, float cr, float ci, float advSamples,
+                           float* specRe, float* specIm) const noexcept;
+    void updateNoise (Channel& ch, int np, double center, double nCenter, const Params& p);
 
     // One-time setup (Analysis.cpp)
     void prepareShortAnalysis();
@@ -284,7 +287,7 @@ private:
     // (a free-running clone; step 8 disables its phase lock), 0 = a measured live partial.
     // cloneSrc is the candidate-source scratch for the slot budget; mergePeaks is the
     // ascending-frequency merge buffer (originals + ghosts) copied back into the pk* arrays.
-    struct MergePeak { float freq, amp, cr, ci; int bin, band; uint8_t ghost; };
+    struct MergePeak { float freq, amp, cr, ci, ampMeas; int bin, band; uint8_t ghost; };
     std::vector<uint8_t> pkGhost;
     std::vector<int> cloneSrc;
     std::vector<MergePeak> mergePeaks;
@@ -301,15 +304,22 @@ private:
     float sBinHz = 187.5f;
     RealFFT sfft;
     std::vector<float> swin, sframe, sre, sim;
-    std::vector<float> envEdgeHz, envPsrc, envPsrcN, envPwet, envPsin, envGain, envBudget, envFineP, envKern, kernLut, swr, swi;
+    std::vector<float> envEdgeHz, envPsrc, envPwet, envGain, kernLut, swr, swi;
     std::vector<int> envLoBin, envHiBin;
 
-    // noise layer
-    std::vector<int> bandLoBin, bandHiBin, envOfFine, nsBinBand;
-    std::vector<float> bandLoHz, bandHiHz, fineBw, noiseRms;
+    // noise layer / measured residual (task 05a)
+    std::vector<int> bandLoBin, bandHiBin;
+    std::vector<float> bandLoHz, bandHiHz;
     int nsN = 256, ringSize = 1024;
     RealFFT nsFFT;
-    std::vector<float> nsWin, nsRe, nsIm, nsOut;
+    std::vector<float> nsWin, nsFrame, nsRe, nsIm, nsOut;
+    std::vector<float> kernRe, kernIm;   // exact discrete Hann transform (residual model)
+    // (task 05a) pre-gate measured partial amplitudes (the residual's model), and the
+    // floor-gated peaks (recorded by pickPeaks) that the residual must not re-add.
+    std::vector<float> pkAmpMeas;
+    static constexpr int kMaxFloorPeaks = 32;
+    std::vector<float> floorPeakFreq, floorPeakAmp, floorPeakCr, floorPeakCi;
+    int floorPeakCount = 0;
 
     std::unique_ptr<Channel> chan[kMaxChannels];
 };

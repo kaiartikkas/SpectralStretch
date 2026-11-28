@@ -80,6 +80,13 @@ void SpectralEngine::allocate (int fftSize)
     pkGhost.assign (maxPk, 0);        // (task 03) 0 = measured partial, 1 = clone
     cloneSrc.assign (maxPk, 0);       // (task 03) slot-budget candidate scratch
     mergePeaks.assign (maxPk, MergePeak {});   // (task 03) ascending merge buffer
+    // (task 05a) residual model: measured pre-gate amplitudes + the floor-gated peaks
+    pkAmpMeas.assign (maxPk, 0.0f);
+    floorPeakFreq.assign (kMaxFloorPeaks, 0.0f);
+    floorPeakAmp.assign (kMaxFloorPeaks, 0.0f);
+    floorPeakCr.assign (kMaxFloorPeaks, 1.0f);
+    floorPeakCi.assign (kMaxFloorPeaks, 0.0f);
+    floorPeakCount = 0;
 
     buildCalibration();      // step-4 sub-bin tables (task 07) — N-dependent, ~30 ms one-shot
 
@@ -101,7 +108,6 @@ void SpectralEngine::allocate (int fftSize)
         ch->bandRms.assign (bandLoBin.size() + 8, 0.0f);
         ch->envSlow.assign (static_cast<size_t> (nEnv + 1), 0.0f);
         ch->noise.init (ringSize);
-        ch->noise.rng = 0x9E3779B9u * static_cast<uint32_t> (c + 1) + 12345u;
         // Phase-decorrelation stream: seeded from the engine seed AND the channel index so it is
         // deterministic per seed (same seed -> same jitter) yet independent per channel (L != R).
         ch->phaseRng = static_cast<uint32_t> (seed) * 2654435761u + 0x9E3779B9u * static_cast<uint32_t> (c + 1) + 1u;
@@ -203,8 +209,10 @@ void SpectralEngine::renderSample (const Params& p, float* wetOut)
         double center = readPos + static_cast<double> (hop - 1) * effSpeed;
         center = std::min (center, static_cast<double> (latest - M - 1));
 
-        // noise: its overlap-add frame starts at the end of this hop, so it is analysed 2 hops later
-        double nCenter = readPos + static_cast<double> (3 * hop - 1) * effSpeed;
+        // residual: its overlap-add frame starts at the CURRENT output sample, so it is
+        // analysed 1 hop ahead of the sine frame (2 hops ahead of the read position) - the
+        // closest the model can get to the synthesis instant (see updateNoise).
+        double nCenter = readPos + static_cast<double> (2 * hop) * effSpeed;
         nCenter = std::min (nCenter, static_cast<double> (latest - sM - 2));
 
         for (int c = 0; c < nCh; ++c)

@@ -4,12 +4,12 @@
 // (Split out of the former single-header engine; behaviour unchanged.)
 //
 //   prepareShortAnalysis()  one-time setup of the short FFT + coarse bands + kernels
-//   prepareNoise()          one-time setup of the fine noise bands + overlap-add frame
+//   prepareNoise()          one-time setup of the fine bands + residual overlap-add frame
 //   hannKernelLut()         Hann kernel magnitude table (interpolated)
-//   addBandPower()          spread a sinusoid's power over the coarse bands
 //   shortBandPower()        short-window signal power per coarse band
-//   estimateNoiseShape()    noise-floor shape between the partials (fine bands)
-//   updateNoise()           per-hop noise-layer synthesis (step 9 of the pipeline)
+//   estimateNoiseShape()    noise-floor shape between the partials (fine bands, view)
+//   subtractSinusoid()      (task 05a) subtract one partial's complex Hann-lobe spectrum
+//   updateNoise()           per-hop measured-residual synthesis (step 9 of the pipeline)
 // ----------------------------------------------------------------------------
 
 #include "SpectralEngine.h"
@@ -29,16 +29,6 @@ float SpectralEngine::hannKernelLut (float d) const noexcept
     const int i = static_cast<int> (pos);
     const float fr = pos - static_cast<float> (i);
     return kernLut[static_cast<size_t> (i)] * (1.0f - fr) + kernLut[static_cast<size_t> (i + 1)] * fr;
-}
-
-// Adds the power of a sinusoid (amplitude a, at long-FFT bin `bin`) to the coarse bands,
-// spread the way the short window would measure it.
-void SpectralEngine::addBandPower (int bin, float a, float* out) const noexcept
-{
-    const float p = 0.5f * a * a;
-    const size_t stride = static_cast<size_t> (M + 1);
-    for (int b = 0; b < nEnv; ++b)
-        out[b] += p * envKern[static_cast<size_t> (b) * stride + static_cast<size_t> (bin)];
 }
 
 // Short-window signal power per coarse band (same units as a sinusoid's A^2/2).
@@ -109,7 +99,106 @@ void SpectralEngine::estimateNoiseShape (Channel& ch, int np)
     }
 }
 
-void SpectralEngine::updateNoise (Channel& ch, int np, double nCenter)
+// ------------------------------------------------------ measured residual
+// (task 05a) Subtract one measured sinusoid's complex Hann-lobe spectrum from (re, im), a
+// spectrum of length n. The partial is A·cos(2π f (t − centre)/fs + φ) windowed by the
+// periodic Hann of length n. Its DFT at bin k is
+//     X[k] = (A/2)·e^{iφ}·e^{−iπν}·W(ν−k)  +  (A/2)·e^{−iφ}·e^{+iπν}·W(−ν−k),   ν = f·n/fs,
+// where W is the exact discrete Hann transform (kernRe/kernIm, built for n in prepareNoise).
+// The second term is the negative-frequency image, which only lands in the positive bins for
+// partials below ~4 bins (a 60 Hz bass at n = 256). Using the exact complex kernel (not the
+// real |sinc| approximation) matters: the continuous-kernel phase error is ~π·d/n at the
+// lobe edges, which leaves a −35…−45 dB copy of the partial in the residual.
+void SpectralEngine::subtractSinusoid (int n, float freq, float amp, float cr, float ci,
+                                       float advSamples, float* specRe, float* specIm) const noexcept
+{
+    if (!(amp > 0.0f)) return;
+
+    const float x = freq * static_cast<float> (n) / static_cast<float> (fs);   // bins
+    const float a = 0.25f * static_cast<float> (n) * amp;   // (A/2) · W(0), W(0) = n/2
+
+    // P = a · e^{iφ'} · e^{−iπν}, with φ' the phase at the residual frame's centre.
+    float s1, c1, s2, c2;
+    fastSinCos (kTwoPi * freq * advSamples / static_cast<float> (fs), s1, c1);   // e^{i·advance}
+    fastSinCos (kPi * x, s2, c2);                                               // e^{iπν}
+    const float c = cr * c1 - ci * s1;      // e^{iφ'} = e^{iφ} · e^{i·advance}
+    const float s = cr * s1 + ci * c1;
+    const float pre = a * (c * c2 + s * s2);   // a · e^{iφ'} · e^{−iπν}
+    const float pim = a * (s * c2 - c * s2);
+
+    const int kMax = n / 2 - 1;
+    const int k0 = static_cast<int> (std::floor (x));
+
+    auto kern = [this] (float d, float& wr, float& wi)   // W(d)/(n/2), d = |offset| in bins
+    {
+        if (d >= 3.99f) { wr = wi = 0.0f; return; }
+        const float pos = d * 32.0f;
+        const int i = static_cast<int> (pos);
+        const float fr = pos - static_cast<float> (i);
+        wr = kernRe[static_cast<size_t> (i)] * (1.0f - fr) + kernRe[static_cast<size_t> (i + 1)] * fr;
+        wi = kernIm[static_cast<size_t> (i)] * (1.0f - fr) + kernIm[static_cast<size_t> (i + 1)] * fr;
+    };
+
+    for (int k = k0 - 3; k <= k0 + 4; ++k)   // main lobe + first sidelobes
+    {
+        if (k < 1 || k > kMax) continue;
+        const float d = x - static_cast<float> (k);
+        float wr, wi;
+        kern (std::fabs (d), wr, wi);
+        if (d < 0.0f) wi = -wi;              // W(−d) = conj(W(d))
+        specRe[k] -= pre * wr - pim * wi;
+        specIm[k] -= pre * wi + pim * wr;
+    }
+
+    // negative-frequency image (conj(P · W(ν+k)))
+    if (x < 4.0f)
+    {
+        const int k0i = static_cast<int> (std::floor (-x));
+        for (int k = k0i - 3; k <= k0i + 4; ++k)
+        {
+            if (k < 1 || k > kMax) continue;
+            float wr, wi;
+            kern (x + static_cast<float> (k), wr, wi);
+            const float qre = pre * wr - pim * wi;
+            const float qim = pre * wi + pim * wr;
+            specRe[k] -= qre;
+            specIm[k] += qim;
+        }
+    }
+}
+
+// Step 9: the residual layer (task 05a: measured/correlated residual).
+//
+// The legacy layer synthesised a *random-phase* spectrum from a per-band noise-floor
+// estimate. Random phase can only add an UNcorrelated copy of the true residual, which
+// doubles the error energy and measurably LOWERED wet-vs-dry SNR at every bank size
+// (tests/data/prog-amen-8a.wav, bank 512: 9.3 -> 5.9 dB at residual 100%). The layer now
+// carries the MEASURED residual:
+//
+//     residual frame = input short frame (length nsN, centred on nCenter)
+//                    − the complex spectrum of the partials the sine bank emits
+//
+// Both are on the same periodic-Hann grid, so the subtraction is exact sample by sample.
+// The inverse FFT is therefore the true unmodelled content of that frame *with the input's
+// phase*, and the Hann overlap-add (>= 4x, hop = N/32, sum(w^2) = 3/8·nsN/hop) reconstructs
+// it: partials + layer reproduce the input, so the residual cancels the model error instead
+// of doubling it.
+//
+// The model amplitudes are the measured, PRE-gate values (pkAmpMeas), not the shaped ones:
+// the residual is "what the analysis model does not capture", so the artistic controls
+// (floor/loudness gate, tilt, sine limiter, formant, envelope lock, comp) stay as deltas on
+// top of a fully reconstructed signal instead of being undone by the layer. Floor-gated
+// peaks are subtracted explicitly (pickPeaks records them) so the floor gate still gates;
+// the loudness gate is covered by pkAmpMeas being copied before it. Clone ghosts are NOT
+// subtracted (they are not in the input; the layer must not cancel them).
+//
+// `residual` blends the layer (0 = exact no-op, the early return below; 1 = full measured
+// residual). The frame length is the existing synthesis grid nsN = max(128, nextPow2(4·hop)):
+// >= 4x Hann overlap at every FFT size, and ~the short analysis window at the Auto sizes
+// (both ~5.3 ms), so the residual is measured at nearly the lock's time resolution. When an
+// explicit FFT size makes nsN differ from sN the residual uses the nsN window (documented
+// approximation: same short scale, a factor <= 2 coarser/finer).
+void SpectralEngine::updateNoise (Channel& ch, int np, double center, double nCenter, const Params& p)
 {
     auto& nz = ch.noise;
     const int ringHops = nsN / hop + 2;
@@ -125,65 +214,58 @@ void SpectralEngine::updateNoise (Channel& ch, int np, double nCenter)
     nz.live = true;
     nz.fadeHops = 0;
 
+    // The smoothed noise-floor shape still feeds the spectrum view's residual meter; it no
+    // longer drives the synthesis.
     estimateNoiseShape (ch, np);
 
-    // Energy budget per coarse band: the short-time source energy that the sines do not carry.
-    shortBandPower (ch, nCenter, envPsrcN.data());
-    const float nyq = static_cast<float> (0.5 * fs);
-    const int nFine = static_cast<int> (bandLoBin.size());
+    // ---- measured residual spectrum, on the same Hann grid as the overlap-add
+    loadFrameN (ch, nCenter, nsN, nsWin.data(), nsFrame.data(), p.interpolation);
+    nsFFT.forward (nsFrame.data(), nsRe.data(), nsIm.data());
 
-    for (int e = 0; e < nEnv; ++e)
+    // ---- subtract the partials the bank emits (measured freq / amplitude / phase)
+    const float advSamples = static_cast<float> (nCenter - center);
+    const bool cloneOn = p.cloneAmount > 0.0f;
+    for (int j = 0; j < np; ++j)
     {
-        envBudget[static_cast<size_t> (e)] = std::max (0.0f, envPsrcN[static_cast<size_t> (e)] - envPsin[static_cast<size_t> (e)]);
-        envFineP[static_cast<size_t> (e)] = 0.0f;
+        if (pkSlot[static_cast<size_t> (j)] < 0) continue;                // not emitted by the bank
+        if (cloneOn && pkGhost[static_cast<size_t> (j)] != 0) continue;   // ghost: not in the input
+        // The residual is "what the analysis model does not capture": the measured amplitude
+        // (pkAmpMeas: pre-gate and unshaped). The step-5 comp, the envelope lock and the
+        // artistic controls are NOT in the model, so they stay deltas on top of the
+        // reconstruction (and the comp can never re-boost the residual - task 05a).
+        const float a = pkAmpMeas[static_cast<size_t> (j)];
+        subtractSinusoid (nsN, pkFreq[static_cast<size_t> (j)], a,
+                          pkCr[static_cast<size_t> (j)], pkCi[static_cast<size_t> (j)], advSamples,
+                          nsRe.data(), nsIm.data());
     }
-    for (int b = 0; b < nFine; ++b)
-    {
-        const int e = envOfFine[static_cast<size_t> (b)];
-        if (e >= 0)
-        {
-            const float r = ch.bandRms[static_cast<size_t> (b)];
-            envFineP[static_cast<size_t> (e)] += r * r * fineBw[static_cast<size_t> (b)] / nyq;
-        }
-    }
+    // ---- floor-gated peaks: removed from the bank, so they must not return via the layer
+    for (int i = 0; i < floorPeakCount; ++i)
+        subtractSinusoid (nsN, floorPeakFreq[static_cast<size_t> (i)], floorPeakAmp[static_cast<size_t> (i)],
+                          floorPeakCr[static_cast<size_t> (i)], floorPeakCi[static_cast<size_t> (i)], advSamples,
+                          nsRe.data(), nsIm.data());
 
-    for (int b = 0; b < nFine; ++b)
-    {
-        float rms = ch.bandRms[static_cast<size_t> (b)];
-        const int e = envOfFine[static_cast<size_t> (b)];
-        if (e >= 0)
-        {
-            const float budget = envBudget[static_cast<size_t> (e)];
-            const float fineP = envFineP[static_cast<size_t> (e)];
-            if (fineP > 1.0e-14f)
-                rms *= std::min (std::sqrt (budget / fineP), 30.0f);
-            else
-            {
-                const float bwEnv = envEdgeHz[static_cast<size_t> (e + 1)] - envEdgeHz[static_cast<size_t> (e)];
-                rms = std::sqrt (budget / std::max (bwEnv / nyq, 1.0e-6f));
-            }
-        }
-        noiseRms[static_cast<size_t> (b)] = rms;
-    }
-
-    // random-phase spectrum -> inverse FFT -> Hann window -> overlap-add into the ring
-    const float level = std::sqrt (residual) * std::sqrt (static_cast<float> (nsN) / 1.5f);
+    // DC / Nyquist are not reconstructed: the long-window amplitude/phase measurement is
+    // too biased near DC for the model to cancel them, and the legacy layer zeroed them too.
     nsRe[0] = nsIm[0] = 0.0f;
     nsRe[static_cast<size_t> (nsN / 2)] = nsIm[static_cast<size_t> (nsN / 2)] = 0.0f;
+
+    // blend: `residual` scales the layer's ENERGY (amplitude = sqrt(residual)), matching the
+    // step-5 split (the sines keep 1 - residual of the unmodelled energy, the layer adds
+    // residual of it), then inverse FFT.
+    const float scale = std::sqrt (residual);
     for (int k = 1; k < nsN / 2; ++k)
     {
-        const int b = nsBinBand[static_cast<size_t> (k)];
-        const float a = (b >= 0) ? noiseRms[static_cast<size_t> (b)] * level : 0.0f;
-        float s, c;
-        fastSinCos (nz.nextAngle(), s, c);
-        nsRe[static_cast<size_t> (k)] = a * c;
-        nsIm[static_cast<size_t> (k)] = a * s;
+        nsRe[static_cast<size_t> (k)] *= scale;
+        nsIm[static_cast<size_t> (k)] *= scale;
     }
     nsFFT.inverse (nsRe.data(), nsIm.data(), nsOut.data());
 
-    const int64_t start = outCount + hop - 1;
+    // Hann overlap-add, normalised by the sum of squared overlapping windows (3/8 · nsN/hop)
+    const float olaGain = 1.0f / (0.375f * static_cast<float> (nsN) / static_cast<float> (hop));
+    const int64_t start = outCount;
     for (int i = 0; i < nsN; ++i)
-        nz.ring[static_cast<size_t> ((start + i) & nz.mask)] += nsOut[static_cast<size_t> (i)] * nsWin[static_cast<size_t> (i)];
+        nz.ring[static_cast<size_t> ((start + i) & nz.mask)]
+            += nsOut[static_cast<size_t> (i)] * nsWin[static_cast<size_t> (i)] * olaGain;
 }
 
 // ------------------------------------------------------- one-time setup
@@ -222,29 +304,8 @@ void SpectralEngine::prepareShortAnalysis()
     nEnv = static_cast<int> (envLoBin.size());
     const size_t ne = static_cast<size_t> (nEnv + 1);
     envPsrc.assign (ne, 0.0f);
-    envPsrcN.assign (ne, 0.0f);
     envPwet.assign (ne, 0.0f);
-    envPsin.assign (ne, 0.0f);
     envGain.assign (ne, 1.0f);
-    envBudget.assign (ne, 0.0f);
-    envFineP.assign (ne, 0.0f);
-
-    // How a sinusoid's power spreads over the coarse bands when measured with the short
-    // Hann window (its main lobe is a few bins wide). Indexed by LONG-FFT bin.
-    auto hannKernel = [] (double d)   // power fraction landing in the bin at offset d from the sinusoid
-    {
-        const double pi = 3.14159265358979323846;
-        const double ad = std::fabs (d);
-        double w;
-        if (ad < 1.0e-9) w = 1.0;
-        else if (std::fabs (1.0 - ad * ad) < 1.0e-6) w = 0.5;
-        else w = std::sin (pi * ad) / (pi * ad * (1.0 - ad * ad));
-        return w * w / 1.5;   // the kernel sums to 1 over integer offsets
-    };
-    std::vector<int> binToEnv (static_cast<size_t> (sM + 2), -1);
-    for (int b = 0; b < nEnv; ++b)
-        for (int k = envLoBin[static_cast<size_t> (b)]; k < envHiBin[static_cast<size_t> (b)]; ++k)
-            binToEnv[static_cast<size_t> (k)] = b;
 
     kernLut.assign (4 * 32 + 2, 0.0f);
     for (size_t i = 0; i < kernLut.size(); ++i)
@@ -258,20 +319,6 @@ void SpectralEngine::prepareShortAnalysis()
     }
     swr.assign (static_cast<size_t> (sM + 2), 0.0f);
     swi.assign (static_cast<size_t> (sM + 2), 0.0f);
-
-    envKern.assign (static_cast<size_t> (nEnv) * static_cast<size_t> (M + 1), 0.0f);
-    for (int i = 0; i <= M; ++i)
-    {
-        const double x = static_cast<double> (i) * static_cast<double> (binHz) / static_cast<double> (sBinHz);
-        const int j0 = static_cast<int> (std::floor (x));
-        for (int j = j0 - 5; j <= j0 + 6; ++j)
-        {
-            if (j < 1 || j > sM - 1) continue;
-            const int b = binToEnv[static_cast<size_t> (j)];
-            if (b >= 0)
-                envKern[static_cast<size_t> (b) * static_cast<size_t> (M + 1) + static_cast<size_t> (i)] += static_cast<float> (hannKernel (static_cast<double> (j) - x));
-        }
-    }
 }
 
 void SpectralEngine::prepareNoise()
@@ -298,19 +345,8 @@ void SpectralEngine::prepareNoise()
         bandHiBin.push_back (hiBin);
     }
 
-    const size_t nFine = bandLoBin.size();
-    noiseRms.assign (nFine + 8, 0.0f);
-    envOfFine.assign (nFine, -1);
-    fineBw.assign (nFine, 0.0f);
-    for (size_t b = 0; b < nFine; ++b)
-    {
-        const float fc = std::sqrt (bandLoHz[b] * bandHiHz[b]);
-        fineBw[b] = bandHiHz[b] - bandLoHz[b];
-        for (int e = 0; e < nEnv; ++e)
-            if (fc >= envEdgeHz[static_cast<size_t> (e)] && fc < envEdgeHz[static_cast<size_t> (e + 1)]) { envOfFine[b] = e; break; }
-    }
-
-    // overlap-add synthesis: frame = 4 hops, Hann window, 75% overlap
+    // Residual analysis/synthesis frame: 4 hops, Hann window, >= 4x overlap. The measured
+    // residual (updateNoise) is analysed and overlap-added on this grid.
     nsN = std::max (128, nextPow2 (4 * hop));
     int nso = 0;
     while ((1 << nso) < nsN) ++nso;
@@ -318,17 +354,36 @@ void SpectralEngine::prepareNoise()
     nsWin.resize (static_cast<size_t> (nsN));
     for (int i = 0; i < nsN; ++i)   // Hann window / sqrt(sum of squared overlapping windows = 1.5)
         nsWin[static_cast<size_t> (i)] = 0.5f * (1.0f - std::cos (kTwoPi * static_cast<float> (i) / static_cast<float> (nsN)));
+    nsFrame.assign (static_cast<size_t> (nsN), 0.0f);
     nsRe.assign (static_cast<size_t> (nsN / 2 + 1), 0.0f);
     nsIm.assign (static_cast<size_t> (nsN / 2 + 1), 0.0f);
     nsOut.assign (static_cast<size_t> (nsN), 0.0f);
 
-    nsBinBand.assign (static_cast<size_t> (nsN / 2 + 1), -1);
-    const float nsBinHz = static_cast<float> (fs / nsN);
-    for (int k = 1; k < nsN / 2; ++k)
+    // Exact discrete periodic-Hann transform W(d) = sum_i w[i] e^{i2πdi/nsN}, normalised by
+    // W(0) = nsN/2, tabulated for |d| in [0,4). The residual model subtracts each partial's
+    // complex lobe with it (subtractSinusoid); the magnitude-only hannKernelLut is too coarse
+    // in phase near the lobe edges (-35..-45 dB leftovers, worst for low partials).
+    kernRe.assign (4 * 32 + 2, 0.0f);
+    kernIm.assign (4 * 32 + 2, 0.0f);
     {
-        const float fk = static_cast<float> (k) * nsBinHz;
-        for (size_t b = 0; b < nFine; ++b)
-            if (fk >= bandLoHz[b] && fk < bandHiHz[b]) { nsBinBand[static_cast<size_t> (k)] = static_cast<int> (b); break; }
+        const double dn = static_cast<double> (nsN);
+        auto S = [dn] (double xx, double& sr, double& si)
+        {
+            const double mag = (std::fabs (xx) < 1.0e-9) ? dn
+                             : std::sin (M_PI * xx) / std::sin (M_PI * xx / dn);
+            const double ph = M_PI * xx * (dn - 1.0) / dn;
+            sr = mag * std::cos (ph);
+            si = mag * std::sin (ph);
+        };
+        for (size_t i = 0; i < kernRe.size(); ++i)
+        {
+            const double d = static_cast<double> (i) / 32.0;
+            double r0, i0, rp1, ip1, rm1, im1;
+            S (d, r0, i0); S (d + 1.0, rp1, ip1); S (d - 1.0, rm1, im1);
+            const double inv = 2.0 / dn;   // 1/W(0) = 2/nsN
+            kernRe[i] = static_cast<float> ((0.5 * r0 - 0.25 * rp1 - 0.25 * rm1) * inv);
+            kernIm[i] = static_cast<float> ((0.5 * i0 - 0.25 * ip1 - 0.25 * im1) * inv);
+        }
     }
 
     ringSize = nextPow2 (8 * static_cast<int64_t> (hop) + static_cast<int64_t> (nsN));

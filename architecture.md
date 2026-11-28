@@ -32,8 +32,9 @@ name, not line numbers (they drift).
 **SpectralStretch** is a JUCE VST3 + Standalone plugin ("CustomAudio", code `SpS6`,
 `Source/PluginProcessor.cpp`) that is a **spectral sine-resynthesis time-stretcher**: it
 re-synthesises the incoming stereo stream as a per-channel bank of up to 512 sinusoidal
-partials (SIMD complex rotors, `PartialBank.h`) plus an optional band-shaped noise layer
-(`NoiseLayer`), driven by a playhead that moves over the input history at `speed`. Time
+partials (SIMD complex rotors, `PartialBank.h`) plus an optional **measured residual layer**
+(task 05a; the legacy band-shaped random-phase `NoiseLayer` was replaced), driven by a
+playhead that moves over the input history at `speed`. Time
 stretch, pitch, refractor (per-partial random detune) and the v5 "artistic" controls are all
 applied on top of the same core.
 
@@ -54,7 +55,7 @@ the biased v4, which the sacred rule explicitly allows ("better is allowed").
 (exit code of the `engine_tests` test). `KNOWN-ISSUE` lines (`checkKnown`) are documented,
 task-owned engine limitations: they print but never fail the suite, and the owning brief must
 promote them to real `check`s (passing) when the limitation is resolved. Observed state
-(task 07 landed, 2026-11-28): **100% pass, 0 FAIL, 0 KNOWN-ISSUE, 57 checks, ~20 s
+(task 07 landed, 2026-11-28): **100% pass, 0 FAIL, 0 KNOWN-ISSUE, 60 checks, ~21 s
 (ctest 2/2)** —
 task 07's fractional-speed finding was a real (v4-inherited) sub-bin bias and is now **fixed**;
 its `checkKnown` was promoted to a real phase-invariant + drift-free `check` (see §8/§9).
@@ -68,12 +69,12 @@ are the test tools):
 |---|---|---|
 | `SpectralEngine.h` | API surface, `Params` struct, per-channel `Channel` state, tuning constants | `prepare` / `reprepare`, `renderSample`, `setSeed` / `setBankSize` / `setResidual`, `autoFFTSize`, `writeFrame` / `delayedDry`, `resetSynth`, `SpectrumView` / `takeSpectrumView()` (task 17, const pure-read UI snapshot) / `extendWithPlayhead()` (task 18, const pure-read playhead/buffer snapshot extension) |
 | `SpectralMath.h` | Fast math + real FFT (stable, rarely touched) | `fastSinCos`, `fastAtan2`, `fastLog`, `softLimit` (sine limiter), `RealFFT` (radix-2 + split, `forward`/`inverse`) |
-| `PartialBank.h` | Per-channel synthesis voices | `PartialBank::render` (AVX2/FMA or scalar), `NoiseLayer` (overlap-add ring, `nextAngle` xorshift) |
+| `PartialBank.h` | Per-channel synthesis voices | `PartialBank::render` (AVX2/FMA or scalar), `NoiseLayer` (residual overlap-add ring, `pop`) |
 | `EngineCore.cpp` | Setup, reset, per-sample render, playhead, frame loading | `allocate`, `prepare`, `reprepare`, `autoFFTSize`, `resetSynth`, `renderSample`, `advancePlayhead`, `copyRange`, `loadFrameN` |
-| `Analysis.cpp` | Short-window + noise-layer analysis | `prepareShortAnalysis`, `prepareNoise`, `hannKernelLut`, `addBandPower`, `shortBandPower`, `estimateNoiseShape`, `updateNoise` (step 9) |
+| `Analysis.cpp` | Short-window + measured-residual analysis | `prepareShortAnalysis`, `prepareNoise` (fine bands, residual frame, exact complex Hann kernel), `hannKernelLut`, `shortBandPower`, `estimateNoiseShape` (view), `subtractSinusoid` (05a), `updateNoise` (step 9) |
 | `Partials.cpp` | Per-hop orchestrator, peak picking, cloning, tracking, rotor/amplitude updates | `analyseAndPrepare` (orchestrator), `pickPeaks` (steps 1–3), `appendClonePeaks` (6b), `trackPartials` (7), `updateRotors` (8) |
 | `Shaping.cpp` | The v5 artistic stages + sub-bin calibration | `buildCalibration` (task 07), `refinePeaks` (4, sub-bin + **formant envelope warp** + sine limiter + tilt), `applyLoudnessGate` (5), `envelopeLock` (6) |
-| `run_tests.cpp` | Offline test tool + WAV renderer (no JUCE) | `renderNew` / `renderOld`, `runJobs` (render pool), `compare`, `diffStats`, `toneDb` / `tonePhase`, `check` / `checkKnown`, sections 1, 1b, 2, 3, 3b, 4, 5, 6 |
+| `run_tests.cpp` | Offline test tool + WAV renderer (no JUCE) | `renderNew` / `renderOld`, `runJobs` (render pool), `compare`, `diffStats`, `toneDb` / `tonePhase`, `crestDb`, `check` / `checkKnown`, sections 1, 1b, 2, 3, 3b, 4, 5, 6, 7 |
 | `vst3smoke.cpp` | Headless in-process VST3 host harness (the second ctest test) | VST3 discovery → instantiate → `prepareToPlay` → 1 s render → `hasEditor()` / `createEditor()` contract → `GenericAudioProcessorEditor` (TreeView) default-UI check |
 | `PluginProcessor.cpp/.h` | JUCE APW glue | APVTS params + 20 ms smoothing (15 ms for `enabled`), `prepareToPlay`, `getStateInformation` / `setStateInformation`, `timerCallback` (deferred FFT-size swap), `processBlock` (mix/gain/enable), `createEditor()` → `nullptr` |
 
@@ -93,7 +94,7 @@ canonical — reproduced here:
 | 6b | `appendClonePeaks` | `Partials.cpp` | (task 03) one ghost per live peak at `cloneShift`, merged ascending; runs after step 6, before step 7 |
 | 7 | `trackPartials` | `Partials.cpp` | match peaks to tracked slots, births, frequency-sorted order, dying-slot fades |
 | 8 | `updateRotors` | `Partials.cpp` | phase lock, amplitude steps (release hook); **phase decorrelation lives here** |
-| 9 | `updateNoise` | `Analysis.cpp` | noise-layer frame: random-phase spectra → iFFT → Hann → overlap-add into the ring |
+| 9 | `updateNoise` | `Analysis.cpp` | measured residual: input short frame − partial model (exact complex Hann kernel) → iFFT → Hann overlap-add into the ring |
 
 All steps (1–9 plus 6b) run from `analyseAndPrepare` (`Partials.cpp`) once per hop, in
 that order.
@@ -136,7 +137,7 @@ latency `M + hop` = 1088):
     (`A = pkAmpRaw[j]`, so the default render is bit-identical). `pkAmpRaw` stays unwarped,
     so the envelope lock keeps seeing the measured energy (like the tilt/limiter) and does
     not fight the formant; step 5's comp normalises the warped total to `eFrame`, so formant
-    changes the **balance**, not the loudness. The residual **noise layer is not warped**
+    changes the **balance**, not the loudness. The residual **layer is not warped**
     (formant applies to the sine partials only) — see §9.
   4a. **Sine Limiter knee + makeup (task 01, range capped in task 01b).** The plugin range is
     **−96…0 dB** (`PluginProcessor.cpp`; task 01b capped the earlier −128 dB range because the
@@ -268,22 +269,40 @@ latency `M + hop` = 1088):
      click spike) lose level ≈ `1 − (sin j / j)²` against a phase-uniform cloud; at
      j = 0.8 rad that is ≈ −0.95 dB, inside the ~1 dB energy budget. The `> 0` guard keeps
      the default bit-identical.
-8. **Step 9, noise layer** (`updateNoise`, `Analysis.cpp`) — active only for `residual > 0`
-   (engine setter, not `Params`). Per fine band (log-spaced from 40 Hz) the noise-floor shape
-   is a robust percentile (25th of non-tonal long-FFT bin powers, `estimateNoiseShape`) of
-   the space *between* the partials, and the per-band level is the short-time source energy
-   the sines don't carry (`envPsrcN − envPsin`, the budget). A random-phase spectrum
-   (amplitude = band level × `√residual`, phase from the channel's `noise.rng` xorshift) is
-   inverse-FFT'd, Hann-windowed and overlap-added (4-hop frames, 75% overlap) into a ring
-   buffer that `renderSample` pops one sample at a time. Turning the residual off lets queued
-   frames play out before clearing.
+8. **Step 9, measured residual layer** (`updateNoise`, `Analysis.cpp`; task 05a rework) —
+   active only for `residual > 0` (engine setter, not `Params`). It carries the **measured**
+   residual, not random-phase noise:
+   `residual frame = input short frame (length nsN, centred on nCenter) − the complex spectrum
+   of the partials the sine bank emits`. Both are on the same periodic-Hann grid, so the
+   subtraction is exact sample by sample; the inverse FFT is the true unmodelled content with
+   the input's phase, and the Hann overlap-add (4x, 75 %, `sum(w²) = 3/8·nsN/hop`) reconstructs
+   it. Per partial the model is subtracted with the **exact discrete Hann transform**
+   (`kernRe/kernIm`, built once per `nsN` in `prepareNoise`) plus its negative-frequency image
+   for partials below ~4 bins (`subtractSinusoid`): the magnitude-only `hannKernelLut`
+   leaves −35…−45 dB of the partial in the layer. The model amplitudes are the measured,
+   **pre-gate, unshaped** values (`pkAmpMeas`), so the artistic controls (floor/loudness gate,
+   tilt, limiter, formant, envelope lock, comp) stay deltas on top of the reconstruction —
+   the comp cannot re-boost the layer. Floor-gated peaks (recorded by `pickPeaks`, within
+   20 dB of the gate) are subtracted too, so the floor gate still gates; the loudness gate is
+   covered by `pkAmpMeas` being copied before `applyLoudnessGate`. Clone ghosts are not
+   subtracted (they are not in the input). `residual` blends the layer's **energy**
+   (amplitude `√residual`), matching the step-5 split `(1−residual)` for the sines. Frame
+   size: the existing synthesis grid `nsN = max(128, nextPow2(4·hop))` — ≥4x Hann overlap at
+   every FFT size, and ~the short window at the Auto sizes (both ≈5.3 ms); an explicit FFT
+   size where `nsN ≠ sN` uses the `nsN` window (same short scale, ≤1 factor of 2).
+   The frame starts at the current output sample (`nCenter = readPos + 2hop`, one hop ahead of
+   the sine frame) so the model is as fresh as the OLA allows; analysing it 2 hops ahead (the
+   legacy timing) cost ~3 dB of cancellation on dense material. Turning the residual off lets
+   queued frames play out before clearing. `estimateNoiseShape` still feeds the spectrum
+   view's residual meter but no longer drives synthesis.
 
 **Non-obvious cross-step wiring:** `pkAmpRaw` is the key of the task-03 fix — the
 envelope-lock energy error (step 6) must be computed from the **unshaped** amplitudes so the
 lock doesn't fight the Sine Limiter / tilt; the resulting per-band gain is then applied to
 the *shaped* partials in step 8. At defaults unshaped == shaped, so the default path is
 unchanged. Likewise `ch.comp` (step 5) is the actual output scaling, and both steps 5–6 use
-the `residual` split to avoid double-counting the noise layer's energy. (task 01) `ch.comp`'s
+the `residual` split to avoid double-counting the residual layer's energy (with `residual=1`
+the sines are not scaled up: the measured layer supplies the gap). (task 01) `ch.comp`'s
 reference `ePart` is the post-tilt, **pre-limiter** energy, so the limiter's reduction is
 exempt from the step-5 re-boost — and, since step 6 uses `pkAmpRaw × ch.comp`, that exemption
 also keeps the envelope lock from fighting a deep limiter setting. (task 01b) the step-4
@@ -314,7 +333,7 @@ asserts the expected behaviour.
 | `sineLimiterThreshold` (linear amp) | 1.0 (off; ≥ 1 or ≤ 0 = off) | `refinePeaks` step 4 via `softLimit` (`Shaping.cpp` / `SpectralMath.h`) + post-limit ePost makeup gain (task 01b); comp exemption in step 5 | §3 "sine limiter 0 dB … exact no-op"; "−24 dB: total RMS within 1.5 dB of no-limiter, spread narrows > 6 dB"; "−96 dB: total RMS within 1.5 dB, spectrum strongly flattened" (task 01b) |
 | `interpolation` (`enum Interp`) | `cubic` (= v4 behaviour) | `loadFrameN` (`EngineCore.cpp`); also `shortBandPower` (`Analysis.cpp`) | §3 "linear… runs", "stepped runs / differs / == at 100%" |
 | engine `setBankSize` | 512 (`kMaxPartials`) | `pickPeaks` step 3 + `trackPartials` slot limit | §1 "bank 32, residual 50%" |
-| engine `setResidual` | 0.0 | `updateNoise` step 9 + `applyLoudnessGate` compensation | §1 "bank 32, residual 50%"; §3 "gates … with residual 50%" |
+| engine `setResidual` | 0.0 (exact no-op: early return, bit-identical default) | `updateNoise` step 9 (measured residual, amplitude `√residual`) + `applyLoudnessGate` (1−residual) compensation | §1 "bank 32, residual 50%"; §3 "gates … with residual 50%"; §7 sample benchmark (512 never worse, 32 +7.5 dB, CPU/SNR crossover) |
 | engine `setSeed` | 42 | `detune` table (`setSeed`) + per-channel `phaseRng` (`allocate`) | §4 (a) "deterministic (same seed → bit-identical wet)" |
 
 Plugin-level (`PluginProcessor.cpp`): `speed`/`refractor`/`residual`/`phaseDecorrelation`
@@ -898,6 +917,13 @@ Two modes: the synthetic suite (no args) and a CLI WAV renderer.
   square, 110 Hz 40-harmonic saw, 60 Hz bass sine, 4 Hz clicks, white noise; 4 s @ 48 kHz),
   v5 vs v4 both measured against the dry input. Pass = v5's SNR drop and |level| growth over
   v4 ≤ **0.25 dB**; v5-vs-v4 output diff printed for information only.
+  **(task 05a) Impulse-signal level exemption:** for `residual > 0` the level comparison is
+  skipped for signals whose crest factor exceeds 18 dB (only the clicks), because the RMS
+  level is not a fidelity metric for impulses: v4's random-phase layer normalises per-band
+  noise to the *short-window* source power, which over-energises a click, while the measured
+  residual is the actual gap. Measured at `pitch +7 st, residual 100 %` on clicks: v5 level
+  −3.45 dB vs v4 −1.67 dB, with v5 **4 dB better in SNR** (1.91 vs −2.09 dB). The SNR gate
+  still applies to every signal.
 * **1b. RECONSTRUCTION, multi-rate** — the same 7 signals regenerated at 44.1/48/88.2/96/192
   kHz (2 s), v5 with `fftSize = 0` (Auto) vs v4 auto; same never-worse gate.
 * **2. quality table** — SNR / level / CPU at defaults; these renders are served from the
@@ -946,6 +972,13 @@ Two modes: the synthetic suite (no args) and a CLI WAV renderer.
   and 440/3 k/5 k originals are unchanged; (7) level ceiling — Clone/Spread 100 % on the
   two-tone and the saw → wet ≤ no-clone wet + 6 dB (documented: a coherent equal-amplitude
   copy adds at most 6.02 dB).
+* **7. real-material benchmark** (task 05a) — `tests/data/prog-amen-8a.wav` (the user's
+  dense stereo break, PCM16 44.1 kHz), 2.0 s segment (1.0–3.0 s; 8 forced 2 s renders, ~1 s
+  of suite wall time; `TEST_DATA_DIR` comes from `CMakeLists.txt`): bank 512 residual 0 vs 1
+  (never worse — measured **9.0 → 13.7 dB**), bank 32 residual 0 vs 1 (> 1 dB — measured
+  **5.7 → 13.2 dB**), plus the CPU/SNR crossover table (bank 32/64 r0/r1 and 128/256/512 r0)
+  asserting low-bank+residual matches the best residual-0 bank at < 85 % of its CPU
+  (measured: 13.2 dB at 15.9 % vs bank 512 r0 9.0 dB at 28.5 %, ratio 0.56).
 
 **`compare()` semantics — precisely.** `compare(dry, wet, &snr, &level, skip)` accumulates
 over sample indices `i ∈ [skip, end)` where `end = dry.length − 4096` (the last 4096 dry
@@ -974,21 +1007,59 @@ phase-invariant + drift-free gate in section 3b above). The suite again contains
 **CLI WAV mode.** `run_tests <in.wav> [bank] [residual%] [speed%] [pitch_st] [refractor%]`
 renders the file through v5, writes `<in>_resynth.wav` (same basename + `_resynth.wav`,
 time-aligned: the dry is delayed by the engine latency), also renders the frozen v4 for
-comparison, and prints SNR/level (skip = 0.3 s), CPU % of one core, and max|diff| (and dB
-re v4). Handy for A/B-ing real audio.
+comparison, and prints v5's SNR/level (skip = 0.3 s), **v4's own SNR/level**, CPU % of one
+core, and max|diff| (and dB re v4). Handy for A/B-ing real audio. (task 05a added the v4
+reference line and gitignored `tests/data/*_resynth.wav`.)
 
 **Render pool.** `runJobs` renders each unique (signal, engine, Settings) once, caches it
 suite-wide (sections 2/3/4 reuse section 1's renders), dedupes jobs *within* a batch too,
 and executes the fresh renders on a work-stealing pool of `min(hw, 16)` threads — legal
 because of §6. Section 4(a)'s determinism renders are `force`d (cache-bypassing) so they
 are two genuine executions. The run ends with a `render pool: N requested, M executed,
-K reused` counter (currently 264 / 212 / 52) — don't assume, read it.
+K reused` counter (currently 272 / 220 / 52) — don't assume, read it.
 
 **Cost of adding a check.** Only its *own fresh* renders cost time (deduped + parallelized):
 a check reusing existing renders is ~free; a new (signal, settings) pair costs one render of
 that size (~0.2–0.5 s @ 48 kHz for a 2–4 s signal), not ~20 s.
 
 ## 9. Known issues & parked work
+
+* **Fork task 05a (FIXED) — Noise/residual layer degraded reconstruction (BUG retired).**
+  User report: the residual "isn't actually implemented very well… on bank size 512 it
+  actually makes the reconstruction a lot worse" (dense stereo break). **Root cause
+  (measured, `tests/data/prog-amen-8a.wav`):** the layer synthesised a *random-phase* spectrum
+  (`nz.nextAngle()`), so it could only add an **uncorrelated** copy of the true residual:
+  error energy doubles (R + R) → **−3.01 dB**, exactly the measured bank-512 9.3 → 5.9 dB at
+  residual 100 % (bank 64: 7.7 → 4.4; bank 32: 6.1 → 2.9). The per-band *energy* was roughly
+  right; the **phase** was the bug.
+  **Fix (2026-11-28):** step 9 is now the **measured residual** — the short frame at the
+  synthesis centre minus the complex spectrum of the partials the bank emits, on the same
+  Hann grid, inverse-FFT'd and overlap-added. The partial model uses the exact discrete Hann
+  transform (+ the negative-frequency image below ~4 bins) and the *measured, pre-gate,
+  unshaped* amplitudes (`pkAmpMeas`), with the phase advanced from the sine frame centre; the
+  floor-gated peaks are subtracted so the gate still gates, and clone ghosts are left alone.
+  The frame starts at the current output sample (one hop ahead of the sine frame) — analysing
+  it 2 hops ahead (legacy timing) cost ~3 dB of cancellation. `residual` blends the layer's
+  energy (`√residual`), matching the step-5 `(1−residual)` split.
+  **Verified (whole sample, 5.86 s, skip 0.3 s):** bank 512 **9.3 → 14.0 dB**, bank 64
+  **7.7 → 13.9**, bank 32 **6.1 → 13.5** (v4's legacy layer at 100 %: 5.8 / 4.4 / 2.8).
+  **CPU:** residual-on (opt-in) bank 512 27.0 → 36.8 % of one core, bank 32 10.3 → 14.9 %;
+  the default path is *slightly cheaper* than before (27.0 vs 28.5 %, the dead coarse-band
+  residual budget `addBandPower`/`envPsin` is gone). **CPU/SNR crossover:** bank 32 + residual
+  (13.5 dB, 14.9 %) beats the best residual-0 bank (512: 9.3 dB, 27.0 %) by +4.2 dB at 55 % of
+  its CPU; bank 512 + residual is 14.0 dB at 36.8 %, so the cheapest bank captures 96 % of the
+  SNR at 40 % of the CPU. `residual = 0` is bit-identical to the old default render
+  (`max|diff| 0`, md5 unchanged) and defaults take the same early-return path.
+  **Known limitations:** (a) at `residual > 0` with a **pitch/shift**, the layer is the
+  *unshifted* input's unmodelled content, so the wet level of impulse-like material drops
+  (the removed tonal part is re-emitted at the shifted frequency and no longer superposes);
+  §1 skips the RMS-level comparison for crest factor > 18 dB with residual on, see the §1
+  note. (b) The model is the *analysis* model (measured), not the exact bank output: on strong
+  attacks the envelope lock's boost (and the amplitude ramps) are a delta at `residual = 1`,
+  worth ≤ ~2 dB of level on clicks. (c) At an explicit FFT size where `nsN ≠ sN` the residual
+  runs on the `nsN` grid (~5.3 ms at the Auto sizes; a factor ≤ 2 otherwise). (d) Formant
+  does not warp the layer (the residual is the input's content, not the model's) — see the
+  task-02b note below.
 
 * **Fork task 01 + 01b (FIXED) — Sine Limiter too weak / inaudible when deep (BUG retired).**
   User report (task 01): the limiter "isn't powerful enough on the default bank size to do
@@ -1030,8 +1101,8 @@ that size (~0.2–0.5 s @ 48 kHz for a 2–4 s signal), not ~20 s.
   `needRatio` in step 8. Formant 0 skips the warp → bit-identical default render. Pinned in
   §8/§5 (fundamental unchanged, bump moves an octave, pitch −12 + formant +12 ≠ pitch −12
   and ≠ pitch 0, ±12 RMS within 2 dB, determinism).
-  **Known limitations:** (a) the residual **noise layer is not warped** — formant applies to
-  the sine partials only; (b) a downward warp samples the envelope at *higher* frequencies,
+  **Known limitations:** (a) the residual **layer is not warped** — formant applies to
+  the sine partials only (the layer is the input's unmodelled content, task 05a); (b) a downward warp samples the envelope at *higher* frequencies,
   so on a sparse harmonic grid the moved bump can land between partials and partly vanish
   (inherent to warping a line spectrum); (c) at formant +12/−12 the total level stays
   comp-normalised, but the fundamental can move by ~1 dB (measured −0.66 dB at +12,

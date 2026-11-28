@@ -138,14 +138,13 @@ struct PartialBank
 };
 
 // ============================================================================
-// Noise layer: random-phase spectra shaped to a target level, inverse-FFT'd and
-// overlap-added (4x overlap, Hann). No filters => no skirts leaking into quiet bands.
+// Residual ring: the measured residual frames (task 05a) are overlap-added (>=4x,
+// Hann) into this buffer; renderSample pops one sample at a time.
 // ============================================================================
 struct NoiseLayer
 {
     std::vector<float> ring;
     int64_t mask = 0;
-    uint32_t rng = 0x1234567u;
     bool live = false;
     int fadeHops = 0;
 
@@ -170,14 +169,6 @@ struct NoiseLayer
         const float v = r;
         r = 0.0f;
         return v;
-    }
-
-    float nextAngle() noexcept   // uniform in [-pi, pi)
-    {
-        rng ^= rng << 13;
-        rng ^= rng >> 17;
-        rng ^= rng << 5;
-        return static_cast<float> (static_cast<int32_t> (rng)) * (3.14159265f / 2147483648.0f);
     }
 };
 
