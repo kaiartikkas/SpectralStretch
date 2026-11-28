@@ -89,7 +89,7 @@ struct Params
 {
     float speed = 1.0f;
     float pitchSemis = 0.0f;
-    float formantSemis = 0.0f;   // (task 02) timbre shift in st; 0 = exact no-op (envelope stays on the measured band)
+    float formantSemis = 0.0f;   // (task 02b) amplitude-envelope warp in st; 0 = exact no-op (no frequency change)
     float refractor = 0.0f;
     float release = 0.0f;
     float floorGate = -120.0f;

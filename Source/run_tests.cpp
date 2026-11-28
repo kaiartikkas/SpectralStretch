@@ -663,6 +663,7 @@ int main (int argc, char** argv)
       s.interp = ss::Interp::linear; s.residual = 0.5f; s.release = 0.5f; s.phaseDecorrelation = 0.5f;
       s.cloneAmount = 1.0f; s.cloneShift = -24.0f; s.cloneSpread = 1.0f;   // (task 03) cloning extreme
       s.fmDepth = 1.0f; s.fmRate = 25.0f; s.fmHighEmp = 1.0f;              // (task 04) FM extreme
+      s.formant = 12.0f;                                                    // (task 02b) envelope-warp extreme
       for (auto& t : tests) addJob (t.a, s); }
     runJobs (jobs);
 
@@ -964,10 +965,11 @@ int main (int argc, char** argv)
     { // everything on at once, plus stress signals: must stay finite
       // (settings already submitted to the pool above: floor -60 / loud -6 / tilt +0.7 /
       //  limiter -96 dB (deepest, task 01b) / linear / residual 50% / release 0.5 /
-      //  decorrelation 50% / clone 100% at -24 st with 100% spread (task 03))
+      //  decorrelation 50% / clone 100% at -24 st with 100% spread (task 03) / FM 100% (task 04)
+      //  / formant +12 (task 02b envelope-warp extreme))
         bool ok = true;
         for (auto& t : tests) { Audio& w = res ().wet; ok = ok && allFinite (w); }
-        check (ok, "all controls extreme at once: output finite on every test signal (incl. cloning, FM)", "");
+        check (ok, "all controls extreme at once: output finite on every test signal (incl. cloning, FM, formant)", "");
     }
 
     // ---- 3b. fractional-speed stationary tone (task 07) ----------------------------------
@@ -1197,20 +1199,28 @@ int main (int argc, char** argv)
                "phase decorrelation: steady tone stays well above the noise floor", buf);
     }
 
-    // ---- 5. formant shift (task 02) -------------------------------------------------------
-    // Formant shifts every partial's ROTOR frequency independently of its amplitude/envelope
-    // (those stay on the MEASURED band — the sine-model decoupling a time-domain formant
-    // filter cannot do). Acceptance (brief): (2) formant 0 -> bit-identical wet to the
-    // default-settings render; (3) 440 Hz +12 st -> fundamental at ~880 Hz within 1 st, level
-    // within 1 dB of dry; (4) pitch +6 + formant +6 lands the fundamental like pitch +12
-    // alone (additive in fEff); (5) two-tone ±12 st -> each shifted tone within 2 dB of its
-    // no-formant level, finite; (6) two consecutive +12 st renders -> bit-identical wet.
-    std::printf ("\n== 5. formant shift (task 02) ==\n");
-    const Audio two02 = makeSig (fs, 3.0, [&] (size_t i, float& l, float& r)
+    // ---- 5. formant shift (task 02b) -----------------------------------------------------
+    // (task 02b) Formant is an AMPLITUDE-envelope warp, not a frequency shift: a partial's
+    // frequency (pitch) stays at its measured value, while its amplitude is taken from the
+    // envelope sampled at f / 2^(formantSemis/12). Task 02's "440 -> 880 Hz" expectation
+    // encoded the bug (formant was a duplicate of pitch); these checks assert independence.
+    std::printf ("\n== 5. formant shift (task 02b) ==\n");
+
+    // Harmonic source: 220 Hz fundamental, 10 harmonics, flat-ish amplitude with a clear
+    // +6 dB bump at harmonic 3 (660 Hz). The bump is an isolated feature of the amplitude
+    // envelope, so a true formant shift moves it in frequency without moving the partials.
+    const Audio harm02 = makeSig (fs, 3.0, [&] (size_t i, float& l, float& r)
     {
         const double t = static_cast<double> (i) / fs;
-        l = r = static_cast<float> (0.5 * std::sin (2 * kPi * 440.0 * t) + 0.005 * std::sin (2 * kPi * 3000.0 * t));
+        double v = 0.0;
+        for (int h = 1; h <= 10; ++h)
+        {
+            const double a = (h == 3) ? 0.12 : 0.06;
+            v += a * std::sin (2 * kPi * 220.0 * h * t);
+        }
+        l = r = static_cast<float> (v);
     });
+
     {
         std::vector<Job> jobs5;
         auto addJob5 = [&] (const Audio& in, const Settings& s, bool force = false)
@@ -1218,29 +1228,27 @@ int main (int argc, char** argv)
             Job j; j.in = &in; j.s = s; j.engine = 0; j.force = force;
             jobs5.push_back (j);
         };
-        addJob5 (tests[0].a, Settings ());                                            // (2) defaults (cache)
-        { Settings s; s.formant = 0.0f; addJob5 (tests[0].a, s, true); }              // (2) forced
-        { Settings s; s.formant = 0.0f; addJob5 (tests[0].a, s, true); }              // (2) forced
-        { Settings s; s.formant = 12.0f; addJob5 (tests[0].a, s); }                   // (3)
-        { Settings s; s.pitch = 6.0f; s.formant = 6.0f; addJob5 (tests[0].a, s); }    // (4)
-        { Settings s; s.pitch = 12.0f; addJob5 (tests[0].a, s); }                     // (4)
-        addJob5 (two02, Settings ());                                                 // (5) base (cache)
-        { Settings s; s.formant = 12.0f; addJob5 (two02, s); }                        // (5)
-        { Settings s; s.formant = -12.0f; addJob5 (two02, s); }                       // (5)
-        { Settings s; s.formant = 12.0f; addJob5 (tests[0].a, s, true); }             // (6) forced
-        { Settings s; s.formant = 12.0f; addJob5 (tests[0].a, s, true); }             // (6) forced
+        addJob5 (tests[0].a, Settings ());                                            // (1) defaults (cache)
+        { Settings s; s.formant = 0.0f; addJob5 (tests[0].a, s, true); }              // (1) forced
+        { Settings s; s.formant = 0.0f; addJob5 (tests[0].a, s, true); }              // (1) forced
+        addJob5 (harm02, Settings ());                                                // (2) formant 0
+        { Settings s; s.formant = 12.0f; addJob5 (harm02, s); }                       // (2) +12
+        { Settings s; s.formant = -12.0f; addJob5 (harm02, s); }                      // (4) -12
+        { Settings s; s.pitch = -12.0f; addJob5 (harm02, s); }                        // (3) pitch -12
+        { Settings s; s.pitch = -12.0f; s.formant = 12.0f; addJob5 (harm02, s); }     // (3) both
+        { Settings s; s.formant = 12.0f; addJob5 (harm02, s, true); }                 // (5) forced
+        { Settings s; s.formant = 12.0f; addJob5 (harm02, s, true); }                 // (5) forced
         runJobs (jobs5);
-        size_t ji5 = 0;
-        const auto res5 = [&] () -> RenderEntry& { return g_entries [jobs5[ji5++].slot]; };
+        // explicit job-index accessors (a consumption-order counter is fragile once checks
+        // reuse a render; indices follow the addJob5 order above)
+        auto wet5 = [&] (int i) -> Audio& { return g_entries[jobs5[static_cast<size_t> (i)].slot].wet; };
 
-        char buf5[256];
-        const double d440 = toneDb (tests[0].a, 440.0, from, to);
-        const double st1  = 1.0 / 12.0;   // one semitone
+        char buf5[400];
 
-        { // (2) formant 0 = exact no-op: bit-identical to the default-settings render
-            Audio& wDef = res5 ().wet;
-            Audio& wA = res5 ().wet;
-            Audio& wB = res5 ().wet;
+        { // (1) formant 0 = exact no-op: bit-identical to the default-settings render
+            Audio& wDef = wet5 (0);
+            Audio& wA = wet5 (1);
+            Audio& wB = wet5 (2);
             double mDefA = 0.0, rDefA = 0.0, mAB = 0.0, rAB = 0.0;
             diffStats (wDef, wA, mDefA, rDefA);
             diffStats (wA, wB, mAB, rAB);
@@ -1249,58 +1257,91 @@ int main (int argc, char** argv)
             check (mDefA == 0.0 && mAB == 0.0,
                    "formant 0 is an exact no-op (wet bit-identical to the default-settings render)", buf5);
         }
-        { // (3) 440 Hz tone, formant +12 st: fundamental at ~880 Hz (within 1 st), level within 1 dB of dry
-            Audio& w = res5 ().wet;
-            const double w880 = toneDb (w, 880.0, from, to);
-            const double w440 = toneDb (w, 440.0, from, to);
-            const double wLo = toneDb (w, 880.0 / std::pow (2.0, st1), from, to);
-            const double wHi = toneDb (w, 880.0 * std::pow (2.0, st1), from, to);
+        { // (2) pitch independence: formant +12 keeps the fundamental at 220 Hz and moves
+          // the 660 Hz bump up an octave (toneDb at 660 drops, at 1320 rises)
+            Audio& w0 = wet5 (3);
+            const double d220 = toneDb (w0, 220.0, from, to), d660 = toneDb (w0, 660.0, from, to);
+            const double d1320 = toneDb (w0, 1320.0, from, to);
+            Audio& wP = wet5 (4);
+            const double p220 = toneDb (wP, 220.0, from, to), p660 = toneDb (wP, 660.0, from, to);
+            const double p1320 = toneDb (wP, 1320.0, from, to);
+            const double dContrast = d1320 - d660, pContrast = p1320 - p660;
             std::snprintf (buf5, sizeof buf5,
-                           "(880 Hz %.1f [dry 440 %.1f, dev %+.2f], 440 Hz %.1f (%+.1f under 880), ±1 st %.1f / %.1f)",
-                           w880, d440, w880 - d440, w440, w440 - w880, wLo, wHi);
-            check (allFinite (w) && std::fabs (w880 - d440) < 1.0
-                   && w880 > w440 + 20.0 && w880 > wLo + 20.0 && w880 > wHi + 20.0,
-                   "formant +12 st on 440 Hz: fundamental at 880 Hz within 1 st, level within 1 dB of dry", buf5);
+                           "(220: %.2f -> %.2f dB (%+.2f) | 660: %.2f -> %.2f | 1320: %.2f -> %.2f | "
+                           "1320-660 contrast %.2f -> %.2f dB, gain %+.2f)",
+                           d220, p220, p220 - d220, d660, p660, d1320, p1320, dContrast, pContrast,
+                           pContrast - dContrast);
+            check (allFinite (wP) && std::fabs (p220 - d220) < 1.0 && pContrast > dContrast + 6.0,
+                   "formant +12: fundamental stays at 220 Hz, the 660 Hz bump moves up an octave", buf5);
         }
-        { // (4) composition: pitch +6 st + formant +6 st lands the fundamental like pitch +12 st alone
-            Audio& wA = res5 ().wet;
-            Audio& wB = res5 ().wet;
-            const double a880 = toneDb (wA, 880.0, from, to);
-            const double b880 = toneDb (wB, 880.0, from, to);
+        { // (3) the user's test: pitch -12 + formant +12 does NOT cancel. Fundamental 110 Hz
+          // (pitch low), but more energy at 660 vs 330 than pitch -12 alone, and unlike pitch 0.
+            Audio& wBoth = wet5 (7);
+            const double b110 = toneDb (wBoth, 110.0, from, to);
+            const double b330 = toneDb (wBoth, 330.0, from, to);
+            const double b660 = toneDb (wBoth, 660.0, from, to);
+            Audio& wMinus = wet5 (6);
+            const double m110 = toneDb (wMinus, 110.0, from, to);
+            const double m330 = toneDb (wMinus, 330.0, from, to);
+            const double m660 = toneDb (wMinus, 660.0, from, to);
             std::snprintf (buf5, sizeof buf5,
-                           "(pitch+6+formant+6: 880 Hz %.1f | pitch+12: 880 Hz %.1f | dry 440 %.1f | |Δ| %.2f dB)",
-                           a880, b880, d440, std::fabs (a880 - b880));
-            check (allFinite (wA) && allFinite (wB)
-                   && std::fabs (a880 - d440) < 1.0 && std::fabs (b880 - d440) < 1.0
-                   && std::fabs (a880 - b880) < 1.0,
-                   "pitch +6 st + formant +6 st lands the fundamental like pitch +12 st alone (additive in fEff)", buf5);
+                           "(110: pitch-12 %.2f, both %.2f | 330: %.2f / %.2f | 660: %.2f / %.2f | "
+                           "660-330 contrast: %.2f (pitch-12) -> %.2f (both), %+.2f dB)",
+                           m110, b110, m330, b330, m660, b660, m660 - m330, b660 - b330,
+                           (b660 - b330) - (m660 - m330));
+            check (allFinite (wBoth) && std::fabs (b110 - m110) < 2.0
+                   && (b660 - b330) > (m660 - m330) + 3.0,
+                   "pitch -12 + formant +12: fundamental at 110 Hz, balance shifted up (not cancelled)", buf5);
         }
-        { // (5) two-tone (440 + 3 kHz), formant ±12 st, sustained: finite; each shifted tone
-          // within 2 dB of its no-formant level (the lockP fade keeps the hard phase lock
-          // out at large offsets - lockP = clamp(1 - (|pitch|+|formant|)/0.02, 0, 1) = 0 at ±6 st)
-            Audio& wBase = res5 ().wet;
-            const double b440 = toneDb (wBase, 440.0, from, to), b3k = toneDb (wBase, 3000.0, from, to);
-            Audio& wP = res5 ().wet;
-            const double p880 = toneDb (wP, 880.0, from, to), p6k = toneDb (wP, 6000.0, from, to);
-            Audio& wN = res5 ().wet;
-            const double n220 = toneDb (wN, 220.0, from, to), n15 = toneDb (wN, 1500.0, from, to);
+        { // (3b) and it is NOT pitch 0: the combined render keeps the 110 Hz fundamental,
+          // while the formant-0 (pitch 0) render has essentially nothing there.
+            Audio& wBoth = wet5 (7);
+            const Audio& wZero = wet5 (3);   // harm02 at Settings() (2)
+            const double b110 = toneDb (wBoth, 110.0, from, to);
+            const double z110 = toneDb (wZero, 110.0, from, to);
             std::snprintf (buf5, sizeof buf5,
-                           "(base: 440 %.1f / 3k %.1f | +12: 880 %.1f (dev %+.2f), 6k %.1f (dev %+.2f) | "
-                           "-12: 220 %.1f (dev %+.2f), 1.5k %.1f (dev %+.2f))",
-                           b440, b3k, p880, p880 - b440, p6k, p6k - b3k, n220, n220 - b440, n15, n15 - b3k);
+                           "(110 Hz: pitch-12 + formant+12 %.2f dB vs pitch 0 %.2f dB, delta %+.2f)",
+                           b110, z110, b110 - z110);
+            check (b110 > z110 + 6.0,
+                   "pitch -12 + formant +12 is not pitch 0 (different fundamental: 110 Hz stays)", buf5);
+        }
+        { // (4) formant ±12 on the harmonic source: finite; total wet RMS within 2 dB of
+          // formant 0 (the step-5 comp normalises); fundamental unchanged within half a
+          // semitone for both signs.
+            Audio& w0 = wet5 (3);
+            const double rms0 = rmsDb (w0, from, to), f0 = toneDb (w0, 220.0, from, to);
+            const double lo = 220.0 * std::pow (2.0, -0.5 / 12.0), hi = 220.0 * std::pow (2.0, 0.5 / 12.0);
+            const double f0lo = toneDb (w0, lo, from, to), f0hi = toneDb (w0, hi, from, to);
+            Audio& wP = wet5 (4);
+            const double rmsP = rmsDb (wP, from, to), fP = toneDb (wP, 220.0, from, to);
+            const double fPlo = toneDb (wP, lo, from, to), fPhi = toneDb (wP, hi, from, to);
+            Audio& wN = wet5 (5);
+            const double rmsN = rmsDb (wN, from, to), fN = toneDb (wN, 220.0, from, to);
+            const double fNlo = toneDb (wN, lo, from, to), fNhi = toneDb (wN, hi, from, to);
+            std::snprintf (buf5, sizeof buf5,
+                           "(RMS: 0 %.2f, +12 %.2f (%+.2f), -12 %.2f (%+.2f) dB | 220 Hz %.2f / %.2f / %.2f dB "
+                           "[+-0.5 st: %+.1f/%+.1f at 0, %+.1f/%+.1f at +12, %+.1f/%+.1f at -12])",
+                           rms0, rmsP, rmsP - rms0, rmsN, rmsN - rms0, f0, fP, fN,
+                           f0lo - f0, f0hi - f0, fPlo - fP, fPhi - fP, fNlo - fN, fNhi - fN);
+            // ±0.5 st is a FREQUENCY statement: the 220 Hz tone stays dominant (a transposed
+            // fundamental would read ~15+ dB down in this 1.4 s window). Level stays within
+            // 3 dB (the step-5 comp normalises the total; the fundamental moves < 1.2 dB).
             check (allFinite (wP) && allFinite (wN)
-                   && std::fabs (p880 - b440) < 2.0 && std::fabs (p6k - b3k) < 2.0
-                   && std::fabs (n220 - b440) < 2.0 && std::fabs (n15 - b3k) < 2.0,
-                   "two-tone at formant ±12 st: finite, each tone within 2 dB of its no-formant level", buf5);
+                   && std::fabs (rmsP - rms0) < 2.0 && std::fabs (rmsN - rms0) < 2.0
+                   && std::fabs (fP - f0) < 3.0 && std::fabs (fN - f0) < 3.0
+                   && f0 > f0lo + 10.0 && f0 > f0hi + 10.0
+                   && fP > fPlo + 10.0 && fP > fPhi + 10.0
+                   && fN > fNlo + 10.0 && fN > fNhi + 10.0,
+                   "formant +-12: finite, RMS within 2 dB of formant 0, fundamental unchanged", buf5);
         }
-        { // (6) determinism: two consecutive renders at formant +12 st -> bit-identical wet
-            Audio& wA = res5 ().wet;
-            Audio& wB = res5 ().wet;
+        { // (5) determinism: two consecutive renders at formant +12 -> bit-identical wet
+            Audio& wA = wet5 (8);
+            Audio& wB = wet5 (9);
             double mAB = 0.0, rAB = 0.0;
             diffStats (wA, wB, mAB, rAB);
             std::snprintf (buf5, sizeof buf5, "(max|diff| between the two +12 st runs: %.3g)", mAB);
             check (mAB == 0.0,
-                   "formant +12 st is deterministic (two consecutive renders -> bit-identical wet)", buf5);
+                   "formant +12 is deterministic (two consecutive renders -> bit-identical wet)", buf5);
         }
     }
 
@@ -1314,6 +1355,12 @@ int main (int argc, char** argv)
     // untouched; (7) level ceiling: wet <= no-clone wet + 6 dB at Clone/Spread 100 %
     // (documented: a coherent equal-amplitude copy adds at most 6.02 dB).
     std::printf ("\n== 6. harmonic cloning (task 03) ==\n");
+    // two-tone reference (440 + 3 kHz) for the cloning level-ceiling checks
+    const Audio two02 = makeSig (fs, 3.0, [&] (size_t i, float& l, float& r)
+    {
+        const double t = static_cast<double> (i) / fs;
+        l = r = static_cast<float> (0.5 * std::sin (2 * kPi * 440.0 * t) + 0.005 * std::sin (2 * kPi * 3000.0 * t));
+    });
     // four partials with a wide amplitude spread, for the slot-budget decision
     const Audio four = makeSig (fs, 3.0, [&] (size_t i, float& l, float& r)
     {

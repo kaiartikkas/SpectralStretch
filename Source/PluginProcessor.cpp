@@ -69,11 +69,12 @@ juce::AudioProcessorValueTreeState::ParameterLayout SpectralStretchAudioProcesso
         juce::NormalisableRange<float> (-24.0f, 24.0f, 0.01f), 0.0f,
         juce::AudioParameterFloatAttributes().withLabel ("st")));
 
-    // (task 02) Formant: shifts every partial's ROTOR frequency independently of its
-    // amplitude/envelope (those stay on the measured band — the sine-model decoupling a
-    // time-domain formant filter cannot do). Pairs with Pitch (two independent knobs:
-    // pitch vs timbre); deliberately separated from Tilt (amplitude slope, not frequency).
-    // 0 = exact no-op code path (no exp2).
+    // (task 02b) Formant: a spectral-ENVELOPE warp, not a frequency shift. Every partial
+    // keeps its measured frequency (the note/pitch is unchanged); its amplitude is taken
+    // from the envelope sampled at f / 2^(formantSemis/12), so the formant peaks move while
+    // the pitch stays put. Independently composed with Pitch (pitch and formant do not
+    // cancel); deliberately distinct from Tilt (a broad amplitude slope).
+    // 0 = exact no-op code path (the warp is skipped entirely).
     params.push_back (std::make_unique<juce::AudioParameterFloat> (
         juce::ParameterID { "formantSemis", 1 }, "Formant",
         juce::NormalisableRange<float> (-12.0f, 12.0f, 0.01f), 0.0f,

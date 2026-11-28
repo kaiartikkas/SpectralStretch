@@ -65,7 +65,7 @@ its `checkKnown` was promoted to a real phase-invariant + drift-free `check` (se
 | `EngineCore.cpp` | Setup, reset, per-sample render, playhead, frame loading | `allocate`, `prepare`, `reprepare`, `autoFFTSize`, `resetSynth`, `renderSample`, `advancePlayhead`, `copyRange`, `loadFrameN` |
 | `Analysis.cpp` | Short-window + noise-layer analysis | `prepareShortAnalysis`, `prepareNoise`, `hannKernelLut`, `addBandPower`, `shortBandPower`, `estimateNoiseShape`, `updateNoise` (step 9) |
 | `Partials.cpp` | Per-hop orchestrator, peak picking, tracking, rotor/amplitude updates | `analyseAndPrepare` (orchestrator), `pickPeaks` (steps 1–3), `trackPartials` (7), `updateRotors` (8) |
-| `Shaping.cpp` | The v5 artistic stages + sub-bin calibration | `buildCalibration` (task 07), `refinePeaks` (4, sub-bin + sine limiter + tilt), `applyLoudnessGate` (5), `envelopeLock` (6) |
+| `Shaping.cpp` | The v5 artistic stages + sub-bin calibration | `buildCalibration` (task 07), `refinePeaks` (4, sub-bin + **formant envelope warp** + sine limiter + tilt), `applyLoudnessGate` (5), `envelopeLock` (6) |
 | `run_tests.cpp` | Offline test tool + WAV renderer (no JUCE) | `renderNew` / `renderOld`, `runJobs` (render pool), `compare`, `diffStats`, `toneDb` / `tonePhase`, `check` / `checkKnown`, sections 1–7 (+ 3b) |
 | `PluginProcessor.cpp/.h` | JUCE APW glue | APVTS params + 20 ms smoothing, `prepareToPlay`, `timerCallback` (deferred FFT-size swap), `processBlock` (mix/gain/enable) |
 | `UiTheme.h/.cpp` | Standing UI theme (task 13) — palette tokens, fonts, spacing, shared drawing helpers, the sharp scrollbar LAF (task 19) | `drawSharpBox`, `drawText`, `drawSectionTitle`, `bg/panel/line/text/muted/accent`, `s1..s4`, `SharpLookAndFeel` |
@@ -80,7 +80,7 @@ canonical — reproduced here:
 | Step | Function | File | What it does |
 |---|---|---|---|
 | 1–3 | `pickPeaks` | `Partials.cpp` | local maxima above the gate → window-sidelobe rejection → keep the strongest `bankSize` |
-| 4 | `refinePeaks` | `Shaping.cpp` | refine freq/amp/phase (parabolic, window-centre phase); **sine limiter + spectral tilt live here** |
+| 4 | `refinePeaks` | `Shaping.cpp` | refine freq/amp/phase (parabolic, window-centre phase); **formant envelope warp + sine limiter + spectral tilt live here** |
 | 5 | `applyLoudnessGate` | `Shaping.cpp` | loudness gate ("peak killer") + output energy compensation `ch.comp` |
 | 6 | `envelopeLock` | `Shaping.cpp` | short-window band-energy lock (attack boost / echo cut) → per-band `envGain` |
 | 7 | `trackPartials` | `Partials.cpp` | match peaks to tracked slots, births, frequency-sorted order, dying-slot fades |
@@ -113,9 +113,22 @@ latency `M + hop` = 1088):
     `gain(δ) = |W(0)|/|W(δ)|` (≤ 1.178). `refinePeaks` interpolates the table:
     `freq = (k+δ)·binHz`, `magPk = mag·gain(δ)`, then the Hann coherent gain `4/N`; flat
     profiles (`den ≥ −1e−6`, e.g. a noise floor) fall back to the bin centre with gain 1, and
-    the sinusoid phase *at the window centre* (`arg X[k] + πk`) is unchanged. The **unshaped**
-    amplitude is stored as `pkAmpRaw` **before** the Spectral Tilt
-    (`Gain(f) = (f/1 kHz)^tilt`) and the Sine Limiter (task 01, below).
+    the sinusoid phase *at the window centre* (`arg X[k] + πk`) is unchanged. The **unshaped,
+    unwarped measured** amplitude is stored as `pkAmpRaw` **before** the formant warp, the
+    Spectral Tilt (`Gain(f) = (f/1 kHz)^tilt`) and the Sine Limiter (task 01, below).
+    **Formant = amplitude-envelope warp (task 02b; not a frequency shift).** For
+    `formantSemis != 0`, every partial keeps its measured frequency (the pitch/note is
+    unchanged) but takes its amplitude from the envelope sampled at `f_j/r`,
+    `r = 2^(formantSemis/12)`: `A'_j = Env(f_j/r)`. `Env` is the piecewise-linear
+    interpolation of the ascending `(pkFreq, pkAmpRaw)` measured peak list in **log
+    frequency**, flat-extrapolated outside the measured range (clamped to the first/last
+    peak amplitude). Both `pkFreq[j]` and `pkFreq[j]/r` are monotone in j, so one merged
+    cursor keeps the pass O(np). `formantSemis == 0` skips the warp entirely
+    (`A = pkAmpRaw[j]`, so the default render is bit-identical). `pkAmpRaw` stays unwarped,
+    so the envelope lock keeps seeing the measured energy (like the tilt/limiter) and does
+    not fight the formant; step 5's comp normalises the warped total to `eFrame`, so formant
+    changes the **balance**, not the loudness. The residual **noise layer is not warped**
+    (formant applies to the sine partials only) — see §9.
   4a. **Sine Limiter knee + makeup (task 01, range capped in task 01b).** The plugin range is
     **−96…0 dB** (`PluginProcessor.cpp`; task 01b capped the earlier −128 dB range because the
     0.1×t floor pushes deeper settings into inaudibility with no further audible change), and
@@ -187,12 +200,12 @@ latency `M + hop` = 1088):
    partials first, then ghosts (task 03 priority). The new frequency-sorted order becomes
    the bank's `loopCount` range (rounded up to 8 for the SIMD loop).
 7. **Step 8, rotors + amplitudes** (`updateRotors`) — per kept peak:
-   * **Phase lock.** Effective rate `fEff = f·exp2((pitchSemis + formantSemis + detune[s]·refractor·36)/12)`
+   * **Phase lock.** Effective rate `fEff = f·exp2((pitchSemis + detune[s]·refractor·36)/12)`
      (refractor spreads slots by a seeded per-slot detune `detune[s] ∈ [−1, 1]` from
-     `setSeed`; **formant (task 02)** folds a coherent per-partial *timbre* shift into the
-     same single `exp2` — no new transcendental, and at formant 0 the operand adds +0.0f,
-     so the expression is bit-identical to the pitch/refractor-only one. Pitch and formant
-     are now two independent frequency knobs: pitch moves note pitch, formant moves timbre).
+     `setSeed`). **(task 02b)** Formant is **not** in `fEff`: it is the step-4 amplitude-
+     envelope warp, so every partial frequency (pitch) stays at its measured value. Pitch and
+     formant are therefore independent (pitch −12 + formant +12 does not cancel), and at
+     formant 0 this expression is bit-identical to the pitch/refractor-only operand.
      **(task 03)** a ghost adds its seeded spread detune into the same `exp2`:
      `+ detune[s]·cloneSpread·kCloneMaxDetuneSt·ch.cloneSign` (max ±0.5 st at 100 %), with
      `ch.cloneSign = +1 (L) / −1 (R)` so a mono input's L/R clones detune in opposite
@@ -202,10 +215,10 @@ latency `M + hop` = 1088):
      phase error vs the measured phase: `delta = lockW·e/hop`. **`lockW = lockS·lockP·lockR`
      fades this correction out** — `lockS` reaches 0 at |speed − 1| ≥ 0.01 (at non-1.0
      speeds the analysis centres advance faster/slower than 1 output sample, so a
-     hard phase lock would fight the stretch), `lockP` at |pitch| + |formant| ≥ 0.02 st
-     (task 02: the fade is on the **total coherent offset**, so a formant shift releases
-     the hard phase lock exactly like a pitch shift does; at formant 0 this term is
-     bit-identical to the old |pitch| fade), `lockR` at
+     hard phase lock would fight the stretch), `lockP` at |pitch| ≥ 0.02 st
+     (task 02b: the fade is on the **pitch offset only**. Formant is the step-4 envelope
+     warp and moves no rotor frequency, so it must not release the hard phase lock; at
+     formant 0 this term is bit-identical to the old |pitch| fade), `lockR` at
      refractor ≥ 1/1800. **(task 03)** a ghost has no measured phase of its own (its
      `pkCr/pkCi` are copied from its source), so its correction is forced to `delta = 0`:
      the clone **free-runs** at its shifted rate. Without that, the lock would pull the
@@ -215,9 +228,10 @@ latency `M + hop` = 1088):
      harmonic (measured −8 dB at the 3rd harmonic of the 40-harmonic saw, whose own partial
      and slot are unchanged) — see §9.
    * **Amplitude ramp.** Target = `pkAmp·ch.comp·envGain[band]`. **The band is the
-     *measured* (original) frequency's band** — a pitch/formant shift (task 02) moves the
-     *rotor* frequency while the amplitude and envelope stay locked to the original band;
-     that decoupling is the feature (a time-domain formant filter cannot do it). **(task 03)**
+     *measured* (original) frequency's band** — a pitch shift moves the *rotor* frequency
+     while the amplitude and envelope stay locked to the original band; **(task 02b)** the
+     formant warp likewise reassigns amplitudes on the measured bands and never moves a
+     rotor. That decoupling is the feature (a time-domain formant filter cannot do it). **(task 03)**
      a ghost targets `pkAmp_source·cloneAmount·ch.comp·envGain[sourceBand]`: it is a copy of
      its source's shaped partial and inherits the source's band, so it follows the same
      short-time envelope.
@@ -282,7 +296,7 @@ asserts the expected behaviour.
 |---|---|---|---|
 | `speed` | 1.0 | `advancePlayhead` + analysis centre (`EngineCore.cpp`) | §1 "speed 50%", "speed −100%, refractor 30%"; §3 interpolation checks |
 | `pitchSemis` | 0.0 | `updateRotors` `fEff` (step 8, `Partials.cpp`) | §1 "pitch +7 st, residual 100%" |
-| `formantSemis` (±12 st, step 0.01; pairs with `pitchSemis` as two independent frequency knobs — pitch = note pitch, formant = timbre; complementary to `spectralTilt`, which is an *amplitude* slope, and to `refractor`, a per-slot random detune) | 0.0 (exact no-op) | `updateRotors` `fEff` + `lockP` (step 8, `Partials.cpp`) | §5 formant block (no-op bit-identity, +12 st fundamental, composition, two-tone ±12 st, determinism) |
+| `formantSemis` (±12 st, step 0.01; **amplitude-envelope warp**, *not* a frequency shift: partial frequencies (pitch) stay at their measured values and the amplitude envelope is sampled at `f/2^(formantSemis/12)`; pitch and formant are independent and do not cancel; complementary to `spectralTilt`, which is a *slope*, and to `refractor`, a per-slot random detune) | 0.0 (exact no-op: warp skipped) | `refinePeaks` envelope warp (step 4, `Shaping.cpp`); **not** in `updateRotors` `fEff`/`lockP`/`needRatio` | §5 formant block (no-op bit-identity, fundamental unchanged + bump moves an octave, pitch −12 + formant +12 does not cancel, ±12 RMS, determinism) |
 | `cloneAmount` (Clone %, 0…1) | 0.0 (exact no-op: no ghost spawn) | `appendClonePeaks` step 6b (`Partials.cpp`) | §6 (no-op bit-identity, 50 %/+12 st clone level + original kept, saw originals, slot budget) |
 | `cloneShift` (st, −24…24; inert while `cloneAmount == 0`) | +12.0 (octave up) | `appendClonePeaks` ghost frequency `f·2^(shift/12)` (step 6b) | §6 (880 Hz clone for a 440 Hz source; L/R; determinism) |
 | `cloneSpread` (0…1; max detune `kCloneMaxDetuneSt = 0.5 st`) | 0.15 (15 %) | `updateRotors` `fEff` ghost term × `ch.cloneSign` (step 8) | §6 (Spread 15 % → L≠R, Spread 0 % → L==R; deterministic) |
@@ -903,12 +917,15 @@ Two modes: the synthetic suite (no args) and a CLI WAV renderer.
 * **4. phase decorrelation** — (a) determinism (two forced renders, max|diff| == 0),
   (b) mono L==R at depth 0, L≠R at 0.7, (c) energy within 1 dB of defaults on every
   signal, (c2) steady 440 Hz stays well above the noise floor.
-* **5. formant shift (task 02)** — (2) formant 0 → wet bit-identical to the
-  default-settings render (exact no-op); (3) 440 Hz at formant +12 st → fundamental at
-  880 Hz within 1 st, level within 1 dB of dry; (4) pitch +6 st + formant +6 st lands
-  the fundamental like pitch +12 st alone (additive in `fEff`, Δ < 1 dB); (5) two-tone
-  (440 Hz + 3 kHz) at ±12 st → finite, each shifted tone within 2 dB of its no-formant
-  level; (6) two forced +12 st renders → max|diff| == 0 (deterministic).
+* **5. formant shift (task 02b — amplitude-envelope warp)** — on a 220 Hz / 10-harmonic
+  source with a +6 dB bump at harmonic 3 (660 Hz): (1) formant 0 → wet bit-identical to the
+  default-settings render (exact no-op); (2) formant +12 keeps the fundamental at 220 Hz
+  (within 1 dB) while the 1320−660 contrast gains > 6 dB (the bump moves up an octave);
+  (3) pitch −12 + formant +12 keeps a 110 Hz fundamental (within 2 dB of pitch −12 alone)
+  and gains > 3 dB of 660-vs-330 balance over pitch −12, and is not pitch 0 (110 Hz is
+  ~100 dB above the pitch-0 render there) — the user's cancellation test; (4) formant ±12 →
+  finite, total wet RMS within 2 dB of formant 0, 220 Hz dominant (a ±0.5 st neighbour reads
+  > 10 dB down) for both signs; (5) two forced +12 renders → max|diff| == 0.
 * **6. harmonic cloning (task 03)** — (2) Clone 0 % → wet bit-identical to the
   default-settings render, and shift/spread are inert (forced renders, max|diff| == 0);
   (3) 440 Hz, Clone 50 %, Shift +12 st, Spread 0 → clone at 880 Hz at 50 % of the source
@@ -1009,6 +1026,23 @@ that size (~0.2–0.5 s @ 48 kHz for a 2–4 s signal), not ~20 s.
   task-01 "quiet partial within 1.5 dB of dry" rows are gone (the former out of range, the
   latter wrong once the makeup boosts the quiet partial).
 
+* **Fork task 02b (FIXED) — Formant was a pitch duplicate (BUG retired).** User report: "setting
+  pitch to −12 and formant to 12 cancel each other out … two variables that do the same
+  thing". Task 02 had added `formantSemis` to the same `fEff` ratio as pitch
+  (`semis = pitchSemis + formantSemis + …`) and to `lockP`, and its test ("formant +12 moves
+  440 → 880 Hz") encoded that behaviour. **Fix (2026-11-28):** formant is now a true
+  **amplitude-envelope warp** in step 4 — partial frequencies stay at measured values and
+  `A'_j = Env(f_j/r)` (log-frequency piecewise-linear interpolation over the ascending peak
+  list, flat extrapolation); `formantSemis` is removed from `fEff`, `lockP` and
+  `needRatio` in step 8. Formant 0 skips the warp → bit-identical default render. Pinned in
+  §8/§5 (fundamental unchanged, bump moves an octave, pitch −12 + formant +12 ≠ pitch −12
+  and ≠ pitch 0, ±12 RMS within 2 dB, determinism).
+  **Known limitations:** (a) the residual **noise layer is not warped** — formant applies to
+  the sine partials only; (b) a downward warp samples the envelope at *higher* frequencies,
+  so on a sparse harmonic grid the moved bump can land between partials and partly vanish
+  (inherent to warping a line spectrum); (c) at formant +12/−12 the total level stays
+  comp-normalised, but the fundamental can move by ~1 dB (measured −0.66 dB at +12,
+  +1.14 dB at −12 on the §5 source) — the lock/comp interaction, not a pitch change.
 * **Task 07 (FIXED) — fractional-speed sub-bin bias.** A stationary tone at 0.5× scored
   ~−3 dB wet-vs-dry SNR in **every** interpolation mode, *including the v4-equivalent
   default* (~43 dB at exactly 100%). **Root cause (confirmed, `tests/bias07.cpp`):** the 3-bin

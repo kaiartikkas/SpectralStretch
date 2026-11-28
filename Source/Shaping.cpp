@@ -91,10 +91,10 @@ void SpectralEngine::buildCalibration()
     }
 }
 
-// Step 4: refine frequency / amplitude / phase of each kept peak,
-// then apply the Sine Limiter and Spectral Tilt (v5 shaping stages).
-// The unshaped amplitude (before the limiter + tilt) is stored as pkAmpRaw for the
-// envelope lock's energy error, so the lock does not fight the artistic shaping.
+// Step 4: refine frequency / amplitude / phase of each kept peak, then optionally warp the
+// amplitude envelope (formant), then apply the Sine Limiter and Spectral Tilt (v5 shaping).
+// The unshaped, UNWARPED measured amplitude is stored as pkAmpRaw for the envelope lock's
+// energy error, so the lock (like tilt/limiter) does not fight the formant.
 void SpectralEngine::refinePeaks (const float* P, const float* R, const float* I, int np, const Params& p, float& ePart)
 {
     const float ampScale = 4.0f / static_cast<float> (N);   // Hann coherent gain
@@ -102,6 +102,9 @@ void SpectralEngine::refinePeaks (const float* P, const float* R, const float* I
     // (task 01b) Post-limiter energy, accumulated alongside the pre-limiter ePart. Their ratio
     // is the limiter's energy reduction, undone by the makeup gain after the loop below.
     float ePost = 0.0f;
+
+    // ---- pass 1: measured frequency, unwarped amplitude, measured phase ------------------
+    // The measured peaks are in ascending frequency order (pickPeaks keeps them sorted).
     for (int j = 0; j < np; ++j)
     {
         const int k = pkBin[static_cast<size_t> (j)];
@@ -128,13 +131,60 @@ void SpectralEngine::refinePeaks (const float* P, const float* R, const float* I
 
         const float mag = pkMag[static_cast<size_t> (j)];
         const float magPk = mag * gain;
-        float A = magPk * ampScale;
 
         const float freq = (static_cast<float> (k) + delta) * binHz;
 
-        // Unshaped amplitude (before the Spectral Tilt + Sine Limiter). At the default
-        // settings (tilt 0, limiter off) this is bit-identical to the shaped value below.
-        pkAmpRaw[static_cast<size_t> (j)] = A;
+        pkFreq[static_cast<size_t> (j)] = freq;
+        // Unwarped measured amplitude (before the formant warp, the Spectral Tilt and the
+        // Sine Limiter). At the default settings this is bit-identical to the shaped value.
+        pkAmpRaw[static_cast<size_t> (j)] = magPk * ampScale;
+
+        // phase of the sinusoid at the CENTRE of the (symmetric) window: arg X[k] + pi*k
+        const float inv = 1.0f / (mag + 1.0e-30f);
+        float cr = R[k] * inv, ci = I[k] * inv;
+        if (k & 1) { cr = -cr; ci = -ci; }
+        pkCr[static_cast<size_t> (j)] = cr;
+        pkCi[static_cast<size_t> (j)] = ci;
+    }
+
+    // ---- pass 2: formant envelope warp, tilt, limiter, energy -----------------------------
+    // (task 02b) Formant = AMPLITUDE-envelope warp, never a frequency shift: each partial
+    // keeps its measured frequency (the note/pitch is unchanged) but takes its amplitude
+    // from the envelope sampled at f_j / r, r = 2^(formantSemis/12). The envelope is the
+    // piecewise-linear interpolation of the ascending (pkFreq, pkAmpRaw) measured peak list
+    // in LOG frequency, flat-extrapolated outside the measured range (clamp to the first /
+    // last measured peak). Both pkFreq[j] and pkFreq[j]/r are monotone in j, so one merged
+    // cursor keeps the whole pass O(np) (no O(np^2) scan).
+    // The == 0.0f test is intentional: formantSemis is a host-supplied APVTS value where
+    // exactly 0.0 means "warp off / no-op"; the warp is then skipped entirely and
+    // A = pkAmpRaw[j], which is bit-identical to the default render.
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wfloat-equal"
+    const bool warp = (p.formantSemis != 0.0f);
+#pragma GCC diagnostic pop
+    const float r = warp ? std::exp2 (p.formantSemis * (1.0f / 12.0f)) : 1.0f;
+    int q = 0;   // merged cursor: pkFreq[q] <= f_j/r < pkFreq[q+1] (once past the low end)
+
+    for (int j = 0; j < np; ++j)
+    {
+        const float freq = pkFreq[static_cast<size_t> (j)];
+        float A = pkAmpRaw[static_cast<size_t> (j)];
+        if (warp)
+        {
+            const float w = freq / r;
+            while (q + 1 < np && pkFreq[static_cast<size_t> (q + 1)] < w) ++q;
+
+            if (w <= pkFreq[0])                       A = pkAmpRaw[0];
+            else if (w >= pkFreq[static_cast<size_t> (np - 1)]) A = pkAmpRaw[static_cast<size_t> (np - 1)];
+            else
+            {
+                const float f0 = pkFreq[static_cast<size_t> (q)];
+                const float f1 = pkFreq[static_cast<size_t> (q + 1)];
+                const float t = (fastLog (w) - fastLog (f0)) / std::max (fastLog (f1) - fastLog (f0), 1.0e-30f);
+                A = pkAmpRaw[static_cast<size_t> (q)]
+                    + t * (pkAmpRaw[static_cast<size_t> (q + 1)] - pkAmpRaw[static_cast<size_t> (q)]);
+            }
+        }
 
         // Spectral tilt (artistic balance shift) is applied first, then the Sine Limiter
         // caps the resulting (post-tilt) level. (task 01 reorder: the limiter now limits
@@ -157,15 +207,7 @@ void SpectralEngine::refinePeaks (const float* P, const float* R, const float* I
         // Sine Limiter (level cap, after the tilt, before loudness compensation)
         A = softLimit (A, p.sineLimiterThreshold);
 
-        pkFreq[static_cast<size_t> (j)] = freq;
         pkAmp[static_cast<size_t> (j)] = A;
-
-        // phase of the sinusoid at the CENTRE of the (symmetric) window: arg X[k] + pi*k
-        const float inv = 1.0f / (mag + 1.0e-30f);
-        float cr = R[k] * inv, ci = I[k] * inv;
-        if (k & 1) { cr = -cr; ci = -ci; }
-        pkCr[static_cast<size_t> (j)] = cr;
-        pkCi[static_cast<size_t> (j)] = ci;
 
         // The compensation reference energy is the POST-TILT, PRE-LIMITER partial energy
         // (A_preLimit), not the shaped A above. This keeps the step-5 loudness-gate

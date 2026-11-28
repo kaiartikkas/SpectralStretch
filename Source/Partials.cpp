@@ -360,18 +360,18 @@ void SpectralEngine::updateRotors (Channel& ch, int np, const Params& p)
     float* step = bank.step.data();
 
     const float lockS = std::clamp (1.0f - static_cast<float> (std::fabs (effSpeed - 1.0)) / 0.01f, 0.0f, 1.0f);
-    // (task 02) lockP fades with the TOTAL coherent offset (pitch + formant): at
-    // formant 0 this is bit-identical to the old |pitchSemis| term (x + 0.0f == x).
-    const float lockP = std::clamp (1.0f - (std::fabs (p.pitchSemis) + std::fabs (p.formantSemis)) / 0.02f, 0.0f, 1.0f);
+    // (task 02b) lockP fades with the PITCH offset only. Formant is an amplitude-envelope
+    // warp (step 4, Shaping.cpp) and leaves every partial frequency at its measured value,
+    // so it must not release the hard phase lock (that would fight the reconstruction).
+    const float lockP = std::clamp (1.0f - std::fabs (p.pitchSemis) / 0.02f, 0.0f, 1.0f);
     const float lockR = std::clamp (1.0f - p.refractor * 1800.0f, 0.0f, 1.0f);
     const float lockW = lockS * lockP * lockR;
-    // The != 0.0f tests are intentional: pitchSemis/formantSemis/refractor are
-    // host-supplied APVTS values where exactly 0.0 means "feature off / no-op"
-    // — not float-math results.
+    // The != 0.0f tests are intentional: pitchSemis/refractor are host-supplied APVTS
+    // values where exactly 0.0 means "feature off / no-op" — not float-math results.
     const bool cloneOn = p.cloneAmount > 0.0f;   // (task 03)
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wfloat-equal"
-    const bool needRatio = (p.pitchSemis != 0.0f) || (p.formantSemis != 0.0f) || (p.refractor != 0.0f)
+    const bool needRatio = (p.pitchSemis != 0.0f) || (p.refractor != 0.0f)
                            || (cloneOn && p.cloneSpread != 0.0f);
 #pragma GCC diagnostic pop
     const float invFs = static_cast<float> (1.0 / fs);
@@ -408,12 +408,12 @@ void SpectralEngine::updateRotors (Channel& ch, int np, const Params& p)
         float fEff = f;
         if (needRatio)
         {
-            // (task 02) formant folded into the same single exp2 (no new transcendental);
-            // at formant 0 the operand order adds a +0.0f, so this is bit-identical to
-            // the pitch/refractor-only expression.
+            // (task 02b) only pitch / refractor / clone-spread detune change the rotor
+            // frequency. Formant is an amplitude-envelope warp (step 4) and is NOT here:
+            // pitch and formant are independent (pitch -12 + formant +12 does not cancel).
             // (task 03) ghost clones add their seeded spread detune here (mirrored per
             // channel by ch.cloneSign); originals keep the exact same operand.
-            float semis = p.pitchSemis + p.formantSemis + detune[static_cast<size_t> (s)] * p.refractor * 36.0f;
+            float semis = p.pitchSemis + detune[static_cast<size_t> (s)] * p.refractor * 36.0f;
             if (ghost && p.cloneSpread > 0.0f)
                 semis += detune[static_cast<size_t> (s)] * p.cloneSpread * kCloneMaxDetuneSt * ch.cloneSign;
             fEff *= std::exp2 (semis * (1.0f / 12.0f));
