@@ -77,6 +77,9 @@ void SpectralEngine::allocate (int fftSize)
     pkSlot.assign (maxPk, -1);
     pkBorn.assign (maxPk, 0);
     pkBand.assign (maxPk, -1);
+    pkGhost.assign (maxPk, 0);        // (task 03) 0 = measured partial, 1 = clone
+    cloneSrc.assign (maxPk, 0);       // (task 03) slot-budget candidate scratch
+    mergePeaks.assign (maxPk, MergePeak {});   // (task 03) ascending merge buffer
 
     buildCalibration();      // step-4 sub-bin tables (task 07) — N-dependent, ~30 ms one-shot
 
@@ -102,6 +105,9 @@ void SpectralEngine::allocate (int fftSize)
         // Phase-decorrelation stream: seeded from the engine seed AND the channel index so it is
         // deterministic per seed (same seed -> same jitter) yet independent per channel (L != R).
         ch->phaseRng = static_cast<uint32_t> (seed) * 2654435761u + 0x9E3779B9u * static_cast<uint32_t> (c + 1) + 1u;
+        // (task 03) Clone spread: the per-slot detune is mirrored per channel, so a mono input's
+        // L and R clones detune in opposite directions (identical at cloneSpread 0).
+        ch->cloneSign = (c == 0) ? 1.0f : -1.0f;
     }
 }
 

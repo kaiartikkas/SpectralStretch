@@ -97,6 +97,12 @@ struct Params
     float spectralTilt = 0.0f;
     float phaseDecorrelation = 0.0f;
     float sineLimiterThreshold = 1.0f;
+    // (task 03) Harmonic cloning: duplicate the live partial set at a fixed shift, at a
+    // per-clone amplitude, with a small stable per-clone detune. cloneAmount 0 = exact
+    // no-op (no ghost is spawned at all). cloneSpread 0 = clones land exactly on the shift.
+    float cloneAmount = 0.0f;      // 0..1 (plugin % · 0.01); 0 = off
+    float cloneShift = 12.0f;      // semitones, -24..24; ghost freq = f · 2^(shift/12)
+    float cloneSpread = 0.15f;     // 0..1 (plugin % · 0.01); stable per-clone detune depth
     Interp interpolation = Interp::cubic;
 };
 
@@ -121,6 +127,9 @@ public:
     // (a click spike, a tone's in-band energy) lose level ~(1 - (sin j / j)^2), so j is capped
     // where that stays inside the ~1 dB energy budget: j = 0.8 rad -> -0.95 dB at full depth.
     static constexpr float  kPhaseJitterRad = 0.8f;
+    // (task 03) Clone spread: max detune (semitones) at cloneSpread 1. Drawn from the seeded
+    // per-slot detune[] stream, mirrored per channel (ch.cloneSign) so L != R when spread > 0.
+    static constexpr float  kCloneMaxDetuneSt = 0.5f;
 
     // ------------------------------------------------------------------ setup
     void prepare (double sampleRate, int numChannels, int fftSize, double maxZoneSeconds = 30.0);
@@ -197,6 +206,7 @@ private:
         int loopCount = 8;
         NoiseLayer noise;
         uint32_t phaseRng = 1u;   // per-channel stream for phase decorrelation (seeded per channel, so L != R)
+        float cloneSign = 1.0f;   // (task 03) +1 (L) / -1 (R): mirrors the clone-spread detune per channel (L != R)
         float comp = 1.0f;
         bool compInit = false;
         std::vector<float> bandRms;     // smoothed noise-floor shape (fine bands)
@@ -212,7 +222,9 @@ private:
     // Partials.cpp
     void analyseAndPrepare (Channel& ch, double center, double nCenter, const Params& p);
     int  pickPeaks (const Params& p);
-    void trackPartials (Channel& ch, int np);
+    // (task 03) step 6b: append one ghost peak per (budgeted) live peak, at cloneShift.
+    int  appendClonePeaks (int np, const Params& p);
+    void trackPartials (Channel& ch, int np, const Params& p);
     void updateRotors (Channel& ch, int np, const Params& p);
 
     // Shaping.cpp
@@ -262,6 +274,15 @@ private:
     std::vector<float> candMag, pkMag, pkScore, scoreTmp, pkFreq, pkAmp, pkAmpRaw, pkCr, pkCi;
     std::vector<uint8_t> pkBorn;
     std::vector<float> detune;
+
+    // (task 03) Clone bookkeeping. pkGhost[j] = 1 marks a peak appended by appendClonePeaks
+    // (a free-running clone; step 8 disables its phase lock), 0 = a measured live partial.
+    // cloneSrc is the candidate-source scratch for the slot budget; mergePeaks is the
+    // ascending-frequency merge buffer (originals + ghosts) copied back into the pk* arrays.
+    struct MergePeak { float freq, amp, cr, ci; int bin, band; uint8_t ghost; };
+    std::vector<uint8_t> pkGhost;
+    std::vector<int> cloneSrc;
+    std::vector<MergePeak> mergePeaks;
 
     // Step-4 sub-bin calibration (task 07): table inversion of the 3-bin log-parabolic fit
     // against the exact periodic-Hann window response (see Shaping.cpp buildCalibration).

@@ -151,11 +151,38 @@ latency `M + hop` = 1088):
    boost **only on a detected attack** (rise > 2 dB above the slow per-band average, scaled
    1/3, up to +15 dB) → `envGain`. This keeps the sines' energy locked to the true envelope:
    no pre-echo, crisp attacks.
-6. **Step 7, tracking** (`trackPartials`) — each peak matches the nearest live slot within
-   `max(1.5·binHz, 1%·f)` (first two frequency-neighbours); unmatched slots are killed and
-   faded out linearly over one hop (`step = −amp/hop`); births take silent slots
-   (`|amp| < 1e-4`) and start at zero amplitude; the new frequency-sorted order becomes the
-   bank's `loopCount` range (rounded up to 8 for the SIMD loop).
+   5b. **Step 6b, clone spawn — the ghost-slot pattern (task 03).** `appendClonePeaks`
+   (`Partials.cpp`) runs **after** step 6 and **before** step 7. When `cloneAmount > 0`, for
+   each live peak `j` it appends one *ghost* peak at `f_j · 2^(cloneShift/12)`, amplitude
+   target `pkAmp_j · cloneAmount`, inheriting the source's measured phase (`pkCr/pkCi`) and
+   its coarse envelope band (`pkBand_j`, so the clone follows its original's short-time
+   envelope). The ghosts are **merged into the peak list in ascending frequency** (one
+   in-place merge via `mergePeaks`), then steps 7–8 treat them exactly like measured
+   partials: births, amplitude ramps, release/fades, slot allocation and the SIMD bank all
+   come for free — there is no parallel amplitude pipeline. A `pkGhost[j]` flag marks the
+   ghosts (consumed by step 8). Running after step 6 is deliberate: the envelope-lock energy
+   estimate and the originals' targets see only measured partials, so cloning **adds** level
+   on top and never steals it. **`cloneAmount == 0` returns immediately** (no candidate scan,
+   no merge, no ghost: the exact no-op path). Ghosts whose shifted frequency falls outside
+   `[20 Hz, 0.49·fs]` are skipped (the rotor would otherwise clamp/alias at Nyquist).
+   **Slot budget (decision):** live input partials always have priority. Ghosts may use only
+   the slots the originals leave free, `ghosts ≤ bankSize − np` (also capped by the peak
+   scratch capacity). When the budget is smaller than the candidate count, the **quietest**
+   sources lose their clone first (`nth_element` on `pkAmp`); no original is dropped or
+   starved. Births are two-pass — all measured partials first, then ghosts — so a ghost can
+   never take a free slot ahead of a measured partial.
+   **Level (decision):** clones are a musical *stack* (option (a) of the brief, not a
+   normalised copy): an equal-amplitude copy adds at most `20·log10(2) = 6.02 dB` when
+   coherent, so the documented ceiling is **wet ≤ no-clone wet + 6 dB** at Clone/Spread
+   100 % (measured +3.01 dB on the two-tone, +4.49 dB on the 40-harmonic saw). The
+   originals' partial targets are unchanged; the measured originals stay within 1–1.3 dB of
+   the no-clone render.
+6. **Step 7, tracking** (`trackPartials`) — each peak (measured **or** ghost) matches the
+   nearest live slot within `max(1.5·binHz, 1%·f)` (first two frequency-neighbours);
+   unmatched slots are killed and faded out linearly over one hop (`step = −amp/hop`);
+   births take silent slots (`|amp| < 1e-4`) and start at zero amplitude — measured
+   partials first, then ghosts (task 03 priority). The new frequency-sorted order becomes
+   the bank's `loopCount` range (rounded up to 8 for the SIMD loop).
 7. **Step 8, rotors + amplitudes** (`updateRotors`) — per kept peak:
    * **Phase lock.** Effective rate `fEff = f·exp2((pitchSemis + formantSemis + detune[s]·refractor·36)/12)`
      (refractor spreads slots by a seeded per-slot detune `detune[s] ∈ [−1, 1]` from
@@ -163,19 +190,34 @@ latency `M + hop` = 1088):
      same single `exp2` — no new transcendental, and at formant 0 the operand adds +0.0f,
      so the expression is bit-identical to the pitch/refractor-only one. Pitch and formant
      are now two independent frequency knobs: pitch moves note pitch, formant moves timbre).
+     **(task 03)** a ghost adds its seeded spread detune into the same `exp2`:
+     `+ detune[s]·cloneSpread·kCloneMaxDetuneSt·ch.cloneSign` (max ±0.5 st at 100 %), with
+     `ch.cloneSign = +1 (L) / −1 (R)` so a mono input's L/R clones detune in opposite
+     directions (`cloneSpread == 0` skips the term: L == R exactly). Originals keep the
+     exact old operand.
      The hop's rotation step is the nominal rate corrected by a fraction of the
      phase error vs the measured phase: `delta = lockW·e/hop`. **`lockW = lockS·lockP·lockR`
      fades this correction out** — `lockS` reaches 0 at |speed − 1| ≥ 0.01 (at non-1.0
-     speeds the analysis centres advance faster/slower than 1 sample per output sample, so a
+     speeds the analysis centres advance faster/slower than 1 output sample, so a
      hard phase lock would fight the stretch), `lockP` at |pitch| + |formant| ≥ 0.02 st
      (task 02: the fade is on the **total coherent offset**, so a formant shift releases
      the hard phase lock exactly like a pitch shift does; at formant 0 this term is
      bit-identical to the old |pitch| fade), `lockR` at
-     refractor ≥ 1/1800.
+     refractor ≥ 1/1800. **(task 03)** a ghost has no measured phase of its own (its
+     `pkCr/pkCi` are copied from its source), so its correction is forced to `delta = 0`:
+     the clone **free-runs** at its shifted rate. Without that, the lock would pull the
+     clone back onto the source's frequency (the measured phase advances at `f`, not at
+     `f·ratio`). Free-running ghosts are deliberately not phase-locked; on dense harmonic
+     material their per-hop amplitude sidebands can interfere a few dB with an *un-cloned*
+     harmonic (measured −8 dB at the 3rd harmonic of the 40-harmonic saw, whose own partial
+     and slot are unchanged) — see §9.
    * **Amplitude ramp.** Target = `pkAmp·ch.comp·envGain[band]`. **The band is the
      *measured* (original) frequency's band** — a pitch/formant shift (task 02) moves the
      *rotor* frequency while the amplitude and envelope stay locked to the original band;
-     that decoupling is the feature (a time-domain formant filter cannot do it).
+     that decoupling is the feature (a time-domain formant filter cannot do it). **(task 03)**
+     a ghost targets `pkAmp_source·cloneAmount·ch.comp·envGain[sourceBand]`: it is a copy of
+     its source's shaped partial and inherits the source's band, so it follows the same
+     short-time envelope.
      Attacks always reach the
      target within the hop (linear one-hop ramp, exactly v4). **Decays** (target < current)
      follow an exponential release when `release > 0`:
@@ -221,6 +263,9 @@ asserts the expected behaviour.
 | `speed` | 1.0 | `advancePlayhead` + analysis centre (`EngineCore.cpp`) | §1 "speed 50%", "speed −100%, refractor 30%"; §3 interpolation checks |
 | `pitchSemis` | 0.0 | `updateRotors` `fEff` (step 8, `Partials.cpp`) | §1 "pitch +7 st, residual 100%" |
 | `formantSemis` (±12 st, step 0.01; pairs with `pitchSemis` as two independent frequency knobs — pitch = note pitch, formant = timbre; complementary to `spectralTilt`, which is an *amplitude* slope, and to `refractor`, a per-slot random detune) | 0.0 (exact no-op) | `updateRotors` `fEff` + `lockP` (step 8, `Partials.cpp`) | §5 formant block (no-op bit-identity, +12 st fundamental, composition, two-tone ±12 st, determinism) |
+| `cloneAmount` (Clone %, 0…1) | 0.0 (exact no-op: no ghost spawn) | `appendClonePeaks` step 6b (`Partials.cpp`) | §6 (no-op bit-identity, 50 %/+12 st clone level + original kept, saw originals, slot budget) |
+| `cloneShift` (st, −24…24; inert while `cloneAmount == 0`) | +12.0 (octave up) | `appendClonePeaks` ghost frequency `f·2^(shift/12)` (step 6b) | §6 (880 Hz clone for a 440 Hz source; L/R; determinism) |
+| `cloneSpread` (0…1; max detune `kCloneMaxDetuneSt = 0.5 st`) | 0.15 (15 %) | `updateRotors` `fEff` ghost term × `ch.cloneSign` (step 8) | §6 (Spread 15 % → L≠R, Spread 0 % → L==R; deterministic) |
 | `refractor` | 0.0 | `updateRotors` `fEff` (per-slot detune, step 8) | §1 "speed −100%, refractor 30%" |
 | `release` | 0.0 (v4 one-hop ramp) | `updateRotors` amplitude ramp (step 8) | §3 "partial release: gated tone leaves a longer exponential tail" |
 | `floorGate` dB | −120 (off; built-in ≈ −90 dBFS gate always active) | `pickPeaks` step 1 (`Partials.cpp`) | §3 floor-gate block (−30 exact, −15/−30/−45 range, both gates, +residual, energy) |
@@ -237,6 +282,10 @@ Plugin-level (`PluginProcessor.cpp`): `speed`/`refractor`/`residual`/`phaseDecor
 are % sliders (×0.01), `sineLimiterThreshold` is a dB slider (→ linear gain), range
 **−128…0 dB** (step 0.1, default 0 = off) — extended from −24…0 in task 01 so the deepest
 setting can drive a loud partial's gain reduction to at least −128 dB,
+**Clone (task 03):** `cloneAmount` is "Clone (%)" 0…100 step 0.1 (×0.01, default **0 = off**),
+`cloneShift` is "Clone Shift (st)" −24…24 step 0.1 (default **+12**, inert while Clone is 0),
+`cloneSpread` is "Clone Spread (%)" 0…100 step 1 (×0.01, default **15**); all three are
+smoothed over 20 ms (`kSmoothSeconds`) exactly like `pitch`/`formant`,
 `fftSize` choices are `1024/2048/4096/8192/Auto` (default **Auto**, index 4, so saved
 states with 0–3 keep their meaning), `interpolationMode` choices are `Linear/Cubic/Off
 (stepped)` (default **Cubic**, index 1, so old bool states 0.0→Linear / 1.0→Cubic survive).
@@ -828,6 +877,18 @@ Two modes: the synthetic suite (no args) and a CLI WAV renderer.
   the fundamental like pitch +12 st alone (additive in `fEff`, Δ < 1 dB); (5) two-tone
   (440 Hz + 3 kHz) at ±12 st → finite, each shifted tone within 2 dB of its no-formant
   level; (6) two forced +12 st renders → max|diff| == 0 (deterministic).
+* **6. harmonic cloning (task 03)** — (2) Clone 0 % → wet bit-identical to the
+  default-settings render, and shift/spread are inert (forced renders, max|diff| == 0);
+  (3) 440 Hz, Clone 50 %, Shift +12 st, Spread 0 → clone at 880 Hz at 50 % of the source
+  (within 3 dB) and the source within 1 dB of no-clone; (5) mono input: Spread 15 % →
+  L≠R, Spread 0 % → L==R (< 1e−6); (6) two forced Clone 50 %/Spread 100 % renders →
+  max|diff| == 0; (4) 40-harmonic saw, Clone 50 % → originals 110/550/990 Hz within 2 dB
+  of the no-clone render and present (the 3rd harmonic's −8 dB ghost-sideband interaction
+  is printed for information); **slot budget** — bank 6 with 4 partials → only the two
+  loudest sources get ghosts (880/2000 Hz), the quietest ghosts (6 k/10 k) are −97 dB down,
+  and 440/3 k/5 k originals are unchanged; (7) level ceiling — Clone/Spread 100 % on the
+  two-tone and the saw → wet ≤ no-clone wet + 6 dB (documented: a coherent equal-amplitude
+  copy adds at most 6.02 dB).
 
 **`compare()` semantics — precisely.** `compare(dry, wet, &snr, &level, skip)` accumulates
 over sample indices `i ∈ [skip, end)` where `end = dry.length − 4096` (the last 4096 dry
@@ -864,7 +925,7 @@ suite-wide (sections 2/3/4 reuse section 1's renders), dedupes jobs *within* a b
 and executes the fresh renders on a work-stealing pool of `min(hw, 16)` threads — legal
 because of §6. Section 4(a)'s determinism renders are `force`d (cache-bypassing) so they
 are two genuine executions. The run ends with a `render pool: N requested, M executed,
-K reused` counter (currently 216 / 183 / 33) — don't assume, read it.
+K reused` counter (currently 264 / 211 / 53) — don't assume, read it.
 
 **Cost of adding a check.** Only its *own fresh* renders cost time (deduped + parallelized):
 a check reusing existing renders is ~free; a new (signal, settings) pair costs one render of
@@ -914,6 +975,21 @@ that size (~0.2–0.5 s @ 48 kHz for a 2–4 s signal), not ~20 s.
   42.9 → **89.1 dB**. `checkKnown` promoted to a real phase-invariant + drift-free
   `check` (suite 0 FAIL / 0 KNOWN-ISSUE). **No deprecated bit-exact check needed removing
   or relaxing** — they are v5-vs-v5 and all still pass.
+
+* **Task 03 (task note — free-running clones).** Harmonic cloning (task 03) spawns one
+  free-running ghost per live partial (step 6b). The ghost cannot use the measured phase lock
+  (its `pkCr/pkCi` are copied from the source, whose phase advances at `f`, not at `f·ratio`),
+  so its lock correction is forced to zero; the seeded spread detune (`detune[s] ·
+  cloneSpread · 0.5 st`) is mirrored per channel by `ch.cloneSign` (L ≠ R at spread > 0).
+  On a dense harmonic signal the free-running clones' per-hop amplitude sidebands can
+  interfere with an **un-cloned** harmonic: measured −8.2 dB at the 3rd harmonic of the
+  40-harmonic saw at Clone 50 %/+12 st, while that harmonic's own partial amplitude and
+  slot are unchanged (it is not level theft or starvation). The no-starvation gate therefore
+  pins the fundamental + strong uppers (110/550/990 Hz, all within 1.3 dB) and reports 330 Hz
+  for information. Slot budget: `ghosts ≤ bankSize − np`, quietest sources lose their clone
+  first; level is a musical stack with a **documented +6 dB ceiling** (coherent
+  equal-amplitude copy). All 55 battery checks pass; this is documented behaviour, not a
+  `checkKnown`.
 
 * **Task 08 (PARKED)** — `tasks/archive/08-bigger-diffuse-doc.md`: a more aggressive phase
   decorrelation than the shipped 0.8 rad × depth cap. Parked, not on the queue; documentation

@@ -30,6 +30,9 @@ SpectralStretchAudioProcessor::SpectralStretchAudioProcessor()
     speedParam     = apvts.getRawParameterValue ("speed");
     pitchParam     = apvts.getRawParameterValue ("pitch");
     formantParam   = apvts.getRawParameterValue ("formantSemis");
+    cloneAmountParam = apvts.getRawParameterValue ("cloneAmount");
+    cloneShiftParam  = apvts.getRawParameterValue ("cloneShift");
+    cloneSpreadParam = apvts.getRawParameterValue ("cloneSpread");
     refractorParam = apvts.getRawParameterValue ("refractor");
     seedParam      = apvts.getRawParameterValue ("seed");
     bankSizeParam  = apvts.getRawParameterValue ("bankSize");
@@ -72,6 +75,25 @@ juce::AudioProcessorValueTreeState::ParameterLayout SpectralStretchAudioProcesso
         juce::ParameterID { "formantSemis", 1 }, "Formant",
         juce::NormalisableRange<float> (-12.0f, 12.0f, 0.01f), 0.0f,
         juce::AudioParameterFloatAttributes().withLabel ("st")));
+
+    // (task 03) Harmonic cloning / Harmonizer: duplicate the live partial set at a fixed
+    // shift with a per-clone amplitude (Clone %) and a small seeded per-clone detune
+    // (Spread %), so the copies do not stack in phase. Clone 0 % = exact no-op; Shift is
+    // inert while Clone is 0. Shift default +12 st (octave-up "chime"); Spread default 15 %.
+    params.push_back (std::make_unique<juce::AudioParameterFloat> (
+        juce::ParameterID { "cloneAmount", 1 }, "Clone (%)",
+        juce::NormalisableRange<float> (0.0f, 100.0f, 0.1f), 0.0f,
+        juce::AudioParameterFloatAttributes().withLabel ("%")));
+
+    params.push_back (std::make_unique<juce::AudioParameterFloat> (
+        juce::ParameterID { "cloneShift", 1 }, "Clone Shift (st)",
+        juce::NormalisableRange<float> (-24.0f, 24.0f, 0.1f), 12.0f,
+        juce::AudioParameterFloatAttributes().withLabel ("st")));
+
+    params.push_back (std::make_unique<juce::AudioParameterFloat> (
+        juce::ParameterID { "cloneSpread", 1 }, "Clone Spread (%)",
+        juce::NormalisableRange<float> (0.0f, 100.0f, 1.0f), 15.0f,
+        juce::AudioParameterFloatAttributes().withLabel ("%")));
 
     params.push_back (std::make_unique<juce::AudioParameterFloat> (
         juce::ParameterID { "refractor", 1 }, "Refractor",
@@ -171,6 +193,9 @@ void SpectralStretchAudioProcessor::prepareToPlay (double sampleRate, int)
     speedSmoothed.reset (sampleRate, kSmoothSeconds);
     pitchSmoothed.reset (sampleRate, kSmoothSeconds);
     formantSmoothed.reset (sampleRate, kSmoothSeconds);
+    cloneAmountSmoothed.reset (sampleRate, kSmoothSeconds);
+    cloneShiftSmoothed.reset (sampleRate, kSmoothSeconds);
+    cloneSpreadSmoothed.reset (sampleRate, kSmoothSeconds);
     refractorSmoothed.reset (sampleRate, kSmoothSeconds);
     mixSmoothed.reset (sampleRate, kSmoothSeconds);
     enableSmoothed.reset (sampleRate, kEnableFadeSeconds);
@@ -185,6 +210,9 @@ void SpectralStretchAudioProcessor::prepareToPlay (double sampleRate, int)
     speedSmoothed.setCurrentAndTargetValue (speedParam->load() * 0.01f);
     pitchSmoothed.setCurrentAndTargetValue (pitchParam->load());
     formantSmoothed.setCurrentAndTargetValue (formantParam->load());
+    cloneAmountSmoothed.setCurrentAndTargetValue (cloneAmountParam->load() * 0.01f);
+    cloneShiftSmoothed.setCurrentAndTargetValue (cloneShiftParam->load());
+    cloneSpreadSmoothed.setCurrentAndTargetValue (cloneSpreadParam->load() * 0.01f);
     refractorSmoothed.setCurrentAndTargetValue (refractorParam->load() * 0.01f);
     mixSmoothed.setCurrentAndTargetValue (mixParam->load() * 0.01f);
     enableSmoothed.setCurrentAndTargetValue (isEnabled ? 1.0f : 0.0f);
@@ -252,6 +280,9 @@ void SpectralStretchAudioProcessor::processBlock (juce::AudioBuffer<float>& buff
     speedSmoothed.setTargetValue (speedParam->load() * 0.01f);
     pitchSmoothed.setTargetValue (pitchParam->load());
     formantSmoothed.setTargetValue (formantParam->load());
+    cloneAmountSmoothed.setTargetValue (cloneAmountParam->load() * 0.01f);
+    cloneShiftSmoothed.setTargetValue (cloneShiftParam->load());
+    cloneSpreadSmoothed.setTargetValue (cloneSpreadParam->load() * 0.01f);
     refractorSmoothed.setTargetValue (refractorParam->load() * 0.01f);
     mixSmoothed.setTargetValue (mixParam->load() * 0.01f);
     enableSmoothed.setTargetValue (isEnabled ? 1.0f : 0.0f);
@@ -286,6 +317,9 @@ void SpectralStretchAudioProcessor::processBlock (juce::AudioBuffer<float>& buff
         const float speed   = speedSmoothed.getNextValue();
         const float pitch   = pitchSmoothed.getNextValue();
         const float formant = formantSmoothed.getNextValue();
+        const float cloneAmt = cloneAmountSmoothed.getNextValue();
+        const float cloneSh  = cloneShiftSmoothed.getNextValue();
+        const float cloneSpd = cloneSpreadSmoothed.getNextValue();
         const float refr    = refractorSmoothed.getNextValue();
         const float mix     = mixSmoothed.getNextValue();
         const float enableG = enableSmoothed.getNextValue();
@@ -307,6 +341,9 @@ void SpectralStretchAudioProcessor::processBlock (juce::AudioBuffer<float>& buff
             p.speed = speed;
             p.pitchSemis = pitch;
             p.formantSemis = formant;
+            p.cloneAmount = cloneAmt;
+            p.cloneShift = cloneSh;
+            p.cloneSpread = cloneSpd;
             p.refractor = refr;
             p.release = releaseSmoothed.getNextValue();
             p.floorGate = floorGateSmoothed.getNextValue();

@@ -9,6 +9,7 @@
 //   4   refinePeaks()          Shaping.cpp (sine limiter, spectral tilt live here)
 //   5   applyLoudnessGate()    Shaping.cpp (loudness gate, energy compensation)
 //   6   envelopeLock()         Shaping.cpp (short-window energy lock)
+//   6b  appendClonePeaks()     Partials.cpp (task 03: clone ghost peaks, slot-budgeted)
 //   7   trackPartials()        Partials.cpp
 //   8   updateRotors()         Partials.cpp (phase lock, amplitude steps; release hook)
 //   9   updateNoise()          Analysis.cpp
@@ -33,12 +34,17 @@ void SpectralEngine::analyseAndPrepare (Channel& ch, double center, double nCent
     for (int k = 0; k <= M; ++k)
         P[k] = R[k] * R[k] + I[k] * I[k];
 
-    const int np = pickPeaks (p);
+    int np = pickPeaks (p);
     float ePart = 0.0f;
     refinePeaks (P, R, I, np, p, ePart);
     applyLoudnessGate (ch, P, np, ePart, p);
     envelopeLock (ch, center, np, p);
-    trackPartials (ch, np);
+    // (task 03) step 6b: insert the clone ("ghost") peaks. Deliberately AFTER step 6 so the
+    // envelope lock (and the originals' amplitude targets, which come from it) see only the
+    // measured partials: cloning adds energy on top and never steals level from them.
+    // cloneAmount == 0 returns np unchanged (no ghost spawn: the exact no-op path).
+    np = appendClonePeaks (np, p);
+    trackPartials (ch, np, p);
     updateRotors (ch, np, p);
     updateNoise (ch, np, nCenter);
 }
@@ -125,14 +131,116 @@ int SpectralEngine::pickPeaks (const Params& p)
     return np;
 }
 
+// Step 6b (task 03): clone ("ghost") peaks. For each live partial j with cloneAmount > 0,
+// append one ghost at f_j * 2^(cloneShift/12), amplitude pkAmp[j] * cloneAmount, inheriting
+// the source's measured phase and coarse envelope band. The ghosts are merged into the peak
+// list in ascending frequency, so steps 7/8 treat them exactly like measured partials for
+// births, amplitude ramps, release, slots and (via pkGhost) phase-lock handling — no parallel
+// amplitude pipeline. cloneAmount == 0 returns immediately: no ghost is ever spawned.
+//
+// Slot budget (documented in architecture.md §3/§4): live input partials always have
+// priority. Ghosts may use only the slots the originals leave free, so
+//     ghosts <= bankSize - np
+// (and never past the peak scratch capacity). When that budget is smaller than the number of
+// candidates, the QUIETEST sources lose their ghost first (nth_element on pkAmp); no original
+// is ever dropped or starved. Candidates whose shifted frequency falls outside the synthesised
+// band [20 Hz, 0.49 fs] are skipped (the rotor would otherwise clamp/alias at Nyquist).
+int SpectralEngine::appendClonePeaks (int np, const Params& p)
+{
+    if (!(p.cloneAmount > 0.0f))
+        return np;   // cloneAmount is a host-supplied "0 = off" value: exact no-op path
+
+    const int room = std::min (bankSize, static_cast<int> (mergePeaks.size())) - np;
+    if (room <= 0) return np;   // originals already fill the budget: no ghost slots left
+
+    const float amount = std::clamp (p.cloneAmount, 0.0f, 1.0f);
+    const float ratio  = std::exp2 (p.cloneShift * (1.0f / 12.0f));   // one exp2 per hop
+    const float fMin = static_cast<float> (kLo) * binHz;
+    const float fMax = static_cast<float> (kHi) * binHz;
+
+    // ---- candidate sources (valid shifted frequency, audible)
+    int ncand = 0;
+    for (int j = 0; j < np; ++j)
+    {
+        const float f = pkFreq[static_cast<size_t> (j)] * ratio;
+        if (f >= fMin && f <= fMax && pkAmp[static_cast<size_t> (j)] > 0.0f)
+            cloneSrc[static_cast<size_t> (ncand++)] = j;
+    }
+    if (ncand == 0) return np;
+
+    // ---- slot budget: keep the loudest `ng` candidates, drop the quietest ghosts
+    int ng = std::min (room, ncand);
+    if (ng < ncand)
+    {
+        for (int i = 0; i < ncand; ++i)
+            scoreTmp[static_cast<size_t> (i)] = pkAmp[static_cast<size_t> (cloneSrc[static_cast<size_t> (i)])];
+        std::nth_element (scoreTmp.begin(), scoreTmp.begin() + (ng - 1), scoreTmp.begin() + ncand,
+                          std::greater<float>());
+        const float thr = scoreTmp[static_cast<size_t> (ng - 1)];
+        int keep = 0;
+        for (int i = 0; i < ncand; ++i)
+        {
+            const int j = cloneSrc[static_cast<size_t> (i)];
+            if (pkAmp[static_cast<size_t> (j)] >= thr && keep < ng)
+                cloneSrc[static_cast<size_t> (keep++)] = j;
+        }
+        ncand = keep;
+    }
+
+    // ---- merge originals and ghosts (both ascending in frequency) into one peak list
+    int a = 0, b = 0, w = 0;
+    auto emitOriginal = [&] (int j) {
+        const size_t si = static_cast<size_t> (j), di = static_cast<size_t> (w++);
+        mergePeaks[di] = MergePeak { pkFreq[si], pkAmp[si], pkCr[si], pkCi[si],
+                                     pkBin[si], pkBand[si], 0 };
+    };
+    auto emitGhost = [&] (int j) {
+        const size_t si = static_cast<size_t> (j), di = static_cast<size_t> (w++);
+        const float f = pkFreq[si] * ratio;
+        const int bin = std::clamp (static_cast<int> (std::lround (f / binHz)), 0, M);
+        // Ghost inherits the SOURCE's band: the clone follows its original's short-time
+        // envelope (its own shifted band has no measured source energy of its own).
+        mergePeaks[di] = MergePeak { f, pkAmp[si] * amount, pkCr[si], pkCi[si],
+                                     bin, pkBand[si], 1 };
+    };
+    while (a < np && b < ncand)
+    {
+        const float gf = pkFreq[static_cast<size_t> (cloneSrc[static_cast<size_t> (b)])] * ratio;
+        if (pkFreq[static_cast<size_t> (a)] <= gf) emitOriginal (a++);
+        else                                      emitGhost (b++);
+    }
+    while (a < np)   emitOriginal (a++);
+    while (b < ncand) emitGhost (b++);
+
+    for (int i = 0; i < w; ++i)
+    {
+        const MergePeak& m = mergePeaks[static_cast<size_t> (i)];
+        const size_t si = static_cast<size_t> (i);
+        pkFreq[si] = m.freq;
+        pkAmp[si]  = m.amp;
+        pkCr[si]   = m.cr;
+        pkCi[si]   = m.ci;
+        pkBin[si]  = m.bin;
+        pkBand[si] = m.band;
+        pkGhost[si] = m.ghost;
+    }
+    return w;
+}
+
 // Step 7: partial tracking (match peaks to tracked slots, births, order, dying slots).
-void SpectralEngine::trackPartials (Channel& ch, int np)
+void SpectralEngine::trackPartials (Channel& ch, int np, const Params& p)
 {
     auto& bank = ch.bank;
     float* amp = bank.amp.data();
     float* step = bank.step.data();
     uint8_t* alive = ch.alive.data();
     uint8_t* matched = ch.matched.data();
+
+    // (task 03) pkGhost is only rewritten by appendClonePeaks when cloning is on; at
+    // cloneAmount 0 every peak is a measured partial (the guard also keeps the default path
+    // independent of any stale flags from an earlier cloning hop).
+    const bool cloneOn = p.cloneAmount > 0.0f;
+    auto isGhost = [&] (int j) { return cloneOn && pkGhost[static_cast<size_t> (j)] != 0; };
 
     // slots beyond the (possibly reduced) bank size die
     int oc = 0;
@@ -183,22 +291,30 @@ void SpectralEngine::trackPartials (Channel& ch, int np)
         if (!matched[s]) alive[s] = 0;
     }
 
-    // births take free (silent) slots
+    // births take free (silent) slots. (task 03) Measured partials birth FIRST, then the
+    // clone ghosts, so live input partials always have priority for the remaining free slots;
+    // at cloneAmount 0 this is exactly the old single pass (every peak is an original).
     int fsl = 0;
-    for (int j = 0; j < np; ++j)
+    auto birthPass = [&] (bool ghost)
     {
-        if (pkSlot[static_cast<size_t> (j)] >= 0) continue;
+        for (int j = 0; j < np; ++j)
+        {
+            if (pkSlot[static_cast<size_t> (j)] >= 0) continue;
+            if (isGhost (j) != ghost) continue;
 
-        while (fsl < bankSize && (alive[fsl] || std::fabs (amp[fsl]) >= 1.0e-4f)) ++fsl;
-        if (fsl >= bankSize) { pkSlot[static_cast<size_t> (j)] = -2; continue; }
+            while (fsl < bankSize && (alive[fsl] || std::fabs (amp[fsl]) >= 1.0e-4f)) ++fsl;
+            if (fsl >= bankSize) { pkSlot[static_cast<size_t> (j)] = -2; continue; }
 
-        alive[fsl] = 1;
-        amp[fsl] = 0.0f;
-        step[fsl] = 0.0f;
-        pkSlot[static_cast<size_t> (j)] = fsl;
-        pkBorn[static_cast<size_t> (j)] = 1;
-        ++fsl;
-    }
+            alive[fsl] = 1;
+            amp[fsl] = 0.0f;
+            step[fsl] = 0.0f;
+            pkSlot[static_cast<size_t> (j)] = fsl;
+            pkBorn[static_cast<size_t> (j)] = 1;
+            ++fsl;
+        }
+    };
+    birthPass (false);
+    birthPass (true);
 
     // new frequency-sorted order = peaks in ascending frequency
     int no = 0;
@@ -241,9 +357,11 @@ void SpectralEngine::updateRotors (Channel& ch, int np, const Params& p)
     // The != 0.0f tests are intentional: pitchSemis/formantSemis/refractor are
     // host-supplied APVTS values where exactly 0.0 means "feature off / no-op"
     // — not float-math results.
+    const bool cloneOn = p.cloneAmount > 0.0f;   // (task 03)
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wfloat-equal"
-    const bool needRatio = (p.pitchSemis != 0.0f) || (p.formantSemis != 0.0f) || (p.refractor != 0.0f);
+    const bool needRatio = (p.pitchSemis != 0.0f) || (p.formantSemis != 0.0f) || (p.refractor != 0.0f)
+                           || (cloneOn && p.cloneSpread != 0.0f);
 #pragma GCC diagnostic pop
     const float invFs = static_cast<float> (1.0 / fs);
     const float invHop = 1.0f / static_cast<float> (hop);
@@ -256,13 +374,25 @@ void SpectralEngine::updateRotors (Channel& ch, int np, const Params& p)
         const int s = pkSlot[static_cast<size_t> (j)];
         if (s < 0) continue;
 
+        // (task 03) A ghost peak has no measured phase of its own (it is a synthesised
+        // copy), so its rotor free-runs at the shifted frequency: the phase lock is disabled
+        // below. Without this the lock would pull the clone back onto its source's phase/freq.
+        const bool ghost = cloneOn && pkGhost[static_cast<size_t> (j)] != 0;
+
         const float f = pkFreq[static_cast<size_t> (j)];
         float fEff = f;
         if (needRatio)
+        {
             // (task 02) formant folded into the same single exp2 (no new transcendental);
             // at formant 0 the operand order adds a +0.0f, so this is bit-identical to
             // the pitch/refractor-only expression.
-            fEff *= std::exp2 ((p.pitchSemis + p.formantSemis + detune[static_cast<size_t> (s)] * p.refractor * 36.0f) * (1.0f / 12.0f));
+            // (task 03) ghost clones add their seeded spread detune here (mirrored per
+            // channel by ch.cloneSign); originals keep the exact same operand.
+            float semis = p.pitchSemis + p.formantSemis + detune[static_cast<size_t> (s)] * p.refractor * 36.0f;
+            if (ghost && p.cloneSpread > 0.0f)
+                semis += detune[static_cast<size_t> (s)] * p.cloneSpread * kCloneMaxDetuneSt * ch.cloneSign;
+            fEff *= std::exp2 (semis * (1.0f / 12.0f));
+        }
 
         const float fEffC = std::clamp (fEff * invFs, 5.0f * invFs, maxC);
         const bool born = pkBorn[static_cast<size_t> (j)] != 0;
@@ -306,7 +436,9 @@ void SpectralEngine::updateRotors (Channel& ch, int np, const Params& p)
             const float di = ci * pr - cr * pi;
             const float e = fastAtan2 (di, dr);
 
-            const float delta = lockW * e * invHop;
+            // (task 03) ghosts free-run: no phase correction (their "measured phase" is the
+            // source's, which advances at the wrong rate and would pull the clone off-pitch).
+            const float delta = ghost ? 0.0f : lockW * e * invHop;
             const float cd = 1.0f - 0.5f * delta * delta;
             const float sd = delta * (1.0f - delta * delta * (1.0f / 6.0f));
             rr = cw * cd - sw * sd;

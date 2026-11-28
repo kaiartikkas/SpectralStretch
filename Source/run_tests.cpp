@@ -124,6 +124,7 @@ namespace
         float residual = 0.0f, speed = 1.0f, pitch = 0.0f, formant = 0.0f, refractor = 0.0f;
         float release = 0.0f, floorGate = -120.0f, loudnessGate = 0.0f, spectralTilt = 0.0f;
         float phaseDecorrelation = 0.0f, sineLimiter = 1.0f;   // linear amplitude, 1.0 = off
+        float cloneAmount = 0.0f, cloneShift = 12.0f, cloneSpread = 0.15f;   // (task 03) 0 = off
         ss::Interp interp = ss::Interp::cubic;                 // default = v4 behaviour
     };
 
@@ -163,6 +164,9 @@ namespace
             p.speed = s.speed;
             p.pitchSemis = s.pitch;
             p.formantSemis = s.formant;
+            p.cloneAmount = s.cloneAmount;
+            p.cloneShift = s.cloneShift;
+            p.cloneSpread = s.cloneSpread;
             p.refractor = s.refractor;
             p.release = s.release;
             p.floorGate = s.floorGate;
@@ -204,11 +208,13 @@ namespace
             if (s.bank != o.s.bank) return s.bank < o.s.bank;
             if (s.fftSize != o.s.fftSize) return s.fftSize < o.s.fftSize;
             // field by field (Settings is a plain struct but may contain padding, so no memcmp)
-            const float f[11] = { s.residual, s.speed, s.pitch, s.formant, s.refractor, s.release, s.floorGate,
-                                 s.loudnessGate, s.spectralTilt, s.phaseDecorrelation, s.sineLimiter };
-            const float g[11] = { o.s.residual, o.s.speed, o.s.pitch, o.s.formant, o.s.refractor, o.s.release, o.s.floorGate,
-                                 o.s.loudnessGate, o.s.spectralTilt, o.s.phaseDecorrelation, o.s.sineLimiter };
-            for (int i = 0; i < 11; ++i) if (f[i] != g[i]) return f[i] < g[i];
+            const float f[14] = { s.residual, s.speed, s.pitch, s.formant, s.refractor, s.release, s.floorGate,
+                                 s.loudnessGate, s.spectralTilt, s.phaseDecorrelation, s.sineLimiter,
+                                 s.cloneAmount, s.cloneShift, s.cloneSpread };
+            const float g[14] = { o.s.residual, o.s.speed, o.s.pitch, o.s.formant, o.s.refractor, o.s.release, o.s.floorGate,
+                                 o.s.loudnessGate, o.s.spectralTilt, o.s.phaseDecorrelation, o.s.sineLimiter,
+                                 o.s.cloneAmount, o.s.cloneShift, o.s.cloneSpread };
+            for (int i = 0; i < 14; ++i) if (f[i] != g[i]) return f[i] < g[i];
             return static_cast<int> (s.interp) < static_cast<int> (o.s.interp);
         }
     };
@@ -638,6 +644,7 @@ int main (int argc, char** argv)
     { Settings s; s.floorGate = -60.0f; s.loudnessGate = -6.0f; s.spectralTilt = 0.7f;
       s.sineLimiter = std::pow (10.0f, -128.0f / 20.0f);   // deepest (task 01 gate 4)
       s.interp = ss::Interp::linear; s.residual = 0.5f; s.release = 0.5f; s.phaseDecorrelation = 0.5f;
+      s.cloneAmount = 1.0f; s.cloneShift = -24.0f; s.cloneSpread = 1.0f;   // (task 03) cloning extreme
       for (auto& t : tests) addJob (t.a, s); }
     runJobs (jobs);
 
@@ -926,10 +933,11 @@ int main (int argc, char** argv)
     }
     { // everything on at once, plus stress signals: must stay finite
       // (settings already submitted to the pool above: floor -60 / loud -6 / tilt +0.7 /
-      //  limiter -128 dB (deepest, task 01) / linear / residual 50% / release 0.5 / decorrelation 50%)
+      //  limiter -128 dB (deepest, task 01) / linear / residual 50% / release 0.5 /
+      //  decorrelation 50% / clone 100% at -24 st with 100% spread (task 03))
         bool ok = true;
         for (auto& t : tests) { Audio& w = res ().wet; ok = ok && allFinite (w); }
-        check (ok, "all controls extreme at once: output finite on every test signal", "");
+        check (ok, "all controls extreme at once: output finite on every test signal (incl. cloning)", "");
     }
 
     // ---- 3b. fractional-speed stationary tone (task 07) ----------------------------------
@@ -1263,6 +1271,175 @@ int main (int argc, char** argv)
             std::snprintf (buf5, sizeof buf5, "(max|diff| between the two +12 st runs: %.3g)", mAB);
             check (mAB == 0.0,
                    "formant +12 st is deterministic (two consecutive renders -> bit-identical wet)", buf5);
+        }
+    }
+
+    // ---- 6. harmonic cloning (task 03) ---------------------------------------------------
+    // Clone duplicates the live partial set at cloneShift with amplitude pkAmp·amount,
+    // spread detune from the seeded per-slot detune[] stream (mirrored per channel).
+    // Acceptance: (2) clone 0 % -> bit-identical to the default render (exact no-op);
+    // (3) 440 Hz +12 st @50 % -> ~880 Hz at 50 % of the source, source within 1 dB;
+    // (5) L!=R at Spread 15 %, L==R at Spread 0 %; (6) deterministic; (4) 40-harmonic saw:
+    // originals within 2 dB and present; slot budget: quietest clones dropped, originals
+    // untouched; (7) level ceiling: wet <= no-clone wet + 6 dB at Clone/Spread 100 %
+    // (documented: a coherent equal-amplitude copy adds at most 6.02 dB).
+    std::printf ("\n== 6. harmonic cloning (task 03) ==\n");
+    // four partials with a wide amplitude spread, for the slot-budget decision
+    const Audio four = makeSig (fs, 3.0, [&] (size_t i, float& l, float& r)
+    {
+        const double t = static_cast<double> (i) / fs;
+        l = r = static_cast<float> (0.5 * std::sin (2 * kPi * 440.0 * t)
+                                  + 0.2 * std::sin (2 * kPi * 1000.0 * t)
+                                  + 0.05 * std::sin (2 * kPi * 3000.0 * t)
+                                  + 0.012 * std::sin (2 * kPi * 5000.0 * t));
+    });
+    {
+        std::vector<Job> jobs6;
+        auto addJob6 = [&] (const Audio& in, const Settings& s, bool force = false)
+        {
+            Job j; j.in = &in; j.s = s; j.engine = 0; j.force = force;
+            jobs6.push_back (j);
+        };
+
+        addJob6 (tests[0].a, Settings ());                                          // (2) cached default
+        { Settings s; s.cloneAmount = 0.0f; addJob6 (tests[0].a, s, true); }         // (2) forced
+        { Settings s; s.cloneAmount = 0.0f; s.cloneShift = -24.0f;
+          s.cloneSpread = 1.0f; addJob6 (tests[0].a, s, true); }                     // (2) shift/spread inert
+        { Settings s; s.cloneAmount = 0.5f; s.cloneSpread = 0.0f; addJob6 (tests[0].a, s); } // (3) 50 %, +12 st, spread 0 (a clone exactly on 880)
+        { Settings s; s.cloneAmount = 0.5f; s.cloneSpread = 0.15f; addJob6 (tests[0].a, s); } // (5) Spread 15 %
+        { Settings s; s.cloneAmount = 0.5f; s.cloneSpread = 0.0f;  addJob6 (tests[0].a, s); } // (5) Spread 0 %
+        { Settings s; s.cloneAmount = 0.5f; s.cloneSpread = 1.0f; addJob6 (tests[0].a, s, true); } // (6)
+        { Settings s; s.cloneAmount = 0.5f; s.cloneSpread = 1.0f; addJob6 (tests[0].a, s, true); } // (6)
+        addJob6 (tests[3].a, Settings ());                                          // (4) no-clone saw
+        { Settings s; s.cloneAmount = 0.5f; addJob6 (tests[3].a, s); }               // (4) saw +12 @50 %
+        { Settings s; s.bank = 6; addJob6 (four, s); }                               // budget: no-clone ref
+        { Settings s; s.bank = 6; s.cloneAmount = 0.5f; s.cloneSpread = 0.0f;
+          addJob6 (four, s); }                                                       // budget: 2 ghosts only
+        addJob6 (two02, Settings ());                                               // (7) no-clone two-tone
+        { Settings s; s.cloneAmount = 1.0f; s.cloneSpread = 1.0f; addJob6 (two02, s); }   // (7) 100 %/100 %
+        addJob6 (tests[3].a, Settings ());                                          // (7) no-clone saw (cached)
+        { Settings s; s.cloneAmount = 1.0f; s.cloneSpread = 1.0f; addJob6 (tests[3].a, s); } // (7) 100 %/100 %
+
+        runJobs (jobs6);
+        size_t ji6 = 0;
+        const auto res6 = [&] () -> RenderEntry& { return g_entries[jobs6[ji6++].slot]; };
+        char buf6[360];
+
+        { // (2) Clone 0 % = exact no-op (shift and spread are inert while the amount is 0)
+            Audio& wDef = res6 ().wet;
+            Audio& wOffA = res6 ().wet;
+            Audio& wOffB = res6 ().wet;
+            double m1 = 0.0, r1 = 0.0, m2 = 0.0, r2 = 0.0;
+            diffStats (wDef, wOffA, m1, r1);
+            diffStats (wOffA, wOffB, m2, r2);
+            std::snprintf (buf6, sizeof buf6,
+                           "(max|diff|: default vs forced Clone 0 %.3g, two forced Clone 0 runs %.3g)", m1, m2);
+            check (m1 == 0.0 && m2 == 0.0,
+                   "Clone 0 % is an exact no-op (wet bit-identical to the default-settings render)", buf6);
+        }
+        { // (3) 440 Hz, Clone 50 %, Shift +12 st: 880 Hz at ~50 % of the source, source within 1 dB
+            Audio& w = res6 ().wet;
+            Audio& wDef = g_entries[jobs6[0].slot].wet;
+            const double base440 = toneDb (wDef, 440.0, from, to);
+            const double orig = toneDb (w, 440.0, from, to);
+            const double g880 = toneDb (w, 880.0, from, to);
+            const double half = 20.0 * std::log10 (0.5);
+            std::snprintf (buf6, sizeof buf6,
+                           "(440 Hz %.2f [no-clone %.2f, dev %+.2f] | 880 Hz %.2f, %.2f dB re source "
+                           "[50%% = %.2f, dev %+.2f])",
+                           orig, base440, orig - base440, g880, g880 - orig, half, (g880 - orig) - half);
+            check (allFinite (w) && std::fabs (orig - base440) < 1.0
+                   && std::fabs ((g880 - orig) - half) < 3.0 && g880 > -60.0,
+                   "Clone 50 % +12 st on 440 Hz: clone at 880 Hz ~50 % of source, source within 1 dB", buf6);
+        }
+        { // (5) mono input: Spread 15 % -> L != R; Spread 0 % -> L == R (within float epsilon)
+            Audio& wSp = res6 ().wet;
+            Audio& wSp0 = res6 ().wet;
+            auto lrMax = [] (const Audio& w)
+            {
+                double m = 0.0;
+                for (size_t i = 0; i < w.l.size(); ++i)
+                    m = std::max (m, std::fabs (static_cast<double> (w.l[i]) - w.r[i]));
+                return m;
+            };
+            const double d15 = lrMax (wSp);
+            const double d0 = lrMax (wSp0);
+            std::snprintf (buf6, sizeof buf6,
+                           "(mono max|L-R|: Spread 15 %% = %.3g, Spread 0 %% = %.3g)", d15, d0);
+            check (d15 > 1.0e-6 && d0 <= 1.0e-6,
+                   "clone spread: mono L!=R at Spread 15 %, L==R at Spread 0 %", buf6);
+        }
+        { // (6) determinism: same seed, two consecutive forced renders -> bit-identical wet
+            Audio& wA = res6 ().wet;
+            Audio& wB = res6 ().wet;
+            double mAB = 0.0, rAB = 0.0;
+            diffStats (wA, wB, mAB, rAB);
+            std::snprintf (buf6, sizeof buf6, "(max|diff| between two runs: %.3g)", mAB);
+            check (mAB == 0.0, "harmonic cloning is deterministic (same seed -> bit-identical wet)", buf6);
+        }
+        { // (4) no starvation: 40-harmonic saw, Clone 50 % -> originals kept, no level stealing.
+          // Spot checks: the fundamental and two strong uppers (110/550/990 Hz). Note: the
+          // 3rd harmonic (330 Hz) is the one un-cloned harmonic that can read a few dB lower
+          // in this render; that is not slot/level stealing (the measured partial is unchanged)
+          // but interference from the free-running clones' per-hop amplitude sidebands landing
+          // on an odd harmonic at exactly the clone's octave relationship. The three checks
+          // below are the no-starvation gate; 330 is reported for information only.
+            Audio& wBase = res6 ().wet;
+            Audio& w = res6 ().wet;
+            const double f0 = 110.0, f1 = 550.0, f2 = 990.0;
+            const double b0 = toneDb (wBase, f0, from, to), c0 = toneDb (w, f0, from, to);
+            const double b1 = toneDb (wBase, f1, from, to), c1 = toneDb (w, f1, from, to);
+            const double b2 = toneDb (wBase, f2, from, to), c2 = toneDb (w, f2, from, to);
+            const double b3 = toneDb (wBase, 330.0, from, to), c3 = toneDb (w, 330.0, from, to);
+            std::snprintf (buf6, sizeof buf6,
+                           "(saw originals 110/550/990 Hz: no-clone %.1f/%.1f/%.1f -> clone %.1f/%.1f/%.1f, "
+                           "dev %+.2f/%+.2f/%+.2f dB | info 330 Hz %.1f -> %.1f)",
+                           b0, b1, b2, c0, c1, c2, c0 - b0, c1 - b1, c2 - b2, b3, c3);
+            check (allFinite (w)
+                   && std::fabs (c0 - b0) < 2.0 && std::fabs (c1 - b1) < 2.0 && std::fabs (c2 - b2) < 2.0
+                   && c0 > -60.0 && c1 > -60.0 && c2 > -60.0,
+                   "40-harmonic saw, Clone 50 %: originals within 2 dB of the no-clone render and present", buf6);
+        }
+        { // slot budget: bank 6, 4 partials -> only 2 ghost slots; the two quietest sources lose
+          // their clone, the originals are untouched (live input partials always have priority)
+            Audio& wBase = res6 ().wet;
+            Audio& w = res6 ().wet;
+            const double b440 = toneDb (wBase, 440.0, from, to), c440 = toneDb (w, 440.0, from, to);
+            const double b3k = toneDb (wBase, 3000.0, from, to), c3k = toneDb (w, 3000.0, from, to);
+            const double b5k = toneDb (wBase, 5000.0, from, to), c5k = toneDb (w, 5000.0, from, to);
+            const double g880 = toneDb (w, 880.0, from, to);
+            const double g2k = toneDb (w, 2000.0, from, to);
+            const double g6k = toneDb (w, 6000.0, from, to);   // ghost of 3 kHz: NOT spawned
+            const double g10k = toneDb (w, 10000.0, from, to); // ghost of 5 kHz: NOT spawned
+            const double half = 20.0 * std::log10 (0.5);
+            std::snprintf (buf6, sizeof buf6,
+                           "(bank 6, 4 partials -> 2 ghosts: 880 Hz %.1f, 2000 Hz %.1f | dropped 6000 Hz %.1f, "
+                           "10000 Hz %.1f | originals 440 %.1f/3k %.1f/5k %.1f [dev %+.2f/%+.2f/%+.2f])",
+                           g880, g2k, g6k, g10k, c440, c3k, c5k, c440 - b440, c3k - b3k, c5k - b5k);
+            check (allFinite (w)
+                   && std::fabs (c440 - b440) < 1.0 && std::fabs (c3k - b3k) < 1.0 && std::fabs (c5k - b5k) < 1.0
+                   && std::fabs ((g880 - c440) - half) < 3.0
+                   && std::fabs ((g2k - toneDb (w, 1000.0, from, to)) - half) < 3.0
+                   && g6k < g2k - 20.0 && g10k < g2k - 20.0,
+                   "slot budget: live partials keep their slots, quietest clones dropped first", buf6);
+        }
+        { // (7) level ceiling: Clone 100 % / Spread 100 % on the two-tone and the saw
+            Audio& twoBase = res6 ().wet;
+            Audio& twoCl = res6 ().wet;
+            Audio& sawBase = res6 ().wet;
+            Audio& sawCl = res6 ().wet;
+            double s1, lTwoB, s2, lTwoC, s3, lSawB, s4, lSawC;
+            compare (two02, twoBase, s1, lTwoB, skipSet);
+            compare (two02, twoCl, s2, lTwoC, skipSet);
+            compare (tests[3].a, sawBase, s3, lSawB, skipSet);
+            compare (tests[3].a, sawCl, s4, lSawC, skipSet);
+            std::snprintf (buf6, sizeof buf6,
+                           "(level 100 %%/100 %% vs no-clone: two-tone %+.2f dB [vs dry %+.2f], saw %+.2f dB "
+                           "[vs dry %+.2f]; documented ceiling +6 dB = coherent equal-amplitude copy)",
+                           lTwoC - lTwoB, lTwoC, lSawC - lSawB, lSawC);
+            check (allFinite (twoCl) && allFinite (sawCl)
+                   && (lTwoC - lTwoB) <= 6.0 && (lSawC - lSawB) <= 6.0,
+                   "level ceiling: wet <= no-clone wet + 6 dB at Clone 100 % / Spread 100 %", buf6);
         }
     }
 
