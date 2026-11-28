@@ -1,20 +1,25 @@
-# SpectralStretch v5 — Architecture Reference
+# SpectralStretch v5/v6 — Architecture Reference
 
-> **Fork note (task 00).** This document ships in the **specfreeze6 fork** (plugin
-> `SpectralStretch6`, code `SpS6`, v6.0.0): the engine + tests are unchanged from the
-> frozen specfreeze5, but the fork ships **no custom UI** — `PluginProcessor::createEditor()`
-> returns `nullptr` and hosts fall back to their default editor (Bitwig's built-in
-> parameter UI; the JUCE Standalone wrapper uses `juce::GenericAudioProcessorEditor`).
-> The custom-UI implementation lives in the **frozen `specfreeze5`** (`Source/Ui*.*`,
-> plugin `SpectralStretch5`/`SpSt`); its §5 UI notes there are the reference for the
-> later UI merge. The engine sections below are unchanged and authoritative.
+> **Fork note.** This document ships in the **specfreeze6 fork** (plugin
+> `SpectralStretch6`, code `SpS6`, v6.0.0). The engine started as a copy of the frozen
+> specfreeze5 and has since **diverged** (fork tasks 01/01b sine limiter, 02/02b formant,
+> 03 harmonic cloning; task 04 withdrawn). The fork ships **no custom UI**:
+> `PluginProcessor::createEditor()` returns `nullptr` and `hasEditor()` is `false`, so
+> hosts fall back to their default editor (Bitwig's built-in parameter UI; the JUCE
+> Standalone wrapper uses `juce::GenericAudioProcessorEditor`). The custom-UI
+> implementation lives only in the **frozen `specfreeze5`** (`Source/Ui*.*`, plugin
+> `SpectralStretch5`/`SpSt`); its documentation has moved to **Appendix §5** as the
+> reference for the later UI merge. The engine sections below are authoritative.
 >
 > **Task numbering (read before cross-referencing).** This doc carries **two** task
 > number series: the inherited **specfreeze5-era** numbers (01 = UI-blank fix, 07 =
-> sub-bin bias, 08 parked, 13–18 UI, 20 = VST3 crash — see §5 and §9) and the **fork's
-> restarted** queue (`tasks/00-fork-setup` done; `tasks/01-sine-limiter-strength`, 02–10
-> pending). They are independent: the fork's **task 01 (sine limiter strength)** is not
-> the specfreeze5-era **task 01 (UI blank)**. Context disambiguates each mention.
+> sub-bin bias, 08 parked, 13–18 UI, 20 = VST3 crash — see Appendix §5 and §9) and the
+> **fork's restarted** queue. Fork status (2026-11-28): **done** — 00 fork setup, 01/01b
+> sine limiter, 02/02b formant, 03 harmonic cloning; **withdrawn** — 04 partial FM;
+> **dropped** — 09 stereo unison; **queued** — 05 spectral comb, 06 noise shimmer, 07
+> harmonic blur, 08 pluck, 10 performance. The two series are independent: the fork's
+> **task 01 (sine limiter strength)** is not the specfreeze5-era **task 01 (UI blank)**.
+> Context disambiguates each mention.
 
 A precise map of the engine for future agent sessions (you read the root `AGENTS.md` first,
 then exactly one brief from `tasks/`) and for the user. Per AGENTS.md, every task keeps the
@@ -24,7 +29,7 @@ name, not line numbers (they drift).
 
 ## 1. What this is
 
-**SpectralStretch** is a JUCE VST3 + Standalone plugin ("CustomAudio", code `SpSt`,
+**SpectralStretch** is a JUCE VST3 + Standalone plugin ("CustomAudio", code `SpS6`,
 `Source/PluginProcessor.cpp`) that is a **spectral sine-resynthesis time-stretcher**: it
 re-synthesises the incoming stereo stream as a per-channel bank of up to 512 sinusoidal
 partials (SIMD complex rotors, `PartialBank.h`) plus an optional band-shaped noise layer
@@ -49,13 +54,15 @@ the biased v4, which the sacred rule explicitly allows ("better is allowed").
 (exit code of the `engine_tests` test). `KNOWN-ISSUE` lines (`checkKnown`) are documented,
 task-owned engine limitations: they print but never fail the suite, and the owning brief must
 promote them to real `check`s (passing) when the limitation is resolved. Observed state
-(task 07 landed, 2026-11-28): **100% pass, 0 FAIL, 0 KNOWN-ISSUE, ~17.6 s wall clock** —
+(task 07 landed, 2026-11-28): **100% pass, 0 FAIL, 0 KNOWN-ISSUE, 57 checks, ~20 s
+(ctest 2/2)** —
 task 07's fractional-speed finding was a real (v4-inherited) sub-bin bias and is now **fixed**;
 its `checkKnown` was promoted to a real phase-invariant + drift-free `check` (see §8/§9).
 
 ## 2. Module map
 
-`Source/` (engine files are small on purpose, ~160–340 lines each):
+`Source/` (engine files are kept small on purpose; `run_tests.cpp` and `vst3smoke.cpp`
+are the test tools):
 
 | File | Role | Key functions |
 |---|---|---|
@@ -64,15 +71,15 @@ its `checkKnown` was promoted to a real phase-invariant + drift-free `check` (se
 | `PartialBank.h` | Per-channel synthesis voices | `PartialBank::render` (AVX2/FMA or scalar), `NoiseLayer` (overlap-add ring, `nextAngle` xorshift) |
 | `EngineCore.cpp` | Setup, reset, per-sample render, playhead, frame loading | `allocate`, `prepare`, `reprepare`, `autoFFTSize`, `resetSynth`, `renderSample`, `advancePlayhead`, `copyRange`, `loadFrameN` |
 | `Analysis.cpp` | Short-window + noise-layer analysis | `prepareShortAnalysis`, `prepareNoise`, `hannKernelLut`, `addBandPower`, `shortBandPower`, `estimateNoiseShape`, `updateNoise` (step 9) |
-| `Partials.cpp` | Per-hop orchestrator, peak picking, tracking, rotor/amplitude updates | `analyseAndPrepare` (orchestrator), `pickPeaks` (steps 1–3), `trackPartials` (7), `updateRotors` (8) |
+| `Partials.cpp` | Per-hop orchestrator, peak picking, cloning, tracking, rotor/amplitude updates | `analyseAndPrepare` (orchestrator), `pickPeaks` (steps 1–3), `appendClonePeaks` (6b), `trackPartials` (7), `updateRotors` (8) |
 | `Shaping.cpp` | The v5 artistic stages + sub-bin calibration | `buildCalibration` (task 07), `refinePeaks` (4, sub-bin + **formant envelope warp** + sine limiter + tilt), `applyLoudnessGate` (5), `envelopeLock` (6) |
-| `run_tests.cpp` | Offline test tool + WAV renderer (no JUCE) | `renderNew` / `renderOld`, `runJobs` (render pool), `compare`, `diffStats`, `toneDb` / `tonePhase`, `check` / `checkKnown`, sections 1–7 (+ 3b) |
-| `PluginProcessor.cpp/.h` | JUCE APW glue | APVTS params + 20 ms smoothing, `prepareToPlay`, `timerCallback` (deferred FFT-size swap), `processBlock` (mix/gain/enable) |
-| `UiTheme.h/.cpp` | Standing UI theme (task 13) — palette tokens, fonts, spacing, shared drawing helpers, the sharp scrollbar LAF (task 19) | `drawSharpBox`, `drawText`, `drawSectionTitle`, `bg/panel/line/text/muted/accent`, `s1..s4`, `SharpLookAndFeel` |
-| `UiControls.h/.cpp` | Sharp control primitives (task 13) — APVTS-bound widgets for the UI | `UiBound` (value get/set + repaint), `UiSquareKnob`, `UiMeter`, `UiSwitch`, `UiSegmented`, `UiStepper`, `UiSectionPanel` |
-| `UiEditor.h/.cpp` | The custom editor (task 14) — the spec §2 vertical section stack, sizes, slots, task-19 fit (Viewport/Column) | `SpectralStretchEditor` (8-section column in a `juce::Viewport`, 560×760 / 420×560, content min 992px), `SpectralStretchEditor::Column` (min-clamped stack), `UiEditor::PlaceholderSlot` (task 17/18 slots, `install()`), `UiEditor::StatusReadout` (HEADER readout), `UiEditor::HeaderRow` (`enabled` switch) |
-| `UiSpectrum.h/.cpp` | SPECTRUM hero display (task 17) — live partials + residual spectrograph from a read-only engine snapshot | `UiSpectrum` (30 fps `juce::Timer` → `getEngineSpectrumView()`, log-Hz grid + linear bonus axis, accent partial bars, residual band fill, top-right readout; `paint` reads only the stored `SpectrumView`) |
-| `UiPlayhead.h/.cpp` | PLAYHEAD / buffer strip (task 18) — playhead position + buffer contents from the same read-only snapshot (spec §4, R7) | `UiPlayhead` (30 fps `juce::Timer` → `getEngineSpectrumView()`, 2.0 s window tab 0.5–8 s; one x-mapping `x = right − (writeCount − i)/(W·fs)·width`; buffer waveform, write head, playhead + 2px cap, M-sample analysis-window bracket, latency tick, lookback-gap shading, right-side tabular readout; `paint` reads only the stored `SpectrumView`) |
+| `run_tests.cpp` | Offline test tool + WAV renderer (no JUCE) | `renderNew` / `renderOld`, `runJobs` (render pool), `compare`, `diffStats`, `toneDb` / `tonePhase`, `check` / `checkKnown`, sections 1, 1b, 2, 3, 3b, 4, 5, 6 |
+| `vst3smoke.cpp` | Headless in-process VST3 host harness (the second ctest test) | VST3 discovery → instantiate → `prepareToPlay` → 1 s render → `hasEditor()` / `createEditor()` contract → `GenericAudioProcessorEditor` (TreeView) default-UI check |
+| `PluginProcessor.cpp/.h` | JUCE APW glue | APVTS params + 20 ms smoothing (15 ms for `enabled`), `prepareToPlay`, `getStateInformation` / `setStateInformation`, `timerCallback` (deferred FFT-size swap), `processBlock` (mix/gain/enable), `createEditor()` → `nullptr` |
+
+The fork has **no `Ui*` files**: they were deleted in task 00 and exist only in the frozen
+specfreeze5 (`UiTheme`, `UiControls`, `UiEditor`, `UiSpectrum`, `UiPlayhead`). Their
+reference documentation is in Appendix §5.
 
 The per-hop pipeline is **one method per step**; the header comment in `Partials.cpp` is
 canonical — reproduced here:
@@ -83,11 +90,13 @@ canonical — reproduced here:
 | 4 | `refinePeaks` | `Shaping.cpp` | refine freq/amp/phase (parabolic, window-centre phase); **formant envelope warp + sine limiter + spectral tilt live here** |
 | 5 | `applyLoudnessGate` | `Shaping.cpp` | loudness gate ("peak killer") + output energy compensation `ch.comp` |
 | 6 | `envelopeLock` | `Shaping.cpp` | short-window band-energy lock (attack boost / echo cut) → per-band `envGain` |
+| 6b | `appendClonePeaks` | `Partials.cpp` | (task 03) one ghost per live peak at `cloneShift`, merged ascending; runs after step 6, before step 7 |
 | 7 | `trackPartials` | `Partials.cpp` | match peaks to tracked slots, births, frequency-sorted order, dying-slot fades |
 | 8 | `updateRotors` | `Partials.cpp` | phase lock, amplitude steps (release hook); **phase decorrelation lives here** |
 | 9 | `updateNoise` | `Analysis.cpp` | noise-layer frame: random-phase spectra → iFFT → Hann → overlap-add into the ring |
 
-All nine steps run from `analyseAndPrepare` (`Partials.cpp`) once per hop, in that order.
+All steps (1–9 plus 6b) run from `analyseAndPrepare` (`Partials.cpp`) once per hop, in
+that order.
 Per-sample synthesis is separate: `renderSample` (`EngineCore.cpp`) renders the sine bank
 plus one ring sample per channel.
 
@@ -321,11 +330,20 @@ smoothed over 20 ms (`kSmoothSeconds`) exactly like `pitch`/`formant`.
 `fftSize` choices are `1024/2048/4096/8192/Auto` (default **Auto**, index 4, so saved
 states with 0–3 keep their meaning), `interpolationMode` choices are `Linear/Cubic/Off
 (stepped)` (default **Cubic**, index 1, so old bool states 0.0→Linear / 1.0→Cubic survive).
-All controls are smoothed over 20 ms (`kSmoothSeconds`) before reaching the engine;
+All parameter changes are smoothed before reaching the engine — 20 ms (`kSmoothSeconds`)
+for every value except `enabled`, which uses a 15 ms fade (`kEnableFadeSeconds`);
 `mix`/`gain`/`enabled` live only in the plugin (dry is `engine.delayedDry`, delayed by
 exactly the engine latency, soft-limited at knee 0.95).
 
-## 5. UI theme & control primitives (task 13)
+## 5. Appendix — frozen specfreeze5 UI reference (not part of this fork)
+
+> **STATUS (task 00): reference only — none of this UI code is in `specfreeze6`.**
+> All `Ui*` files were deleted when the fork was created;
+> `createEditor()` returns `nullptr` and `hasEditor()` is `false`. This section documents
+> the **frozen specfreeze5** custom-UI prototype and is retained as the reference/spec for
+> the later UI merge. Statements below that read as current ("`createEditor()` now
+> returns…", the `vst3smoke` live-tree dump, etc.) describe the frozen plugin, not this
+> repo.
 
 The UI spec is `tasks/12-ui-overview.md` (§1 = the standing theme). The "sharp, no blobs"
 rule is enforced by a **static audit, not a screenshot** (headless, spec §7):
@@ -374,8 +392,10 @@ are the six token definitions in `UiTheme.cpp`.
 
 ### Editor skeleton (task 14)
 
-`createEditor()` now returns a custom **`SpectralStretchEditor`** (`UiEditor.h/.cpp`) —
-`GenericAudioProcessorEditor` is gone. It is the spec §2 stack: **one vertical column of
+In the frozen specfreeze5, `createEditor()` returned a custom
+**`SpectralStretchEditor`** (`UiEditor.h/.cpp`); the fork returns `nullptr` and hosts use
+`GenericAudioProcessorEditor`/their own default editor. It is the spec §2 stack: **one
+vertical column of
 eight full-width sections, top → bottom, in exactly this order** (the constructor's
 `addChildComponent` chain is the conformance anchor — audit greps it):
 
@@ -497,8 +517,9 @@ placeholder, mapped per-platform by `DefaultFontInfo::getRealFontName`,
 juce_Fonts_linux.cpp:117-124); `readoutFont()` now builds on `monoFace()`, mirroring the
 existing `sansFace()` pattern.
 
-**Verification (ladder + gates).** `vst3smoke` phase 5 (the task-01 extension) dumps the
-live tree at 420×560 / 560×760 / 900×900: all eight sections non-zero and inside the
+**Verification (ladder + gates).** In the frozen plugin, `vst3smoke`'s custom-editor phase
+dumped the live tree at 420×560 / 560×760 / 900×900 (the fork's `vst3smoke` instead
+asserts the no-editor contract — see §9, task 20): all eight sections non-zero and inside the
 editor, both displays installed and non-zero, the grip **ABSENT**, and at 560×760 the
 HEADER + SPECTRUM + PLAYHEAD + first control section all on-screen. The ladder A/B (column
 as a direct child, no Viewport, scratch branch) left the sections *still* invisible —
@@ -961,7 +982,7 @@ suite-wide (sections 2/3/4 reuse section 1's renders), dedupes jobs *within* a b
 and executes the fresh renders on a work-stealing pool of `min(hw, 16)` threads — legal
 because of §6. Section 4(a)'s determinism renders are `force`d (cache-bypassing) so they
 are two genuine executions. The run ends with a `render pool: N requested, M executed,
-K reused` counter (currently 275 / 220 / 55) — don't assume, read it.
+K reused` counter (currently 264 / 212 / 52) — don't assume, read it.
 
 **Cost of adding a check.** Only its *own fresh* renders cost time (deduped + parallelized):
 a check reusing existing renders is ~free; a new (signal, settings) pair costs one render of
@@ -1108,7 +1129,10 @@ that size (~0.2–0.5 s @ 48 kHz for a 2–4 s signal), not ~20 s.
   `createEditor()` — the frame that crashed pre-fix. Headless-safe: it never creates a
   `ComponentPeer`, so no display is needed. Evidence: pre-fix bundle → SIGSEGV in
   `getWidth()` (exit 139, identical to the Bitwig cores); post-fix bundle → all checks pass,
-  exit 0.
+  exit 0. **Fork (task 00):** `vst3smoke` was rewritten for the fork's default-UI contract —
+  it asserts `hasEditor() == false` / `createEditor() == nullptr` and sizes a
+  `GenericAudioProcessorEditor` (TreeView, one entry per parameter); the custom-editor
+  phases above are history from the frozen specfreeze5.
 * **Task 01 (FIXED) — UI rendered blank in a live host; plugin-side grip resize slow +
   artefacts.** The editor painted only its background + the bottom-right grip; none of the
   eight sections. **Root cause A (blank):** a paint-tree bug, not layout/clip — (1) in this
@@ -1136,35 +1160,36 @@ that size (~0.2–0.5 s @ 48 kHz for a 2–4 s signal), not ~20 s.
   KNOWN-ISSUE. **Verification:** `vst3smoke` tree dump (8 sections non-zero inside the
   editor, both displays installed, grip ABSENT, HEADER/SPECTRUM/PLAYHEAD/first-control
   on-screen @560×760) + headless snapshot PNGs render the full UI (pre-fix snapshot =
-  uniform bg + 18×18 grip = the user's screenshot). Full walkthrough: §5 "Rendering &
-  resize (task 01)".
-* **Two intentional `-Wfloat-equal` warnings** — the `!= 0.0f` fast-path comparisons in
-  `Shaping.cpp::refinePeaks` (`spectralTilt`) and `Partials.cpp::updateRotors`
-  (`pitchSemis`/`refractor` `needRatio` guard). They pick the exact-v4 code path; **do not
-  "fix" them** (AGENTS.md).
-* **Stale note in AGENTS.md:** its "~75 s" ctest estimate predates task 06; the suite now
-  runs in ~16 s (observed 15.99 s).
+  uniform bg + 18×18 grip = the user's screenshot). Full walkthrough: Appendix §5
+  "Rendering & resize (task 01)".
+* **Three intentional `-Wfloat-equal` comparisons** — the `!= 0.0f` fast-path guards in
+  `Shaping.cpp::refinePeaks` (`formantSemis`, `spectralTilt`) and
+  `Partials.cpp::updateRotors` (`pitchSemis`/`refractor`/`cloneSpread` `needRatio` guard).
+  They pick the exact no-op code path; **do not "fix" them** (AGENTS.md). Each site keeps
+  its scoped `-Wfloat-equal` pragma.
+* **Test-suite timing:** ctest is ~20 s on this machine (engine battery 57 PASS /
+  0 FAIL / 0 KNOWN-ISSUE, ~19.5 s; `vst3smoke` ~0.5 s).
 
 ## 10. Build & run quick reference
 
 ```bash
-cd specfreeze5
+cd specfreeze6
 cmake -B build -DSPECTRALSTRETCH_BUILD_TESTS=ON        # one-time configure (JUCE via FetchContent; tests default OFF)
-cmake --build build --target SpectralStretch5Tests -j  # offline engine + tests (no JUCE)
-ctest --test-dir build --output-on-failure             # ~18 s; two tests: engine_tests (0 FAIL, 0 KNOWN-ISSUE) + vst3smoke (host load, 1 s render, editor path)
-cmake --build build --target SpectralStretch5 -j       # JUCE plugin (VST3 + Standalone)
+cmake --build build --target SpectralStretch6Tests -j  # offline engine + tests (no JUCE)
+ctest --test-dir build --output-on-failure             # ~20 s; two tests: engine_tests (57 PASS, 0 FAIL, 0 KNOWN-ISSUE) + vst3smoke (host load, 1 s render, default-UI contract)
+cmake --build build --target SpectralStretch6 -j       # JUCE plugin (VST3 + Standalone)
 ```
 
-* Test binaries: `build/SpectralStretch5Tests` (ctest: `engine_tests`) and
+* Test binaries: `build/SpectralStretch6Tests` (ctest: `engine_tests`) and
   `build/vst3smoke` (ctest: `vst3smoke`, task 20). Run `engine_tests` directly for the full
   PASS/FAIL/KNOWN-ISSUE transcript, or with a WAV file for A/B renders (see §8 CLI mode).
-  `vst3smoke <path-to-SpectralStretch5.vst3>` loads a VST3 bundle the way a host does —
-  instantiate, render ~1 s, and run the editor-creation path — the standing "ran in a
-  host" regression test (see §9, task 20).
-* Plugin artefacts (copied after build): `build/SpectralStretch5_artefacts/VST3/SpectralStretch5.vst3`
-  and `build/SpectralStretch5_artefacts/Standalone/SpectralStretch5`.
+  `vst3smoke <path-to-SpectralStretch6.vst3>` loads a VST3 bundle the way a host does —
+  instantiate, render ~1 s, and assert the default-UI (`hasEditor() == false`) contract —
+  the standing "ran in a host" regression test (see §9, task 20).
+* Plugin artefacts (copied after build): `build/SpectralStretch6_artefacts/VST3/SpectralStretch6.vst3`
+  and `build/SpectralStretch6_artefacts/Standalone/SpectralStretch6`.
 * AVX2/FMA are on by default on x86-64 (`SPECTRALSTRETCH_AVX2`); the engine has a scalar
   fallback in `PartialBank::render` if you build without them.
-* Do not read: `archive/`, `specfreeze5/build/` (artefacts), `tests/SpectralEngineOLD.h`
-  (reference only — compare quality against it, never copy from it), `Source/run_tests`
-  (binary). See AGENTS.md.
+* Do not read: `archive/`, `specfreeze5/build/` and `specfreeze6/build/` (artefacts),
+  `tests/SpectralEngineOLD.h` (reference only — compare quality against it, never copy from
+  it), `Source/run_tests` (binary). See AGENTS.md.
