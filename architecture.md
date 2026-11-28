@@ -23,16 +23,19 @@ must reconstruct the input at least as well as v4 — never worse, and better is
 `ctest` asserts this relatively: v5's wet-vs-dry SNR and level deviation must be no worse than
 v4's by more than 0.25 dB (`run_tests.cpp`, section 1). Every feature's default value is an
 exact no-op, and the code is written so default values take no-op *code paths* (e.g. the
-`phaseDecorrelation > 0` guard in `updateRotors`), which is why v5-at-defaults is currently
-observed **bit-identical** to v4 (the reconstruction battery prints `max|diff vs v4| = 0` as
-information only — bit-exactness is a load-bearing property of the default path, not the gate).
+`phaseDecorrelation > 0` guard in `updateRotors`), so every default takes a no-op code path.
+The reconstruction battery prints `max|diff vs v4|` as **information only** (it is not the
+gate): it was 0 while v5-at-defaults matched v4 bit-for-bit, and is now small-but-nonzero
+(e.g. ~0.07) because task 07 made v5's sub-bin estimate unbiased — v5 is now *better* than
+the biased v4, which the sacred rule explicitly allows ("better is allowed").
 
 **ctest is the oracle.** Green means 0 `FAIL` lines; only `FAIL` fails the run
 (exit code of the `engine_tests` test). `KNOWN-ISSUE` lines (`checkKnown`) are documented,
 task-owned engine limitations: they print but never fail the suite, and the owning brief must
 promote them to real `check`s (passing) when the limitation is resolved. Observed state
-(2026-11-27, commit `9eb4ccb`): **100% pass, 0 FAIL, 0 KNOWN-ISSUE, ~16 s wall clock** —
-task 07 has not run yet, so expect one new KNOWN-ISSUE line once it lands (see §8).
+(task 07 landed, 2026-11-28): **100% pass, 0 FAIL, 0 KNOWN-ISSUE, ~17.6 s wall clock** —
+task 07's fractional-speed finding was a real (v4-inherited) sub-bin bias and is now **fixed**;
+its `checkKnown` was promoted to a real phase-invariant + drift-free `check` (see §7/§8).
 
 ## 2. Module map
 
@@ -46,8 +49,8 @@ task 07 has not run yet, so expect one new KNOWN-ISSUE line once it lands (see �
 | `EngineCore.cpp` | Setup, reset, per-sample render, playhead, frame loading | `allocate`, `prepare`, `reprepare`, `autoFFTSize`, `resetSynth`, `renderSample`, `advancePlayhead`, `copyRange`, `loadFrameN` |
 | `Analysis.cpp` | Short-window + noise-layer analysis | `prepareShortAnalysis`, `prepareNoise`, `hannKernelLut`, `addBandPower`, `shortBandPower`, `estimateNoiseShape`, `updateNoise` (step 9) |
 | `Partials.cpp` | Per-hop orchestrator, peak picking, tracking, rotor/amplitude updates | `analyseAndPrepare` (orchestrator), `pickPeaks` (steps 1–3), `trackPartials` (7), `updateRotors` (8) |
-| `Shaping.cpp` | The v5 artistic stages | `refinePeaks` (4, sine limiter + tilt), `applyLoudnessGate` (5), `envelopeLock` (6) |
-| `run_tests.cpp` | Offline test tool + WAV renderer (no JUCE) | `renderNew` / `renderOld`, `runJobs` (render pool), `compare`, `diffStats`, `toneDb`, `check` / `checkKnown`, sections 1–4 |
+| `Shaping.cpp` | The v5 artistic stages + sub-bin calibration | `buildCalibration` (task 07), `refinePeaks` (4, sub-bin + sine limiter + tilt), `applyLoudnessGate` (5), `envelopeLock` (6) |
+| `run_tests.cpp` | Offline test tool + WAV renderer (no JUCE) | `renderNew` / `renderOld`, `runJobs` (render pool), `compare`, `diffStats`, `toneDb` / `tonePhase`, `check` / `checkKnown`, sections 1–4 (+ 3b) |
 | `PluginProcessor.cpp/.h` | JUCE APW glue | APVTS params + 20 ms smoothing, `prepareToPlay`, `timerCallback` (deferred FFT-size swap), `processBlock` (mix/gain/enable) |
 
 The per-hop pipeline is **one method per step**; the header comment in `Partials.cpp` is
@@ -82,10 +85,15 @@ latency `M + hop` = 1088):
    are rejected (≤ 4 bins & > 20×, or within 8 bins & > 100×); the strongest `bankSize` by
    `selTilt`-weighted score (selection weighting only, never level) are kept, still sorted by
    frequency.
-3. **Step 4, refinement + shaping** (`refinePeaks`) — parabolic (log-magnitude) peak
-   interpolation `pb ∈ [−0.5, 0.5]`, `freq = (k+pb)·binHz`, amplitude from Hann coherent gain
-   `4/N`; the sinusoid phase *at the window centre* (`arg X[k] + πk`). The **unshaped**
-   amplitude is stored as `pkAmpRaw` **before** the Sine Limiter (`softLimit`: linear up to
+3. **Step 4, refinement + shaping** (`refinePeaks`) — the sub-bin position is a **calibrated unbiased** estimate (task 07): the 3-bin log-parabolic
+    fit `pb = 0.5(l0−l2)/(l0−2l1+l2)` is a monotone but *biased* function of the true offset δ
+    for the Hann window, so `buildCalibration()` (built in `allocate`, N-dependent) inverts it
+    once per FFT size into a 4096-point `pb → δ` table plus the exact peak-amplitude correction
+    `gain(δ) = |W(0)|/|W(δ)|` (≤ 1.178). `refinePeaks` interpolates the table:
+    `freq = (k+δ)·binHz`, `magPk = mag·gain(δ)`, then the Hann coherent gain `4/N`; flat
+    profiles (`den ≥ −1e−6`, e.g. a noise floor) fall back to the bin centre with gain 1, and
+    the sinusoid phase *at the window centre* (`arg X[k] + πk`) is unchanged. The **unshaped**
+    amplitude is stored as `pkAmpRaw` **before** the Sine Limiter (`softLimit`: linear up to
    the threshold, then leveling off toward 2× threshold; off at threshold ≥ 1 or ≤ 0) and the
    Spectral Tilt (`Gain(f) = (f/1 kHz)^tilt`).
 4. **Step 5, loudness gate + compensation** (`applyLoudnessGate`) — partials louder than
@@ -190,9 +198,11 @@ exactly the engine latency, soft-limited at knee 0.95).
   two forced, cache-bypassing renders), and independent renders are thread-safe — this is
   exactly what task 06's render pool (`runJobs`) relies on to fan work over
   `min(hardware_concurrency, 16)` workers.
-* The bit-identical-at-defaults property vs v4 is load-bearing, not coincidental: it is what
-  lets the "never worse than v4" gate read as a flat line (0.0 dB) today, and any feature
-  that changes the default path breaks it visibly.
+* The **v5-vs-v5** bit-identity of the default path (same seed → same wet; off/linear/cubic
+  identical at 100% speed / 0 st) is load-bearing and still asserted (§3/§4). The *v5-vs-v4*
+  bit-identity is information only and is **no longer true** — task 07 made v5's sub-bin
+  estimate unbiased, so v5 now differs from the biased v4. That is the intended "better is
+  allowed" improvement, not a regression (the never-worse gate still reads ≤ 0.03 dB).
 * In the plugin the engine is shared with the message thread (mid-playback FFT-size swap),
   so `processBlock` and `timerCallback` both take `engineLock`.
 
@@ -247,6 +257,13 @@ Two modes: the synthetic suite (no args) and a CLI WAV renderer.
   440 Hz tail: release 0 gone, release 0.5 clearly audible), energy preservation (gates
   never add energy; floor gate keeps level within 1 dB), all controls extreme at once
   (finite).
+* **3b. fractional-speed stationary tone** (task 07) — a stationary 220 Hz tone stretched to
+  0.5×, measured phase-invariantly (`toneDb` energy at 220/110 Hz, `tonePhase` offset vs dry
+  in 50 ms windows): asserts the wet is the correct pitch (220 Hz) within 1 dB of the dry,
+  with no energy ≥ 30 dB down at 110 Hz, and **drift-free** (phase sweep < 5° over 4 s) with
+  no per-granule wander (jitter < 5°) — the "no sub-bin bias" gate. Raw sample-aligned SNR is
+  reported for information only: a correct 0.5× stretch carries a constant deterministic
+  phase offset, so raw SNR is a metric artifact, not a defect.
 * **4. phase decorrelation** — (a) determinism (two forced renders, max|diff| == 0),
   (b) mono L==R at depth 0, L≠R at 0.7, (c) energy within 1 dB of defaults on every
   signal, (c2) steady 440 Hz stays well above the noise floor.
@@ -269,9 +286,11 @@ settling.
 **`check` vs `checkKnown`.** Both print `[PASS]`/`[FAIL]` or `[PASS]`/`[KNOWN-ISSUE]` plus a
 detail string. `check` failure increments `g_fail` → non-zero exit → ctest FAIL. `checkKnown`
 increments `g_known` only → always green. Ownership model: a KNOWN-ISSUE line belongs to the
-brief that must fix it (that brief promotes it to a real `check` and makes it pass). Today
-the suite contains **zero** `checkKnown` calls; expect task 07 to add the fractional-speed
-one.
+brief that must fix it (that brief promotes it to a real `check` and makes it pass). Task 07
+added one `checkKnown` (the fractional-speed 0.5× finding) and, once the sub-bin bias was
+fixed in `refinePeaks`/`buildCalibration`, **promoted it to a real `check`** (the
+phase-invariant + drift-free gate in section 3b above). The suite again contains **zero**
+`checkKnown` calls → 0 FAIL, 0 KNOWN-ISSUE.
 
 **CLI WAV mode.** `run_tests <in.wav> [bank] [residual%] [speed%] [pitch_st] [refractor%]`
 renders the file through v5, writes `<in>_resynth.wav` (same basename + `_resynth.wav`,
@@ -292,13 +311,27 @@ that size (~0.2–0.5 s @ 48 kHz for a 2–4 s signal), not ~20 s.
 
 ## 8. Known issues & parked work
 
-* **Task 07 (TODO, not yet run):** at 0.5× speed a stationary tone's wet-vs-dry SNR is
-  ~−3 dB for **every** interpolation mode, *including the v4-equivalent default* with which
-  v5 is bit-identical (~43 dB at exactly 100%). Reported by task 05; `tasks/07-fractional-speed-snr.md`
-  will first add a `checkKnown` line (suite stays green: KNOWN-ISSUE never fails), then
-  decide with evidence whether it is a phase artifact (keep, document) or a real bug (fix,
-  promote to `check`). **Expect after it lands:** 0 FAIL, **1 KNOWN-ISSUE** (or 0 if the bug
-  is fixed and the line promoted), same ~16 s class.
+* **Task 07 (FIXED) — fractional-speed sub-bin bias.** A stationary tone at 0.5× scored
+  ~−3 dB wet-vs-dry SNR in **every** interpolation mode, *including the v4-equivalent
+  default* (~43 dB at exactly 100%). **Root cause (confirmed, `tests/bias07.cpp`):** the 3-bin
+  log-parabolic estimator `pb = 0.5(l0−l2)/(l0−2l1+l2)` in `refinePeaks` is a *biased*
+  function of the true sub-bin offset for the Hann window — 220.00 Hz → 220.307 Hz
+  (+0.307 Hz), 440 → −0.349 Hz, 110 → −0.371 Hz — so at fractional speed the rotor
+  beats against the source (the ~0.3 Hz beat ≈ the −3 dB). v4 has the same estimator
+  (a v4-inherited bug; fixing it in v5 is in scope — "better is allowed"). **Fix (brief
+  option 3, calibrated inverse map):** `buildCalibration()` inverts the monotone `pb(δ)` map
+  once per FFT size (bisection over a 4096-point grid) into a `pb → δ` table plus the exact
+  peak-amplitude correction `gain(δ) = |W(0)|/|W(δ)|` (≤ 1.178); `refinePeaks` reads
+  `δ` and `gain(δ)` from the table (`freq = (k+δ)·binHz`, `magPk = mag·gain(δ)`);
+  the flat-peak `den ≥ −1e−6` fallback and the ±0.5 clamp are preserved. **Before
+  → after:** 0.5× stationary 220 Hz — wet 220 Hz −8.8 dB (dev −2.81) →
+  **−6.0 dB (dev +0.00)**; 110 Hz −57.7 dB (49 under) → **−138.3 dB (132 under)**;
+  phase jitter 1.784 rad → **0.000**, sweep −0.361 → **+0.000 rad**; raw SNR −2.8
+  → 14.3 dB (v4 unchanged at −2.8); 1.0× 90.0 → **92.0 dB**; square 220 (defaults)
+  42.9 → **89.1 dB**. `checkKnown` promoted to a real phase-invariant + drift-free
+  `check` (suite 0 FAIL / 0 KNOWN-ISSUE). **No deprecated bit-exact check needed removing
+  or relaxing** — they are v5-vs-v5 and all still pass.
+
 * **Task 08 (PARKED)** — `tasks/archive/08-bigger-diffuse-doc.md`: a more aggressive phase
   decorrelation than the shipped 0.8 rad × depth cap. Parked, not on the queue; documentation
   only if ever picked up. Never treat `tasks/archive/` entries as briefs.

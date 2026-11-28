@@ -337,6 +337,18 @@ namespace
         return 20.0 * std::log10 (amp + 1e-12);
     }
 
+    // phase (radians, -pi..pi) of the tone at `freq` at the centre of [from, to), same convention as toneDb
+    double tonePhase (const Audio& a, double freq, size_t from, size_t to)
+    {
+        double re = 0, im = 0;
+        for (size_t i = from; i < to; ++i)
+        {
+            const double ph = 2.0 * kPi * freq * static_cast<double> (i) / a.fs;
+            re += a.l[i] * std::cos (ph); im += a.l[i] * std::sin (ph);
+        }
+        return std::atan2 (im, re);
+    }
+
     Audio make (double fs, double seconds) { Audio a; a.fs = fs; a.l.assign (static_cast<size_t> (fs * seconds), 0.0f); a.r = a.l; return a; }
 
     template <class Gen> Audio makeSig (double fs, double seconds, Gen gen)
@@ -895,6 +907,149 @@ int main (int argc, char** argv)
         bool ok = true;
         for (auto& t : tests) { Audio& w = res ().wet; ok = ok && allFinite (w); }
         check (ok, "all controls extreme at once: output finite on every test signal", "");
+    }
+
+    // ---- 3b. fractional-speed stationary tone (task 07) ----------------------------------
+    // Finding (reported by task 05): at 0.5x speed a stationary 220 Hz tone scores ~ -3 dB
+    // wet-vs-dry SNR in EVERY interpolation mode, including the v4-equivalent default with
+    // which v5 is bit-identical, vs ~ +43 dB at exactly 100%.
+    // -3 dB is a tell: equal-amplitude same-frequency sines with a uniformly RANDOM phase
+    // offset average exactly 20*log10(sqrt(0.5)) = -3.01 dB, and an ORTHOGONAL (wrong-
+    // frequency, equal-energy) signal also gives -3 dB. So first locate the wet's energy
+    // phase-invariantly (toneDb sweep: 220 Hz = correct pitch, 110 Hz = octave-down bug),
+    // then characterise the wet's 220 Hz phase offset vs the dry in ~50 ms windows over
+    // time (flat = constant offset; wandering = per-granule re-estimation; steady drift =
+    // rate mismatch), and confirm v4 shows the same. Decision matrix in
+    // tasks/07-fractional-speed-snr.md. No audio path in this environment: the pitch+level
+    // (1) and phase (2) evidence below are the audibility proxy.
+    std::printf ("\n== 3b. fractional-speed stationary tone (task 07) ==\n");
+    const Audio tone220 = makeSig (fs, 4.0, [&] (size_t i, float& l, float& r)
+    { l = r = 0.5f * static_cast<float> (std::sin (2 * kPi * 220.0 * static_cast<double> (i) / fs)); });
+    {
+        std::vector<Job> jobs;
+        auto addJob = [&] (const Audio& in, const Settings& s, int engine)
+        {
+            Job j; j.in = &in; j.s = s; j.engine = engine;
+            jobs.push_back (j);
+        };
+        { Settings s; s.speed = 0.5f; addJob (tone220, s, 0); }                       // v5, cubic (= v4 behaviour)
+        { Settings s; s.speed = 0.5f; s.interp = ss::Interp::linear; addJob (tone220, s, 0); }
+        { Settings s; s.speed = 0.5f; s.interp = ss::Interp::off;    addJob (tone220, s, 0); }
+        { Settings s; s.speed = 0.5f; addJob (tone220, s, 1); }                       // v4, 0.5x
+        addJob (tone220, Settings (), 0);                                             // v5, 1.0x (control)
+        addJob (tone220, Settings (), 1);                                             // v4, 1.0x (control)
+        runJobs (jobs);
+        size_t ji = 0;
+        const auto res = [&] () -> RenderEntry& { return g_entries [jobs[ji++].slot]; };
+
+        const size_t skip = static_cast<size_t> (fs * 0.3);
+        RenderEntry& wCub  = res ();
+        RenderEntry& wLin  = res ();
+        RenderEntry& wOff  = res ();
+        RenderEntry& wOld  = res ();
+        RenderEntry& wCub1 = res ();
+        RenderEntry& wOld1 = res ();
+
+        double snrC, levC, snrL, levL, snrO, levO, snr4, lev4, snr1, lev1, snr41, lev41;
+        compare (tone220, wCub.wet,  snrC, levC, skip);
+        compare (tone220, wLin.wet,  snrL, levL, skip);
+        compare (tone220, wOff.wet,  snrO, levO, skip);
+        compare (tone220, wOld.wet,  snr4, lev4, skip);
+        compare (tone220, wCub1.wet, snr1, lev1, skip);
+        compare (tone220, wOld1.wet, snr41, lev41, skip);
+
+        // (1) WHERE IS THE WET'S ENERGY?  Phase-invariant tone sweep (v5 cubic at 0.5x)
+        const double d220   = toneDb (tone220, 220.0, from, to);
+        const double wet220 = toneDb (wCub.wet, 220.0, from, to);
+        const double wet110 = toneDb (wCub.wet, 110.0, from, to);
+        const double old220 = toneDb (wOld.wet, 220.0, from, to);
+        const double old110 = toneDb (wOld.wet, 110.0, from, to);
+        std::printf ("  (1) energy: dry 220 Hz %+.1f dB | v5 0.5x wet: 220 Hz %+.1f dB (dev %+.2f), 110 Hz %+.1f dB (%+.1f dB under 220) | v4 0.5x wet: 220 Hz %+.1f dB (dev %+.2f), 110 Hz %+.1f dB\n",
+                     d220, wet220, wet220 - d220, wet110, wet110 - wet220, old220, old220 - d220, old110);
+
+        // (2) PHASE BEHAVIOUR: demodulate the 220 Hz component in ~50 ms windows (11 exact
+        // cycles @ 48 kHz) and track the offset of the wet's phase vs the dry's (both with
+        // the same tonePhase convention, so it cancels). Flat offset (small jitter, small
+        // sweep) = constant offset; large jitter + small sweep = per-granule wander;
+        // large sweep = steady drift (rate mismatch).
+        auto phaseTrack = [] (const Audio& dry, const Audio& wet, double& jitter, double& sweep, double& first, double& last)
+        {
+            const size_t win = static_cast<size_t> (wet.fs * 0.05);
+            std::vector<double> offs;
+            for (size_t s = static_cast<size_t> (wet.fs * 0.5); s + win <= wet.l.size (); s += win)
+            {
+                const double off = tonePhase (wet, 220.0, s, s + win) - tonePhase (dry, 220.0, s, s + win);
+                offs.push_back (std::atan2 (std::sin (off), std::cos (off)));
+            }
+            first = offs.front ();
+            last = offs.back ();
+            double mean = 0.0;
+            for (double o : offs) mean += o;
+            mean /= static_cast<double> (offs.size ());
+            double var = 0.0;
+            for (double o : offs) var += (o - mean) * (o - mean);
+            jitter = std::sqrt (var / offs.size ());
+            sweep = std::atan2 (std::sin (last - first), std::cos (last - first));
+        };
+        double jit5, swp5, off5a, off5b, jit4, swp4, off4a, off4b;
+        phaseTrack (tone220, wCub.wet, jit5, swp5, off5a, off5b);
+        phaseTrack (tone220, wOld.wet, jit4, swp4, off4a, off4b);
+        std::printf ("  (2) phase offset of wet 220 Hz vs dry, 50 ms windows 0.5-4.0 s: v5 0.5x first %+.3f, last %+.3f rad | jitter %.3f rad, sweep %+.3f rad | v4 0.5x first %+.3f, last %+.3f rad | jitter %.3f rad, sweep %+.3f rad\n",
+                     off5a, off5b, jit5, swp5, off4a, off4b, jit4, swp4);
+
+        // PART 3: the user confirmed this is a real bug (a v4-inherited sub-bin bias in the
+        // log-parabolic estimator) and the engine fix has landed (Shaping.cpp refinePeaks +
+        // buildCalibration, task 07), so the `checkKnown` that reported it is now promoted to
+        // a real `check`. A correct 0.5x stretch of a stationary tone still carries a
+        // *constant, deterministic* phase offset vs the dry, so raw sample-aligned SNR is a
+        // metric property (20*log10|cos phi0|, here phi0 = -0.193 rad -> 14.3 dB) and NOT a
+        // quality gate. The promoted check is therefore phase-invariant + drift-free:
+        //   (i)   wet 220 Hz amplitude within 1 dB of the dry  (correct pitch + level),
+        //   (ii)  wet energy at 110 Hz >= 30 dB below          (no octave-down bug),
+        //   (iii) the wet 220 Hz phase offset vs the dry is drift-free (< 5 deg over 4 s)
+        //         and does not wander per granule (jitter < 5 deg) — the direct "no
+        //         frequency bias" assertion, independent of the constant offset phi0.
+        // Pre-fix:  wet 220 Hz dev -2.81 dB, 110 Hz only 49 dB under, phase jitter 1.784 rad
+        //           + sweep -0.361 rad (the 0.307 Hz beat vs the dry).
+        // Post-fix: wet 220 Hz dev +0.00 dB, 110 Hz -132 dB under, jitter 0.000 rad, sweep +0.000 rad.
+        const double deg5 = 5.0 * M_PI / 180.0;   // 5 degrees, in radians
+        char d7[360];
+        std::snprintf (d7, sizeof d7,
+            "(0.5x stationary 220 Hz: wet 220 Hz %+.2f dB re dry (dev %+.2f), 110 Hz %+.1f dB (%+.1f under 220) | "
+            "phase vs dry: first %+.3f rad, sweep %+.3f rad (%+.2f deg), jitter %.3f rad | "
+            "raw SNR v5 off/lin/cub %.1f/%.1f/%.1f dB, v4 %.1f dB | 1.0x v5 %.1f / v4 %.1f dB; see tasks/07-fractional-speed-snr.md)",
+            wet220, wet220 - d220, wet110, wet110 - wet220, off5a, swp5, swp5 * 180.0 / M_PI, jit5,
+            snrO, snrL, snrC, snr4, snr1, snr41);
+        check (allFinite (wCub.wet)
+               && std::fabs (wet220 - d220) < 1.0    // (i)   correct pitch + level
+               && wet110 < wet220 - 30.0             // (ii)  no octave-down energy
+               && std::fabs (swp5) < deg5            // (iii) drift-free
+               && jit5 < deg5,                       // (iv)  no per-granule wander
+               "0.5x speed: stationary tone is a correct, drift-free stretch (phase-invariant, no sub-bin bias)", d7);
+    }
+    {   // (5) SCOPE: per-signal breakdown at 0.5x on the standard battery - every render here
+        // is already in the pool cache from section 1's "speed 50%" cfg, so this is free.
+        std::vector<Job> jobsB;
+        auto addJobB = [&] (const Audio& in, int engine)
+        {
+            Settings s; s.speed = 0.5f;
+            Job j; j.in = &in; j.s = s; j.engine = engine;
+            jobsB.push_back (j);
+        };
+        for (auto& t : tests) { addJobB (t.a, 0); addJobB (t.a, 1); }
+        runJobs (jobsB);
+        size_t jiB = 0;
+        const auto resB = [&] () -> RenderEntry& { return g_entries [jobsB[jiB++].slot]; };
+        std::printf ("  (5) per-signal at 0.5x (SNR v5 / v4 dB, level v5 / v4 dB):\n");
+        for (auto& t : tests)
+        {
+            RenderEntry& a = resB ();
+            RenderEntry& b = resB ();
+            double s5, l5, s4, l4;
+            compare (t.a, a.wet, s5, l5, static_cast<size_t> (fs * 0.3));
+            compare (t.a, b.wet, s4, l4, static_cast<size_t> (fs * 0.3));
+            std::printf ("      %-34s SNR %7.1f / %7.1f   level %+7.2f / %+7.2f\n", t.name, s5, s4, l5, l4);
+        }
     }
 
     // ---- 4. phase decorrelation (task 04) -------------------------------------------------

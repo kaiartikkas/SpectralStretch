@@ -158,6 +158,7 @@ private:
 
     // Shaping.cpp
     void refinePeaks (const float* P, const float* R, const float* I, int np, const Params& p, float& ePart);
+    void buildCalibration();   // step 4: inverts the biased 3-bin sub-bin fit (task 07); called from allocate()
     void applyLoudnessGate (Channel& ch, const float* P, int np, float& ePart, const Params& p);
     void envelopeLock (Channel& ch, double center, int np, const Params& p);
 
@@ -202,6 +203,13 @@ private:
     std::vector<float> candMag, pkMag, pkScore, scoreTmp, pkFreq, pkAmp, pkAmpRaw, pkCr, pkCi;
     std::vector<uint8_t> pkBorn;
     std::vector<float> detune;
+
+    // Step-4 sub-bin calibration (task 07): table inversion of the 3-bin log-parabolic fit
+    // against the exact periodic-Hann window response (see Shaping.cpp buildCalibration).
+    // N-dependent, rebuilt in allocate(). calibDelta[i] = true offset delta for the
+    // pb value -0.5 + i/(kCalibPoints-1); calibGain[i] = |W(0)|/|W(delta)| amplitude correction.
+    static constexpr int kCalibPoints = 4096;
+    std::vector<float> calibDelta, calibGain;
 
     // short analysis / coarse bands
     int sN = 256, sM = 128, nEnv = 0;

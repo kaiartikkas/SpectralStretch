@@ -78,6 +78,8 @@ void SpectralEngine::allocate (int fftSize)
     pkBorn.assign (maxPk, 0);
     pkBand.assign (maxPk, -1);
 
+    buildCalibration();      // step-4 sub-bin tables (task 07) — N-dependent, ~30 ms one-shot
+
     prepareShortAnalysis();
     prepareNoise();
 

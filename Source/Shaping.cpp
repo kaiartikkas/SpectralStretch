@@ -18,6 +18,79 @@
 namespace ss
 {
 
+// ---- step 4: sub-bin calibration (task 07) ---------------------------------
+// A pure tone at sub-bin offset delta (relative to its peak bin k) of the engine's
+// periodic Hann window (w[i] = 0.5(1 - cos(2 pi i / N))) reads |W(delta+1)|, |W(delta)|,
+// |W(delta-1)| in bins k-1, k, k+1, where
+//   W(d) = sum_i w[i] e^{i 2 pi d i / N} = 0.5 S(d) - 0.25 S(d+1) - 0.25 S(d-1)
+//   S(x) = e^{i pi x (N-1)/N} sin(pi x) / sin(pi x / N)      (S(0) = N).
+//
+// refinePeaks() estimates the sub-bin with the 3-bin log-parabolic fit
+//   pb = 0.5 (l0 - l2) / (l0 - 2 l1 + l2),
+// which is a strictly monotone but BIASED function pb(delta) of the true offset
+// (e.g. 220.00 Hz at 48 kHz / N = 2048 is placed at 220.307 Hz, so at fractional
+// playback speeds the rotor beats against the source). buildCalibration() inverts
+// that map once per FFT size by bisection, and stores the exact peak-amplitude
+// correction gain(delta) = |W(0)|/|W(delta)| at each point. (pb is scale-invariant,
+// so the map is identical in the power and amplitude domains; std::log and the
+// engine's fastLog differ by < 1e-7, far below the table's resolution.)
+namespace
+{
+    inline void hannS (double x, double N, double& mag, double& ph)
+    {
+        if (std::fabs (x) < 1.0e-12) { mag = N; ph = 0.0; return; }
+        mag = std::sin (M_PI * x) / std::sin (M_PI * x / N);
+        ph = M_PI * x * (N - 1.0) / N;
+    }
+
+    inline double hannWinMag (double d, double N)
+    {
+        double m0, p0, m1, p1, m2, p2;
+        hannS (d, N, m0, p0);
+        hannS (d + 1.0, N, m1, p1);
+        hannS (d - 1.0, N, m2, p2);
+        const double re = 0.5 * m0 * std::cos (p0) - 0.25 * m1 * std::cos (p1) - 0.25 * m2 * std::cos (p2);
+        const double im = 0.5 * m0 * std::sin (p0) - 0.25 * m1 * std::sin (p1) - 0.25 * m2 * std::sin (p2);
+        return std::hypot (re, im);
+    }
+} // namespace
+
+void SpectralEngine::buildCalibration()
+{
+    calibDelta.assign (static_cast<size_t> (kCalibPoints), 0.0f);
+    calibGain.assign (static_cast<size_t> (kCalibPoints), 1.0f);
+
+    const double nD = static_cast<double> (N);
+    const double w0 = hannWinMag (0.0, nD);
+
+    // pb(delta): the exact refinePeaks() formula applied to an isolated tone
+    auto pbOf = [nD] (double delta) -> double
+    {
+        const double l0 = std::log (hannWinMag (delta + 1.0, nD) + 1.0e-30);
+        const double l1 = std::log (hannWinMag (delta, nD) + 1.0e-30);
+        const double l2 = std::log (hannWinMag (delta - 1.0, nD) + 1.0e-30);
+        const double den = l0 - 2.0 * l1 + l2;
+        const double pb = (den < -1.0e-6) ? 0.5 * (l0 - l2) / den : 0.0;
+        return std::min (0.5, std::max (-0.5, pb));
+    };
+
+    for (int i = 0; i < kCalibPoints; ++i)
+    {
+        const double pb = -0.5 + static_cast<double> (i) / (kCalibPoints - 1);
+
+        // invert the monotone pb(delta) by bisection (50 steps -> ~1e-15 bins)
+        double lo = -0.5, hi = 0.5;
+        for (int it = 0; it < 50; ++it)
+        {
+            const double mid = 0.5 * (lo + hi);
+            if (pbOf (mid) < pb) lo = mid; else hi = mid;
+        }
+        const double delta = 0.5 * (lo + hi);
+        calibDelta[static_cast<size_t> (i)] = static_cast<float> (delta);
+        calibGain[static_cast<size_t> (i)] = static_cast<float> (w0 / hannWinMag (delta, nD));
+    }
+}
+
 // Step 4: refine frequency / amplitude / phase of each kept peak,
 // then apply the Sine Limiter and Spectral Tilt (v5 shaping stages).
 // The unshaped amplitude (before the limiter + tilt) is stored as pkAmpRaw for the
@@ -33,14 +106,28 @@ void SpectralEngine::refinePeaks (const float* P, const float* R, const float* I
         const float l1 = fastLog (P[k] + 1.0e-30f);
         const float l2 = fastLog (P[k + 1] + 1.0e-30f);
         const float den = l0 - 2.0f * l1 + l2;
-        float pb = (den < -1.0e-6f) ? 0.5f * (l0 - l2) / den : 0.0f;
-        pb = std::clamp (pb, -0.5f, 0.5f);
+
+        // Sub-bin position and peak-amplitude correction via the calibration table
+        // (buildCalibration, task 07): the 3-bin log-parabolic fit below is a monotone
+        // but biased function of the true offset delta; the table inverts it exactly.
+        // Flat profiles (den >= -1e-6, e.g. a noise floor) fall back to the bin centre
+        // with no correction, as before.
+        float delta = 0.0f, gain = 1.0f;
+        if (den < -1.0e-6f)
+        {
+            const float pb = std::clamp (0.5f * (l0 - l2) / den, -0.5f, 0.5f);
+            const float pos = (pb + 0.5f) * static_cast<float> (kCalibPoints - 1);
+            const int i0 = std::min (static_cast<int> (pos), kCalibPoints - 2);   // keep i0+1 in range
+            const float t = pos - static_cast<float> (i0);
+            delta = calibDelta[static_cast<size_t> (i0)] * (1.0f - t) + calibDelta[static_cast<size_t> (i0 + 1)] * t;
+            gain = calibGain[static_cast<size_t> (i0)] * (1.0f - t) + calibGain[static_cast<size_t> (i0 + 1)] * t;
+        }
 
         const float mag = pkMag[static_cast<size_t> (j)];
-        const float magPk = mag * fastExpSmall (std::clamp (-0.125f * (l0 - l2) * pb, -0.7f, 0.7f));
+        const float magPk = mag * gain;
         float A = magPk * ampScale;
 
-        const float freq = (static_cast<float> (k) + pb) * binHz;
+        const float freq = (static_cast<float> (k) + delta) * binHz;
 
         // Unshaped amplitude (before the Sine Limiter + Spectral Tilt). At the default
         // settings (limiter off, tilt 0) this is bit-identical to the shaped value below.
