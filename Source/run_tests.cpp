@@ -1455,26 +1455,28 @@ int main (int argc, char** argv)
             check (mAB == 0.0, "harmonic cloning is deterministic (same seed -> bit-identical wet)", buf6);
         }
         { // (4) no starvation: 40-harmonic saw, Clone 50 % -> originals kept, no level stealing.
-          // Spot checks: the fundamental and two strong uppers (110/550/990 Hz). Note: the
-          // 3rd harmonic (330 Hz) is the one un-cloned harmonic that can read a few dB lower
-          // in this render; that is not slot/level stealing (the measured partial is unchanged)
-          // but interference from the free-running clones' per-hop amplitude sidebands landing
-          // on an odd harmonic at exactly the clone's octave relationship. The three checks
-          // below are the no-starvation gate; 330 is reported for information only.
+          // Spot checks: the fundamental, two strong uppers (110/550/990 Hz) and the 3rd
+          // harmonic (330 Hz). 330 is an ODD harmonic (it has no clone of its own) and sits
+          // next to the 220 Hz original + the 110 Hz clone's ghost, both at 220 Hz. Before the
+          // duplicate-frequency matcher fix (task 03 follow-up) those two peaks swapped slots
+          // every hop, and the re-born ghost's source-phase seed generated a cancelling 330 Hz
+          // sideband (-8.2 dB). Now 330 must stay within 2 dB like the others; this is a real
+          // regression gate, not information.
             Audio& wBase = res6 ().wet;
             Audio& w = res6 ().wet;
-            const double f0 = 110.0, f1 = 550.0, f2 = 990.0;
+            const double f0 = 110.0, f1 = 550.0, f2 = 990.0, f3 = 330.0;
             const double b0 = toneDb (wBase, f0, from, to), c0 = toneDb (w, f0, from, to);
             const double b1 = toneDb (wBase, f1, from, to), c1 = toneDb (w, f1, from, to);
             const double b2 = toneDb (wBase, f2, from, to), c2 = toneDb (w, f2, from, to);
-            const double b3 = toneDb (wBase, 330.0, from, to), c3 = toneDb (w, 330.0, from, to);
+            const double b3 = toneDb (wBase, f3, from, to), c3 = toneDb (w, f3, from, to);
             std::snprintf (buf6, sizeof buf6,
-                           "(saw originals 110/550/990 Hz: no-clone %.1f/%.1f/%.1f -> clone %.1f/%.1f/%.1f, "
-                           "dev %+.2f/%+.2f/%+.2f dB | info 330 Hz %.1f -> %.1f)",
-                           b0, b1, b2, c0, c1, c2, c0 - b0, c1 - b1, c2 - b2, b3, c3);
+                           "(saw originals 110/550/990/330 Hz: no-clone %.1f/%.1f/%.1f/%.1f -> "
+                           "clone %.1f/%.1f/%.1f/%.1f, dev %+.2f/%+.2f/%+.2f/%+.2f dB)",
+                           b0, b1, b2, b3, c0, c1, c2, c3, c0 - b0, c1 - b1, c2 - b2, c3 - b3);
             check (allFinite (w)
                    && std::fabs (c0 - b0) < 2.0 && std::fabs (c1 - b1) < 2.0 && std::fabs (c2 - b2) < 2.0
-                   && c0 > -60.0 && c1 > -60.0 && c2 > -60.0,
+                   && std::fabs (c3 - b3) < 2.0
+                   && c0 > -60.0 && c1 > -60.0 && c2 > -60.0 && c3 > -60.0,
                    "40-harmonic saw, Clone 50 %: originals within 2 dB of the no-clone render and present", buf6);
         }
         { // slot budget: bank 6, 4 partials -> only 2 ghost slots; the two quietest sources lose

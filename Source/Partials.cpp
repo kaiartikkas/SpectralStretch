@@ -264,13 +264,25 @@ void SpectralEngine::trackPartials (Channel& ch, int np, const Params& p)
     ch.orderCount = oc;
     for (int i = 0; i < oc; ++i) matched[ch.order[static_cast<size_t> (i)]] = 0;
 
+    // (task 03) A clone that lands exactly on an existing harmonic puts two peaks at
+    // (nearly) the same frequency; their order can flip between hops. Keep the original
+    // matcher untouched at cloneAmount 0 (bit-identical no-op path) and use the
+    // duplicate-tolerant walk only while cloning is on.
+    const bool cloneMatch = p.cloneAmount > 0.0f;
+
     int tp = 0;
     for (int j = 0; j < np; ++j)
     {
         const float f = pkFreq[static_cast<size_t> (j)];
         const float tol = std::max (1.5f * binHz, 0.01f * f);
 
-        while (tp < oc && ch.trkFreq[static_cast<size_t> (ch.order[static_cast<size_t> (tp)])] < f - tol) ++tp;
+        while (tp < oc)
+        {
+            const int s = ch.order[static_cast<size_t> (tp)];
+            if ((!cloneMatch || !matched[s]) && ch.trkFreq[static_cast<size_t> (s)] >= f - tol)
+                break;
+            ++tp;
+        }
 
         int best = -1;
         float bestD = tol + 1.0f;
@@ -288,7 +300,11 @@ void SpectralEngine::trackPartials (Channel& ch, int np, const Params& p)
             matched[s] = 1;
             pkSlot[static_cast<size_t> (j)] = s;
             pkBorn[static_cast<size_t> (j)] = 0;
-            tp = best + 1;
+            // (task 03) with cloning on, do NOT skip past `best`: the other near-duplicate
+            // peak must be able to reuse the still-unmatched slot at `best`; skipping it
+            // made that peak re-birth every hop (slot churn -> source-phase sidebands that
+            // could cancel an un-cloned odd harmonic, e.g. -8 dB at the saw's 330 Hz).
+            if (!cloneMatch) tp = best + 1;
         }
         else
         {

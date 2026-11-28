@@ -190,15 +190,23 @@ latency `M + hop` = 1088):
    **Level (decision):** clones are a musical *stack* (option (a) of the brief, not a
    normalised copy): an equal-amplitude copy adds at most `20·log10(2) = 6.02 dB` when
    coherent, so the documented ceiling is **wet ≤ no-clone wet + 6 dB** at Clone/Spread
-   100 % (measured +3.01 dB on the two-tone, +4.49 dB on the 40-harmonic saw). The
-   originals' partial targets are unchanged; the measured originals stay within 1–1.3 dB of
-   the no-clone render.
+   100 % (measured +3.01 dB on the two-tone, +4.69 dB on the 40-harmonic saw). The
+   originals' partial targets are unchanged; with the duplicate-tolerant matcher the
+   un-cloned (odd) harmonics stay within ~0.1 dB of the no-clone render, while a clone that
+   lands on an existing (even) harmonic adds coherently (+6 dB).
 6. **Step 7, tracking** (`trackPartials`) — each peak (measured **or** ghost) matches the
    nearest live slot within `max(1.5·binHz, 1%·f)` (first two frequency-neighbours);
    unmatched slots are killed and faded out linearly over one hop (`step = −amp/hop`);
    births take silent slots (`|amp| < 1e-4`) and start at zero amplitude — measured
-   partials first, then ghosts (task 03 priority). The new frequency-sorted order becomes
-   the bank's `loopCount` range (rounded up to 8 for the SIMD loop).
+   partials first, then ghosts (task 03 priority). **(task 03 follow-up)** while
+   `cloneAmount > 0` the matcher is **duplicate-tolerant**: a clone that lands exactly on an
+   existing harmonic has two peaks at nearly the same frequency, and sub-bin jitter can flip
+   their order between hops. The scan pointer therefore does **not** advance past the chosen
+   slot, and already-matched slots are skipped, so the second near-duplicate peak reuses the
+   remaining slot instead of failing to match and re-birthing every hop. At
+   `cloneAmount == 0` the original matcher path is unchanged (bit-identical no-op). The new
+   frequency-sorted order becomes the bank's `loopCount` range (rounded up to 8 for the SIMD
+   loop).
 7. **Step 8, rotors + amplitudes** (`updateRotors`) — per kept peak:
    * **Phase lock.** Effective rate `fEff = f·exp2((pitchSemis + detune[s]·refractor·36)/12)`
      (refractor spreads slots by a seeded per-slot detune `detune[s] ∈ [−1, 1]` from
@@ -223,10 +231,12 @@ latency `M + hop` = 1088):
      `pkCr/pkCi` are copied from its source), so its correction is forced to `delta = 0`:
      the clone **free-runs** at its shifted rate. Without that, the lock would pull the
      clone back onto the source's frequency (the measured phase advances at `f`, not at
-     `f·ratio`). Free-running ghosts are deliberately not phase-locked; on dense harmonic
-     material their per-hop amplitude sidebands can interfere a few dB with an *un-cloned*
-     harmonic (measured −8 dB at the 3rd harmonic of the 40-harmonic saw, whose own partial
-     and slot are unchanged) — see §9.
+     `f·ratio`), so ghosts are deliberately free-running. A clone that lands exactly on an
+     existing harmonic used to produce a cancelling sideband on the odd harmonic below it
+     (−8.2 dB at the saw's 330 Hz). That was **not** the free-run: two near-duplicate peaks
+     (the 220 Hz original and the 110 Hz clone's ghost) were churning slots every hop in
+     step 7, and each re-birth re-seeded the ghost with the source phase. The
+     duplicate-tolerant matcher removes the churn (the free-run itself is unchanged) — see §9.
    * **Amplitude ramp.** Target = `pkAmp·ch.comp·envGain[band]`. **The band is the
      *measured* (original) frequency's band** — a pitch shift moves the *rotor* frequency
      while the amplitude and envelope stay locked to the original band; **(task 02b)** the
@@ -931,9 +941,10 @@ Two modes: the synthetic suite (no args) and a CLI WAV renderer.
   (3) 440 Hz, Clone 50 %, Shift +12 st, Spread 0 → clone at 880 Hz at 50 % of the source
   (within 3 dB) and the source within 1 dB of no-clone; (5) mono input: Spread 15 % →
   L≠R, Spread 0 % → L==R (< 1e−6); (6) two forced Clone 50 %/Spread 100 % renders →
-  max|diff| == 0; (4) 40-harmonic saw, Clone 50 % → originals 110/550/990 Hz within 2 dB
-  of the no-clone render and present (the 3rd harmonic's −8 dB ghost-sideband interaction
-  is printed for information); **slot budget** — bank 6 with 4 partials → only the two
+  max|diff| == 0; (4) 40-harmonic saw, Clone 50 % → originals 110/550/990/**330** Hz within
+  2 dB of the no-clone render and present (330 Hz is the odd harmonic next to the 220 Hz
+  original + 110 Hz clone; it was −8.2 dB before the duplicate-frequency matcher fix and is
+  now a real regression gate); **slot budget** — bank 6 with 4 partials → only the two
   loudest sources get ghosts (880/2000 Hz), the quietest ghosts (6 k/10 k) are −97 dB down,
   and 440/3 k/5 k originals are unchanged; (7) level ceiling — Clone/Spread 100 % on the
   two-tone and the saw → wet ≤ no-clone wet + 6 dB (documented: a coherent equal-amplitude
@@ -1064,20 +1075,31 @@ that size (~0.2–0.5 s @ 48 kHz for a 2–4 s signal), not ~20 s.
   `check` (suite 0 FAIL / 0 KNOWN-ISSUE). **No deprecated bit-exact check needed removing
   or relaxing** — they are v5-vs-v5 and all still pass.
 
-* **Task 03 (task note — free-running clones).** Harmonic cloning (task 03) spawns one
-  free-running ghost per live partial (step 6b). The ghost cannot use the measured phase lock
-  (its `pkCr/pkCi` are copied from the source, whose phase advances at `f`, not at `f·ratio`),
-  so its lock correction is forced to zero; the seeded spread detune (`detune[s] ·
-  cloneSpread · 0.5 st`) is mirrored per channel by `ch.cloneSign` (L ≠ R at spread > 0).
-  On a dense harmonic signal the free-running clones' per-hop amplitude sidebands can
-  interfere with an **un-cloned** harmonic: measured −8.2 dB at the 3rd harmonic of the
-  40-harmonic saw at Clone 50 %/+12 st, while that harmonic's own partial amplitude and
-  slot are unchanged (it is not level theft or starvation). The no-starvation gate therefore
-  pins the fundamental + strong uppers (110/550/990 Hz, all within 1.3 dB) and reports 330 Hz
-  for information. Slot budget: `ghosts ≤ bankSize − np`, quietest sources lose their clone
-  first; level is a musical stack with a **documented +6 dB ceiling** (coherent
-  equal-amplitude copy). All 55 battery checks pass; this is documented behaviour, not a
-  `checkKnown`.
+* **Task 03 (task note — free-running clones; duplicate-frequency sideband FIXED).** Harmonic
+  cloning (task 03) spawns one free-running ghost per live partial (step 6b). The ghost
+  cannot use the measured phase lock (its `pkCr/pkCi` are copied from the source, whose phase
+  advances at `f`, not at `f·ratio`), so its lock correction is forced to zero; the seeded
+  spread detune (`detune[s] · cloneSpread · 0.5 st`) is mirrored per channel by
+  `ch.cloneSign` (L ≠ R at spread > 0). Task 03 originally reported an −8.2 dB dip at the
+  un-cloned 3rd harmonic (330 Hz) of the 40-harmonic saw at Clone 50 %/+12 st and attributed
+  it to "free-running clones' per-hop sidebands". **Root cause (diagnosed 2026-11-28):** the
+  free-run was not the culprit. A clone at +12 st lands exactly on an existing even harmonic,
+  so step 7 sees two peaks at (nearly) the same frequency (e.g. the 220 Hz original and the
+  110 Hz clone's ghost). Sub-bin jitter flips their order between hops; the matcher's
+  `tp = best + 1` then skipped the first unmatched slot, the second peak failed to match and
+  **re-birthed into a new slot every hop**, and each birth re-seeded the ghost with the
+  source's measured phase. The result was slot churn plus a phase progression at the source
+  rate on the clone's carrier → coherent sidebands at `f_clone − f_source` / `f_clone +
+  f_source`, i.e. a cancelling 330 Hz component (proportional to `cloneAmount`, −14 dB at
+  Clone 100 %). **Fix:** when `cloneAmount > 0`, `trackPartials` is duplicate-tolerant (do
+  not advance past the chosen slot; skip already-matched slots), so both near-duplicate peaks
+  keep stable slots. `cloneAmount == 0` is unchanged (bit-identical). Result: the saw's
+  originals 110/550/990/330 Hz are all within 0.1 dB of the no-clone render and the
+  clone-on-harmonic stacking is the expected coherent +6 dB. The no-starvation gate now
+  **asserts** 330 Hz (within 2 dB) instead of printing it as information. Slot budget:
+  `ghosts ≤ bankSize − np`, quietest sources lose their clone first; level is a musical stack
+  with a **documented +6 dB ceiling** (coherent equal-amplitude copy). All 55 battery checks
+  pass (0 FAIL / 0 KNOWN-ISSUE).
 
 * **Task 04 (feature note — FM rank emphasis, carrier drop).** Partial FM is phase-only, so
   the wet-vs-dry **total** level is invariant (measured level deviation −0.00 dB on the
