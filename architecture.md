@@ -251,9 +251,12 @@ eight full-width sections, top → bottom, in exactly this order** (the construc
    (task 15, below).
 5. **PARTIALS** — `UiSectionPanel` with three `UiEditor::ControlRow` rows
    (task 15, below).
-6. **RESIDUAL** — `UiSectionPanel` shell (task 16).
-7. **ENVELOPE & SHAPE** — `UiSectionPanel` shell (task 16).
-8. **OUTPUT** — `UiSectionPanel` shell (task 16).
+6. **RESIDUAL** — `UiSectionPanel` with one `UiEditor::ControlRow` row
+   (task 16: `Residual [switch] [meter]`).
+7. **ENVELOPE & SHAPE** — `UiSectionPanel` with three `UiEditor::ControlRow`
+   rows (task 16, below).
+8. **OUTPUT** — `UiSectionPanel` with one `UiEditor::ControlRow` row
+   (task 16, below).
 
 **Sizing (R1):** preferred **560×760**, minimum **420×560** — `SpectralStretchEditor::
 getPreferredBoundsSize()` / `getMinimumBoundsSize()` (static anchors, audited in code);
@@ -318,6 +321,48 @@ reconciliation is task 19's fit pass (the window is resizable, which also resolv
 * `ControlRow` declares `ControlRow() = default;` explicitly — a user-declared
   (deleted) copy ctor suppresses the implicit default ctor, so the
   `JUCE_DECLARE_NON_COPYABLE*` macro set requires one.
+
+### Controls: RESIDUAL + ENVELOPE & SHAPE + OUTPUT (task 16)
+
+The remaining three shells are filled with **task-13 primitives only**
+(`UiSquareKnob`, `UiMeter`, `UiSwitch`) — still **no `juce::Slider` anywhere**
+(R4). Same row/ownership model as task 15: editor-owned `UiEditor::ControlRow`
+members, `UiSectionPanel::addRow` non-owning, each row owning its bound
+controls. Every control binds its exact frozen APVTS id through `UiBound`
+(get/set via the APVTS ⇒ automation + saved-state work); none sets a value at
+construction, so the frozen defaults (0 / 0 / −120 / 0 / 0 / 0 / 100 / 0) are
+what the readouts initially report:
+
+| Parameter (APVTS id) | Control (per spec §2/§5) | Notes |
+|---|---|---|
+| `residual` | `UiSwitch` + `UiMeter` pair | on/off + level: switch on = value > 0 (toggling off sets 0), meter = 0…100 % level (vertical drag); both bound to the same id, so either drives the other |
+| `release` | `UiSwitch` + `UiMeter` pair | on/off + level, same semantics; level 0…1 (0 = off) |
+| `floorGate` | `UiSquareKnob` | −120…0 dB; the far-end **corner detent at −120 is the "off" state** (the default) — corner notch + muted default readout mark it, double-click returns to it |
+| `loudnessGate` | `UiSquareKnob` | −120…0 dB; far-end corner detent at 0 = off (default), same marking |
+| `spectralTilt` | `UiSquareKnob` | bipolar −2…+2; `setBipolar (true)` → the 0-flat **centre detent** (centre notch) |
+| `sineLimiterThreshold` | `UiSquareKnob` | −24…0 dB; far-end corner detent at 0 = off (default), same marking |
+| `mix` | `UiSquareKnob` | 0…100 %, default 100 %; the muted default readout carries the 100 % marker, double-click returns (same resolution task 15 used for `speed`) |
+| `gain` | `UiSquareKnob` | bipolar −24…+24 dB; `setBipolar (true)` → the 0-dB **centre detent** |
+
+The far-end "off" detents are **expressible with the frozen task-13 knob as
+built** (its two corner notches + muted-at-default readout already mark the
+off state), so `UiControls` needed no changes — the brief's
+"add to `UiControls` if not expressible" escape hatch was not needed.
+`createParameterLayout()` is **byte-unchanged** (saved-state guardrail); zero
+engine edits; no new files. `sectionWeights[5]/[6]/[7]` were raised to the
+filled sections' true minima (1 row → 76, 3 rows → 156); sum is now 908, so
+task 19's fit pass still owns the total-height-vs-content reconciliation.
+
+Row layout per spec §2 (the honesty-clause rule: the brief wins control
+choice, §2 placement): RESIDUAL = 1 row (`Residual [switch] [meter]`);
+ENVELOPE & SHAPE = 3 rows (`Release [meter+switch]  Floor Gate [knob]` /
+`Loudness Gate [knob]  Tilt [knob]` / `Sine Limiter [knob]`); OUTPUT = 1 row
+(`Mix [knob]  Gain [knob]`). Note the literal §2 orderings differ between the
+two on/off+level pairs: residual's switch precedes its meter, release's meter
+precedes its switch — both follow §2 as written.
+
+**No new JUCE 8.0.4 quirks** were hit in task 16 (no new APIs used — all
+widgets and row plumbing were in place from tasks 13–15).
 
 **Processor surface (read-only, guardrail-clean):** `SpectralStretchAudioProcessor` gained
 four `const` status getters — `getAppliedFFTSize()` / `getEngineHop()` /

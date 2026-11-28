@@ -16,9 +16,9 @@ class SpectralStretchAudioProcessor;
 //   [2] PLAYHEAD slot     full-width placeholder, reserved for task 18
 //   [3] TIME & PITCH      task 15: two UiEditor::ControlRow rows (knobs + segmented)
 //   [4] PARTIALS          task 15: three UiEditor::ControlRow rows
-//   [5] RESIDUAL          UiSectionPanel shell (controls: task 16)
-//   [6] ENVELOPE & SHAPE  UiSectionPanel shell (controls: task 16)
-//   [7] OUTPUT            UiSectionPanel shell (controls: task 16)
+//   [5] RESIDUAL          task 16: one UiEditor::ControlRow row (switch + meter)
+//   [6] ENVELOPE & SHAPE  task 16: three UiEditor::ControlRow rows (meter/switch + knobs)
+//   [7] OUTPUT            task 16: one UiEditor::ControlRow row (knobs)
 //
 // Every drawn primitive goes through UiTheme (drawSharpBox / drawText /
 // the six tokens) — the §1 "sharp, no blobs" rule, audited by grep.
@@ -226,6 +226,15 @@ private:
     UiEditor::ControlRow           partialsRow1;    // Bank Size [segmented]
     UiEditor::ControlRow           partialsRow2;    // Refractor [knob]  Phase Dec [meter+switch]
     UiEditor::ControlRow           partialsRow3;    // Seed [stepper]
+
+    // Task 16 — the §2 rows that fill RESIDUAL (row 1), ENVELOPE & SHAPE
+    // (rows 1-3) and OUTPUT (row 1). Same ownership chain as task 15:
+    // owned here, displayed by the panels, each row owning its controls.
+    UiEditor::ControlRow           residualRow1;    // Residual [switch] [meter]
+    UiEditor::ControlRow           envelopeRow1;    // Release [meter+switch]  Floor Gate [knob]
+    UiEditor::ControlRow           envelopeRow2;    // Loudness Gate [knob]  Tilt [knob]
+    UiEditor::ControlRow           envelopeRow3;    // Sine Limiter [knob]
+    UiEditor::ControlRow           outputRow1;      // Mix [knob]  Gain [knob]
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (SpectralStretchEditor)
 };

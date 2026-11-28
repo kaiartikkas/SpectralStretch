@@ -233,11 +233,12 @@ namespace UiEditor
 // stack keeps its order and relative proportions at any window size.
 // Panel min = title 20 + padding 2x12 + rows x 32 + (rows-1) x 8.
 // Task 15 raised [3]/[4] from task 14's 2-row guesses to the filled
-// sections' true minima (2 rows -> 116, 3 rows -> 156).
-// Sum = 756; at the 760px preferred height the column holds 644px, so the
-// stack renders at ~85% of these minima until task 19's fit pass reconciles
-// total height vs content (the window is resizable, so stretching it also
-// resolves it). Task 14/16's sections keep their placeholder weights.
+// sections' true minima (2 rows -> 116, 3 rows -> 156); task 16 did the
+// same for [5]/[6]/[7] (1 row -> 76, 3 rows -> 156).
+// Sum = 908; at the 760px preferred height the column holds 644px, so the
+// stack renders compressed until task 19's fit pass reconciles total
+// height vs content (the window is resizable, so stretching it also
+// resolves it).
 const int SpectralStretchEditor::sectionWeights[SpectralStretchEditor::numSections] =
 {
     76,    // [0] HEADER            (title 20 + row 32 + padding 24)
@@ -245,9 +246,9 @@ const int SpectralStretchEditor::sectionWeights[SpectralStretchEditor::numSectio
     120,   // [2] PLAYHEAD slot     (task 18; reserved >= 120)
     116,   // [3] TIME & PITCH      (task 15: two rows)
     156,   // [4] PARTIALS          (task 15: three rows)
-    44,    // [5] RESIDUAL          (task 16: one row)
-    68,    // [6] ENVELOPE & SHAPE  (task 16: two rows)
-    44     // [7] OUTPUT            (task 16: one row)
+    76,    // [5] RESIDUAL          (task 16: one row)
+    156,   // [6] ENVELOPE & SHAPE  (task 16: three rows)
+    76     // [7] OUTPUT            (task 16: one row)
 };
 
 SpectralStretchEditor::SpectralStretchEditor (SpectralStretchAudioProcessor& p)
@@ -353,6 +354,85 @@ SpectralStretchEditor::SpectralStretchEditor (SpectralStretchAudioProcessor& p)
     partialsRow3.addLabel ("Seed");
     partialsRow3.addControl (*seedStepper, 2);
     partialsPanel.addRow (partialsRow3);
+
+    //======================================================================
+    // Task 16 — fill the RESIDUAL + ENVELOPE & SHAPE + OUTPUT shells per
+    // spec §2 (tasks/16-controls-residual-envelope-output.md). Same wiring
+    // rules as task 15: exact APVTS ids from the frozen
+    // createParameterLayout() (untouched), UiBound get/set through the
+    // APVTS (so automation + saved-state work), no value set at
+    // construction — the frozen defaults apply (0 / 0 / −120 / 0 / 0 / 0 /
+    // 100 / 0) and are what the readouts report.
+    //======================================================================
+
+    // RESIDUAL, row 1 — spec §2: "Residual [switch] ───[meter]".
+    // `residual` — the on/off+level pair: UiSwitch is the on/off half
+    // (on = value > 0; toggling off sets 0), UiMeter the level half
+    // (0…100, vertical drag; 0 = off); both bound to the same id, so
+    // either one drives the other.
+    auto* residualSwitch = new UiControls::UiSwitch (p.apvts, "residual");
+    auto* residualMeter  = new UiControls::UiMeter (p.apvts, "residual");
+    residualRow1.addLabel ("Residual");
+    residualRow1.addControl (*residualSwitch, 1, 18);   // 18px tall, centred (the header switch height)
+    residualRow1.addControl (*residualMeter, 2);
+    residualPanel.addRow (residualRow1);
+
+    // ENVELOPE & SHAPE, row 1 — spec §2: "Release [meter]  Floor Gate [knob]".
+    // `release` — the on/off+level pair: UiSwitch (on = value > 0) +
+    // UiMeter (0…1 level, 0 = off); both bound to the same id.
+    // `floorGate` — square rotary −120…0 dB with the far-end detent at
+    // −120 as "off" (the default): the knob's corner notch sits there and
+    // the muted default readout (−120 dB) marks the off state,
+    // double-click returns to it.
+    auto* releaseSwitch = new UiControls::UiSwitch (p.apvts, "release");
+    auto* releaseMeter  = new UiControls::UiMeter (p.apvts, "release");
+    auto* floorGateKnob = new UiControls::UiSquareKnob (p.apvts, "floorGate");
+    envelopeRow1.addLabel ("Release");
+    envelopeRow1.addControl (*releaseMeter, 2);
+    envelopeRow1.addControl (*releaseSwitch, 1, 18);    // 18px tall, centred
+    envelopeRow1.addLabel ("Floor Gate");
+    envelopeRow1.addControl (*floorGateKnob, 1);
+    envelopePanel.addRow (envelopeRow1);
+
+    // ENVELOPE & SHAPE, row 2 — spec §2: "Loudness Gate [knob]  Tilt [knob]".
+    // `loudnessGate` — square rotary −120…0 dB with the far-end detent at
+    // 0 as "off" (the default): corner notch + muted default readout mark
+    // it, double-click returns to it.
+    // `spectralTilt` — square rotary, bipolar −2…+2; setBipolar gives the
+    // 0-flat centre detent (centre notch).
+    auto* loudnessGateKnob = new UiControls::UiSquareKnob (p.apvts, "loudnessGate");
+    auto* tiltKnob         = new UiControls::UiSquareKnob (p.apvts, "spectralTilt");
+    tiltKnob->setBipolar (true);
+    envelopeRow2.addLabel ("Loudness Gate");
+    envelopeRow2.addControl (*loudnessGateKnob, 1);
+    envelopeRow2.addLabel ("Tilt");
+    envelopeRow2.addControl (*tiltKnob, 1);
+    envelopePanel.addRow (envelopeRow2);
+
+    // ENVELOPE & SHAPE, row 3 — spec §2: "Sine Limiter [knob]".
+    // `sineLimiterThreshold` — square rotary −24…0 dB with the far-end
+    // detent at 0 as "off" (the default): corner notch + muted default
+    // readout mark it, double-click returns to it.
+    auto* sineLimiterKnob = new UiControls::UiSquareKnob (p.apvts, "sineLimiterThreshold");
+    envelopeRow3.addLabel ("Sine Limiter");
+    envelopeRow3.addControl (*sineLimiterKnob, 1);
+    envelopePanel.addRow (envelopeRow3);
+
+    // OUTPUT, row 1 — spec §2: "Mix [knob]  Gain [knob]".
+    // `mix` — square rotary 0…100%, default 100%: the knob's muted
+    // default readout (100%) carries the 100% marker, double-click
+    // returns to it (the same resolution task 15 used for `speed`; the
+    // frozen knob detents sit at its corners/centre).
+    // `gain` — square rotary, bipolar −24…+24 dB; setBipolar gives the
+    // 0-dB centre detent (centre notch).
+    auto* mixKnob  = new UiControls::UiSquareKnob (p.apvts, "mix");
+    auto* gainKnob = new UiControls::UiSquareKnob (p.apvts, "gain");
+    gainKnob->setBipolar (true);
+    outputRow1.addLabel ("Mix");
+    outputRow1.addControl (*mixKnob, 1);
+    outputRow1.addLabel ("Gain");
+    outputRow1.addControl (*gainKnob, 1);
+    outputPanel.addRow (outputRow1);
 }
 
 juce::Component& SpectralStretchEditor::getSection (int index)
