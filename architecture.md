@@ -1,5 +1,14 @@
 # SpectralStretch v5 — Architecture Reference
 
+> **Fork note (task 00).** This document ships in the **specfreeze6 fork** (plugin
+> `SpectralStretch6`, code `SpS6`, v6.0.0): the engine + tests are unchanged from the
+> frozen specfreeze5, but the fork ships **no custom UI** — `PluginProcessor::createEditor()`
+> returns `nullptr` and hosts fall back to their default editor (Bitwig's built-in
+> parameter UI; the JUCE Standalone wrapper uses `juce::GenericAudioProcessorEditor`).
+> The custom-UI implementation lives in the **frozen `specfreeze5`** (`Source/Ui*.*`,
+> plugin `SpectralStretch5`/`SpSt`); its §5 UI notes there are the reference for the
+> later UI merge. The engine sections below are unchanged and authoritative.
+
 A precise map of the engine for future agent sessions (you read the root `AGENTS.md` first,
 then exactly one brief from `tasks/`) and for the user. Per AGENTS.md, every task keeps the
 relevant section of this doc current; the code is the source of truth — if this doc and the

@@ -1,7 +1,6 @@
 #include "PluginProcessor.h"
-#include "UiEditor.h"
 
-const char* SpectralStretchAudioProcessor::version = "5.0.0";
+const char* SpectralStretchAudioProcessor::version = "6.0.0";
 const juce::StringArray SpectralStretchAudioProcessor::bankSizeChoices { "2", "4", "8", "16", "32", "64", "128", "256", "512" };
 
 namespace
@@ -362,7 +361,11 @@ ss::SpectrumView SpectralStretchAudioProcessor::getEngineSpectrumView() const
 //==============================================================================
 juce::AudioProcessorEditor* SpectralStretchAudioProcessor::createEditor()
 {
-    return new SpectralStretchEditor (*this);
+    // No custom UI in the fork (task 00): nullptr -> the host-side holder
+    // (Bitwig, or the JUCE Standalone wrapper's GenericAudioProcessorEditor
+    // fallback) provides the default editor. Must stay consistent with
+    // hasEditor() (AudioProcessor::createEditorIfNeeded asserts this).
+    return nullptr;
 }
 
 void SpectralStretchAudioProcessor::getStateInformation (juce::MemoryBlock& destData)

@@ -136,9 +136,14 @@ void SpectralEngine::refinePeaks (const float* P, const float* R, const float* I
         // Sine Limiter (saturation stage, before loudness compensation)
         A = softLimit (A, p.sineLimiterThreshold);
 
-        // Spectral tilt: Gain(f) = (f / 1 kHz)^tilt
+        // Spectral tilt: Gain(f) = (f / 1 kHz)^tilt. The == 0.0f test is
+        // intentional: spectralTilt is a host-supplied APVTS value where
+        // exactly 0.0 means "tilt off / no-op" — not a float-math result.
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wfloat-equal"
         if (p.spectralTilt != 0.0f)
             A *= std::pow (freq * 0.001f, p.spectralTilt);
+#pragma GCC diagnostic pop
 
         pkFreq[static_cast<size_t> (j)] = freq;
         pkAmp[static_cast<size_t> (j)] = A;

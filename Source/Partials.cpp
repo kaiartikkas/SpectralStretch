@@ -236,7 +236,13 @@ void SpectralEngine::updateRotors (Channel& ch, int np, const Params& p)
     const float lockP = std::clamp (1.0f - std::fabs (p.pitchSemis) / 0.02f, 0.0f, 1.0f);
     const float lockR = std::clamp (1.0f - p.refractor * 1800.0f, 0.0f, 1.0f);
     const float lockW = lockS * lockP * lockR;
+    // The != 0.0f tests are intentional: pitchSemis/refractor are host-
+    // supplied APVTS values where exactly 0.0 means "feature off / no-op"
+    // — not float-math results.
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wfloat-equal"
     const bool needRatio = (p.pitchSemis != 0.0f) || (p.refractor != 0.0f);
+#pragma GCC diagnostic pop
     const float invFs = static_cast<float> (1.0 / fs);
     const float invHop = 1.0f / static_cast<float> (hop);
     const float maxC = 0.49f;   // cycles/sample
