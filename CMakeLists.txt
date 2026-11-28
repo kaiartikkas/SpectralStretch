@@ -39,7 +39,11 @@ target_sources(SpectralStretch5
         Source/EngineCore.cpp
         Source/Analysis.cpp
         Source/Partials.cpp
-        Source/Shaping.cpp)
+        Source/Shaping.cpp
+        Source/UiTheme.h
+        Source/UiTheme.cpp
+        Source/UiControls.h
+        Source/UiControls.cpp)
 
 target_compile_definitions(SpectralStretch5
     PUBLIC

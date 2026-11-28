@@ -35,7 +35,7 @@ task-owned engine limitations: they print but never fail the suite, and the owni
 promote them to real `check`s (passing) when the limitation is resolved. Observed state
 (task 07 landed, 2026-11-28): **100% pass, 0 FAIL, 0 KNOWN-ISSUE, ~17.6 s wall clock** —
 task 07's fractional-speed finding was a real (v4-inherited) sub-bin bias and is now **fixed**;
-its `checkKnown` was promoted to a real phase-invariant + drift-free `check` (see §7/§8).
+its `checkKnown` was promoted to a real phase-invariant + drift-free `check` (see §8/§9).
 
 ## 2. Module map
 
@@ -52,6 +52,8 @@ its `checkKnown` was promoted to a real phase-invariant + drift-free `check` (se
 | `Shaping.cpp` | The v5 artistic stages + sub-bin calibration | `buildCalibration` (task 07), `refinePeaks` (4, sub-bin + sine limiter + tilt), `applyLoudnessGate` (5), `envelopeLock` (6) |
 | `run_tests.cpp` | Offline test tool + WAV renderer (no JUCE) | `renderNew` / `renderOld`, `runJobs` (render pool), `compare`, `diffStats`, `toneDb` / `tonePhase`, `check` / `checkKnown`, sections 1–4 (+ 3b) |
 | `PluginProcessor.cpp/.h` | JUCE APW glue | APVTS params + 20 ms smoothing, `prepareToPlay`, `timerCallback` (deferred FFT-size swap), `processBlock` (mix/gain/enable) |
+| `UiTheme.h/.cpp` | Standing UI theme (task 13) — palette tokens, fonts, spacing, shared drawing helpers | `drawSharpBox`, `drawText`, `drawSectionTitle`, `bg/panel/line/text/muted/accent`, `s1..s4` |
+| `UiControls.h/.cpp` | Sharp control primitives (task 13) — APVTS-bound widgets for the UI | `UiBound` (value get/set + repaint), `UiSquareKnob`, `UiMeter`, `UiSwitch`, `UiSegmented`, `UiStepper`, `UiSectionPanel` |
 
 The per-hop pipeline is **one method per step**; the header comment in `Partials.cpp` is
 canonical — reproduced here:
@@ -185,7 +187,60 @@ All controls are smoothed over 20 ms (`kSmoothSeconds`) before reaching the engi
 `mix`/`gain`/`enabled` live only in the plugin (dry is `engine.delayedDry`, delayed by
 exactly the engine latency, soft-limited at knee 0.95).
 
-## 5. Determinism & threading
+## 5. UI theme & control primitives (task 13)
+
+The UI spec is `tasks/12-ui-overview.md` (§1 = the standing theme). The "sharp, no blobs"
+rule is enforced by a **static audit, not a screenshot** (headless, spec §7):
+`grep -nE "roundRect|CornerRadii|setRadius|Gradient|dropShadow|glow" Source/Ui*.cpp
+Source/Ui*.h` must return **0 hits**, and the only colour literals anywhere in `Source/Ui*`
+are the six token definitions in `UiTheme.cpp`.
+
+* **`UiTheme` namespace** (`UiTheme.h/.cpp`) — the six §1.1 colour tokens (the *only*
+  colours the UI may use): `bg #1B1B1E`, `panel #242428`, `line #3C3C44`, `text #E7E7EA`,
+  `muted #8B8B94`, `accent #7BD34F` (defined once in `UiTheme.cpp`, declared `extern` in
+  the header — a namespace-scope const without an initializer is already a definition in
+  C++, so the header must not repeat the definition). §1.2 fonts: section title 13px bold
+  (the closest step to the spec's 600 weight) drawn uppercase with +1px tracking
+  (`drawSectionTitle`), label 11px, caption 10px, 11px monospace readout. §1.3 spacing:
+  `s1..s4` = 4/8/12/16 px, `rowHeight` 32, `titleRowHeight` 20. Two shared helpers every
+  widget draws through, so the radius-0/1px rule lives in one place: `drawSharpBox`
+  (flat solid fill, radius 0, exactly 1px border) and `drawText`.
+* **The §1.4 primitives** (`UiControls.h/.cpp`) — all parameter-bound through `UiBound`
+  (a `juce::Component` + `AudioProcessorValueTreeState::Listener`; `getValue` / `setValue`
+  / `getDefaultValue` / `getText`; repaints on `parameterChanged`), so task 14 drops them
+  into sections with one call — constructor takes `AudioProcessorValueTreeState&` +
+  parameter id, no `createParameterLayout()` or saved-state involvement:
+  * `UiSquareKnob` — square track (panel fill, 1px border), a square accent handle with a
+    1px bg outline rotating 270° between the two bottom corner detents (135°→45°), one
+    accent tick from centre to handle, optional bipolar centre notch; vertical drag,
+    double-click resets to default, right-click types the value (async popup — see below);
+    numeric readout: accent when non-default, muted at the default.
+  * `UiMeter` — vertical bar, accent fill from the bottom to the value, 1px grid at
+    25/50/75 %, value readout beside it.
+  * `UiSwitch` — track accent when on / muted when off, a bg square sliding left (off) /
+    right (on); click toggles.
+  * `UiSegmented` — equal cells with 1px dividers; the selected cell is accent-filled
+    with bg text. When a cell label doesn't fit its width, a **themed `juce::ComboBox`
+    takes over** (the spec-mandated fallback; still the six tokens, radius 0).
+  * `UiStepper` — `[-] [value] [+]`; ±1 step in the parameter's own units, long-press
+    repeats, the value is an editable text field (Enter commits, Escape reverts).
+  * `UiSectionPanel` — the unbound container: 20px title row (uppercase, +1px tracking)
+    above a panel-filled body with a 1px border; `addRow`/`getRow` stack 32px rows at
+    s2 gaps (rows owned by the panel via `OwnedArray<Component>`).
+* **States** per §1.4: hover = accent border (fill unchanged); pressed/selected = accent
+  fill with bg text. No animation, no radius, no shadow anywhere.
+
+**JUCE 8.0.4 checkout notes** (these APIs differ from stock — verify before use):
+`PopupMenu::showMenu` is compiled out (modal loops not permitted in plugin builds) —
+`showMenuAsync` is the only entry, and its `std::function` callback must be
+copy-constructible (hence `shared_ptr`, not `unique_ptr`, captures); `TextEditor` /
+`ComboBox` colour IDs carry an `Id` suffix (`backgroundColourId`, …); `ComponentArray`
+does not exist — use `OwnedArray<Component>`; `jround` is absent — use `std::round`;
+`Graphics::fillRect` has no `(rect, colour)` overload — `setColour` then `fillRect`;
+`Font(String, float, int)` and `Font::getStringWidth` are deprecated — use `FontOptions`
+(+ `.boldened()`) and `GlyphArrangement::getStringWidthInt`.
+
+## 6. Determinism & threading
 
 * All engine state lives inside the `SpectralEngine` instance — per-channel `Channel`
   structs, shared scratch, detune table. **No mutable global state, no time/random seeding.**
@@ -206,7 +261,7 @@ exactly the engine latency, soft-limited at knee 0.95).
 * In the plugin the engine is shared with the message thread (mid-playback FFT-size swap),
   so `processBlock` and `timerCallback` both take `engineLock`.
 
-## 6. Multi-rate & mid-playback changes
+## 7. Multi-rate & mid-playback changes
 
 * **`autoFFTSize`** (`EngineCore.cpp`) keeps the long analysis window
   (~`kWindowSeconds` = 0.0426 s) constant in time, so N scales with the rate (order 8–13,
@@ -232,7 +287,7 @@ exactly the engine latency, soft-limited at knee 0.95).
   exactly 100% speed / 0 st. When N changes, the same loader simply reads the migrated
   history at the new window length — no special migration code in the frame path.
 
-## 7. Test harness reference (`run_tests.cpp`)
+## 8. Test harness reference (`run_tests.cpp`)
 
 Two modes: the synthetic suite (no args) and a CLI WAV renderer.
 
@@ -301,7 +356,7 @@ re v4). Handy for A/B-ing real audio.
 **Render pool.** `runJobs` renders each unique (signal, engine, Settings) once, caches it
 suite-wide (sections 2/3/4 reuse section 1's renders), dedupes jobs *within* a batch too,
 and executes the fresh renders on a work-stealing pool of `min(hw, 16)` threads — legal
-because of §5. Section 4(a)'s determinism renders are `force`d (cache-bypassing) so they
+because of §6. Section 4(a)'s determinism renders are `force`d (cache-bypassing) so they
 are two genuine executions. The run ends with a `render pool: N requested, M executed,
 K reused` counter (currently 216 / 183 / 33) — don't assume, read it.
 
@@ -309,7 +364,7 @@ K reused` counter (currently 216 / 183 / 33) — don't assume, read it.
 a check reusing existing renders is ~free; a new (signal, settings) pair costs one render of
 that size (~0.2–0.5 s @ 48 kHz for a 2–4 s signal), not ~20 s.
 
-## 8. Known issues & parked work
+## 9. Known issues & parked work
 
 * **Task 07 (FIXED) — fractional-speed sub-bin bias.** A stationary tone at 0.5× scored
   ~−3 dB wet-vs-dry SNR in **every** interpolation mode, *including the v4-equivalent
@@ -342,7 +397,7 @@ that size (~0.2–0.5 s @ 48 kHz for a 2–4 s signal), not ~20 s.
 * **Stale note in AGENTS.md:** its "~75 s" ctest estimate predates task 06; the suite now
   runs in ~16 s (observed 15.99 s).
 
-## 9. Build & run quick reference
+## 10. Build & run quick reference
 
 ```bash
 cd specfreeze5
@@ -354,7 +409,7 @@ cmake --build build --target SpectralStretch5 -j       # JUCE plugin (VST3 + Sta
 
 * Test binary: `build/SpectralStretch5Tests`; ctest registers it as `engine_tests`. Run it
   directly for the full PASS/FAIL/KNOWN-ISSUE transcript, or with a WAV file for A/B renders
-  (see §7 CLI mode).
+  (see §8 CLI mode).
 * Plugin artefacts (copied after build): `build/SpectralStretch5_artefacts/VST3/SpectralStretch5.vst3`
   and `build/SpectralStretch5_artefacts/Standalone/SpectralStretch5`.
 * AVX2/FMA are on by default on x86-64 (`SPECTRALSTRETCH_AVX2`); the engine has a scalar
