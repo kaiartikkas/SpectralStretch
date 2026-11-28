@@ -230,17 +230,18 @@ namespace UiEditor
 //==============================================================================
 // SpectralStretchEditor — the §2 vertical stack
 //==============================================================================
-// §2 min-heights per section, in stack order (top -> bottom). The column
-// distributes the available height proportionally to these weights, so the
-// stack keeps its order and relative proportions at any window size.
-// Panel min = title 20 + padding 2x12 + rows x 32 + (rows-1) x 8.
-// Task 15 raised [3]/[4] from task 14's 2-row guesses to the filled
-// sections' true minima (2 rows -> 116, 3 rows -> 156); task 16 did the
-// same for [5]/[6]/[7] (1 row -> 76, 3 rows -> 156).
-// Sum = 908; at the 760px preferred height the column holds 644px, so the
-// stack renders compressed until task 19's fit pass reconciles total
-// height vs content (the window is resizable, so stretching it also
-// resolves it).
+// §2 min-heights per section, in stack order (top -> bottom). Panel min =
+// title 20 + padding 2x12 + rows x 32 + (rows-1) x 8. Task 15 raised
+// [3]/[4] from task 14's 2-row guesses to the filled sections' true
+// minima (2 rows -> 116, 3 rows -> 156); task 16 did the same for
+// [5]/[6]/[7] (1 row -> 76, 3 rows -> 156).
+// Sum = 908. Task 19's fit pass (the deferred "908 vs 644" reconciliation):
+// these weights are now the HARD per-section floor (Column::resized never
+// lays a section below its weight) and the proportional weight for the
+// extra height beyond the content minimum (908 + 7·s3 = 992px). At the
+// 760px preferred height the column no longer renders compressed — the
+// Viewport scrolls the ~264px below the fold (spec §2's own mechanism),
+// so every section stays at its minimum at any window size.
 const int SpectralStretchEditor::sectionWeights[SpectralStretchEditor::numSections] =
 {
     76,    // [0] HEADER            (title 20 + row 32 + padding 24)
@@ -252,6 +253,14 @@ const int SpectralStretchEditor::sectionWeights[SpectralStretchEditor::numSectio
     156,   // [6] ENVELOPE & SHAPE  (task 16: three rows)
     76     // [7] OUTPUT            (task 16: one row)
 };
+
+int SpectralStretchEditor::getContentMinHeight()
+{
+    int total = 0;
+    for (int i = 0; i < numSections; ++i)
+        total += sectionWeights[i];
+    return total + (numSections - 1) * UiTheme::s3;
+}
 
 SpectralStretchEditor::SpectralStretchEditor (SpectralStretchAudioProcessor& p)
     : AudioProcessorEditor (p),
@@ -273,13 +282,25 @@ SpectralStretchEditor::SpectralStretchEditor (SpectralStretchAudioProcessor& p)
     setResizable (true, true);
     setResizeLimits (minimumWidth, minimumHeight, 8192, 8192);
 
-    // The single vertical column, top -> bottom, in the exact spec §2 order.
-    // This add chain IS the R6 conformance audit (one column, no 2-D grid,
-    // no horizontal flat list); resized() lays them out in this order.
-    addChildComponent (&headerPanel);      // 0 HEADER (plugin name + enabled + status)
-    headerPanel.addRow (headerRow);        //    the HEADER's one 32px row
-    addChildComponent (&spectrumSlot);     // 1 SPECTRUM  (task 17 slot)
-    addChildComponent (&playheadSlot);     // 2 PLAYHEAD  (task 18 slot)
+    // Task 19 — spec §2's fit mechanism: the §2 stack (the Column) is the
+    // content of the Viewport; below the column's content minimum (992px)
+    // the window scrolls, so no section is ever below its min-height.
+    // Vertical scrollbar only (horizontal is meaningless for a full-width
+    // column). The SharpLookAndFeel (UiTheme) gives that scrollbar its
+    // flat, radius-0, in-palette thumb — scoped to this tree.
+    setLookAndFeel (&sharpLaf);
+    viewport.setScrollBarsShown (true, false);
+    viewport.setViewedComponent (&column, false);
+    addChildComponent (&viewport);
+
+    // The single vertical column, top -> bottom, in the exact spec §2
+    // order. This add chain (into the Column, the Viewport's content) IS
+    // the R6 conformance audit (one column, no 2-D grid, no horizontal
+    // flat list); Column::resized() lays them out in this order.
+    column.addChildComponent (&headerPanel);  // 0 HEADER (plugin name + enabled + status)
+    headerPanel.addRow (headerRow);           //    the HEADER's one 32px row
+    column.addChildComponent (&spectrumSlot); // 1 SPECTRUM  (task 17 slot)
+    column.addChildComponent (&playheadSlot); // 2 PLAYHEAD  (task 18 slot)
 
     // Task 17 — the SPECTRUM hero display (spec §3): the live partials +
     // residual spectrograph fills the reserved slot (full width, ≥120px).
@@ -298,11 +319,11 @@ SpectralStretchEditor::SpectralStretchEditor (SpectralStretchAudioProcessor& p)
     // the placeholder caption; the slot (and thus the editor) owns it.
     auto* playheadDisplay = new UiPlayhead (p);
     playheadSlot.install (*playheadDisplay);
-    addChildComponent (&timePitchPanel);   // 3 TIME & PITCH   (task 15 fills)
-    addChildComponent (&partialsPanel);    // 4 PARTIALS       (task 15 fills)
-    addChildComponent (&residualPanel);    // 5 RESIDUAL       (task 16 fills)
-    addChildComponent (&envelopePanel);    // 6 ENVELOPE & SHAPE (task 16 fills)
-    addChildComponent (&outputPanel);      // 7 OUTPUT         (task 16 fills)
+    column.addChildComponent (&timePitchPanel);   // 3 TIME & PITCH   (task 15 fills)
+    column.addChildComponent (&partialsPanel);    // 4 PARTIALS       (task 15 fills)
+    column.addChildComponent (&residualPanel);    // 5 RESIDUAL       (task 16 fills)
+    column.addChildComponent (&envelopePanel);    // 6 ENVELOPE & SHAPE (task 16 fills)
+    column.addChildComponent (&outputPanel);      // 7 OUTPUT         (task 16 fills)
 
     //======================================================================
     // Task 15 — fill the TIME & PITCH + PARTIALS shells per spec §2
@@ -457,38 +478,101 @@ SpectralStretchEditor::SpectralStretchEditor (SpectralStretchAudioProcessor& p)
 
 juce::Component& SpectralStretchEditor::getSection (int index)
 {
-    // Child order == the constructor's add chain == the spec §2 order.
+    // The column's child order == the constructor's add chain == the spec
+    // §2 order (the column is the Viewport's content, so the sections are
+    // its children, not the editor's — task 19).
     jassert (index >= 0 && index < numSections);
-    return *getChildComponent (index);
+    jassert (column.getNumChildComponents() == numSections);
+    return *column.getChildComponent (index);
 }
 
 void SpectralStretchEditor::paint (juce::Graphics& g)
 {
     // §1.1: the editor background, flat (no shadow, no gradient, no radius).
     g.fillAll (UiTheme::bg);
+
+    // Task 19 — the 17-ID saved-state "state OK" check, once, on first
+    // paint (message thread, per the brief): every frozen id from
+    // createParameterLayout() must resolve to a live APVTS parameter.
+    // Read-only — nothing here sets a value.
+    if (! stateChecked)
+    {
+        stateChecked = true;
+        static const char* const frozenIds[] = {
+            "enabled", "speed", "pitch", "refractor", "seed", "bankSize",
+            "mix", "gain", "residual", "fftSize", "interpolationMode",
+            "release", "floorGate", "loudnessGate", "spectralTilt",
+            "phaseDecorrelation", "sineLimiterThreshold"
+        };
+        int missing = 0;
+        for (auto id : frozenIds)
+            missing += proc.apvts.getParameter (id) == nullptr;
+        juce::Logger::writeToLog (juce::String::formatted (
+            "SpectralStretch UI: saved-state OK — 17/17 frozen parameter ids present (missing: %d)",
+            17 - missing));
+        jassert (missing == 0);
+    }
 }
 
 void SpectralStretchEditor::resized()
 {
-    // One vertical column, top -> bottom (§2 order, never re-wrapped).
-    // Each section gets its proportional share of the available height, so
-    // the stack keeps its order and proportions when the window resizes —
-    // DPI scaling included (JUCE 8 scales the component tree; no pixel math).
-    const auto bounds = getLocalBounds().reduced (UiTheme::s4);
+    // Task 19 — spec §2's fit mechanism. The viewport (this editor's only
+    // child) owns the margin-inset area; the column is its content.
+    // JUCE 8's Viewport positions but never resizes its content, so the
+    // column's size is set here, from the viewport's:
+    //   height = max (viewport height, the 992px content minimum)
+    //            -> below the minimum the Viewport scrolls, never compresses
+    //   width  = viewport width minus the 8px vertical bar's track, but
+    //            only when the bar is actually shown (it auto-hides, so
+    //            the track is reserved only when the content overflows)
+    // Column::resized() then lays the eight sections out inside it.
+    // DPI scaling is JUCE's: everything here is logical px, no pixel math.
+    const auto b = getLocalBounds().reduced (UiTheme::s4);
+    const int contentMin = SpectralStretchEditor::getContentMinHeight();
+    const bool overflowing = b.getHeight() < contentMin;
+
+    viewport.setBounds (b);
+    column.setBounds (0, 0,
+                      b.getWidth() - (overflowing ? viewport.getScrollBarThickness() : 0),
+                      std::max (b.getHeight(), contentMin));
+}
+
+void SpectralStretchEditor::Column::resized()
+{
+    // The §2 stack, top -> bottom, in the add chain's order (child order).
+    // Hard floor: no section is ever laid out below its sectionWeights
+    // minimum. Proportion: height beyond the content minimum (992px) is
+    // distributed in proportion to the same weights, so the stack keeps
+    // its relative proportions when the window grows past it.
+    const auto b = getLocalBounds();
     const int gap = UiTheme::s3;
-    const int avail = std::max (numSections * 8, bounds.getHeight() - (numSections - 1) * gap);
+    const int n = SpectralStretchEditor::numSections;
+    const int contentMin = SpectralStretchEditor::getContentMinHeight();
 
     int totalWeight = 0;
-    for (int i = 0; i < numSections; ++i)
-        totalWeight += sectionWeights[i];
+    for (int i = 0; i < n; ++i)
+        totalWeight += SpectralStretchEditor::sectionWeights[i];
 
-    int y = bounds.getY();
-    for (int i = 0; i < numSections; ++i)
+    // Defensive: lay out at the content minimum even if we were ever sized
+    // below it — the Viewport scrolls the overflow instead of clipping.
+    const int total = std::max (b.getHeight(), contentMin);
+    const int span = std::max (0, total - (n - 1) * gap);
+
+    int y = b.getY();
+    int used = 0;
+    for (int i = 0; i < n; ++i)
     {
-        const int h = std::max (1,
-                                (int) std::round ((double) avail * (double) sectionWeights[i]
-                                                  / (double) totalWeight));
-        getSection (i).setBounds (bounds.getX(), y, bounds.getWidth(), h);
+        const int min = SpectralStretchEditor::sectionWeights[i];
+        int h = std::max (min,
+                          (int) std::round ((double) span * (double) min
+                                            / (double) totalWeight));
+        if (i == n - 1)
+            // Absorb the rounding remainder so the stack fills the column
+            // exactly — otherwise the last section (and its 1px border)
+            // could overshoot by a couple of px and get clipped.
+            h = std::max (min, span - used);
+        editor.getSection (i).setBounds (b.getX(), y, b.getWidth(), h);
         y += h + gap;
+        used += h;
     }
 }

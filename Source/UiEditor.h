@@ -12,8 +12,8 @@ class SpectralStretchAudioProcessor;
 // vertical column of eight full-width sections, top -> bottom:
 //
 //   [0] HEADER            plugin name + `enabled` switch + status readout
-//   [1] SPECTRUM slot     full-width placeholder, reserved for task 17
-//   [2] PLAYHEAD slot     full-width placeholder, reserved for task 18
+//   [1] SPECTRUM slot     full-width, holds the task 17 UiSpectrum display
+//   [2] PLAYHEAD slot     full-width, holds the task 18 UiPlayhead strip
 //   [3] TIME & PITCH      task 15: two UiEditor::ControlRow rows (knobs + segmented)
 //   [4] PARTIALS          task 15: three UiEditor::ControlRow rows
 //   [5] RESIDUAL          task 16: one UiEditor::ControlRow row (switch + meter)
@@ -156,17 +156,66 @@ namespace UiEditor
 }
 
 /** The custom editor — replaces `juce::GenericAudioProcessorEditor`
-    (task 14): the spec §2 vertical section stack, sized 560x760
-    preferred / 420x560 minimum, resizable on both axes, DPI-safe
-    (pure integer layout; JUCE 8 scales the component tree). */
+    (task 14): the spec §2 vertical section stack, sized 560×760
+    preferred / 420×560 minimum (spec §2, unchanged by task 19's fit
+    pass — see the size note below), resizable on both axes, DPI-safe
+    (logical px only; JUCE 8 scales the component tree). The stack is
+    the content of a juce::Viewport (spec §2's own mechanism): below
+    the content minimum the window scrolls, so controls are never
+    clipped or overlapped and the top→bottom order is always preserved. */
 class SpectralStretchEditor : public juce::AudioProcessorEditor
 {
 public:
-    // §2 sizes (the R1 audit anchor).
+    //==========================================================================
+    /** The vertical §2 column — the Viewport's content (task 19). Holds the
+        eight sections in stack order (its child order IS the §2 order).
+        ALWAYS at least the column's content minimum tall (sum of the
+        per-section minima + the seven s3 gaps = getContentMinHeight()),
+        so every section stays at or above its §2 min-height: rows, knobs,
+        meters and displays are never clipped and no two sections overlap,
+        at any window size. When the column is taller than that minimum
+        (the window has room), the extra height is distributed
+        proportionally to SpectralStretchEditor::sectionWeights, so the
+        stack keeps its order and proportions. This is spec §2's own
+        mechanism: "give every section a min-height, and let a
+        juce::Viewport/… keep the vertical stack intact". */
+    class Column : public juce::Component
+    {
+    public:
+        explicit Column (SpectralStretchEditor& ed)
+            : editor (ed) {}
+
+        void resized() override;
+
+    private:
+        SpectralStretchEditor& editor;
+
+        JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (Column)
+    };
+
+    // §2 sizes (the R1 audit anchor) — preferred 560×760, min 420×560,
+    // unchanged from task 14. Task 19's reconciliation (the "908 vs 644"
+    // deferred by tasks 15/16): the eight sections' true content minima
+    // sum to 908 (sectionWeights) and the seven s3 gaps add 84, so the
+    // column's content minimum is 992px — more than the 760px preferred
+    // height can show (760 − 2·s4 margins = 728px of viewport). Spec §2's
+    // sanctioned resolution applies: the Column is the Viewport's
+    // content, always ≥ 992px; where the window is shorter it SCROLLS
+    // (spec §2: "let a juce::Viewport … keep the vertical stack intact"),
+    // so no section is ever clipped, overlapped or below its minimum —
+    // and the preferred size stays the spec's 560×760 (acceptance #3).
+    // At 760px the last ~264px of the stack (the tail of RESIDUAL →
+    // OUTPUT) sits below the fold; stretch the window to ≥ 1024px and
+    // the whole stack is visible with no scrollbar.
     static constexpr int preferredWidth  = 560;
     static constexpr int preferredHeight = 760;
     static constexpr int minimumWidth    = 420;
     static constexpr int minimumHeight   = 560;
+
+    /** The column's content minimum: the eight §2 min-heights
+        (sectionWeights, sum 908) + the seven s3 inter-section gaps (84).
+        Below it the Viewport scrolls; the sections never compress. */
+    static int getContentMinHeight();
 
     /** §2 preferred size, 560x760 at 1.0 scale. */
     static juce::Rectangle<int> getPreferredBoundsSize()
@@ -197,12 +246,32 @@ public:
     UiEditor::PlaceholderSlot& getSpectrumSlot()  { return spectrumSlot; }
     UiEditor::PlaceholderSlot& getPlayheadSlot()  { return playheadSlot; }
 
-    // Proportional layout weights = the per-section min-heights in §2
-    // order (sum 644 = preferred height minus outer margin and gaps).
+    // Per-section min-heights in §2 order, sum 908 (task 15/16 raised
+    // the filled panels to their true minima). Two jobs (task 19):
+    // the hard floor — no section is ever laid out below its weight
+    // (Column::resized clamps to it) — and the proportional weight:
+    // height beyond the 992px content minimum is distributed in
+    // proportion to these weights.
     static const int sectionWeights[numSections];
 
 private:
     SpectralStretchAudioProcessor& proc;
+
+    // Task 19 — spec §2's fit mechanism: the §2 stack (the Column) is
+    // the content of the Viewport; below the content minimum the window
+    // scrolls. The sharp, in-palette LookAndFeel (UiTheme) gives the
+    // Viewport's scrollbar its §1-compliant flat thumb — scoped to this
+    // component tree, no global Desktop change.
+    // (Viewport is declared last: members are destroyed in reverse order,
+    // so the Viewport's destructor — which detaches its content from its
+    // holder — always runs while the Column is still alive.)
+    UiTheme::SharpLookAndFeel sharpLaf;
+    Column column {*this};
+    juce::Viewport viewport;
+
+    // Task 19 — the 17-ID saved-state "state OK" check runs once on first
+    // paint (message thread, read-only; see paint()).
+    bool stateChecked = false;
 
     // One component per §2 row. Members are listed top -> bottom in the
     // same order the constructor adds them to the editor (that add chain

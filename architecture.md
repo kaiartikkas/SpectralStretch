@@ -52,9 +52,9 @@ its `checkKnown` was promoted to a real phase-invariant + drift-free `check` (se
 | `Shaping.cpp` | The v5 artistic stages + sub-bin calibration | `buildCalibration` (task 07), `refinePeaks` (4, sub-bin + sine limiter + tilt), `applyLoudnessGate` (5), `envelopeLock` (6) |
 | `run_tests.cpp` | Offline test tool + WAV renderer (no JUCE) | `renderNew` / `renderOld`, `runJobs` (render pool), `compare`, `diffStats`, `toneDb` / `tonePhase`, `check` / `checkKnown`, sections 1–4 (+ 3b) |
 | `PluginProcessor.cpp/.h` | JUCE APW glue | APVTS params + 20 ms smoothing, `prepareToPlay`, `timerCallback` (deferred FFT-size swap), `processBlock` (mix/gain/enable) |
-| `UiTheme.h/.cpp` | Standing UI theme (task 13) — palette tokens, fonts, spacing, shared drawing helpers | `drawSharpBox`, `drawText`, `drawSectionTitle`, `bg/panel/line/text/muted/accent`, `s1..s4` |
+| `UiTheme.h/.cpp` | Standing UI theme (task 13) — palette tokens, fonts, spacing, shared drawing helpers, the sharp scrollbar LAF (task 19) | `drawSharpBox`, `drawText`, `drawSectionTitle`, `bg/panel/line/text/muted/accent`, `s1..s4`, `SharpLookAndFeel` |
 | `UiControls.h/.cpp` | Sharp control primitives (task 13) — APVTS-bound widgets for the UI | `UiBound` (value get/set + repaint), `UiSquareKnob`, `UiMeter`, `UiSwitch`, `UiSegmented`, `UiStepper`, `UiSectionPanel` |
-| `UiEditor.h/.cpp` | The custom editor (task 14) — the spec §2 vertical section stack, sizes, slots | `SpectralStretchEditor` (8-section column, 560×760 / 420×560), `UiEditor::PlaceholderSlot` (task 17/18 slots, `install()`), `UiEditor::StatusReadout` (HEADER readout), `UiEditor::HeaderRow` (`enabled` switch) |
+| `UiEditor.h/.cpp` | The custom editor (task 14) — the spec §2 vertical section stack, sizes, slots, task-19 fit (Viewport/Column) | `SpectralStretchEditor` (8-section column in a `juce::Viewport`, 560×760 / 420×560, content min 992px), `SpectralStretchEditor::Column` (min-clamped stack), `UiEditor::PlaceholderSlot` (task 17/18 slots, `install()`), `UiEditor::StatusReadout` (HEADER readout), `UiEditor::HeaderRow` (`enabled` switch) |
 | `UiSpectrum.h/.cpp` | SPECTRUM hero display (task 17) — live partials + residual spectrograph from a read-only engine snapshot | `UiSpectrum` (30 fps `juce::Timer` → `getEngineSpectrumView()`, log-Hz grid + linear bonus axis, accent partial bars, residual band fill, top-right readout; `paint` reads only the stored `SpectrumView`) |
 | `UiPlayhead.h/.cpp` | PLAYHEAD / buffer strip (task 18) — playhead position + buffer contents from the same read-only snapshot (spec §4, R7) | `UiPlayhead` (30 fps `juce::Timer` → `getEngineSpectrumView()`, 2.0 s window tab 0.5–8 s; one x-mapping `x = right − (writeCount − i)/(W·fs)·width`; buffer waveform, write head, playhead + 2px cap, M-sample analysis-window bracket, latency tick, lookback-gap shading, right-side tabular readout; `paint` reads only the stored `SpectrumView`) |
 
@@ -207,7 +207,11 @@ are the six token definitions in `UiTheme.cpp`.
   (`drawSectionTitle`), label 11px, caption 10px, 11px monospace readout. §1.3 spacing:
   `s1..s4` = 4/8/12/16 px, `rowHeight` 32, `titleRowHeight` 20. Two shared helpers every
   widget draws through, so the radius-0/1px rule lives in one place: `drawSharpBox`
-  (flat solid fill, radius 0, exactly 1px border) and `drawText`.
+  (flat solid fill, radius 0, exactly 1px border) and `drawText`. Also, from task 19:
+  `SharpLookAndFeel` (a `LookAndFeel_V4` subclass) — the §1 rule extended to the one
+  LAF-drawn surface the user sees persistently, the Viewport scrollbar: a flat radius-0
+  thumb in `line` at rest, `accent` when live (see the Sizing block under the editor
+  skeleton).
 * **The §1.4 primitives** (`UiControls.h/.cpp`) — all parameter-bound through `UiBound`
   (a `juce::Component` + `AudioProcessorValueTreeState::Listener`; `getValue` / `setValue`
   / `getDefaultValue` / `getText`; repaints on `parameterChanged`), so task 14 drops them
@@ -265,16 +269,41 @@ eight full-width sections, top → bottom, in exactly this order** (the construc
 getPreferredBoundsSize()` / `getMinimumBoundsSize()` (static anchors, audited in code);
 `setResizable(true, true)` + `setResizeLimits(420, 560, 8192, 8192)` enforce the floor
 (the host window owns the drag; JUCE 8's `setResizeLimits` treats max == min as *fixed*,
-so the maximum is given generously — see the notes below). **Layout:** `resized()` gives
-each section its proportional share of the available height using per-section weights
-(`sectionWeights`, the §2 min-heights, sum 644 = 760 − margins − gaps), with s4 outer
-margin and s3 gaps — so the stack keeps its order and proportions at any window size and
-DPI scale (integer math only; JUCE scales the component tree).
+so the maximum is given generously — see the notes below). **Layout (final, task 19):**
+the stack is the content of a `juce::Viewport` — spec §2's own fit mechanism — sized by
+the editor's `resized()`: the viewport fills the s4-margin-inset area, and the column
+is set to `max(viewport height, 992px)` tall and to the viewport width minus the 8px
+scrollbar track (reserved only while the bar is actually shown; the JUCE 8 scrollbar
+auto-hides). The 992px **content minimum** is `getContentMinHeight()` = the sum of the
+per-section minima (`sectionWeights`, sum 908 — task 15/16 raised them to the filled
+panels' true anatomy) + the seven s3 inter-section gaps (84). `Column::resized()` then
+lays the eight sections top → bottom in child order, **clamped to their `sectionWeights`
+minimums** (never below), and distributes any height beyond the minimum in proportion to
+the same weights. Consequences: below the 760px preferred height (728px of viewport)
+the window **scrolls** — the ~264px of the RESIDUAL→OUTPUT tail sits below the fold —
+and no section is ever clipped, overlapped, or below its minimum; at ≥1024px window
+height the whole 992px stack is visible with no scrollbar. DPI-safe: everything is
+logical px, JUCE 8 scales the component tree.
+
+**Task 19 scrollbar chrome:** the Viewport's scrollbar is the one LAF-drawn surface the
+user sees; `UiTheme::SharpLookAndFeel` (a `LookAndFeel_V4` subclass in `UiTheme.h/.cpp`)
+replaces V4's 4px-rounded, off-palette grey thumb with a flat radius-0 thumb in the §1.1
+palette (`line` at rest, `accent` when live — the same state logic as every other
+widget). Installed per-component (`setLookAndFeel` on the editor), scoped to the editor
+tree — no global `Desktop` change; everything else inherits unchanged from V4.
+
+**Task 19 saved-state sanity:** on first paint (message thread, read-only — nothing is
+set) the editor reads back all 17 frozen APVTS ids, `jassert`s that none is missing, and
+logs one line (`Logger::writeToLog`). Guardrail #2's real proof is static:
+`createParameterLayout()` is byte-identical to the pre-UI baseline (diff of the layout
+block, `b00e4a3`..HEAD).
 
 **Task 17/18 slot API:** `getSpectrumSlot()` / `getPlayheadSlot()` return the
 `PlaceholderSlot`; its `install(Component&)` adds the display filling the slot (kept
-filling on every resize) and hides the placeholder caption. The slots are already in the
-column, so 17/18 drop their components in with no re-layout.
+filling on every resize by the slot's `resized()`, and JUCE repaints a component whose
+bounds changed; both displays also repaint at 30 fps on their timers) and hides the
+placeholder caption. The slots are already in the column, so 17/18 drop their components
+in with no re-layout.
 
 ### Controls: TIME & PITCH + PARTIALS (task 15)
 
@@ -302,9 +331,10 @@ construction, so the frozen defaults apply:
 
 `createParameterLayout()` is **byte-unchanged** (saved-state guardrail); zero engine
 edits. `sectionWeights[3]/[4]` were raised to the filled sections' true minima
-(2 rows → 116, 3 rows → 156); sum is now 756, so at the 760px preferred height the
-column renders the stack at ~85% of the declared minima — the total-height-vs-content
-reconciliation is task 19's fit pass (the window is resizable, which also resolves it).
+(2 rows → 116, 3 rows → 156); the running sum is 756 at this point (task 16 brings it
+to the final 908). Task 19's fit pass resolved the deferred total-height-vs-content
+reconciliation: the weights are the hard per-section floor, and the Viewport (content
+minimum 992px) scrolls instead of compressing when the window is shorter.
 
 **Task-13 widget tweaks (allowed by the brief; noted here):**
 * `UiMeter` gained the level half of the on/off+level pair: vertical drag
@@ -353,8 +383,11 @@ off state), so `UiControls` needed no changes — the brief's
 "add to `UiControls` if not expressible" escape hatch was not needed.
 `createParameterLayout()` is **byte-unchanged** (saved-state guardrail); zero
 engine edits; no new files. `sectionWeights[5]/[6]/[7]` were raised to the
-filled sections' true minima (1 row → 76, 3 rows → 156); sum is now 908, so
-task 19's fit pass still owns the total-height-vs-content reconciliation.
+filled sections' true minima (1 row → 76, 3 rows → 156); sum is now 908.
+Task 19 resolved the total-height-vs-content reconciliation it deferred:
+the weights are now the hard per-section floor + proportional weights, and
+the Viewport (content minimum 908 + 7·s3 = 992px) scrolls instead of
+compressing when the window is shorter — see the Sizing block above.
 
 Row layout per spec §2 (the honesty-clause rule: the brief wins control
 choice, §2 placement): RESIDUAL = 1 row (`Residual [switch] [meter]`);

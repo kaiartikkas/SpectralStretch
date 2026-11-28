@@ -21,6 +21,28 @@ namespace UiTheme
         return juce::Font (juce::FontOptions (height).withName (face));
     }
 
+    void SharpLookAndFeel::drawScrollbar (juce::Graphics& g, juce::ScrollBar&,
+                                          int x, int y, int width, int height,
+                                          bool isScrollbarVertical,
+                                          int thumbStartPosition, int thumbSize,
+                                          bool isMouseOver, bool isMouseDown)
+    {
+        // §1 standing rule on the scrollbar: a flat, radius-0 thumb in the
+        // §1.1 palette — `line` at rest, `accent` when live (hover/press),
+        // the same state logic as every other widget. The default
+        // LookAndFeel_V4 draws a 4px-rounded thumb in an off-palette grey.
+        if (thumbSize <= 1)
+            return;
+
+        const auto thumb = isScrollbarVertical
+                         ? juce::Rectangle<int> (x + 2, thumbStartPosition,
+                                                 std::max (2, width - 4), thumbSize)
+                         : juce::Rectangle<int> (thumbStartPosition, y + 2,
+                                                 thumbSize, std::max (2, height - 4));
+        g.setColour (isMouseOver || isMouseDown ? accent : line);
+        g.fillRect (thumb);
+    }
+
     juce::Font sectionTitleFont()
     {
         // The spec asks for 600 weight; the default family exposes plain (400)

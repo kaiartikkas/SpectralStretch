@@ -41,4 +41,22 @@ namespace UiTheme
     void drawSharpBox (juce::Graphics&, const juce::Rectangle<int>&, juce::Colour fill, juce::Colour border);
     void drawText (juce::Graphics&, const juce::String&, const juce::Rectangle<float>&, const juce::Font&, juce::Colour);
     void drawSectionTitle (juce::Graphics&, const juce::Rectangle<float>&, const juce::String&);
+
+    //==========================================================================
+    // The one LAF-drawn surface the user sees persistently: the Viewport
+    // scrollbar (spec §2's scrolling mechanism). JUCE 8's default LAF
+    // (LookAndFeel_V4) draws a 4px-rounded, off-palette thumb; this
+    // subclass draws the thumb sharp (radius 0, flat fill) with §1.1
+    // tokens — the standing rule extended to the framework chrome.
+    // Installed per-component (Component::setLookAndFeel), scoped to the
+    // editor tree; no global Desktop change. Inherits everything else
+    // from LookAndFeel_V4, so nothing else changes.
+    class SharpLookAndFeel : public juce::LookAndFeel_V4
+    {
+    public:
+        void drawScrollbar (juce::Graphics& g, juce::ScrollBar&, int x, int y,
+                            int width, int height, bool isScrollbarVertical,
+                            int thumbStartPosition, int thumbSize,
+                            bool isMouseOver, bool isMouseDown) override;
+    };
 }
