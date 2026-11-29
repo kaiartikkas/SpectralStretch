@@ -15,7 +15,7 @@
 //                                         residual 0 vs 1 at bank 512 / low bank, plus the CPU/SNR
 //                                         crossover vs higher residual-0 banks
 //                                      exit code != 0 if anything fails (KNOWN-ISSUE does not fail)
-//   run_tests input.wav [bank] [residual%] [speed%] [pitch_st] [refractor%]
+//   run_tests input.wav [bank] [residual%] [speed%] [pitch_st] [refractor%] [formant_st]
 //                                   -> renders the file through the v5 engine, writes input_resynth.wav
 //                                      (time-aligned with the original) and reports the v4 difference
 //
@@ -584,6 +584,32 @@ namespace
         return out;
     }
 
+    // Power (dB, arbitrary reference) of one narrow band of a signal, windowed frames summed.
+    // Used by the task-12 residual envelope probe (a band ratio cancels the arbitrary scale).
+    double bandPowerDb (const Audio& a, double fs, double lo, double hi)
+    {
+        const int order = 12, N = 1 << order, M = N / 2;
+        const double binHz = fs / N;
+        const int k0 = std::max (1, static_cast<int> (std::ceil (lo / binHz)));
+        const int k1 = std::min (M, static_cast<int> (std::floor (hi / binHz)));
+        ss::RealFFT fft; fft.init (order);
+        std::vector<float> win (static_cast<size_t> (N)), fr (static_cast<size_t> (N)),
+                           re (static_cast<size_t> (M + 1)), im (static_cast<size_t> (M + 1));
+        for (int i = 0; i < N; ++i)
+            win[static_cast<size_t> (i)] = 0.5f - 0.5f * static_cast<float> (std::cos (2.0 * kPi * i / (N - 1)));
+        double acc = 0.0;
+        for (size_t s = 0; s + static_cast<size_t> (N) <= a.l.size(); s += static_cast<size_t> (N / 2))
+        {
+            for (int i = 0; i < N; ++i)
+                fr[static_cast<size_t> (i)] = a.l[s + static_cast<size_t> (i)] * win[static_cast<size_t> (i)];
+            fft.forward (fr.data(), re.data(), im.data());
+            for (int k = k0; k <= k1; ++k)
+                acc += static_cast<double> (re[static_cast<size_t> (k)]) * re[static_cast<size_t> (k)]
+                     + static_cast<double> (im[static_cast<size_t> (k)]) * im[static_cast<size_t> (k)];
+        }
+        return 10.0 * std::log10 (acc + 1e-30);
+    }
+
     // Render with the input history PRE-FILLED and the playhead walking backwards (speed < 0),
     // so reverse playback is actually exercised. The normal render loop feeds the input forward
     // while rendering, which clamps a negative playhead to the write head (it never reverses).
@@ -711,6 +737,7 @@ int main (int argc, char** argv)
         if (argc > 4) s.speed = static_cast<float> (std::atof (argv[4])) * 0.01f;
         if (argc > 5) s.pitch = static_cast<float> (std::atof (argv[5]));
         if (argc > 6) s.refractor = static_cast<float> (std::atof (argv[6])) * 0.01f;
+        if (argc > 7) s.formant = static_cast<float> (std::atof (argv[7]));
 
         const double secs = renderNew (in, s, wet);
         renderOld (in, s, ref);
@@ -2241,6 +2268,95 @@ int main (int argc, char** argv)
                     }
                     std::printf ("\n");
                 }
+            }
+            // ---- (task 12) the residual layer follows pitch / formant --------------------
+            // Level: with residual=1 a transform must keep the wet level at the no-transform
+            // residual render's level (the warped/shifted residual superposes). SNR: at the
+            // same transform the measured layer must not make the aligned SNR worse than the
+            // residual=0 render (the transform itself changes the waveform, so SNR-vs-dry is
+            // not a quality target there - the layer's own contribution is).
+            {
+                struct T12Cfg { float pitch, formant; float residual; };
+                const T12Cfg cfgs12[] = {
+                    {  7.0f,   0.0f, 1.0f }, {  7.0f,   0.0f, 0.0f },
+                    {  0.0f,  12.0f, 1.0f }, {  0.0f,  12.0f, 0.0f },
+                    {  0.0f, -12.0f, 1.0f }, {  0.0f, -12.0f, 0.0f }
+                };
+                const int n12 = static_cast<int> (sizeof (cfgs12) / sizeof (cfgs12[0]));
+                std::vector<Job> jobs12;
+                for (const auto& c : cfgs12)
+                {
+                    Settings s; s.bank = 512; s.residual = c.residual;
+                    s.pitch = c.pitch; s.formant = c.formant;
+                    Job j; j.in = &seg; j.s = s;
+                    jobs12.push_back (j);
+                }
+                runJobs (jobs12);
+                double snr12[6], lev12[6];
+                for (int i = 0; i < n12; ++i)
+                    compare (seg, g_entries[jobs12[static_cast<size_t> (i)].slot].wet, snr12[i], lev12[i],
+                             static_cast<size_t> (seg.fs * 0.3));
+
+                std::snprintf (buf, sizeof buf, "(pitch +7: level %+.2f dB vs no-transform %+.2f dB, SNR %.1f vs r0 %.1f)",
+                               lev12[0], lev7[1], snr12[0], snr12[1]);
+                check (std::fabs (lev12[0] - lev7[1]) <= 1.0,
+                       "task 12: residual 1 + pitch +7 keeps the sample's wet level", buf);
+                std::snprintf (buf, sizeof buf, "(formant +12: level %+.2f dB vs no-transform %+.2f dB, SNR %.1f vs r0 %.1f)",
+                               lev12[2], lev7[1], snr12[2], snr12[3]);
+                check (std::fabs (lev12[2] - lev7[1]) <= 1.0,
+                       "task 12: residual 1 + formant +12 keeps the sample's wet level", buf);
+                std::snprintf (buf, sizeof buf, "(formant -12: level %+.2f dB vs no-transform %+.2f dB, SNR %.1f vs r0 %.1f)",
+                               lev12[4], lev7[1], snr12[4], snr12[5]);
+                check (std::fabs (lev12[4] - lev7[1]) <= 1.0,
+                       "task 12: residual 1 + formant -12 keeps the sample's wet level", buf);
+                check (snr12[0] >= snr12[1] - 0.25,
+                       "task 12: pitch +7 residual 1 SNR not worse than residual 0", "");
+                check (snr12[2] >= snr12[3] - 0.25,
+                       "task 12: formant +12 residual 1 SNR not worse than residual 0", "");
+                check (snr12[4] >= snr12[5] - 0.25,
+                       "task 12: formant -12 residual 1 SNR not worse than residual 0", "");
+
+                // The formant warp must reach the broadband residual, not just the sines:
+                // white noise + a 660 Hz resonator bump; formant +12 moves the bump to 1320,
+                // -12 to 330. The band ratios must move with it (residual=1, so the layer is
+                // most of the broadband energy).
+                uint32_t resRng = 987654321u;
+                double resY1 = 0.0, resY2 = 0.0;
+                const double resW = 2.0 * kPi * 660.0 / seg.fs;
+                const double resR = 0.97;
+                const double resA1 = -2.0 * resR * std::cos (resW);
+                const double resA2 = resR * resR;
+                const Audio resProbe = makeSig (seg.fs, 2.0, [&] (size_t, float& l, float& r)
+                {
+                    resRng ^= resRng << 13; resRng ^= resRng >> 17; resRng ^= resRng << 5;
+                    const double x = 0.003 * static_cast<double> (static_cast<int32_t> (resRng)) / 2147483648.0;
+                    const double v = x - resA1 * resY1 - resA2 * resY2;
+                    resY2 = resY1; resY1 = v;
+                    l = r = static_cast<float> (v + x);
+                });
+                std::vector<Job> jobsEnv;
+                for (int i = 0; i < 3; ++i)
+                {
+                    Settings s; s.bank = 512; s.residual = 1.0f;
+                    s.formant = (i == 0) ? 0.0f : (i == 1 ? 12.0f : -12.0f);
+                    Job j; j.in = &resProbe; j.s = s;
+                    jobsEnv.push_back (j);
+                }
+                runJobs (jobsEnv);
+                auto wetEnv = [&] (int i) -> const Audio& { return g_entries[jobsEnv[static_cast<size_t> (i)].slot].wet; };
+                const double r0 = bandPowerDb (wetEnv (0), seg.fs, 600.0, 720.0)
+                                - bandPowerDb (wetEnv (0), seg.fs, 1200.0, 1440.0);
+                const double rUp = bandPowerDb (wetEnv (1), seg.fs, 600.0, 720.0)
+                                 - bandPowerDb (wetEnv (1), seg.fs, 1200.0, 1440.0);
+                const double q0 = bandPowerDb (wetEnv (0), seg.fs, 300.0, 360.0)
+                                - bandPowerDb (wetEnv (0), seg.fs, 600.0, 720.0);
+                const double qDn = bandPowerDb (wetEnv (2), seg.fs, 300.0, 360.0)
+                                 - bandPowerDb (wetEnv (2), seg.fs, 600.0, 720.0);
+                std::snprintf (buf, sizeof buf,
+                               "(660/1320: %.1f dB at formant 0 -> %.1f dB at +12 (%+.1f); 330/660: %.1f -> %.1f (%+.1f))",
+                               r0, rUp, rUp - r0, q0, qDn, qDn - q0);
+                check (rUp < r0 - 6.0 && qDn > q0 + 6.0,
+                       "task 12: formant +12/-12 moves the residual layer's envelope with the partials", buf);
             }
         }
     }

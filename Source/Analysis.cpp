@@ -244,6 +244,137 @@ void SpectralEngine::updateNoise (Channel& ch, int np, double center, double nCe
                           floorPeakCr[static_cast<size_t> (i)], floorPeakCi[static_cast<size_t> (i)], advSamples,
                           nsRe.data(), nsIm.data());
 
+    // ---- (task 12) the residual follows pitch / formant -------------------
+    // The measured residual is synthesised in the ANALYSIS domain, while pitch/formant act
+    // on the rotors (step 8) / the step-4 envelope warp. Left unshifted, the layer would be
+    // the unshifted input's unmodelled content: with a transform it no longer superposes
+    // with the partials (impulse material loses level; the formant never reaches the layer).
+    // Pitch: frequency-scale the residual spectrum by the same ratio as the rotors,
+    //     Residual'(f) = Residual(f / r_pitch).
+    // Formant: the step-4 warp is an AMPLITUDE-envelope warp on the partials (frequencies do
+    // NOT move), so the layer gets the same envelope gain at each fixed frequency,
+    //     G(f) = Env(f / r_formant) / Env(f),
+    // with Env the measured (pkFreq, pkAmpMeas) log-frequency envelope of the model. This
+    // moves the residual's envelope with the partials without shifting its frequencies.
+    // The r factor inherent in the one-sided resample is removed by 1/sqrt(r) so the frame
+    // keeps its energy (a pitch shift is energy-preserving); DC/Nyquist stay zeroed. At
+    // pitch = formant = 0 the block is skipped entirely, so the residual>0 untransformed
+    // render is bit-identical (and residual=0 never gets here). Refractor is a per-slot
+    // seeded detune: it has no global ratio to apply to a broadband layer (the slot detunes
+    // average to zero), so the layer is unchanged by it.
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wfloat-equal"
+    const bool pitchOn = (p.pitchSemis != 0.0f);
+    const bool formantOn = (p.formantSemis != 0.0f);
+#pragma GCC diagnostic pop
+    if (pitchOn)
+    {
+        const float r = std::exp2 (p.pitchSemis * (1.0f / 12.0f));
+        const float invR = 1.0f / r;
+        const float eScale = 1.0f / std::sqrt (r);
+        const int m = nsN / 2;
+        nsTmpRe[0] = nsTmpIm[0] = 0.0f;
+        for (int k = 1; k < m; ++k)
+        {
+            const float pos = static_cast<float> (k) * invR;   // source bin k / r
+            if (pos >= static_cast<float> (m)) { nsTmpRe[static_cast<size_t> (k)] = nsTmpIm[static_cast<size_t> (k)] = 0.0f; continue; }
+            const int i0 = static_cast<int> (pos);
+            const float t = pos - static_cast<float> (i0);
+            const int i1 = std::min (i0 + 1, m);
+            nsTmpRe[static_cast<size_t> (k)] = (nsRe[static_cast<size_t> (i0)] * (1.0f - t) + nsRe[static_cast<size_t> (i1)] * t) * eScale;
+            nsTmpIm[static_cast<size_t> (k)] = (nsIm[static_cast<size_t> (i0)] * (1.0f - t) + nsIm[static_cast<size_t> (i1)] * t) * eScale;
+        }
+        std::copy (nsTmpRe.begin(), nsTmpRe.begin() + m, nsRe.begin());
+        std::copy (nsTmpIm.begin(), nsTmpIm.begin() + m, nsIm.begin());
+    }
+    if (formantOn)
+    {
+        // measured model envelope (skip ghost slots, whose pkAmpMeas is 0)
+        int ne = 0;
+        for (int j = 0; j < np; ++j)
+        {
+            if (pkAmpMeas[static_cast<size_t> (j)] > 0.0f)
+            {
+                envFreq[static_cast<size_t> (ne)] = pkFreq[static_cast<size_t> (j)];
+                envAmp[static_cast<size_t> (ne)] = pkAmpMeas[static_cast<size_t> (j)];
+                ++ne;
+            }
+        }
+        if (ne > 0)
+        {
+            auto envAt = [&] (float f) -> float
+            {
+                if (f <= envFreq[0]) return envAmp[0];
+                if (f >= envFreq[static_cast<size_t> (ne - 1)]) return envAmp[static_cast<size_t> (ne - 1)];
+                const float* it = std::lower_bound (envFreq.data(), envFreq.data() + ne, f);
+                const int i1 = static_cast<int> (it - envFreq.data());
+                const int i0 = std::max (i1 - 1, 0);
+                const float lf = fastLog (f);
+                const float l0 = fastLog (envFreq[static_cast<size_t> (i0)]);
+                const float l1 = fastLog (envFreq[static_cast<size_t> (i1)]);
+                const float t = (lf - l0) / std::max (l1 - l0, 1.0e-30f);
+                return envAmp[static_cast<size_t> (i0)] + t * (envAmp[static_cast<size_t> (i1)] - envAmp[static_cast<size_t> (i0)]);
+            };
+            const float rf = std::exp2 (p.formantSemis * (1.0f / 12.0f));
+            const float binHzNs = static_cast<float> (fs / static_cast<double> (nsN));
+            const int m = nsN / 2;
+            for (int k = 1; k < m; ++k)
+            {
+                const float f = static_cast<float> (k) * binHzNs;
+                const float e0 = envAt (f);
+                if (e0 <= 1.0e-20f) continue;
+                const float g = std::clamp (envAt (f / rf) / e0, 1.0e-3f, 1.0e3f);
+                nsRe[static_cast<size_t> (k)] *= g;
+                nsIm[static_cast<size_t> (k)] *= g;
+            }
+        }
+    }
+
+    // ---- (task 12) energy match: keep the wet level at the source's ---------------------
+    // The transformed layer must carry the same share of the source's energy as the measured
+    // residual did before the transform. The step-5 split makes the sines carry
+    // (1 - residual) of the gap at residual < 1; the layer carries the rest, so the layer's
+    // PRE-blend energy target is `eSrc - eModel` (the short-frame source energy minus the
+    // sines' intrinsic, un-compensated energy). This keeps the total at the source energy
+    // even at residual 1 (where the step-5 comp is a no-op) and absorbs the short-frame vs
+    // long-window model mismatch on transients. Only active with a transform, so every
+    // untransformed residual render (and residual = 0) is bit-identical.
+    if (pitchOn || formantOn)
+    {
+        const bool cloneOnN = p.cloneAmount > 0.0f;
+        double eModel = 0.0;
+        for (int j = 0; j < np; ++j)
+        {
+            if (pkSlot[static_cast<size_t> (j)] < 0) continue;                 // not emitted
+            if (cloneOnN && pkGhost[static_cast<size_t> (j)] != 0) continue;   // not in the input
+            const int eb = pkBand[static_cast<size_t> (j)];
+            const double a = static_cast<double> (pkAmp[static_cast<size_t> (j)])
+                             * (eb >= 0 ? envGain[static_cast<size_t> (eb)] : 1.0f);
+            eModel += 0.5 * a * a;
+        }
+        const int m = nsN / 2;
+        double eSrc = 0.0;
+        for (int i = 0; i < nsN; ++i)
+            eSrc += static_cast<double> (nsFrame[static_cast<size_t> (i)]) * nsFrame[static_cast<size_t> (i)];
+        eSrc /= 0.375 * static_cast<double> (nsN);   // unwindowed short-frame mean-square
+        double eSpec = 0.0;
+        for (int k = 1; k < m; ++k)
+            eSpec += 2.0 * (static_cast<double> (nsRe[static_cast<size_t> (k)]) * nsRe[static_cast<size_t> (k)]
+                          + static_cast<double> (nsIm[static_cast<size_t> (k)]) * nsIm[static_cast<size_t> (k)]);
+        const double eRes = eSpec / (static_cast<double> (nsN) * 0.375 * static_cast<double> (nsN));
+        const double target = std::max (eSrc - eModel, 0.0);
+        if (eRes > 1.0e-18)
+        {
+            const double ratio = target / eRes;
+            const float g = static_cast<float> (std::clamp (std::sqrt (ratio), 0.0, 4.0));
+            for (int k = 1; k < m; ++k)
+            {
+                nsRe[static_cast<size_t> (k)] *= g;
+                nsIm[static_cast<size_t> (k)] *= g;
+            }
+        }
+    }
+
     // DC / Nyquist are not reconstructed: the long-window amplitude/phase measurement is
     // too biased near DC for the model to cancel them, and the legacy layer zeroed them too.
     nsRe[0] = nsIm[0] = 0.0f;
@@ -357,7 +488,11 @@ void SpectralEngine::prepareNoise()
     nsFrame.assign (static_cast<size_t> (nsN), 0.0f);
     nsRe.assign (static_cast<size_t> (nsN / 2 + 1), 0.0f);
     nsIm.assign (static_cast<size_t> (nsN / 2 + 1), 0.0f);
+    nsTmpRe.assign (static_cast<size_t> (nsN / 2 + 1), 0.0f);
+    nsTmpIm.assign (static_cast<size_t> (nsN / 2 + 1), 0.0f);
     nsOut.assign (static_cast<size_t> (nsN), 0.0f);
+    envFreq.assign (static_cast<size_t> (kMaxPartials), 0.0f);
+    envAmp.assign (static_cast<size_t> (kMaxPartials), 0.0f);
 
     // Exact discrete periodic-Hann transform W(d) = sum_i w[i] e^{i2πdi/nsN}, normalised by
     // W(0) = nsN/2, tabulated for |d| in [0,4). The residual model subtracts each partial's

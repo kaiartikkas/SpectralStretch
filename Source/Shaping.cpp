@@ -163,17 +163,28 @@ void SpectralEngine::refinePeaks (const float* P, const float* R, const float* I
     const bool warp = (p.formantSemis != 0.0f);
 #pragma GCC diagnostic pop
     const float r = warp ? std::exp2 (p.formantSemis * (1.0f / 12.0f)) : 1.0f;
-    int q = 0;   // merged cursor: pkFreq[q] <= f_j/r < pkFreq[q+1] (once past the low end)
 
-    for (int j = 0; j < np; ++j)
+    // (task 12) The formant warp must be ENERGY-NEUTRAL (change the balance, not the
+    // loudness): normalize the warped partial amplitudes to the unwarped total energy.
+    // At residual 0 the step-5 comp normalizes the sines to the source frame anyway, but at
+    // residual 1 the comp is a no-op by design (the layer supplies the gap) - without this
+    // normalization a formant shift would change the total wet level by several dB, and the
+    // measured residual (the input minus the *unwarped* model) cannot compensate it without
+    // becoming a noise booster. Normalizing here keeps ePart on the source scale, so the
+    // warped residual layer (updateNoise) superposes at the no-transform level.
+    // warp == false skips the pre-pass entirely: the loop below is bit-identical.
+    float warpGain = 1.0f;
+    if (warp)
     {
-        const float freq = pkFreq[static_cast<size_t> (j)];
-        float A = pkAmpRaw[static_cast<size_t> (j)];
-        if (warp)
+        float eWarp = 0.0f, eRaw = 0.0f;
+        int q = 0;   // merged cursor: pkFreq[q] <= f_j/r < pkFreq[q+1] (once past the low end)
+        for (int j = 0; j < np; ++j)
         {
+            const float freq = pkFreq[static_cast<size_t> (j)];
             const float w = freq / r;
             while (q + 1 < np && pkFreq[static_cast<size_t> (q + 1)] < w) ++q;
 
+            float A;
             if (w <= pkFreq[0])                       A = pkAmpRaw[0];
             else if (w >= pkFreq[static_cast<size_t> (np - 1)]) A = pkAmpRaw[static_cast<size_t> (np - 1)];
             else
@@ -184,7 +195,18 @@ void SpectralEngine::refinePeaks (const float* P, const float* R, const float* I
                 A = pkAmpRaw[static_cast<size_t> (q)]
                     + t * (pkAmpRaw[static_cast<size_t> (q + 1)] - pkAmpRaw[static_cast<size_t> (q)]);
             }
+            pkAmp[static_cast<size_t> (j)] = A;
+            eWarp += 0.5f * A * A;
+            eRaw  += 0.5f * pkAmpRaw[static_cast<size_t> (j)] * pkAmpRaw[static_cast<size_t> (j)];
         }
+        if (eWarp > 1.0e-20f) warpGain = std::sqrt (eRaw / eWarp);
+        for (int j = 0; j < np; ++j) pkAmp[static_cast<size_t> (j)] *= warpGain;
+    }
+
+    for (int j = 0; j < np; ++j)
+    {
+        const float freq = pkFreq[static_cast<size_t> (j)];
+        float A = warp ? pkAmp[static_cast<size_t> (j)] : pkAmpRaw[static_cast<size_t> (j)];
 
         // Spectral tilt (artistic balance shift) is applied first, then the Sine Limiter
         // caps the resulting (post-tilt) level. (task 01 reorder: the limiter now limits

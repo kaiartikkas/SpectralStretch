@@ -56,7 +56,7 @@ prints `max|diff vs v4|` for a manual A/B; ctest does not.
 (exit code of the `engine_tests` test). `KNOWN-ISSUE` lines (`checkKnown`) are documented,
 task-owned engine limitations: they print but never fail the suite, and the owning brief must
 promote them to real `check`s (passing) when the limitation is resolved. Observed state
-(oracle v2.1 + task 11): **94 PASS, 0 FAIL, 0 KNOWN-ISSUE, ~26 s (ctest 2/2)** — task 11
+(oracle v2.1 + tasks 11/12): **102 PASS, 0 FAIL, 0 KNOWN-ISSUE, ~28 s (ctest 2/2)** — task 11
 fixed the reverse-playback asymmetry on impulse material (§3c/§9) and promoted the suite's
 last `checkKnown` to a real `check`. Task 07's fractional-speed finding was a real
 (v4-inherited) sub-bin bias and is now **fixed** and pinned phase-invariantly (§3b/§8).
@@ -95,7 +95,7 @@ canonical — reproduced here:
 | 6b | `appendClonePeaks` | `Partials.cpp` | (task 03) one ghost per live peak at `cloneShift`, merged ascending; runs after step 6, before step 7 |
 | 7 | `trackPartials` | `Partials.cpp` | match peaks to tracked slots, births, frequency-sorted order, dying-slot fades |
 | 8 | `updateRotors` | `Partials.cpp` | phase lock, amplitude steps (release hook); **phase decorrelation and (task 11) the reverse-playback rotor mirror live here** |
-| 9 | `updateNoise` | `Analysis.cpp` | measured residual: input short frame − partial model (exact complex Hann kernel) → iFFT → Hann overlap-add into the ring |
+| 9 | `updateNoise` | `Analysis.cpp` | measured residual: input short frame − partial model (exact complex Hann kernel) → iFFT → Hann overlap-add into the ring; **(task 12)** follows pitch (spectral resample) + formant (envelope gain) with an energy match, untransformed path bit-identical |
 
 All steps (1–9 plus 6b) run from `analyseAndPrepare` (`Partials.cpp`) once per hop, in
 that order.
@@ -138,8 +138,14 @@ latency `M + hop` = 1088):
     (`A = pkAmpRaw[j]`, so the default render is bit-identical). `pkAmpRaw` stays unwarped,
     so the envelope lock keeps seeing the measured energy (like the tilt/limiter) and does
     not fight the formant; step 5's comp normalises the warped total to `eFrame`, so formant
-    changes the **balance**, not the loudness. The residual **layer is not warped**
-    (formant applies to the sine partials only) — see §9.
+    changes the **balance**, not the loudness. **(task 12)** the warped amplitudes are then
+    **renormalised to the unwarped total partial energy** (`warpGain = sqrt(Σ0.5·A_raw² /
+    Σ0.5·A_warp²)`, applied before tilt/limiter). At residual 0 step 5's comp would normalise
+    anyway, but at residual 1 the comp is a no-op by design (the layer supplies the gap), so
+    without this a ±12 st formant shift changed the wet level by several dB and the measured
+    residual (input minus the *unwarped* model) could not compensate it without becoming a
+    noise booster. `formantSemis == 0` skips the normalisation too (exact no-op). The residual
+    **layer now follows the formant and pitch** as well — see step 9 and §9.
   4a. **Sine Limiter knee + makeup (task 01, range capped in task 01b).** The plugin range is
     **−96…0 dB** (`PluginProcessor.cpp`; task 01b capped the earlier −128 dB range because the
     0.1×t floor pushes deeper settings into inaudibility with no further audible change), and
@@ -315,6 +321,26 @@ latency `M + hop` = 1088):
    legacy timing) cost ~3 dB of cancellation on dense material. Turning the residual off lets
    queued frames play out before clearing. `estimateNoiseShape` still feeds the spectrum
    view's residual meter but no longer drives synthesis.
+   **(task 12) the layer follows pitch and formant.** The measured residual is synthesised in
+   the analysis domain, so a transform on the rotors (pitch) or the step-4 envelope warp
+   (formant) used to leave it unshifted/unwarped and it no longer superposed with the
+   partials. Now, when `pitchSemis != 0`, the residual spectrum is **frequency-scaled by the
+   rotor ratio** `r = 2^(pitchSemis/12)` (complex linear interpolation of the one-sided
+   spectrum, `Residual'(f) = Residual(f/r)`, scaled by `1/sqrt(r)` so the frame keeps its
+   energy; DC/Nyquist stay zeroed). When `formantSemis != 0`, the layer gets the model's
+   **envelope gain at fixed frequencies** `G(f) = Env(f/r_f)/Env(f)` (the formant is an
+   amplitude warp, not a frequency shift; `Env` is the same measured log-frequency envelope
+   as step 4, flat-extrapolated). A final **energy match** sets the layer's pre-blend energy
+   to `eSrc − eModel` (short-frame source energy minus the sines' intrinsic, un-compensated
+   energy), so at residual 1 - where the step-5 comp is a no-op - the sines plus the layer
+   still sum to the source's energy; this is what keeps the formant's energy-neutral warp and
+   the pitch shift at the no-transform wet level. All of it is guarded by
+   `pitchSemis/formantSemis != 0`, so the untransformed residual render (and residual 0) is
+   **bit-identical** (verified by md5). Refractor is a per-slot seeded detune with no global
+   ratio (the slot detunes average to zero), so the layer is unchanged by it. A pure Dirac
+   click train under pitch still loses RMS: that is the *partial bank* losing the coherent
+   spike when `lockP` releases (measured, §9), not the layer — real drum material
+   (`prog-amen-8a`) stays within 1 dB.
 
 **Non-obvious cross-step wiring:** `pkAmpRaw` is the key of the task-03 fix — the
 envelope-lock energy error (step 6) must be computed from the **unshaped** amplitudes so the
@@ -340,7 +366,7 @@ asserts the expected behaviour.
 |---|---|---|---|
 | `speed` | 1.0 | `advancePlayhead` + analysis centre + forward-grid re-phase (`EngineCore.cpp`), rotor mirror (`Partials.cpp`) | §3 interpolation + 50% harmonic-envelope checks; §3b 0.5× stationary tone; §3c reverse (−100%) symmetry (task 11: real checks, ~17 dB clicks / ~114 dB tone) |
 | `pitchSemis` | 0.0 | `updateRotors` `fEff` (step 8, `Partials.cpp`) | §3 "pitch +12 st moves 440 → 880 Hz"; §5 pitch −12 + formant +12 cancellation test |
-| `formantSemis` (±12 st, step 0.01; **amplitude-envelope warp**, *not* a frequency shift: partial frequencies (pitch) stay at their measured values and the amplitude envelope is sampled at `f/2^(formantSemis/12)`; pitch and formant are independent and do not cancel; complementary to `spectralTilt`, which is a *slope*, and to `refractor`, a per-slot random detune) | 0.0 (exact no-op: warp skipped) | `refinePeaks` envelope warp (step 4, `Shaping.cpp`); **not** in `updateRotors` `fEff`/`lockP`/`needRatio` | §5 formant block (no-op bit-identity, fundamental unchanged + bump moves an octave, pitch −12 + formant +12 does not cancel, ±12 RMS, determinism) |
+| `formantSemis` (±12 st, step 0.01; **amplitude-envelope warp**, *not* a frequency shift: partial frequencies (pitch) stay at their measured values and the amplitude envelope is sampled at `f/2^(formantSemis/12)`; pitch and formant are independent and do not cancel; **energy-neutral** since task 12: the warped amplitudes are renormalised to the unwarped partial energy; complementary to `spectralTilt`, which is a *slope*, and to `refractor`, a per-slot random detune) | 0.0 (exact no-op: warp skipped) | `refinePeaks` envelope warp (step 4, `Shaping.cpp`); **not** in `updateRotors` `fEff`/`lockP`/`needRatio`; the residual layer follows via `G(f)` in `updateNoise` (step 9) | §5 formant block (no-op bit-identity, fundamental unchanged + bump moves an octave, pitch −12 + formant +12 does not cancel, ±12 RMS, determinism); §7 task-12 level/envelope checks |
 | `cloneAmount` (Clone %, 0…1) | 0.0 (exact no-op: no ghost spawn) | `appendClonePeaks` step 6b (`Partials.cpp`) | §6 (no-op bit-identity, 50 %/+12 st clone level + original kept, saw originals, slot budget) |
 | `cloneShift` (st, −24…24; inert while `cloneAmount == 0`) | +12.0 (octave up) | `appendClonePeaks` ghost frequency `f·2^(shift/12)` (step 6b) | §6 (880 Hz clone for a 440 Hz source; L/R; determinism) |
 | `cloneSpread` (0…1; max detune `kCloneMaxDetuneSt = 0.5 st`) | 0.15 (15 %) | `updateRotors` `fEff` ghost term × `ch.cloneSign` (step 8) | §6 (Spread 15 % → L≠R, Spread 0 % → L==R; deterministic) |
@@ -353,7 +379,7 @@ asserts the expected behaviour.
 | `sineLimiterThreshold` (linear amp) | 1.0 (off; ≥ 1 or ≤ 0 = off) | `refinePeaks` step 4 via `softLimit` (`Shaping.cpp` / `SpectralMath.h`) + post-limit ePost makeup gain (task 01b); comp exemption in step 5 | §3 "sine limiter 0 dB … exact no-op"; "−24 dB: total RMS within 1.5 dB of no-limiter, spread narrows > 6 dB"; "−96 dB: total RMS within 1.5 dB, spectrum strongly flattened" (task 01b) |
 | `interpolation` (`enum Interp`) | `cubic` (= v4 behaviour) | `loadFrameN` (`EngineCore.cpp`); also `shortBandPower` (`Analysis.cpp`) | §3 "linear… runs", "stepped runs / differs / == at 100%" |
 | engine `setBankSize` | 512 (`kMaxPartials`) | `pickPeaks` step 3 + `trackPartials` slot limit | §6 slot budget (bank 6); §7 sample benchmark (banks 32/64/128/256/512) |
-| engine `setResidual` | 0.0 (exact no-op: early return, bit-identical default) | `updateNoise` step 9 (measured residual, amplitude `√residual`) + `applyLoudnessGate` (1−residual) compensation | §3 "gates … with residual 50%"; §7 sample benchmark (512 never worse, 32 +7.5 dB, CPU/SNR crossover) |
+| engine `setResidual` | 0.0 (exact no-op: early return, bit-identical default) | `updateNoise` step 9 (measured residual, amplitude `√residual`; task 12: follows pitch/formant with an energy match) + `applyLoudnessGate` (1−residual) compensation | §3 "gates … with residual 50%"; §7 sample benchmark (512 never worse, 32 +7.5 dB, CPU/SNR crossover) + task-12 transform checks |
 | engine `setSeed` | 42 | `detune` table (`setSeed`) + per-channel `phaseRng` (`allocate`) | §4 (a) "deterministic (same seed → bit-identical wet)" |
 
 Plugin-level (`PluginProcessor.cpp`): `speed`/`refractor`/`residual`/`phaseDecorrelation`
@@ -1036,7 +1062,13 @@ Two modes: the synthetic suite (no args) and a CLI WAV renderer.
   CPU/SNR crossover asserting low-bank+residual matches the best residual-0 bank at < 85 %
   of its CPU (measured: 13.2 dB at 16.2 % vs bank 512 r0 9.0 dB at 28.9 %, ratio 0.56).
   A printed **bank × residual grid** (32/64/128/256/512 × 0/50/100 %) gives the SNR/CPU
-  tradeoff map for real music.
+  tradeoff map for real music. **(task 12)** six extra renders on the same segment pin the
+  residual-follows-transform behaviour: at `residual=1`, pitch +7 and formant ±12 keep the
+  wet level within 1 dB of the no-transform residual render (measured −0.74 / +0.05 /
+  −0.20 dB vs +0.18 dB) and residual 1 is not worse than residual 0 at the same transform
+  (SNR); a noise + 660 Hz resonator probe then checks that formant +12/−12 moves the layer's
+  660/1320 / 330/660 band ratios by > 6 dB (measured −14.9 / +14.2 dB), i.e. the residual
+  envelope moves with the partials.
 
 **`compare()` semantics — precisely.** `compare(dry, wet, &snr, &level, skip)` accumulates
 over sample indices `i ∈ [skip, end)` where `end = dry.length − 4096` (the last 4096 dry
@@ -1121,8 +1153,9 @@ that size (~0.2–0.5 s @ 48 kHz for a 2–4 s signal), not ~20 s.
   the carried `ampStart` comes from the frame one hop *later* in content, so the envelope
   leads by one hop and the impulse's sidelobes (not the spike) still differ by ~17 dB. An
   exact mirror would need the next frame's target (a one-hop content lookahead, i.e. a second
-  FFT per hop in reverse). The residual layer is likewise not mirrored (it is a measured OLA
-  layer; see task 12's follow-the-transforms scope) — irrelevant at the default `residual 0`.
+  FFT per hop in reverse). The residual layer is likewise not time-mirrored (task 12 made it
+  follow pitch/formant, not reverse; it is a measured OLA layer) — irrelevant at the default
+  `residual 0`.
 * **Fork task 05a (FIXED) — Noise/residual layer degraded reconstruction (BUG retired).**
   User report: the residual "isn't actually implemented very well… on bank size 512 it
   actually makes the reconstruction a lot worse" (dense stereo break). **Root cause
@@ -1149,16 +1182,50 @@ that size (~0.2–0.5 s @ 48 kHz for a 2–4 s signal), not ~20 s.
   its CPU; bank 512 + residual is 14.0 dB at 36.8 %, so the cheapest bank captures 96 % of the
   SNR at 40 % of the CPU. `residual = 0` is bit-identical to the old default render
   (`max|diff| 0`, md5 unchanged) and defaults take the same early-return path.
-  **Known limitations:** (a) at `residual > 0` with a **pitch/shift**, the layer is the
-  *unshifted* input's unmodelled content, so the wet level of impulse-like material drops
-  (the removed tonal part is re-emitted at the shifted frequency and no longer superposes);
-  §1 skips the RMS-level comparison for crest factor > 18 dB with residual on, see the §1
-  note. (b) The model is the *analysis* model (measured), not the exact bank output: on strong
-  attacks the envelope lock's boost (and the amplitude ramps) are a delta at `residual = 1`,
-  worth ≤ ~2 dB of level on clicks. (c) At an explicit FFT size where `nsN ≠ sN` the residual
-  runs on the `nsN` grid (~5.3 ms at the Auto sizes; a factor ≤ 2 otherwise). (d) Formant
-  does not warp the layer (the residual is the input's content, not the model's) — see the
-  task-02b note below.
+  **Known limitations:** (a) **FIXED for pitch/formant by task 12** — the layer used to be
+  the *unshifted* input's unmodelled content, so a pitch/shift broke its superposition with
+  the partials (impulse-like material lost wet level) and formant never reached it. Task 12
+  makes the layer follow pitch (spectral resample) and formant (envelope gain) with an energy
+  match (§9 task-12 note below); the measured drum sample and the harmonic probe stay within
+  1 dB. A pure Dirac click train under pitch still loses RMS because the *partial bank* loses
+  the coherent click spike when the pitch phase lock is released — not a layer defect (the
+  §1 level skip was removed earlier, R1 in `reports/11-test-relaxations.md`). (b) The model
+  is the *analysis* model (measured), not the exact bank output: on strong attacks the
+  envelope lock's boost (and the amplitude ramps) are a delta at `residual = 1`, worth ≤ ~2 dB
+  of level on clicks. (c) At an explicit FFT size where `nsN ≠ sN` the residual runs on the
+  `nsN` grid (~5.3 ms at the Auto sizes; a factor ≤ 2 otherwise). (d) **FIXED by task 12** —
+  the formant warp now applies to the layer through `G(f)` (and the warp itself is
+  energy-neutral, so the wet level is preserved). Refractor is a per-slot random detune with
+  no global ratio, so the layer does not follow it (documented in the task-12 note).
+
+* **Fork task 12 (FIXED) — residual layer follows pitch / formant (known limitation
+  retired).** Before task 12, `updateNoise` synthesised the measured residual in the
+  **analysis** domain while pitch acted on the rotors (`fEff`, step 8) and formant was a
+  step-4 amplitude warp, so the layer was the unshifted/unwarped input's unmodelled content:
+  with a transform it no longer superposed with the partials (impulse-like material lost wet
+  level) and formant never reached it.
+  **Mechanism (smallest blast radius, candidate (a) + the step-4 normalisation and a level
+  match):** (1) **pitch** — frequency-scale the residual spectrum by the rotor ratio,
+  `Residual'(f) = Residual(f/r)`, complex linear interpolation of the one-sided spectrum,
+  `1/sqrt(r)` energy normalisation, DC/Nyquist zeroed. (2) **formant** — apply the model's
+  **amplitude-envelope gain at fixed frequencies**, `G(f) = Env(f/r_f)/Env(f)`, not a
+  frequency shift (the formant moves no rotor frequency; a frequency scaling of the layer
+  made the residual cancel the warped sines). (3) **energy match** — set the layer's
+  pre-blend energy to `eSrc − eModel` (short-frame source energy minus the sines' intrinsic,
+  un-compensated energy), so at residual 1 (comp no-op) the total stays at the source's
+  level; (4) **energy-neutral formant warp** in `refinePeaks` (`warpGain`), which is what
+  keeps the formant from changing the loudness before the layer gets a chance to follow.
+  All of it is guarded by `pitchSemis/formantSemis != 0`: the untransformed residual render
+  and residual=0 are **bit-identical** (md5 checked). Refractor is a per-slot seeded detune
+  with no global ratio, so the layer is unchanged by it (the slot detunes average to zero).
+  **Verified** (`prog-amen-8a` 2 s segment + a harmonic probe; §8 task-12 checks): residual 1
+  pitch +7 wet level **−0.74 dB vs the no-transform residual render +0.18 dB** (0.92 dB),
+  formant +12 **+0.05**, formant −12 **−0.20** (all within 1 dB; residual 1 SNR ≥ residual 0
+  at the same transform). A noise + 660 Hz resonator probe: the 660/1320 band ratio moves
+  **10.7 → −4.2 dB** at formant +12 and the 330/660 ratio **−6.4 → +7.9 dB** at −12 — the
+  layer's envelope moves with the partials. **Remaining:** a pure Dirac click train under
+  pitch still loses RMS — the *partial bank* loses the coherent click spike when `lockP`
+  releases (measured), not the layer; real drum material stays within 1 dB.
 
 * **Fork task 01 + 01b (FIXED) — Sine Limiter too weak / inaudible when deep (BUG retired).**
   User report (task 01): the limiter "isn't powerful enough on the default bank size to do
@@ -1200,12 +1267,14 @@ that size (~0.2–0.5 s @ 48 kHz for a 2–4 s signal), not ~20 s.
   `needRatio` in step 8. Formant 0 skips the warp → bit-identical default render. Pinned in
   §8/§5 (fundamental unchanged, bump moves an octave, pitch −12 + formant +12 ≠ pitch −12
   and ≠ pitch 0, ±12 RMS within 2 dB, determinism).
-  **Known limitations:** (a) the residual **layer is not warped** — formant applies to
-  the sine partials only (the layer is the input's unmodelled content, task 05a); (b) a downward warp samples the envelope at *higher* frequencies,
+  **Known limitations:** (a) **FIXED by task 12** — the residual layer now receives the same
+  envelope warp (`G(f)`, step 9) and the warp is energy-neutral, so formant no longer applies
+  to the sine partials only; (b) a downward warp samples the envelope at *higher* frequencies,
   so on a sparse harmonic grid the moved bump can land between partials and partly vanish
   (inherent to warping a line spectrum); (c) at formant +12/−12 the total level stays
   comp-normalised, but the fundamental can move by ~1 dB (measured −0.66 dB at +12,
-  +1.14 dB at −12 on the §5 source) — the lock/comp interaction, not a pitch change.
+  +1.14 dB at −12 on the §5 source) — the lock/comp interaction, not a pitch change. With
+  task 12's energy-neutral warp the ±12 total RMS deviation on §5 is 0.00 dB.
 * **Task 07 (FIXED) — fractional-speed sub-bin bias.** A stationary tone at 0.5× scored
   ~−3 dB wet-vs-dry SNR in **every** interpolation mode, *including the v4-equivalent
   default* (~43 dB at exactly 100%). **Root cause (confirmed, `tests/bias07.cpp`):** the 3-bin
@@ -1337,8 +1406,8 @@ that size (~0.2–0.5 s @ 48 kHz for a 2–4 s signal), not ~20 s.
   `Partials.cpp::updateRotors` (`pitchSemis`/`refractor`/`cloneSpread` `needRatio` guard).
   They pick the exact no-op code path; **do not "fix" them** (AGENTS.md). Each site keeps
   its scoped `-Wfloat-equal` pragma.
-* **Test-suite timing:** ctest is ~26 s on this machine (engine battery 94 PASS /
-  0 FAIL / 0 KNOWN-ISSUE, ~15.4 s; `vst3smoke` ~0.5 s).
+* **Test-suite timing:** ctest is ~28 s on this machine (engine battery 102 PASS /
+  0 FAIL / 0 KNOWN-ISSUE, ~27.8 s; `vst3smoke` ~0.5 s).
 
 ## 10. Build & run quick reference
 
@@ -1346,7 +1415,7 @@ that size (~0.2–0.5 s @ 48 kHz for a 2–4 s signal), not ~20 s.
 cd specfreeze6
 cmake -B build -DSPECTRALSTRETCH_BUILD_TESTS=ON        # one-time configure (JUCE via FetchContent; tests default OFF)
 cmake --build build --target SpectralStretch6Tests -j  # offline engine + tests (no JUCE)
-ctest --test-dir build --output-on-failure             # ~26 s; two tests: engine_tests (94 PASS, 0 FAIL, 0 KNOWN-ISSUE) + vst3smoke (host load, 1 s render, default-UI contract)
+ctest --test-dir build --output-on-failure             # ~28 s; two tests: engine_tests (102 PASS, 0 FAIL, 0 KNOWN-ISSUE) + vst3smoke (host load, 1 s render, default-UI contract)
 cmake --build build --target SpectralStretch6 -j       # JUCE plugin (VST3 + Standalone)
 ```
 

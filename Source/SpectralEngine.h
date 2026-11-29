@@ -313,10 +313,15 @@ private:
     int nsN = 256, ringSize = 1024;
     RealFFT nsFFT;
     std::vector<float> nsWin, nsFrame, nsRe, nsIm, nsOut;
+    // (task 12) scratch for the frequency-scaled residual spectrum (pitch/formant follow)
+    std::vector<float> nsTmpRe, nsTmpIm;
     std::vector<float> kernRe, kernIm;   // exact discrete Hann transform (residual model)
     // (task 05a) pre-gate measured partial amplitudes (the residual's model), and the
     // floor-gated peaks (recorded by pickPeaks) that the residual must not re-add.
     std::vector<float> pkAmpMeas;
+    // (task 12) the measured model envelope (pkFreq, pkAmpMeas of the non-ghost peaks),
+    // compacted per hop for the residual's formant follow.
+    std::vector<float> envFreq, envAmp;
     static constexpr int kMaxFloorPeaks = 32;
     std::vector<float> floorPeakFreq, floorPeakAmp, floorPeakCr, floorPeakCi;
     int floorPeakCount = 0;
