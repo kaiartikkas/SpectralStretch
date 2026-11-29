@@ -15,6 +15,12 @@ on:
 permissions:
   contents: write   # needed only by the tag-triggered release job (GITHUB_TOKEN)
 
+# A new push supersedes the previous run; cancel it instead of leaving a macOS job
+# queued/building for 30+ minutes on an old commit.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 env:
   JUCE_VERSION: "8.0.4"
   SST_VERSION: "7.0.0"
