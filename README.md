@@ -1,247 +1,274 @@
-# SpectralStretch — build the VST3 from scratch
+# SpectralStretch
 
-SpectralStretch is the active GUI fork of the SpectralStretch engine: a real-time
-sine-partial + residual time-stretcher/resynthesiser with a fresh horizontal editor
-(`Source/Ui*.{h,cpp}`). The DSP lives in `Source/`; `architecture.md` is the engine
-reference, and `tests/reconstruction-baseline.txt` holds the golden wet-vs-dry floors.
-Plugin identity: product `SpectralStretch`, manufacturer `Cust`, plugin code `SpS7`,
-version 7.0.0 — so it coexists with `SpectralStretch5` (`SpSt`, frozen prototype) and
-`SpectralStretch6` (`SpS6`, engine-only reference).
+A spectral time-stretcher: freeze, stretch, shift and reshape sound by resynthesising its
+tones.
 
-This README covers a clean Linux build. **Windows and macOS universal builds, the CI
-matrix and unsigned downloads are documented in [BUILDING.md](BUILDING.md).** The plugin
-builds as **VST3** and **Standalone** on Linux, Windows (MSVC x64) and macOS
-(universal arm64 + x86_64); AVX2/FMA is an x86-64 fast path and a portable scalar build
-also exists (see [Options](#5-options)). Tagged releases attach **unsigned** Windows and
-macOS installers (Gatekeeper/SmartScreen warning: see
-[BUILDING.md](BUILDING.md#5-unsigned-artifacts-gatekeeper--smartscreen)).
+**[Download here](https://github.com/kaiartikkas/SpectralStretch/releases)**
+
+![The SpectralStretch editor at its default 1120 x 640 size](docs/screenshot-1120x640.png)
 
 ---
 
-## 1. Requirements
+## What it is
 
-- **CMake ≥ 3.22**, a **C++17** compiler, **git**, `pkg-config`, and **network access on the
-  first configure** (CMake fetches JUCE **8.0.4** via `FetchContent`).
-- An **x86-64 CPU with AVX2/FMA** for the fast DSP path (2013 or newer). The engine still
-  builds and runs without AVX2 via `-DSPECTRALSTRETCH_AVX2=OFF`.
-- Linux audio/graphics headers for the plugin + standalone host.
+SpectralStretch listens to the audio going through it and tracks the tones it hears: up to
+512 sine partials, each with its own frequency, level and phase, plus a measured layer for
+everything that is not a tone (noise, breath, grit). It then rebuilds those partials from
+scratch on the way out.
 
-**Arch / EndeavourOS**
-```bash
-sudo pacman -S --needed base-devel cmake git alsa-lib libx11 libxcomposite libxcursor \
-  libxext libxinerama libxrandr libxrender freetype2 fontconfig
-```
+Because it rebuilds tones instead of cutting tape, ordinary effects stop being ordinary.
+You can slow the music down without the "warped tape" sound, hold a single moment forever,
+play it backwards, transpose it without changing its speed, move its resonances without
+moving its pitch, add copies of its own harmonics, comb it, blur it, or gate away its quiet
+parts. Everything is done to the individual partials, which is why the controls below can do
+things a normal EQ or compressor cannot.
 
-**Ubuntu / Debian**
-```bash
-sudo apt update
-sudo apt install build-essential cmake git libasound2-dev libx11-dev \
-  libxcomposite-dev libxcursor-dev libxext-dev libxinerama-dev libxrandr-dev \
-  libxrender-dev libfreetype6-dev libfontconfig1-dev
-```
+At the default settings it is transparent: what comes out is the input, reconstructed as
+closely as the engine can manage. Every feature starts at "off or neutral", and the test
+suite measures the default sound against the dry signal so that it cannot quietly get worse.
 
-**Fedora**
-```bash
-sudo dnf install gcc-c++ cmake git pkg-config alsa-lib-devel libX11-devel \
-  libXcomposite-devel libXcursor-devel libXext-devel libXinerama-devel libXrandr-devel \
-  libXrender-devel freetype-devel fontconfig-devel
-```
+It ships as a VST3 plugin and as a standalone application for Linux, Windows and macOS.
 
 ---
 
-## 2. Clean build (VST3 + Standalone + tests)
+## Download and install
 
-From the `SpectralStretch/` directory:
+**[Download here](https://github.com/kaiartikkas/SpectralStretch/releases)** - the release
+page with the Linux tarball, the Windows zip/installer and the macOS package.
 
-```bash
-# start from scratch (safe: only removes the build tree)
-rm -rf build
+> The release page may be empty until the first tagged build is published. If it is, build
+> it yourself with the commands in the next section (they take about as long as a coffee).
 
-# configure; Release (-O3) is the default in CMakeLists.txt
-cmake -S . -B build -DSPECTRALSTRETCH_BUILD_TESTS=ON
+Downloads are **unsigned**. On macOS, right-click the package and choose **Open** the first
+time (if needed, see the Gatekeeper note in [BUILDING.md](BUILDING.md#5-unsigned-artifacts-gatekeeper--smartscreen)).
+On Windows, SmartScreen will show "Windows protected your PC": click **More info**, then
+**Run anyway**. See [BUILDING.md](BUILDING.md) for the details.
 
-# build everything (VST3, Standalone, engine battery, vst3smoke, gui_tests)
-cmake --build build -j"$(nproc)"
-```
+Where it ends up:
 
-The first configure clones JUCE 8.0.4 into `build/_deps/juce-src` (a few minutes). Later
-builds reuse it. Without network access, point at an existing checkout:
+| Platform | Plugin | Standalone app |
+|---|---|---|
+| Linux | `~/.vst3/SpectralStretch.vst3` (copied automatically after a build) | put `SpectralStretch` anywhere and run it |
+| Windows | `{commonpf}\VST3\SpectralStretch.vst3` (installer) | `{autopf}\SpectralStretch\SpectralStretch.exe` |
+| macOS | `/Library/Audio/Plug-Ins/VST3/SpectralStretch.vst3` | `/Applications/SpectralStretch.app` |
 
-```bash
-cmake -S . -B build -DSPECTRALSTRETCH_BUILD_TESTS=ON \
-  -DFETCHCONTENT_SOURCE_DIR_JUCE=/path/to/juce-src
-```
+To use it in a DAW, rescan your plugin folders and insert **SpectralStretch**. A VST3 bundle
+is a folder, not a zip file - if you copy it by hand, copy the whole `SpectralStretch.vst3`
+folder. For a quick listen, launch the standalone app, pick an audio input/output and play
+something in.
 
-If you only want the plugin (skip the offline tests):
+Three things worth knowing before you touch anything:
+
+- **Mix defaults to 100 %**, so you are hearing the fully resynthesised (wet) signal, not a
+  blend. Pull Mix down if you want the dry input mixed back in.
+- **Every feature is off or neutral at its default**, so the plugin starts transparent.
+- The displays are read-only: the waveform shows the last 30 seconds of input and the wet
+  signal, and the strip on the right is a scrolling spectrograph.
+
+Building from source, running the tests and the project layout are covered in
+[DEVELOPING.md](DEVELOPING.md). Cross-platform builds, packaging and the CI setup are in
+[BUILDING.md](BUILDING.md).
+
+---
+
+## Build it yourself (quick, no tests)
+
+You need CMake 3.22 or newer, a C++17 compiler and network access on the first configure
+(CMake downloads JUCE 8.0.4). Run these from the top `SpectralStretch/` folder. They build
+only the plugin - no test binaries, no `ctest`.
+
+### Linux
 
 ```bash
 cmake -S . -B build
-cmake --build build --target SpectralStretch_All -j"$(nproc)"
-```
-
-> `SpectralStretch` on its own is only the shared-code static library. The plugin targets are
-> **`SpectralStretch_VST3`**, **`SpectralStretch_Standalone`**, or **`SpectralStretch_All`**.
-
----
-
-## 3. Outputs
-
-| Artefact | Path |
-|---|---|
-| VST3 bundle | `build/SpectralStretch_artefacts/Release/VST3/SpectralStretch.vst3` |
-| Standalone app | `build/SpectralStretch_artefacts/Release/Standalone/SpectralStretch` |
-| Engine battery | `build/SpectralStretchTests` |
-| GUI contract test | `build/gui_tests` |
-| GUI snapshots (advisory) | `build/gui-snapshots/editor_<w>x<h>.png` |
-
-`COPY_PLUGIN_AFTER_BUILD` is enabled in `CMakeLists.txt`, so building the VST3 also copies
-the bundle to:
-
-```
-~/.vst3/SpectralStretch.vst3
-```
-
-A VST3 bundle is a **directory**, not a zip. Verify the installed binary matches the fresh
-artefact:
-
-```bash
-md5sum ~/.vst3/SpectralStretch.vst3/Contents/x86_64-linux/SpectralStretch.so \
-       build/SpectralStretch_artefacts/Release/VST3/SpectralStretch.vst3/Contents/x86_64-linux/SpectralStretch.so
-```
-
-If the automatic copy did not run (e.g. `~/.vst3` not writable), copy it manually:
-
-```bash
-mkdir -p ~/.vst3
-cp -r build/SpectralStretch_artefacts/Release/VST3/SpectralStretch.vst3 ~/.vst3/
-```
-
-Then rescan plugins in your host. The standalone app can be launched directly for a quick
-check (the fresh SpectralStretch editor opens).
-
----
-
-## 4. Run the tests
-
-```bash
-ctest --test-dir build --output-on-failure
-```
-
-Expected: **3/3**
-
-1. `engine_tests` — the engine battery: absolute wet-vs-dry reconstruction against
-   `tests/reconstruction-baseline.txt`, per-FFT-size rows, multi-rate, structural invariants,
-   feature checks, and the real-material benchmark `tests/data/prog-amen-8a.wav`.
-2. `vst3smoke` — a headless in-process VST3 host: discovers, instantiates, round-trips
-   parameters, renders 1 s, checks `hasEditor() == true`, and creates/sizes/paints the real
-   editor into an Image.
-3. `gui_tests` — the headless GUI contract: editor size/resizability (1120x640 default,
-   800x450 minimum), one bound control per APVTS parameter, control types (rotary dials
-   and combos), combo selection sync for every choice value (including bank 512 and FFT
-   32768), the four-hero hierarchy and tier sizes, arc floors and hero styling, the
-   horizontal geometry (tall waveform, narrow right spectrograph, square knobs, in-bounds
-   non-overlapping children), no zoom controls, ASCII-only visible text, and non-blank
-   renders at 800x450 / 1120x640 / 1600x900. Task 22 adds the live displays: the test
-   drives `prepareToPlay()`/`processBlock()` with a deterministic sine, then gates the
-   colour spectrograph and its display-only tilt (pixels change, `spectralTilt` does not),
-   the waveform's full-buffer mapping, moving playhead, faint `WARMING UP` state and the
-   mixed A/B overlay pixel. Task 24 adds twelve hard display gates: the waveform keeps A+B
-   and its envelope across a mid-playback FFT change (and after a far-clamp reset), the
-   drawn edge is a sub-column-interpolated continuous curve (max step < 3 px, no run of an
-   identical value), Follow is exactly `round(fs·0.010)` = 480 samples / `FOLLOW 10 ms`
-   with the playhead centred, the readout is the clamped buffer position and matches the
-   drawn playhead fraction, the playhead is black across a bright fill and white on a quiet
-   trace, the dry/wet envelopes correlate at lag 0 (and a deliberate +250 ms mis-tag moves
-   the peak), the legend and the pixels show the four defined opaque colours (dry / wet /
-   mixed overlap / playhead) with no legacy translucent composite, the waveform is the
-   mono mix (hard left == hard right == half the centre peak), the spectrograph trail
-   keeps its history across wider/narrower/capped resizes and grows with the strip width
-   (cap 2208 px = 110.4 s), a constant partial is a continuous line and a slow pitch ramp a
-   monotone gap-free trace, a hard-right-only partial still lights the mono image, `+12 st`
-   draws a 440 Hz partial one octave up at its `renderFreq` row, and a slow pitch vibrato is
-   a sine trace (row vs pitch correlation > 0.85). The PNG snapshots in
-   `build/gui-snapshots/` are advisory artefacts (`editor_800x450`, `editor_1120x640`,
-   `editor_1600x900`, plus `editor_1120x640_overlay` with the mixed A+B colour and a tilted
-   spectrograph).
-
-The battery prints `PASS` / `FAIL` / `KNOWN-ISSUE` lines; only `FAIL` fails the run.
-
----
-
-## 5. Options
-
-| CMake option | Default | Meaning |
-|---|---|---|
-| `CMAKE_BUILD_TYPE` | `Release` (set by `CMakeLists.txt`) | `Release` = `-O3 -DNDEBUG`. Keep it for a usable plugin. |
-| `SPECTRALSTRETCH_BUILD_TESTS` | `OFF` | Build `SpectralStretchTests`, `vst3smoke`, `gui_tests` and register ctest. |
-| `SPECTRALSTRETCH_AVX2` | `ON` | AVX2/FMA DSP path. Set `OFF` for a portable build (slower; no AVX2 CPU requirement). |
-| `SPECTRALSTRETCH_COPY_PLUGIN_AFTER_BUILD` | `ON` | Copy the built VST3/Standalone into the user plugin folder. Set `OFF` for CI/packaging from the artefacts tree. |
-
-Examples:
-
-```bash
-# portable / older CPU
-cmake -S . -B build -DSPECTRALSTRETCH_AVX2=OFF
-cmake --build build --target SpectralStretch_All -j"$(nproc)"
-
-# debug build (not bit-identical to Release; for debugging only)
-cmake -S . -B build-debug -DCMAKE_BUILD_TYPE=Debug -DSPECTRALSTRETCH_BUILD_TESTS=ON
-cmake --build build-debug -j"$(nproc)"
-```
-
-> **Do not add `-ffast-math`.** The project uses `-ffp-contract=off` deliberately: at `-O3`
-> that is what keeps the output bit-identical to the unoptimised build and the golden
-> reconstruction floors stable. `-march=native` is likewise not used.
-
----
-
-## 6. Rebuilding after a source change
-
-```bash
 cmake --build build -j"$(nproc)"
 ```
 
-The VST3 is re-copied to `~/.vst3` automatically. If a host has the plugin loaded, close the
-host (or its plugin host process) before replacing the `.so`.
+### Windows (PowerShell, Visual Studio 2022)
+
+```powershell
+cmake -S . -B build -G "Visual Studio 17 2022" -A x64
+cmake --build build --config Release --parallel
+```
+
+### macOS (universal: Apple Silicon + Intel)
+
+```bash
+cmake -S . -B build -G Xcode -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64"
+cmake --build build --config Release
+```
+
+The VST3 and the standalone land under `build/SpectralStretch_artefacts/Release/`
+(`VST3/SpectralStretch.vst3` and `Standalone/...`). The release build type is the default,
+so no `--config` is needed on Linux.
+
+Full dependency lists, the portable (no AVX2) build, the `CMakePresets.json` presets and
+troubleshooting are in [BUILDING.md](BUILDING.md) and [DEVELOPING.md](DEVELOPING.md). The
+presets (`linux-release`, `windows-release`, `macos-universal-release`) also build the test
+suites, which is why the quick blocks above do not use them.
 
 ---
 
-## 7. Troubleshooting
+## The controls
 
-- **Configure fails while fetching JUCE** — no network/proxy access. Either allow
-  `github.com`, or point CMake at a local JUCE 8.0.4 checkout:
-  ```bash
-  cmake -S . -B build -DFETCHCONTENT_SOURCE_DIR_JUCE=/path/to/JUCE-8.0.4
-  ```
-- **Missing `alsa/asoundlib.h`, `X11/...`, `ft2build.h`** — install the dev packages listed
-  in [Requirements](#1-requirements) for your distro.
-- **Plugin does not appear in the host** — confirm
-  `~/.vst3/SpectralStretch.vst3/Contents/x86_64-linux/SpectralStretch.so` exists, then
-  rescan. Some hosts cache plugin lists; restart the host after a rebuild.
-- **Illegal instruction on an old CPU** — rebuild with `-DSPECTRALSTRETCH_AVX2=OFF`.
+The editor is laid out as nine cards. Four controls are deliberately large white discs -
+**Speed**, **Refractor**, **Cutoff** and **Blur Amount** - because they are the ones you
+reach for most; everything else is sized by how often it is needed. The ranges below are what
+the knobs show on screen.
+
+### MOTION
+
+| Control | What it does | Range | Default |
+|---|---|---|---|
+| **Speed** | How fast the playhead moves through the captured audio. 100 % is the original speed; lower is slower and longer; 0 holds a single moment frozen; negative plays backwards. | -400 ... 400 % | 100 % |
+| **Pitch** | Transposes the partials in semitones without changing the speed. | -24 ... +24 st | 0 st |
+
+*Try it:* set Speed to 0 on a sustained chord, then sweep Pitch. You are now playing the
+harmonics of a frozen moment.
+
+### TONAL
+
+| Control | What it does | Range | Default |
+|---|---|---|---|
+| **Formant** | Warps the spectral envelope (the resonances and body of the sound) while every partial keeps its own frequency, so the pitch does not move. | -12 ... +12 st | 0 st |
+| **Refractor** | A seeded random detune spread across the partials: a smeared, shimmering, less "locked" version of the tone. | 0 ... 100 % | 0 % |
+| **Release** | Gives partials a decay tail when the input stops or a partial disappears. | 0 ... 1.5 s | 0 s |
+| **Pluck** | Turns Release into a per-harmonic decay, so the sound behaves like a struck string instead of fading evenly. | 0 ... 100 % | 0 % |
+| **Curve** | Which harmonics decay first when Pluck is up: **Plucked 1/h** kills the highs first (bright, then dull) or **Bloom linear** lets the highs ring longest. | Plucked 1/h / Bloom linear | Plucked 1/h |
+
+*Try it:* 10-30 % Refractor on a pad gives a wide, drifting halo that still follows the
+input. Release 0.5 s plus Pluck 60 % turns a held note into a plucked one.
+
+### TEXTURE
+
+| Control | What it does | Range | Default |
+|---|---|---|---|
+| **Residual** | Blends the measured non-sine layer - noise, breath, room, grit - back into the resynthesis. Without it, stretched material can sound like a synth playing the notes. | 0 ... 100 % | 0 % |
+| **Phase Decorr** | Randomises partial phase (seeded), softening attacks and spreading the image. | 0 ... 100 % | 0 % |
+
+*Try it:* 30-60 % Residual on breathy vocals or drum loops; it is the difference between
+"resynthesised" and "stretched".
+
+### CLONE
+
+| Control | What it does | Range | Default |
+|---|---|---|---|
+| **Amount** | Adds copies of the live partials at a fixed interval: a harmoniser that follows the input's own harmonics. | 0 ... 100 % | 0 % |
+| **Shift** | How far the copies are transposed. +12 st is an octave-up chime. | -24 ... +24 st | +12 st |
+| **Spread** | Seeded detune across the copies so they do not stack in phase. | 0 ... 100 % | 15 % |
+
+*Try it:* Amount 25-40 %, Shift +12 st, Spread 15 % for an octave shimmer under the original.
+
+### COMB
+
+| Control | What it does | Range | Default |
+|---|---|---|---|
+| **Sweep** | Depth of a spectral comb: a frequency-dependent phase pattern that hollows out some partials. Purely phase, so it never changes a partial's level by much. | 0 ... 100 % | 0 % |
+| **Notches** | How many comb cycles per octave. | 1 ... 16 | 2 |
+| **Rate** | How fast the comb pattern sweeps. 0 is static. | 0 ... 10 Hz | 0 Hz |
+
+*Try it:* Sweep 60 %, Notches 3, Rate 0.3 Hz for a slow, phasey animation that a flanger
+cannot make, because it moves the notches per partial rather than in time.
+
+### BLUR
+
+| Control | What it does | Range | Default |
+|---|---|---|---|
+| **Amount** | Smears each partial's energy across its neighbouring harmonics, widening a tone into a haze. | 0 ... 100 % | 0 % |
+| **Width** | How many neighbouring harmonics take part in the smear. | 1 ... 8 harmonics | 2 |
+| **Tension** | Tilts the smear: negative leans darker/downwards, positive leans brighter/upwards. | -100 ... +100 % | 0 % |
+
+*Try it:* 40 % Amount, Width 3, Tension +40 % on a single note to turn it into a soft,
+shimmering cloud without adding reverb.
+
+### SPECTRAL
+
+| Control | What it does | Range | Default |
+|---|---|---|---|
+| **Cutoff** | Threshold for the spectral gate: partials below it are pulled down, with a short fade instead of a hard chop. The engine restores the overall level, so you hear the balance change rather than a volume drop. **Off** by default. | Off ... 0 dB | Off |
+| **Balance** | Which side of the gate is reduced: turn it up to gate the quiet partials, down to gate the loud ones; 50 % treats both. | 0 ... 100 % | 50 % |
+| **Tilt** | A broad spectral slope around 1 kHz: positive brightens the top, negative darkens it. | about -12 ... +12 dB/oct | 0 dB/oct |
+| **Limiter** | Sine limiter: caps the level of each partial and adds per-third-octave makeup gain, so it compresses the tone rather than turning it down. **Off** at 0 dB. | -96 ... 0 dB | 0 dB (Off) |
+
+*Try it:* Cutoff around -40 dB with Balance 50 % pulls down quiet ringing after a hit; a low
+Limiter (-10 dB) gives a dense, saturated spectral tone that still holds its pitch.
+
+### ENGINE
+
+| Control | What it does | Range | Default |
+|---|---|---|---|
+| **Bank** | How many sine partials the engine tracks. More is more detailed and more expensive; fewer is cheaper and more smeared. | 2 ... 512 | 512 |
+| **FFT** | The analysis window. Bigger hears finer frequency detail but responds more slowly and adds latency. **Auto** follows the sample rate (2048 at 44.1/48 kHz, 4096 at 88.2/96 kHz, 8192 at 192 kHz). | 1024, 2048, 4096, 8192, 16384, 32768, Auto | Auto |
+| **Interp** | How analysis frames are interpolated between hops: **Linear**, **Cubic** (the default) or **Off (stepped)**. | Linear / Cubic / Off (stepped) | Cubic |
+| **Seed** | Fixes the randomness used by Spread and Phase Decorr, so the same settings always give the same result. Change it for a different "take". | 0 ... 999999 | 42 |
+
+### OUTPUT
+
+| Control | What it does | Range | Default |
+|---|---|---|---|
+| **Enabled** | Master switch for the engine. When off, the plugin fades the wet signal out and passes the (latency-aligned) dry input. | On / Off | On |
+| **Mix** | Dry/wet. 0 % is the input, 100 % is the full resynthesis. | 0 ... 100 % | 100 % |
+| **Gain** | Output trim. | -24 ... +24 dB | 0 dB |
+
+The editor resizes; at the minimum size (800 x 450) it keeps the same cards and control
+order, just smaller:
+
+![The same editor at its minimum 800 x 450 size](docs/screenshot-800x450.png)
 
 ---
 
-## 8. Where things are
+## How it works (for the nerds)
 
-| Path | Purpose |
-|---|---|
-| `Source/SpectralEngine.h` | API, `Params`, state, tuning constants |
-| `Source/EngineCore.cpp` | prepare/reset, render loop, playhead, frame loading |
-| `Source/Analysis.cpp` | short-window/noise setup, measured residual (step 9) |
-| `Source/Partials.cpp` | peak tracking, rotors, phase lock (steps 1–3, 7, 8) |
-| `Source/Leakage.cpp` | leakage-corrected peak re-estimation (step 4 pass 1b) |
-| `Source/Shaping.cpp` | limiter, gate, tilt, envelope lock, blur (steps 4–6) |
-| `Source/PluginProcessor.{h,cpp}` | JUCE processor, parameter layout, real editor factory |
-| `Source/UiControlSpec.h` | display metadata: hero tiers, labels, arc floors |
-| `Source/UiLookAndFeel.{h,cpp}` | dark flat theme, circular rotary knobs, arc floors + hero style |
-| `Source/UiEditor.{h,cpp}` | horizontal editor, hero block + compact 10-column bound-control grid |
-| `Source/UiHistory.h` | UI-only lock-free input/wet history: decimated 30 s envelope + 10 ms Follow ring |
-| `Source/UiWaveform.{h,cpp}` | full-buffer waveform, antialiased envelope, contrast playhead, buffer-relative readout, 10 ms Follow, A/B overlay + legend, WARMING UP |
-| `Source/UiWaveformEnvelope.cpp` | sub-column envelope sampling, dry/wet/overlap region split, filled envelope Paths |
-| `Source/UiSpectrograph.{h,cpp}` | narrow right colour spectrogram strip (width-sized trail capped at 2208 px, history kept across resizes, mono, sub-row + bilinear, `renderFreq`) with display-only tilt |
-| `Source/run_tests.cpp` | the offline oracle / WAV renderer |
-| `Source/vst3smoke.cpp` | headless VST3 host harness (real editor) |
-| `Source/gui_tests.cpp` | headless GUI contract + advisory snapshots |
-| `tests/reconstruction-baseline.txt` | committed golden wet-vs-dry floors |
-| `architecture.md` | engine reference, pipeline walkthrough, known issues |
+SpectralStretch is not a granular or phase-vocoder stretcher. It is a **sine + residual
+resynthesiser**:
+
+- **Input history.** The last 30 seconds of each channel are kept in a circular buffer. The
+  playhead can move through that history at any rate, so stretching, freezing and reversing
+  are all just playhead arithmetic.
+- **Analysis.** Per channel, a Hann-windowed STFT of 1024 to 32768 points (hop = N/32,
+  Auto picks 2048 at 44.1/48 kHz and doubles with the sample rate). Peaks are picked per
+  frame, corrected for the window's leakage, and then *tracked* from hop to hop: each live
+  partial carries a frequency, an amplitude and a phase, smoothed over time.
+- **Resynthesis.** A SIMD sine bank renders those partials with per-partial complex rotors.
+  A phase lock keeps neighbouring partials coherent, so the result is a tone, not a swarm of
+  independent oscillators. A separate, measured residual layer carries the non-sine part of
+  the signal (its level is the **Residual** control).
+- **The controls are all per-partial edits.**
+  - Pitch scales each partial's frequency by a ratio; formant instead reads each partial's
+    amplitude from the envelope at `f / 2^(semis/12)`, which moves the resonances and leaves
+    the frequencies alone. They compose and never cancel.
+  - Refractor and Clone Spread apply seeded per-partial detune; Clone duplicates the partial
+    set at a fixed shift.
+  - Comb applies a frequency-dependent *phase rotation* per hop (a spectral, not time-domain,
+    comb). Blur convolves partial energy across a frequency-proportional width. The gate, tilt
+    and limiter are per-partial gains and thresholds; the limiter's makeup is per third-octave
+    band.
+- **Latency and sync.** The reported latency is `N/2 + hop`; the dry path is delayed by the
+  same amount so dry and wet stay aligned (the editor's A/B overlay relies on this).
+- **The reconstruction contract.** Every feature's default is a code-level no-op. The test
+  suite renders wet vs. dry at defaults and at every supported FFT size and compares it with
+  the committed golden floors in `tests/reconstruction-baseline.txt`; a change may raise a
+  floor, never lower one. Structural invariants (channel swap, gain linearity, seed
+  independence, true mono) and diagnostics (per-band SNR, AM envelope, gap/echo, IMD) run
+  alongside.
+- **The fast path.** AVX2/FMA on x86-64, with a scalar fallback. It is built at `-O3` with
+  `-ffp-contract=off` and **without** fast-math, so the optimised build reproduces the
+  unoptimised one bit for bit and the golden floors stay meaningful.
+
+The full pipeline, the exact per-hop step order, the tuning constants and the known issues
+are documented in [architecture.md](architecture.md).
+
+---
+
+## Links
+
+- [Download the latest release](https://github.com/kaiartikkas/SpectralStretch/releases)
+- [GitHub repository](https://github.com/kaiartikkas/SpectralStretch)
+- [DEVELOPING.md](DEVELOPING.md) - build, test and hack on the engine (Linux walkthrough,
+  options, troubleshooting)
+- [BUILDING.md](BUILDING.md) - Windows/macOS builds, presets, packaging, CI and releases
+- [architecture.md](architecture.md) - the engine reference
+
+SpectralStretch is a niche spectral effect, not a universal time-stretcher: it is happiest
+on tonal, harmonic and textural material, and it will always sound like itself on dense
+polyphonic mixes. That character is the point.
