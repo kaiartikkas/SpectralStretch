@@ -25,6 +25,9 @@ if (!(Test-Path $vst3)) { throw "VST3 bundle not found: $vst3" }
 if (!(Test-Path $exe))  { throw "Standalone executable not found: $exe" }
 
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
+# Inno Setup resolves a relative -DStageDir/-DOutDir against the .iss file's own
+# directory, not the caller's CWD, so pass absolute paths (CI runs from the repo root).
+$OutDir = (Resolve-Path $OutDir).Path
 
 $stage = Join-Path $OutDir "stage"
 if (Test-Path $stage) { Remove-Item -Recurse -Force $stage }
