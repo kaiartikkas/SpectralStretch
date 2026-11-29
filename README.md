@@ -69,6 +69,14 @@ Three things worth knowing before you touch anything:
   resynthesised output on the input. The traces are drawn as solid filled bands with a 2 px
   outline, and the full-buffer view scrolls one column at a time, so it stays legible and
   steady.
+- The spectrograph's three header controls are display-only and never change the sound:
+  **TILT** (-12 ... +12 dB/oct) is a brightness slope around 1 kHz; **BIAS** (-24 ... +24 st)
+  shifts the frequency axis, so the content *and* the 100 Hz / 1 kHz / 10 kHz labels move
+  together; **SPEED** (1x ... 4x, default 2x) sets how many columns scroll per tick (4x shows
+  half the time of 2x). Changing any of them recolours or moves the history already on
+  screen - it never resets it. On the strip, 0 dB is white, mid-level is magenta and the
+  noise floor is black; low partials are drawn fatter than high ones, and a vibrato is a
+  continuous trace rather than separated dots.
 
 Building from source, running the tests and the project layout are covered in
 [DEVELOPING.md](DEVELOPING.md). Cross-platform builds, packaging and the CI setup are in

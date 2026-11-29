@@ -112,8 +112,8 @@ are the test tools):
 | `UiEditorLayout.cpp` | (task 21) dial-zone packing | 658x305 fixed zone from the 800x450 baseline; four card columns, content-sized cards, dials fixed at 96/72/60/48; displays absorb all extra window space |
 | `UiHistory.h` | (task 22; follow copy task 27) UI-only waveform history, lock-free | 4096-bucket min/max envelope over the engine's 30 s horizon + 4096-sample high-resolution recent rings; task 27 adds `followStart` / `followMono`, a ~2048-sample read-only copy of the engine's real history around the playhead (filled by `SpectralEngine::copyHistoryAt`) that the Follow window draws A from; audio thread is the only writer, every value is a relaxed/acquire-release `std::atomic` (no audio-thread lock); `getSnapshot` copies for the message thread |
 | `UiWaveform.{h,cpp}`, `UiWaveformEnvelope.cpp` | (task 22, reworked 24, 27) input history + playhead + A/B + Follow | whole used buffer mapped to width (no zoom), one fixed **10 ms** `followPlayhead` window, buffer-relative readout `t <pos> s / <30 s>`, `showWet` A/B overlay drawn as one antialiased envelope in four opaque colours (dry A / wet B / a real 50/50 mixed overlap / a white-or-black contrast playhead), a solid 2-px outline + 2-px minimum band (task 27), a quantised whole-column full-buffer scroll (task 27), faint ASCII `WARMING UP` until the 30 s history is full; repaints at 20 Hz, paint() refreshes the snapshot. `UiWaveformEnvelope.cpp` holds the sub-column envelope sampling, the dry/wet/overlap split and the filled/stroked envelope Paths |
-| `UiSpectrograph.{h,cpp}` | (task 22, reworked 24) colour spectrogram strip | rolling image trail, **1 column per 20 Hz tick, as wide as the plot, capped at `kTrailMax = 2208` px (110.4 s)**, history kept right-aligned across resizes (rows resampled); partials drawn with sub-row weighting from `PartialInfo::renderFreq`, mono per-row maximum over the channels, bilinear upsampled to the plot; display-only `displayTilt` control (+/- 3 dB/oct, range ±12, stable IDs `displayTilt`/`displayTiltDown`/`displayTiltUp`); never writes `spectralTilt` |
-| `gui_tests.cpp` | (task 18/19/20/21/22/24/27) headless GUI contract | editor/params/types/combo-sync/tooltips/hierarchy/arcs/hero style/units/displays/**groups + containment**/geometry/no-zoom/ASCII + **spectrograph colour + display-tilt pixels (audio param unchanged) + waveform warming/playhead/follow-centre/A-B blend** + **task 24 items 1–12** (FFT-change envelope/A+B, sub-column continuity, 10 ms window, clamped readout vs drawn playhead, contrast playhead, lag-0 A/B alignment + injected mis-tag, four colours, trail history across resizes + width cap, continuous partial line, mono image, `renderFreq` octave, vibrato trace correlation) + **task 27 items 1–3** (mid-history Follow A from the engine copy + its amplitude at readPos, dense-Follow filled band / >= 2 px thickness, quantised monotone full-buffer scroll with zero translation residual) + advisory PNG snapshots (incl. a 1120x640 overlay and a mid-history Follow) |
+| `UiSpectrograph.{h,cpp}` | (task 22, reworked 24 and 28) colour spectrogram strip | rolling trail with **per-column display data** (frequency + pre-tilt level) so display changes re-render the stored history; **scroll speed 1x-4x (default 2x)** pushes that many columns per 20 Hz tick; width resizes copy columns 1:1 (nearest) and height resizes re-render from the data (no bilinear blur); **absolute-bandwidth band** (fat lows, thin highs); tick-to-tick vertical interpolation (continuous vibrato); level map **black -90 dB / magenta -45 dB / white 0 dB**; display-only `displayTilt` (±12 dB/oct), `displayBias` (±24 st) and `displaySpeed` (1x-4x) controls; never writes an audio parameter |
+| `gui_tests.cpp` | (task 18/19/20/21/22/24/27/28) headless GUI contract | editor/params/types/combo-sync/tooltips/hierarchy/arcs/hero style/units/displays/**groups + containment**/geometry/no-zoom/ASCII + **spectrograph colour + display-tilt pixels (audio param unchanged) + waveform warming/playhead/follow-centre/A-B blend** + **task 24 items 1–12** (FFT-change envelope/A+B, sub-column continuity, 10 ms window, clamped readout vs drawn playhead, contrast playhead, lag-0 A/B alignment + injected mis-tag, four colours, trail history across resizes + width cap, continuous partial line, mono image, `renderFreq` octave, vibrato trace correlation) + **task 27 items 1–3** (mid-history Follow A from the engine copy + its amplitude at readPos, dense-Follow filled band / >= 2 px thickness, quantised monotone full-buffer scroll with zero translation residual) + **task 28 items 1–3c, 4–6** (crisp resize marker + data re-render, scroll speed 1x-4x/default 2x/no audio write, fixed markers under tilt + bias moving content and markers, history preserved on tilt/bias/speed, frequency-scaled band thickness, gap-free vibrato, 0 dB white / -45 dB magenta / floor black level map) + advisory PNG snapshots (incl. a 1120x640 overlay, mid-history Follow, vibrato, 0 dB tone and frequency bias) |
 
 The fork now **has** the fresh `Ui*` files above. The frozen specfreeze5 UI
 (`UiTheme`, `UiControls`, `UiEditor`, `UiSpectrum`, `UiPlayhead`) remains reference only and
@@ -862,30 +862,41 @@ from four small UI modules and adds no engine code:
   and at speed ≠ 1 the overlay shows the stretch. All ring state is lock-free atomics: the
   audio thread never waits for the UI, and the message thread only copies
   (`getWaveformSnapshot`, plus the cheap engine playhead metadata).
-* **Spectrograph (task 22, reworked by task 24).** `UiSpectrograph` (stable ID
+* **Spectrograph (task 22, reworked by tasks 24 and 28).** `UiSpectrograph` (stable ID
   `spectrograph`) is a scrolling colour spectrogram: log-frequency vertical axis
-  (20 Hz–20 kHz), time horizontal, colour = partial amplitude (dark → violet → magenta →
-  hot pink/white). The trail is **one column per 20 Hz tick, sized to the display width**
-  (so a wider strip shows more history) and capped at `kTrailMax = 2208` px = **110.4 s**
-  (the 57.5 % strip width of a 3840-wide window). A resize reallocates and **copies the
-  existing history right-aligned** (cropped when narrower, older columns revealed when
-  wider) and resamples rows, so history is never cleared; `getTrailSeconds()` = trailW/20.
-  Partials are drawn with **sub-row (fractional-row) weighting** — a triangular kernel
-  centred on the fractional row splits each partial's amplitude over adjacent rows, so a
-  line is continuous, never a dashed 1-px row — and the trail is upsampled to the plot with
-  `setImageResamplingQuality(highResamplingQuality)` (bilinear); the trail height is never
-  below the plot height. The image is **mono**: per row the maximum over ALL channels'
-  partial energy (not `channels.front()`), so a hard-right-only partial still lights it.
-  Partials use task 23's `PartialInfo::renderFreq` (falling back to `freq`), so the Pitch
-  control moves the displayed partial faithfully (a 440 Hz partial at `+12 st` is drawn one
-  octave — 60 rows — higher, and at the `renderFreq` row, not the measured-input row).
-  `advanceTrail()` is the tick (the timer calls it; the headless tests call it directly to
-  build a time history); `paint()` also refreshes the newest column. The `displayTilt`
-  control (`−` / `+` buttons, ±3 dB/oct per click, clamped ±12, default 0) changes a
-  frequency-dependent display gain (`dB += tilt·log2(f/1 kHz)`) and re-renders the visible
-  history; it is **display only** and never writes the audio `spectralTilt` parameter.
-  Geometry is unchanged from task 21 (narrow right strip, full height; 15 % width at
-  800x450, growing with the window).
+  (20 Hz–20 kHz), time horizontal, colour = partial level in dB against a **fixed
+  full-scale reference** (black at the −90 dB floor, magenta at −45 dB, white at 0 dB).
+  The trail is **one column per display pixel per tick** (capped at `kTrailMax = 2208` px)
+  and each column keeps its **display data** — the true frequency and pre-tilt linear level
+  of every partial that tick — so a display-parameter change **re-renders the existing
+  history** instead of refilling it from the newest frame. `scrollSpeed` (1x–4x, default
+  **2x**) pushes that many columns per 20 Hz tick, so `getTrailSeconds()` =
+  `trailW / (20·speed)` (436 px: 21.8 s at 1x, 10.9 s at 2x, 5.45 s at 4x).
+  **Resizes are crisp:** a width change copies the history right-aligned 1:1 with
+  `lowResamplingQuality` (exact columns, no horizontal halo; cropped when narrower, older
+  columns padded when wider), and a height change re-renders the stored columns at the new
+  row scale (no bilinear row blur); the trail height is never below the plot height.
+  Each partial is drawn from its **fractional row** with an **absolute 40 Hz display
+  bandwidth**: half-width in rows = rowsPerOctave · 0.5·log2(1 + 40/f), clamped 1.2–8 rows,
+  so a 100 Hz partial is ~17 rows tall while a 4 kHz line is ~3 rows (fat lows, thin highs).
+  The band has a solid core (at least one full-level row) and an anti-aliased edge; the
+  tick-to-tick row is connected with a vertical segment (matching the nearest partial within
+  0.5 octave), so a slow vibrato is a continuous trace rather than separated dots. The image
+  is **mono**: per row the maximum over ALL channels' partial energy (not `channels.front()`),
+  so a hard-right-only partial still lights it. Partials use task 23's
+  `PartialInfo::renderFreq` (falling back to `freq`), so the Pitch control moves the
+  displayed partial faithfully (a 440 Hz partial at `+12 st` is drawn one octave higher, at
+  the `renderFreq` row, not the measured-input row). `advanceTrail()` is the tick (the timer
+  calls it; the headless tests call it directly to build a time history); `paint()` also
+  refreshes the newest column's data. The three header controls are **display only** and
+  never write an audio parameter: `displayTilt` (`−`/`+`, 3 dB/oct clicks, clamped ±12,
+  default 0) is a gain `dB += tilt·log2(f/1 kHz)` and moves neither content nor markers;
+  `displayBias` (`−`/`+`, 3 st clicks, ±24 st, default 0) shifts the log-frequency display
+  mapping, moving the content **and** the 100 Hz / 1 kHz / 10 kHz markers by the same
+  number of rows (`Δrow = (st/12)/log2(fMax/20)·(h−1)`); `displaySpeed` (`−`/`+`, 1x–4x,
+  default 2x) changes how many columns are pushed per tick and therefore the visible time
+  span. Geometry is unchanged from task 21 (narrow right strip, full height; 15 % width at
+  800x450, growing with the window); the three 15-px control rows sit above the plot.
 
 `gui_tests` walks the component tree (by component ID, never display text) and hard-gates
 the editor contract (1120x640 default, 800x450 minimum), parameter binding, control types,
@@ -920,13 +931,27 @@ Follow signal paints >= 20 % of the plot with every column >= 2 px thick (and a 
 50 Hz Follow trace is still >= 2 px); and 40 consecutive
 512-sample frames of a full-buffer AM tone best-shift by 0 or 1 column with a **zero**
 translation residual (the old continuous mapping left a 1.9e-4 residual on non-moving
-frames). It renders 800x450 /
+frames). Task 28 adds 35 more display gates: a single-pixel marker survives a
+widen/narrow round-trip at the exact offset with **0** neighbouring halo pixels and a
+height resize re-renders the stored history (contiguous band, hard base rows outside);
+scroll speed defaults to 2x, clamps 1x-4x, halves the default span per 2x step and writes
+**no** audio parameter; the 100 Hz/1 kHz/10 kHz marker rows are identical at tilt 0/±12
+while the content is recoloured by 95 at the same row, and a +9 st bias moves the content
+and all three markers by the same 43 rows; the 100 Hz band is 17 rows vs the 4 kHz line's
+3; a slow and a fast vibrato both have **0** empty columns / **0** vertical gaps; 0 dB is
+white (255,255,255), -45 dB magenta (207,0,199), the -90 dB floor 0 lit rows and the map is
+monotone; and a 116-column pitch ridge keeps every column's row (0 mismatches) while being
+recoloured (delta 50) under tilt, shifted uniformly under bias and unchanged under a
+2x->4x speed change. It renders 800x450 /
 1120x640 / 1600x900 Images and writes advisory PNG snapshots to
 `build/gui-snapshots/editor_<w>x<h>.png` (plus `editor_1120x640_overlay.png`, an A+B
-overlay with the mixed colour and a tilted spectrograph, and `editor_1120x640_follow_mid.png`,
-Follow at ~12 s of 30 with A and B both visible); the files are deleted first so
-repeated runs do not concatenate PNGs, and only the overlay's three colours are
-pixel-gated (the snapshots themselves stay advisory).
+overlay with the mixed colour and a tilted spectrograph; `editor_1120x640_follow_mid.png`,
+Follow at ~12 s of 30 with A and B both visible; and task 28's
+`editor_1120x640_vibrato.png`, `editor_1120x640_0db.png` and `editor_1120x640_bias.png`);
+the files are deleted first so
+repeated runs do not concatenate PNGs, and only the overlay's three colours, the 0 dB
+white columns and the bias marker movement are pixel-gated (the other snapshots stay
+advisory).
 
 ## 5. Appendix — frozen specfreeze5 UI reference (not part of this fork)
 
@@ -1940,6 +1965,53 @@ that size (~0.2–0.5 s @ 48 kHz for a 2–4 s signal), not ~20 s.
 
 ## 9. Known issues & parked work
 
+* **Fork task 28 (2026-11-29) — spectrograph display fixes (FIXED; no DSP change).**
+  Six user reports on the right-strip spectrogram: (1) history goes soft on resize;
+  (2) it scrolls too slowly (wanted 2x, adjustable); (3) the frequency labels should not
+  move under the gain tilt, but a separate frequency-axis bias should move them; (4) low
+  bands should look fatter than high ones; (5) a slow vibrato renders as separated dots;
+  (6) a 0 dB sine reads magenta, not white; (7) changing the tilt resets/wipes the history.
+  **Root causes.** (1) `ensureTrail()` copied the trail with
+  `setImageResamplingQuality(highResamplingQuality)` and rescaled rows — bilinear, so old
+  columns blurred. (2) One column was pushed per 20 Hz tick, hard-coded. (4) Every partial
+  got the same fixed ±2-row triangular kernel. (5) A column only stamped the partial's own
+  rows; successive ticks were never connected, so a pitch move larger than the 5-row kernel
+  drew disconnected dots. (6) The heat stops reached only a pale pink (`0xffd6f4`) at
+  t=1 and put magenta at t=0.75–0.9, so anything below 0 dBFS (the usual full-scale sine
+  after gain staging) sat in magenta. (7) `nudgeTilt()` set `trailDirty`, and `paint()`'s
+  dirty path called `fillTrail()`, which **stamped the current frame into every column** —
+  the stored history was overwritten.
+  **Fixes.** Each tick now stores a `DisplayColumn` (true frequency + pre-tilt linear level
+  per partial); `rerenderHistory()` redraws the stored columns when tilt, bias or speed
+  changes and never refills from the current frame. Width resizes copy columns 1:1 at
+  `lowResamplingQuality`; height resizes re-render from the data (crisp rows). A display
+  speed of 1x–4x (default **2x**) pushes that many columns per tick and defines
+  `getTrailSeconds() = trailW/(20·speed)`. Bands use an absolute 40 Hz display bandwidth
+  (half-width 0.5·log2(1+40/f) octaves × rowsPerOctave, clamped 1.2–8 rows) with a solid
+  core and an anti-aliased edge. Consecutive ticks are joined by a vertical segment to the
+  nearest previous partial within 0.5 octave. The colour map is
+  `t=(dB+90)/90`: `0x0a0710` at −90 dB, magenta `0xd000c8` at −45 dB, pure white at 0 dB.
+  New display-only controls (stable IDs): `displayBias`/`displayBiasDown`/`displayBiasUp`
+  (±24 st, 3 st steps; moves content AND the 100 Hz/1 kHz/10 kHz markers) and
+  `displaySpeed`/`displaySpeedDown`/`displaySpeedUp` (1x–4x); `displayTilt` stays a gain
+  (markers and content rows fixed). None of them writes an audio parameter (gated by
+  comparing every APVTS value before/after).
+  **Measured / gates** (`gui_tests`, 268 → **303 ok**, 0 FAIL, 3/3 ctest): single-pixel
+  resize marker 145 → 425 → 145 px at the same offset with **0** halo neighbours; height
+  resize keeps all 436 columns and the band contiguous with hard base rows outside; span
+  21.80 s (1x) / 10.90 s (2x) / 5.45 s (4x) at 436 px, controls clamp 1..4; the 1 kHz
+  marker row is identical at tilt 0/+12/−12 while the content colour changes by 95 at row
+  313; +9 st bias moves both content and all markers by 43 rows (0.75 octave of 57
+  rows/oct); the 100 Hz band is 17 rows vs the 4 kHz line's 3; slow and fast vibratos have
+  0 empty columns and 0 vertical gaps; level map 0 dB = 255,255,255, −45 dB = 207,0,199,
+  floor = 0 lit rows, brightness monotone 0.19 → 0.45 → 0.60 → 1.00; and a 116-column pitch
+  ridge keeps every column's row under +6 dB/oct tilt (recoloured, delta 50), +9 st bias
+  (shifted 28 rows) and 2x→4x speed (0 mismatches), with the span still 116/116 columns.
+  New snapshots: `editor_1120x640_vibrato.png`, `editor_1120x640_0db.png`,
+  `editor_1120x640_bias.png`. No engine DSP changed: the oracle stays at **140 PASS / 0
+  FAIL**, `tests/reconstruction-baseline.txt` is byte-identical (md5
+  `0d3293cd6b0ac0dd54ebecccebaf33ca`) and the installed `~/.vst3/SpectralStretch.vst3`
+  payload equals the Release artefact.
 * **Fork task 27 (2026-11-29) — waveform Follow-A, legibility, scroll jitter (FIXED; no DSP
   change).** Three DAW reports after task 24. (1) In `FOLLOW 10 ms` with the playhead at
   `t 9.05 s / 30.00 s` only the wet (B) trace was visible; (2) the wet trace was a hairline
