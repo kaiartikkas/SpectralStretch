@@ -319,7 +319,19 @@ latency `M + hop` = 1088):
      follow an exponential release when `release > 0`:
      `ampEnd = target + (ampStart − target)·exp(−hop/τ)` with `τ = release × 1.5 s`
      (`kReleaseMaxSecs`) — re-targeted every hop, so a hard-gated tone leaves a smooth,
-     longer tail; `release = 0` is the exact v4 linear ramp.
+     longer tail; `release = 0` is the exact v4 linear ramp. **(task 08)** Pluck makes the
+     time constant a function of the partial's **rank** `h` (its index in the ascending-
+     frequency peak list, so `h = 0` is the lowest tracked partial):
+     `τ(h) = release · 1.5 s · pluckShape(h)`, with **Plucked**
+     `pluckShape = 1/(1 + amount·h)` (high ranks decay faster — a struck string bright then
+     dull) and **Bloom** `pluckShape = 1 + 3·amount·min(h, 8)/8`
+     (`kPluckBloomRankSpan = 8`, `kPluckBloomGain = 3`: capped at ×4 at amount 1, the highs
+     ring). Pluck *shapes* an existing release, it does not create one: `release = 0` never
+     enters this branch, so Pluck has no effect there (documented composition rule), and
+     `pluckAmount = 0` leaves `pluckShape` exactly 1.0 (bit-identical path). The envelope
+     lock (step 6) keeps refilling a *sustaining* source's band energy every hop, so a pluck
+     applied to a held tone fights the lock — correct and intended: pluck is for when the
+     tone should die.
    * **Phase decorrelation** (task 04). If `phaseDecorrelation > 0`, each partial's unit
      rotor state is rotated by a draw from this channel's own xorshift stream
      (`ch.phaseRng`), uniform in `[−0.8·depth, +0.8·depth]` rad (`kPhaseJitterRad` ×
@@ -445,6 +457,8 @@ asserts the expected behaviour.
 | `cloneSpread` (0…1; max detune `kCloneMaxDetuneSt = 0.5 st`) | 0.15 (15 %) | `updateRotors` `fEff` ghost term × `ch.cloneSign` (step 8) | §6 (Spread 15 % → L≠R, Spread 0 % → L==R; deterministic) |
 | `refractor` | 0.0 | `updateRotors` `fEff` (per-slot detune, step 8) | §3 "refractor 30% spreads a steady tone while keeping the level" |
 | `release` | 0.0 (v4 one-hop ramp) | `updateRotors` amplitude ramp (step 8) | §3 "partial release: gated tone leaves a longer exponential tail" |
+| `pluckAmount` (Pluck %, 0…1) | 0.0 (exact no-op: `pluckShape` stays exactly 1.0) | `updateRotors` amplitude ramp (step 8, `Partials.cpp`): scales the release time constant by the partial's rank, `τ(h) = release·kReleaseMaxSecs·fs·pluckShape(h)` | §3 task-08 pluck block (decaying 10-harmonic 220 Hz stack, release 0.5 / Pluck 50 %: 220/2200 ratio −0.01 dB at Pluck 0 but **−20.02 dB** with Plucked; Bloom **+2.84 dB** (rings); battery level ≤ +0.20 dB both curves; amount 0 bit-identical; release 0 bit-identical) |
+| `pluckCurve` (choice: Plucked / Bloom) | 0 = Plucked (inert while amount is 0) | same hook: Plucked `1/(1+amount·h)` = highs die first; Bloom `1 + 3·amount·min(h, 8)/8` = highs ring (capped ×4 at amount 1) | §3 task-08 pluck block (both curves measured; Plucked ratio drop vs Bloom ratio rise) |
 | `cutoff` (0…1 linear amplitude, 0…1; **SpectralSuite spectral gate**, task 05b; shown in dB via `Decibels::gainToDecibels`, skew 2; replaces the old `floorGate`/`loudnessGate`) | 0.0 (exact no-op: the gain law is not evaluated) | target in `applySpectralGate` step 5 (`Shaping.cpp`), applied as a one-pole-smoothed per-slot gain in `updateRotors` step 8 (`Partials.cpp`); residual layer gated per bin in `updateNoise` step 9 | §3 gate-law checks (cutoff 0.7 × balance 0.6/0.4 exact `balance^3` / `(1−balance)^4`; middle zone at cutoff 1; cutoff 0 bit-identical; +residual 50%) + the N=2048/32768 smear checks |
 | `balance` (0…1, weak/strong crossfade; inert while `cutoff == 0`) | 0.5 | same as `cutoff` (`balance^3` strong scale, `(1−balance)^4` weak scale) | §3 gate law (balance 0.4 flips the crossfade: weak louder than strong) |
 | `spectralTilt` | 0.0 (flat) | `refinePeaks` step 4 (`Shaping.cpp`) | §3 "spectral tilt −1/−2" (exact dB shift), "tilt +1 brightens" |
@@ -479,6 +493,11 @@ Sweep and Rate are 20 ms-smoothed.
 `blurWidth` is "Blur Width (harmonics)" Int 1…8 (default **2**, read per block like `combNotches`),
 `blurTension` is "Blur Tension" −1…+1 step 0.01 (default **0** = symmetric);
 Amount and Tension are 20 ms-smoothed (Width is an Int, block-rate like `seed`).
+**Pluck (task 08):** `pluckAmount` is "Pluck (%)" 0…100 step 1 (×0.01, default **0 = off**,
+20 ms-smoothed); `pluckCurve` is "Pluck Curve" choice `Plucked (bright → dull)` /
+`Bloom (highs ring)` (default index **0**, block-rate), inert while Amount is 0. Pluck
+composes with "Partial Release": with `release = 0` (the default ramp) it has **no effect** —
+it shapes an existing release, it does not create one.
 `fftSize` choices are `1024/2048/4096/8192/Auto/16384/32768` (default **Auto**, index 4, so
 saved states keep their meaning: 0–3 fixed sizes, 4 Auto, 5 = 16384, 6 = 32768 — task 05b
 appended the two large sizes **after** Auto for exactly that reason), `interpolationMode` choices are `Linear/Cubic/Off
@@ -1171,6 +1190,17 @@ Two modes: the synthetic suite (no args) and a CLI WAV renderer.
   **−40.00 → −5.57 dB** (+34.43 dB shift, the peaks are reachable at Width 8); and Blur 0 %
   with Width 7 / Tension +1 is **bit-identical** to the default (max|diff| 0). Blur is also
   included in the all-controls-extreme battery (every signal finite).
+* **6c. pluck (task 08)** — on a **decaying** 220 Hz harmonic stack (10 harmonics, 1/h;
+  smooth −48 dB decay over 0.5…0.8 s) at `release = 0.5`: the 2200/220 Hz ratio at Pluck 0
+  is **−19.78 → −19.79 dB** (constant); Pluck 50 % **Plucked** drives it **−21.90 → −41.92 dB**
+  (−20.02 dB change), i.e. the highs die measurably faster, and **Bloom** moves it
+  **−19.30 → −16.47 dB** (+2.84 dB change: the highs ring longer). Energy: over all 12
+  standard (steady) battery signals at release 0.5 the worst wet-level change is
+  **+0.00 dB (Plucked) / +0.09 dB (Bloom)** (gate ≤ +0.2 dB — a decay can only remove
+  energy; a steady signal has no decay to shape). A forced Plucked re-render is
+  **bit-identical** (determinism); `release = 0` + Pluck 50 % is **bit-identical** to the
+  release-0 render (documented no-effect); amount 0 with curve Bloom is **bit-identical**
+  to amount 0 default (max|diff| 0).
 * **7. real-material benchmark** (task 05a) — `tests/data/prog-amen-8a.wav` (the user's
   dense stereo break, PCM16 44.1 kHz), 2.0 s segment (1.0–3.0 s; 15 forced 2 s renders,
   ~2 s of suite wall time; `TEST_DATA_DIR` comes from `CMakeLists.txt`): the **bank 512 /

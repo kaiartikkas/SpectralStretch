@@ -395,6 +395,8 @@ void SpectralEngine::updateRotors (Channel& ch, int np, const Params& p)
 #pragma GCC diagnostic ignored "-Wfloat-equal"
     const bool needRatio = (p.pitchSemis != 0.0f) || (p.refractor != 0.0f)
                            || (cloneOn && p.cloneSpread != 0.0f);
+    // (task 08) Pluck: host-supplied APVTS value where exactly 0.0 means "feature off".
+    const bool pluckOn = (p.pluckAmount != 0.0f);
 #pragma GCC diagnostic pop
     const float invFs = static_cast<float> (1.0 / fs);
     const float invHop = 1.0f / static_cast<float> (hop);
@@ -526,7 +528,21 @@ void SpectralEngine::updateRotors (Channel& ch, int np, const Params& p)
         float ampEnd = target;
         if (target < ampStart && p.release > 0.0f)
         {
-            const float tau = p.release * kReleaseMaxSecs * static_cast<float> (fs);   // samples
+            // (task 08) Pluck shapes an existing release by the partial's RANK h = j (the peak
+            // list is ascending in frequency). Plucked shortens the high partials' tau (they
+            // die first); Bloom lengthens it (highs ring). pluckAmount == 0 keeps shape
+            // exactly 1.0, so tau and the ramp are bit-identical to the pre-feature path.
+            float pluckShape = 1.0f;
+            if (pluckOn)
+            {
+                const float amount = std::clamp (p.pluckAmount, 0.0f, 1.0f);
+                if (p.pluckCurve == 1)
+                    pluckShape = 1.0f + kPluckBloomGain * amount
+                                 * std::min (static_cast<float> (j), kPluckBloomRankSpan) / kPluckBloomRankSpan;
+                else
+                    pluckShape = 1.0f / (1.0f + amount * static_cast<float> (j));
+            }
+            const float tau = p.release * kReleaseMaxSecs * static_cast<float> (fs) * pluckShape;   // samples
             const float decay = std::exp (-static_cast<float> (hop) / tau);
             ampEnd = target + (ampStart - target) * decay;
         }

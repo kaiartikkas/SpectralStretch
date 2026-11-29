@@ -52,6 +52,8 @@ SpectralStretchAudioProcessor::SpectralStretchAudioProcessor()
     fftSizeParam     = apvts.getRawParameterValue ("fftSize");
     interpolationModeParam   = apvts.getRawParameterValue ("interpolationMode");
     releaseParam     = apvts.getRawParameterValue ("release");
+    pluckAmountParam = apvts.getRawParameterValue ("pluckAmount");
+    pluckCurveParam  = apvts.getRawParameterValue ("pluckCurve");
     cutoffParam      = apvts.getRawParameterValue ("cutoff");
     balanceParam     = apvts.getRawParameterValue ("balance");
     combSweepParam   = apvts.getRawParameterValue ("combSweep");
@@ -157,6 +159,19 @@ juce::AudioProcessorValueTreeState::ParameterLayout SpectralStretchAudioProcesso
         juce::NormalisableRange<float> (0.0f, 1.0f, 0.01f), 0.0f,
         juce::AudioParameterFloatAttributes().withLabel ("")));
 
+    // (task 08) Pluck / per-harmonic decay (report §2.7): the partial release time becomes a
+    // function of the partial's rank. Plucked makes the high partials decay first ("bright
+    // then dull", a struck string); Bloom lets them ring longer. It SHAPES an existing
+    // release (release 0 = the v4 one-hop ramp = no effect). Amount 0 = exact no-op;
+    // Curve is inert while Amount is 0.
+    params.push_back (std::make_unique<juce::AudioParameterFloat> (
+        juce::ParameterID { "pluckAmount", 1 }, "Pluck (%)",
+        juce::NormalisableRange<float> (0.0f, 100.0f, 1.0f), 0.0f,
+        juce::AudioParameterFloatAttributes().withLabel ("%")));
+    params.push_back (std::make_unique<juce::AudioParameterChoice> (
+        juce::ParameterID { "pluckCurve", 1 }, "Pluck Curve",
+        juce::StringArray { "Plucked (bright → dull)", "Bloom (highs ring)" }, 0));
+
     // (task 05b) Spectral gate (SpectralSuite-style): replaces the old floor + loudness
     // gates. Cutoff 0 = OFF (exact no-op; the reference's 0.6 is deliberately not used so the
     // fork's default is transparent). Displayed in dB, skew 2 like the reference slider.
@@ -260,6 +275,7 @@ void SpectralStretchAudioProcessor::prepareToPlay (double sampleRate, int)
     enableSmoothed.reset (sampleRate, kEnableFadeSeconds);
     gainSmoothed.reset (sampleRate, kSmoothSeconds);
     releaseSmoothed.reset (sampleRate, kSmoothSeconds);
+    pluckAmountSmoothed.reset (sampleRate, kSmoothSeconds);
     cutoffSmoothed.reset (sampleRate, kSmoothSeconds);
     balanceSmoothed.reset (sampleRate, kSmoothSeconds);
     combSweepSmoothed.reset (sampleRate, kSmoothSeconds);
@@ -281,6 +297,7 @@ void SpectralStretchAudioProcessor::prepareToPlay (double sampleRate, int)
     enableSmoothed.setCurrentAndTargetValue (isEnabled ? 1.0f : 0.0f);
     gainSmoothed.setCurrentAndTargetValue (juce::Decibels::decibelsToGain (gainParam->load()));
     releaseSmoothed.setCurrentAndTargetValue (releaseParam->load());
+    pluckAmountSmoothed.setCurrentAndTargetValue (pluckAmountParam->load() * 0.01f);
     cutoffSmoothed.setCurrentAndTargetValue (cutoffParam->load());
     balanceSmoothed.setCurrentAndTargetValue (balanceParam->load());
     combSweepSmoothed.setCurrentAndTargetValue (combSweepParam->load() * 0.01f);
@@ -354,6 +371,7 @@ void SpectralStretchAudioProcessor::processBlock (juce::AudioBuffer<float>& buff
     enableSmoothed.setTargetValue (isEnabled ? 1.0f : 0.0f);
     gainSmoothed.setTargetValue (juce::Decibels::decibelsToGain (gainParam->load()));
     releaseSmoothed.setTargetValue (releaseParam->load());
+    pluckAmountSmoothed.setTargetValue (pluckAmountParam->load() * 0.01f);
     cutoffSmoothed.setTargetValue (cutoffParam->load());
     balanceSmoothed.setTargetValue (balanceParam->load());
     combSweepSmoothed.setTargetValue (combSweepParam->load() * 0.01f);
@@ -418,6 +436,8 @@ void SpectralStretchAudioProcessor::processBlock (juce::AudioBuffer<float>& buff
             p.cloneSpread = cloneSpd;
             p.refractor = refr;
             p.release = releaseSmoothed.getNextValue();
+            p.pluckAmount = pluckAmountSmoothed.getNextValue();
+            p.pluckCurve = juce::jlimit (0, 1, static_cast<int> (pluckCurveParam->load() + 0.5f));
             p.cutoff = cutoffSmoothed.getNextValue();
             p.balance = balanceSmoothed.getNextValue();
             p.combSweep = combSweepSmoothed.getNextValue();

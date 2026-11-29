@@ -147,6 +147,8 @@ namespace
         int   bank = 512, fftSize = 2048;
         float residual = 0.0f, speed = 1.0f, pitch = 0.0f, formant = 0.0f, refractor = 0.0f;
         float release = 0.0f, cutoff = 0.0f, balance = 0.5f, spectralTilt = 0.0f;
+        float pluckAmount = 0.0f;                              // (task 08) 0 = off
+        int   pluckCurve = 0;                                  // (task 08) 0 = Plucked, 1 = Bloom
         float phaseDecorrelation = 0.0f, sineLimiter = 1.0f;   // linear amplitude, 1.0 = off
         float cloneAmount = 0.0f, cloneShift = 12.0f, cloneSpread = 0.15f;   // (task 03) 0 = off
         float combSweep = 0.0f, combRate = 0.0f;               // (task 05) 0 = off
@@ -197,6 +199,8 @@ namespace
             p.cloneSpread = s.cloneSpread;
             p.refractor = s.refractor;
             p.release = s.release;
+            p.pluckAmount = s.pluckAmount;
+            p.pluckCurve = s.pluckCurve;
             p.cutoff = s.cutoff;
             p.balance = s.balance;
             p.spectralTilt = s.spectralTilt;
@@ -231,6 +235,8 @@ namespace
         p.cloneSpread = s.cloneSpread;
         p.refractor = s.refractor;
         p.release = s.release;
+        p.pluckAmount = s.pluckAmount;
+        p.pluckCurve = s.pluckCurve;
         p.cutoff = s.cutoff;
         p.balance = s.balance;
         p.spectralTilt = s.spectralTilt;
@@ -289,17 +295,18 @@ namespace
             if (s.bank != o.s.bank) return s.bank < o.s.bank;
             if (s.fftSize != o.s.fftSize) return s.fftSize < o.s.fftSize;
             // field by field (Settings is a plain struct but may contain padding, so no memcmp)
-            const float f[18] = { s.residual, s.speed, s.pitch, s.formant, s.refractor, s.release, s.cutoff,
+            const float f[19] = { s.residual, s.speed, s.pitch, s.formant, s.refractor, s.release, s.cutoff,
                                   s.balance, s.spectralTilt, s.phaseDecorrelation, s.sineLimiter,
                                   s.cloneAmount, s.cloneShift, s.cloneSpread, s.combSweep, s.combRate,
-                                  s.blurAmount, s.blurTension };
-            const float g[18] = { o.s.residual, o.s.speed, o.s.pitch, o.s.formant, o.s.refractor, o.s.release, o.s.cutoff,
+                                  s.blurAmount, s.blurTension, s.pluckAmount };
+            const float g[19] = { o.s.residual, o.s.speed, o.s.pitch, o.s.formant, o.s.refractor, o.s.release, o.s.cutoff,
                                   o.s.balance, o.s.spectralTilt, o.s.phaseDecorrelation, o.s.sineLimiter,
                                   o.s.cloneAmount, o.s.cloneShift, o.s.cloneSpread, o.s.combSweep, o.s.combRate,
-                                  o.s.blurAmount, o.s.blurTension };
-            for (int i = 0; i < 18; ++i) if (f[i] != g[i]) return f[i] < g[i];
+                                  o.s.blurAmount, o.s.blurTension, o.s.pluckAmount };
+            for (int i = 0; i < 19; ++i) if (f[i] != g[i]) return f[i] < g[i];
             if (s.combNotches != o.s.combNotches) return s.combNotches < o.s.combNotches;
             if (s.blurWidth != o.s.blurWidth) return s.blurWidth < o.s.blurWidth;
+            if (s.pluckCurve != o.s.pluckCurve) return s.pluckCurve < o.s.pluckCurve;
             return static_cast<int> (s.interp) < static_cast<int> (o.s.interp);
         }
     };
@@ -654,6 +661,8 @@ namespace
         p.cloneSpread = s.cloneSpread;
         p.refractor = s.refractor;
         p.release = s.release;
+        p.pluckAmount = s.pluckAmount;
+        p.pluckCurve = s.pluckCurve;
         p.cutoff = s.cutoff;
         p.balance = s.balance;
         p.spectralTilt = s.spectralTilt;
@@ -983,6 +992,24 @@ int main (int argc, char** argv)
         l = r = static_cast<float> (a * std::sin (2 * kPi * 2000.0 * t));
     });
     const size_t from = static_cast<size_t> (fs * 1.5), to = static_cast<size_t> (fs * 2.9);
+    // (task 08) pluck probe: a 220 Hz harmonic stack (10 harmonics, 1/h amplitudes) decays
+    // smoothly to -48 dB over 0.5..0.8 s, so every partial's target falls and the per-partial
+    // release ramp is what holds the bank up. At Pluck 0 every rank shares tau = 0.75 s, so
+    // the high/low balance stays put; Plucked shortens the high ranks' tau (they die first),
+    // Bloom lengthens it (they ring).
+    const Audio pluckDecay = makeSig (fs, 2.0, [&] (size_t i, float& l, float& r)
+    {
+        const double t = static_cast<double> (i) / fs;
+        double a = 0.3;
+        if (t > 0.5)
+        {
+            const double u = std::min ((t - 0.5) / 0.3, 1.0);
+            a = 0.3 * std::pow (0.004, u);
+        }
+        double v = 0.0;
+        for (int h = 1; h <= 10; ++h) v += std::sin (2 * kPi * 220.0 * h * t) / h;
+        l = r = static_cast<float> (a * v);
+    });
     char buf[160];
 
     // render phase: every section-3 render, in the exact order the checks below consume it
@@ -1052,6 +1079,22 @@ int main (int argc, char** argv)
     { Settings s; s.blurAmount = 0.5f; s.blurWidth = 2; addJob (tests[3].a, s, 0, true); }
     { Settings s; s.blurAmount = 0.5f; s.blurWidth = 8; addJob (two, s); }
     { Settings s; s.blurAmount = 0.0f; s.blurWidth = 7; s.blurTension = 1.0f; addJob (two, s); }
+    // (task 08) pluck: release 0.5 reference (pluck 0), the two curves at 50 %, a forced
+    // re-render (determinism), the release-0 no-effect case, the curve-inert no-op, and the
+    // release-0.5 energy battery over every standard signal (pluck 0 vs both curves).
+    { Settings s; s.release = 0.5f; addJob (pluckDecay, s); }                        // pluck-0 reference
+    { Settings s; s.release = 0.5f; s.pluckAmount = 0.5f; s.pluckCurve = 0; addJob (pluckDecay, s); }
+    { Settings s; s.release = 0.5f; s.pluckAmount = 0.5f; s.pluckCurve = 1; addJob (pluckDecay, s); }
+    { Settings s; s.release = 0.5f; s.pluckAmount = 0.5f; s.pluckCurve = 0; addJob (pluckDecay, s, 0, true); }
+    addJob (pluckDecay, Settings ());                                                // release 0, pluck 0
+    { Settings s; s.pluckAmount = 0.5f; s.pluckCurve = 0; addJob (pluckDecay, s); }   // release 0 + pluck 50
+    { Settings s; s.release = 0.5f; s.pluckCurve = 1; addJob (pluckDecay, s); }       // curve inert at amount 0
+    for (auto& t : tests)
+    {
+        { Settings s; s.release = 0.5f; addJob (t.a, s); }
+        { Settings s; s.release = 0.5f; s.pluckAmount = 0.5f; s.pluckCurve = 0; addJob (t.a, s); }
+        { Settings s; s.release = 0.5f; s.pluckAmount = 0.5f; s.pluckCurve = 1; addJob (t.a, s); }
+    }
     runJobs (jobs);
 
     // evaluate phase: original check order, values from the renders above
@@ -1622,6 +1665,76 @@ int main (int argc, char** argv)
         diffStats (wOff, base, dNoOp, eNoOp);
         std::snprintf (buf, sizeof buf, "(Blur 0 %% with Width 7 / Tension +1 vs default: max|diff| %.3g)", dNoOp);
         check (dNoOp == 0.0, "blur Amount 0 is an exact no-op (Width/Tension inert)", buf);
+    }
+
+    // ---- (task 08) pluck / per-harmonic decay --------------------------------------------
+    // tau(h) = release·kReleaseMaxSecs·fs·pluckShape(h), h = the partial's rank in the
+    // ascending-frequency peak list. Plucked shortens the high ranks' release (a struck
+    // string: bright, then dull); Bloom lengthens it (the highs ring). Amount 0 is exact;
+    // release 0 disables Pluck (it SHAPES an existing release, it does not create one).
+    {
+        Audio& wRef  = res ().wet;   // release 0.5, pluck 0
+        Audio& wP    = res ().wet;   // release 0.5, pluck 50 %, Plucked
+        Audio& wB    = res ().wet;   // release 0.5, pluck 50 %, Bloom
+        Audio& wPF   = res ().wet;   // forced re-render of Plucked (determinism)
+        Audio& wR0   = res ().wet;   // release 0, pluck 0
+        Audio& wR0P  = res ().wet;   // release 0, pluck 50 % (documented no-effect)
+        Audio& wOffC = res ().wet;   // release 0.5, amount 0, curve Bloom (inert)
+
+        // decay starts at 0.5 s: "early" = 50..100 ms in, "late" = 450..550 ms in.
+        const size_t e0 = static_cast<size_t> (fs * 0.55), e1 = static_cast<size_t> (fs * 0.60);
+        const size_t l0 = static_cast<size_t> (fs * 0.95), l1 = static_cast<size_t> (fs * 1.05);
+        const double lowF = 220.0, highF = 2200.0;   // fundamental (rank 0) vs harmonic 10
+
+        const double refEarly = toneDb (wRef, highF, e0, e1) - toneDb (wRef, lowF, e0, e1);
+        const double refLate  = toneDb (wRef, highF, l0, l1) - toneDb (wRef, lowF, l0, l1);
+        const double pEarly   = toneDb (wP, highF, e0, e1) - toneDb (wP, lowF, e0, e1);
+        const double pLate    = toneDb (wP, highF, l0, l1) - toneDb (wP, lowF, l0, l1);
+        const double bEarly   = toneDb (wB, highF, e0, e1) - toneDb (wB, lowF, e0, e1);
+        const double bLate    = toneDb (wB, highF, l0, l1) - toneDb (wB, lowF, l0, l1);
+
+        char pb[320];
+        std::snprintf (pb, sizeof pb,
+            "(220/2200 Hz ratio: pluck 0 %+.2f -> %+.2f dB [%+.2f]; Plucked %+.2f -> %+.2f [%+.2f]; "
+            "Bloom %+.2f -> %+.2f [%+.2f])",
+            refEarly, refLate, refLate - refEarly, pEarly, pLate, pLate - pEarly,
+            bEarly, bLate, bLate - bEarly);
+        check (allFinite (wRef) && std::fabs (refLate - refEarly) < 1.0
+                 && (pLate - pEarly) < (refLate - refEarly) - 2.0
+                 && (bLate - bEarly) > (refLate - refEarly) + 1.0,
+               "pluck: Plucked drops the high/low ratio >2 dB faster, Bloom makes the highs ring longer", pb);
+
+        // Energy: pluck only rescales an existing decay. On every standard (steady) battery
+        // signal at release 0.5 there is no decay to shape, so both curves must stay within
+        // +0.2 dB of the pluck-0 render (the gate's "a decay can only remove energy").
+        double worstP = -1.0e9, worstB = -1.0e9;
+        bool finiteAll = true;
+        for (auto& t : tests)
+        {
+            Audio& rq  = res ().wet;   // release 0.5, pluck 0
+            Audio& rqp = res ().wet;   // ... Plucked 50 %
+            Audio& rqb = res ().wet;   // ... Bloom 50 %
+            finiteAll = finiteAll && allFinite (rq) && allFinite (rqp) && allFinite (rqb);
+            const double rqDb = rmsDb (rq, from, to);
+            worstP = std::max (worstP, rmsDb (rqp, from, to) - rqDb);
+            worstB = std::max (worstB, rmsDb (rqb, from, to) - rqDb);
+        }
+        std::snprintf (pb, sizeof pb,
+            "(battery x%d at release 0.5: worst wet level change Plucked %+.2f dB, Bloom %+.2f dB; gate +0.20)",
+            static_cast<int> (tests.size()), worstP, worstB);
+        check (finiteAll && worstP <= 0.2 && worstB <= 0.2,
+               "pluck energy: both curves never add level to the battery signals (<= +0.2 dB)", pb);
+
+        double dPf, ePf, dR0, eR0, dOff, eOff;
+        diffStats (wPF, wP, dPf, ePf);
+        diffStats (wR0P, wR0, dR0, eR0);
+        diffStats (wOffC, wRef, dOff, eOff);
+        std::snprintf (pb, sizeof pb,
+            "(max|diff|: fresh Plucked re-render %.3g; release 0 + pluck 50 vs release 0 %.3g; "
+            "amount 0 curve Bloom vs amount 0 %.3g)",
+            dPf, dR0, dOff);
+        check (dPf == 0.0 && dR0 == 0.0 && dOff == 0.0,
+               "pluck: deterministic; release 0 disables it; amount 0 is an exact no-op", pb);
     }
 
     // ---- 3b. fractional-speed stationary tone (task 07) ----------------------------------

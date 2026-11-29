@@ -92,6 +92,17 @@ struct Params
     float formantSemis = 0.0f;   // (task 02b) amplitude-envelope warp in st; 0 = exact no-op (no frequency change)
     float refractor = 0.0f;
     float release = 0.0f;
+    // (task 08) Pluck / per-harmonic decay: the release time becomes a function of the
+    // partial's RANK h (0 = lowest tracked peak, ascending frequency). It SHAPES an existing
+    // release — it never creates one — so release == 0 keeps the exact v4 linear ramp and
+    // Pluck has no effect there (documented composition rule):
+    //     tau(h) = release · kReleaseMaxSecs · fs · pluckShape(h)
+    // Plucked (curve 0): pluckShape = 1 / (1 + amount·h)            -> highs decay faster
+    // Bloom   (curve 1): pluckShape = 1 + 3·amount·min(h, span)/span -> highs ring longer
+    //                    (span = kPluckBloomRankSpan, capped at 1 + 3 = 4 at amount 1)
+    // pluckAmount == 0 is the exact no-op path (shape is not evaluated; tau unchanged).
+    float pluckAmount = 0.0f;      // 0..1 (plugin % · 0.01); 0 = off
+    int   pluckCurve = 0;          // 0 = Plucked (bright -> dull), 1 = Bloom (highs ring)
     // (task 05b) Spectral gate (SpectralSuite-style). cutoff 0 = OFF and an exact no-op (the
     // gain law is not evaluated at all; the raw formula would give gate_high = 0 and still
     // multiply everything by balance^3). For cutoff > 0 the gate is a per-partial gain:
@@ -155,6 +166,10 @@ public:
     static constexpr float  kEnvMinDb      = -40.0f;  // max attenuation (pre-/post-echo removal)
     static constexpr float  kEnvRiseDb     = 2.0f;    // rise above recent average that counts as an attack
     static constexpr float  kReleaseMaxSecs = 1.5f;   // release = 1 -> this exponential decay time constant
+    // (task 08) Bloom curve: the per-rank release multiplier reaches its maximum at this
+    // rank (all higher partials get `1 + kPluckBloomGain·amount`), capped at 4 at amount 1.
+    static constexpr float  kPluckBloomRankSpan = 8.0f;
+    static constexpr float  kPluckBloomGain = 3.0f;
     // (task 05b) Spectral-gate smear time constant. The per-partial gate gain follows its
     // hard strong/weak decision with a one-pole of this time constant, so the decision is
     // averaged over ~2 analysis windows (kWindowSeconds) instead of stepping in one hop.

@@ -85,6 +85,8 @@ private:
     std::atomic<float>* fftSizeParam     = nullptr;
     std::atomic<float>* interpolationModeParam = nullptr;
     std::atomic<float>* releaseParam     = nullptr;
+    std::atomic<float>* pluckAmountParam = nullptr;   // (task 08) pluck depth
+    std::atomic<float>* pluckCurveParam  = nullptr;   // (task 08) 0 = Plucked, 1 = Bloom
     std::atomic<float>* cutoffParam      = nullptr;   // (task 05b) spectral gate
     std::atomic<float>* balanceParam     = nullptr;   // (task 05b) weak/strong crossfade
     std::atomic<float>* combSweepParam   = nullptr;   // (task 05) spectral comb
@@ -120,6 +122,7 @@ private:
     juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> enableSmoothed;
     juce::SmoothedValue<float, juce::ValueSmoothingTypes::Multiplicative> gainSmoothed;
     juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> releaseSmoothed;
+    juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> pluckAmountSmoothed;   // (task 08)
     juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> cutoffSmoothed;
     juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> balanceSmoothed;
     juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> combSweepSmoothed;
