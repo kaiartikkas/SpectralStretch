@@ -12,15 +12,19 @@
        FFT 32768) — the reported highlight bug
     5. tooltips (every interactive control has a one-line ASCII tooltip)
     6. importance hierarchy (heroes Speed/Refractor/Cutoff/Blur, the four
-       largest; 128/92/72/56 at the default and 96/68/56/44 at the minimum;
+       largest; FIXED pixel zone 96/72/60/48 at every size, small = hero/2;
        the deltas stay obvious; small dials white, medium/large magenta)
     7. unit-bearing values (st / s / % / dB / dB/oct / Off; integer values)
     8. pluck choice names 'Plucked 1/h' / 'Bloom linear'
     9. arcs: `arcFrom` table, inverted Sine Limiter, Seed `noArc`; hero
        style white disc / black marker / magenta arc / no ring
+    9b. groups (task 21): nine visible cards with exact headers
+       (MOTION/TONAL/TEXTURE/CLONE/COMB/BLUR/SPECTRAL/ENGINE/OUTPUT), every
+       control in exactly one group, the four heroes in their groups, and
+       no card/control overlap or clipping at all three sizes
    10. geometry (spectrograph 14-18 % width, >=90 % height, right; waveform
-       >=20 % height; knobs square, >=56 px default / >=44 px minimum; no
-       overlap / zero-size / out-of-bounds visible child)
+       >=20 % height; knobs square, >=48 px at every size; no overlap /
+       zero-size / out-of-bounds visible child)
    11. no zoom control/component in the waveform area
    12. ASCII-only visible Label/Button/Combo text
    13. snapshots at 800x450 / 1120x640 / 1600x900 (non-blank; advisory PNGs)
@@ -388,8 +392,9 @@ int main()
                + " interactive controls have a one-line ASCII tooltip");
 
     //======================================================================
-    // 4d. Importance hierarchy (task 20). Four heroes; the tier diameters are
-    //     128/92/72/56 at the 1120x640 default and 96/68/56/44 at 800x450.
+    // 4d. Importance hierarchy (task 20, fixed-zone refinement task 21).
+    //     Four heroes; the tier diameters are 96/72/60/48 px at EVERY size
+    //     (small = hero / 2 exactly), so resizing never grows the dials.
     auto knobOf = [&] (const char* id) -> juce::Slider*
     {
         return dynamic_cast<juce::Slider*> (findControl (id));
@@ -438,7 +443,7 @@ int main()
                    "medium >= small+8)");
     };
 
-    checkTiers ("1120x640", 128, 92, 72, 56);
+    checkTiers ("1120x640", 96, 72, 60, 48);
 
     // Exactly the four heroes, all larger than every non-hero dial.
     int heroCount = 0;
@@ -468,6 +473,8 @@ int main()
                                              juce::jmin (s->getWidth(), s->getHeight()));
     check (knobSize ("speed") > largestNonHero && knobSize ("blurAmount") > largestNonHero,
            "hierarchy: every hero is larger than every non-hero dial");
+    check (knobSize ("speed") == 2 * knobSize ("seed") && knobSize ("speed") == 96,
+           "hierarchy: small = hero / 2 exactly (48 = 96 / 2)");
 
     //======================================================================
     // 4e. Arc properties and knob style (task 20).
@@ -633,6 +640,198 @@ int main()
         check (false, "pluck: 'pluckCurve' is a ComboBox");
     }
 
+    //======================================================================
+    // 4g. Group cards (task 21): nine visible headers, every control in
+    //     exactly one group, the four heroes in their groups, and no card /
+    //     control overlap or clipping at every contract size.
+    struct GroupSpec
+    {
+        const char* id;
+        const char* title;
+        std::vector<const char*> controls;
+    };
+
+    const std::vector<GroupSpec> groupSpecs {
+        { "group_motion",   "MOTION",   { "speed", "pitch" } },
+        { "group_tonal",    "TONAL",    { "formantSemis", "refractor", "release",
+                                          "pluckAmount", "pluckCurve" } },
+        { "group_texture",  "TEXTURE",  { "residual", "phaseDecorrelation" } },
+        { "group_clone",    "CLONE",    { "cloneAmount", "cloneShift", "cloneSpread" } },
+        { "group_comb",     "COMB",     { "combSweep", "combNotches", "combRate" } },
+        { "group_blur",     "BLUR",     { "blurAmount", "blurWidth", "blurTension" } },
+        { "group_spectral", "SPECTRAL", { "cutoff", "balance", "spectralTilt",
+                                          "sineLimiterThreshold" } },
+        { "group_engine",   "ENGINE",   { "bankSize", "fftSize", "interpolationMode",
+                                          "seed" } },
+        { "group_output",   "OUTPUT",   { "enabled", "mix", "gain" } },
+    };
+
+    int headersOkCount = 0;
+    for (const auto& spec : groupSpecs)
+    {
+        auto* group = findById (all, spec.id);
+        check (group != nullptr && group->isVisible(),
+               juce::String ("group: '") + spec.id + "' exists and is visible");
+
+        auto* header = findById (all, juce::String (spec.id) + "_header");
+        auto* headerLabel = dynamic_cast<juce::Label*> (header);
+        const bool headerOk = group != nullptr && headerLabel != nullptr
+                           && headerLabel->isVisible()
+                           && headerLabel->getText() == spec.title;
+        check (headerOk, juce::String ("group: '") + spec.id + "' header reads '"
+                             + spec.title + "'");
+        if (headerOk)
+            ++headersOkCount;
+
+        if (group != nullptr)
+            for (const char* controlID : spec.controls)
+            {
+                auto* control = findControl (controlID);
+                check (control != nullptr && group->isParentOf (control),
+                       juce::String ("group: '") + controlID + "' belongs to '"
+                           + spec.id + "'");
+            }
+    }
+    check (headersOkCount == (int) groupSpecs.size(),
+           "group: all " + juce::String ((int) groupSpecs.size())
+               + " group headers exist with their exact names");
+
+    // Every parameter control belongs to exactly one group (and to no
+    // unexpected parent tree).
+    int membershipsOk = 0;
+    bool membershipUnique = true;
+    for (auto* p : proc.getParameters())
+    {
+        auto* ranged = dynamic_cast<juce::RangedAudioParameter*> (p);
+        if (ranged == nullptr)
+            continue;
+        auto* control = findControl (ranged->getParameterID());
+        if (control == nullptr)
+            continue;
+        int groupsContaining = 0;
+        for (const auto& spec : groupSpecs)
+            if (auto* group = findById (all, spec.id))
+                if (group->isParentOf (control))
+                    ++groupsContaining;
+        if (groupsContaining != 1)
+        {
+            check (false, "group: control '" + ranged->getParameterID() + "' is in "
+                              + juce::String (groupsContaining) + " groups (expected 1)");
+            membershipUnique = false;
+        }
+        else
+            ++membershipsOk;
+    }
+    check (membershipUnique && membershipsOk == paramCount,
+           "group: every one of the " + juce::String (membershipsOk)
+               + " parameter controls belongs to exactly one group");
+
+    // The four heroes live in their functional groups.
+    struct HeroGroup { const char* control; const char* group; };
+    const HeroGroup heroGroups[] = {
+        { "speed", "group_motion" },
+        { "refractor", "group_tonal" },
+        { "cutoff", "group_spectral" },
+        { "blurAmount", "group_blur" },
+    };
+    bool heroesInGroups = true;
+    for (const auto& hg : heroGroups)
+    {
+        auto* group = findById (all, hg.group);
+        auto* control = findControl (hg.control);
+        if (group == nullptr || control == nullptr || ! group->isParentOf (control))
+        {
+            check (false, juce::String ("group: hero '") + hg.control + "' is not in '"
+                              + hg.group + "'");
+            heroesInGroups = false;
+        }
+    }
+    check (heroesInGroups,
+           "group: the four heroes are in MOTION/TONAL/SPECTRAL/BLUR");
+
+    auto checkGroups = [&] (const juce::String& where)
+    {
+        auto* waveformC = findControl ("waveform");
+        auto* spectroC = findControl ("spectrograph");
+        auto* dialZoneC = findById (all, "dial_zone");
+        std::vector<juce::Component*> cards;
+        bool cardsOk = true, headersVisible = true, contentsOk = true;
+
+        for (const auto& spec : groupSpecs)
+        {
+            auto* group = findById (all, spec.id);
+            if (group == nullptr)
+            {
+                cardsOk = false;
+                continue;
+            }
+            cards.push_back (group);
+
+            const auto bounds = group->getBounds();   // dial-zone-local
+            if (! group->isVisible() || bounds.isEmpty()
+                || dialZoneC == nullptr || ! dialZoneC->isVisible()
+                || ! dialZoneC->getLocalBounds().contains (bounds)
+                || (waveformC != nullptr && group->getScreenBounds().getY()
+                                               < waveformC->getScreenBounds().getBottom())
+                || (spectroC != nullptr && group->getScreenBounds().getRight()
+                                              > spectroC->getScreenBounds().getX()))
+            {
+                check (false, "group geometry at " + where + ": '" + spec.id
+                                  + "' is not inside the control zone");
+                cardsOk = false;
+            }
+
+            auto* header = findById (all, juce::String (spec.id) + "_header");
+            auto* headerLabel = dynamic_cast<juce::Label*> (header);
+            if (header == nullptr || headerLabel == nullptr || ! header->isVisible()
+                || header->getHeight() < 8
+                || headerLabel->getFont().getHeight() < 8.0f
+                || ! group->getLocalBounds().contains (header->getBounds()))
+            {
+                check (false, "group geometry at " + where + ": '" + spec.id
+                                  + "' header is missing, clipped or too small");
+                headersVisible = false;
+            }
+
+            for (int i = 0; i < group->getNumChildComponents(); ++i)
+            {
+                auto* child = group->getChildComponent (i);
+                if (child == nullptr || ! child->isVisible())
+                    continue;
+                if (child->getWidth() <= 0 || child->getHeight() <= 0
+                    || ! group->getLocalBounds().contains (child->getBounds()))
+                {
+                    check (false, "group geometry at " + where + ": '" + spec.id
+                                      + "' clips child '"
+                                      + child->getComponentID() + "'");
+                    contentsOk = false;
+                }
+            }
+        }
+
+        bool noCardOverlap = true;
+        for (size_t i = 0; i < cards.size(); ++i)
+            for (size_t j = i + 1; j < cards.size(); ++j)
+                if (cards[i]->getBounds().intersects (cards[j]->getBounds()))
+                {
+                    check (false, "group geometry at " + where + ": cards '"
+                                      + cards[i]->getComponentID() + "' and '"
+                                      + cards[j]->getComponentID() + "' overlap");
+                    noCardOverlap = false;
+                }
+
+        check (cardsOk, "group geometry at " + where
+                            + ": all nine cards are inside the control zone");
+        check (headersVisible, "group geometry at " + where
+                                   + ": all nine headers are visible and legible");
+        check (contentsOk, "group geometry at " + where
+                               + ": no card clips a control or label");
+        check (noCardOverlap, "group geometry at " + where + ": no two group cards overlap");
+    };
+
+    editor->setSize (1120, 640);
+    checkGroups ("1120x640");
+
     // Restore defaults after the value/choice probes (snapshots show defaults).
     restoreDefaults();
 
@@ -643,7 +842,7 @@ int main()
     check (spectro != nullptr && spectro->isVisible(), "geometry: spectrograph exists and is visible");
     check (waveform != nullptr && waveform->isVisible(), "geometry: waveform exists and is visible");
 
-    auto checkDisplays = [&] (const juce::String& where)
+    auto checkDisplays = [&] (const juce::String& where, bool atMinimum)
     {
         if (spectro == nullptr || waveform == nullptr)
             return;
@@ -652,15 +851,29 @@ int main()
         const float specWpct = 100.0f * (float) spectro->getWidth() / (float) editor->getWidth();
         const float specHpct = 100.0f * (float) spectro->getHeight() / (float) editor->getHeight();
 
-        check (waveHpct >= 20.0f,
-               "displays at " + where + ": waveform height " + juce::String (waveHpct, 2)
-                   + " % of editor (>=20)");
-        check (waveWpct >= 55.0f,
+        if (atMinimum)
+        {
+            // The approved 800x450 baseline: waveform 22 % tall, spectrograph
+            // 15 % wide. Above the minimum the displays absorb all extra space.
+            check (waveHpct >= 20.0f && waveHpct <= 23.0f,
+                   "displays at " + where + ": waveform height " + juce::String (waveHpct, 2)
+                       + " % of editor (22 % baseline, >=20)");
+            check (specWpct >= 14.0f && specWpct <= 18.0f,
+                   "displays at " + where + ": spectrograph width " + juce::String (specWpct, 2)
+                       + " % of editor (15 % baseline, 14-18)");
+        }
+        else
+        {
+            check (waveHpct >= 20.0f,
+                   "displays at " + where + ": waveform height " + juce::String (waveHpct, 2)
+                       + " % of editor (>=20)");
+            check (specWpct >= 14.0f,
+                   "displays at " + where + ": spectrograph width " + juce::String (specWpct, 2)
+                       + " % of editor (>=15 baseline)");
+        }
+        check (waveWpct >= 40.0f,
                "displays at " + where + ": waveform width " + juce::String (waveWpct, 2)
-                   + " % of editor (>=55)");
-        check (specWpct >= 14.0f && specWpct <= 18.0f,
-               "displays at " + where + ": spectrograph width " + juce::String (specWpct, 2)
-                   + " % of editor (14-18)");
+                   + " % of editor (>=40)");
         check (specHpct >= 90.0f,
                "displays at " + where + ": spectrograph height " + juce::String (specHpct, 2)
                    + " % of editor (>=90)");
@@ -669,7 +882,7 @@ int main()
     };
 
     editor->setSize (1120, 640);
-    checkDisplays ("1120x640");
+    checkDisplays ("1120x640", false);
 
     int knobCount = 0;
     int minKnob = 100000;
@@ -684,7 +897,7 @@ int main()
         const int h = s->getHeight();
         minKnob = juce::jmin (minKnob, juce::jmin (w, h));
         const float ratio = (float) juce::jmin (w, h) / (float) juce::jmax (1, juce::jmax (w, h));
-        if (! (w >= 56 && h >= 56 && ratio >= 0.85f))
+        if (! (w >= 48 && h >= 48 && ratio >= 0.85f))
         {
             check (false, "geometry: knob '" + s->getComponentID() + "' is "
                               + juce::String (w) + "x" + juce::String (h));
@@ -692,7 +905,7 @@ int main()
         }
     }
     check (knobsOk && knobCount > 0,
-           "geometry: " + juce::String (knobCount) + " rotary knobs are >=56 px and ~square at 1120x640 (min "
+           "geometry: " + juce::String (knobCount) + " rotary knobs are >=48 px and ~square at 1120x640 (min "
                + juce::String (minKnob) + " px)");
 
     auto checkNoOverlap = [&] (const juce::String& where)
@@ -708,7 +921,7 @@ int main()
         bool overlapOk = true;
         for (size_t i = 0; i < interactive.size(); ++i)
             for (size_t j = i + 1; j < interactive.size(); ++j)
-                if (interactive[i]->getBounds().intersects (interactive[j]->getBounds()))
+                if (interactive[i]->getScreenBounds().intersects (interactive[j]->getScreenBounds()))
                 {
                     check (false, "geometry at " + where + ": controls '"
                                       + interactive[i]->getComponentID() + "' and '"
@@ -744,7 +957,9 @@ int main()
     for (const auto size : { std::pair<int, int> { 800, 450 }, std::pair<int, int> { 1600, 900 } })
     {
         editor->setSize (size.first, size.second);
-        checkDisplays (juce::String (size.first) + "x" + juce::String (size.second));
+        checkDisplays (juce::String (size.first) + "x" + juce::String (size.second),
+                       size.first == 800);
+        checkGroups (juce::String (size.first) + "x" + juce::String (size.second));
 
         for (auto* c : all)
         {
@@ -767,7 +982,7 @@ int main()
                 continue;
             const int w = s->getWidth();
             const int h = s->getHeight();
-            const int floor = (size.first == 800) ? 44 : 56;
+            const int floor = 48;
             if (w < floor || h < floor
                 || (float) juce::jmin (w, h) / (float) juce::jmax (1, juce::jmax (w, h)) < 0.85f)
             {
@@ -779,11 +994,133 @@ int main()
         }
         checkNoOverlap (juce::String (size.first) + "x" + juce::String (size.second));
 
-        if (size.first == 800)
-            checkTiers ("800x450", 96, 68, 56, 44);
+        if (size.first == 800 || size.first == 1600)
+            checkTiers (juce::String (size.first) + "x" + juce::String (size.second),
+                        96, 72, 60, 48);
     }
     check (otherSizesOk, "geometry: 800x450 and 1600x900 are in-bounds with circular knobs "
-                         "(>=44 px at the minimum, >=56 px above it)");
+                         "(>=48 px at every size; the dials never grow with the window)");
+    check (knobSize ("speed") == 96 && knobSize ("seed") == 48,
+           "hierarchy: fixed pixel zone - dials are 96/48 at 1600x900 too");
+
+    //======================================================================
+    // 5b. Fixed dial zone (task 21 final). The 800x450 control region is the
+    //     approved baseline: 658x305 px with identical cards/dials at every
+    //     larger size. All extra width/height goes to the displays; the
+    //     waveform above and spectrograph right touch the zone with the
+    //     baseline 6 px gutter, so no dead space appears.
+    auto* dialZone = findById (all, "dial_zone");
+    check (dialZone != nullptr && dialZone->isVisible(),
+           "dial zone: exists and is visible");
+    if (dialZone != nullptr)
+    {
+        constexpr int kDialW = 658, kDialH = 305, kPad = 8, kGap = 6;
+        constexpr int kHeader = 24;
+
+        struct RectItem { juce::String id; juce::Rectangle<int> rect; };
+        std::vector<RectItem> baseDials, baseCards;
+
+        auto captureBaseline = [&] ()
+        {
+            baseDials.clear();
+            baseCards.clear();
+            for (auto* c : all)
+                if (auto* s = dynamic_cast<juce::Slider*> (c))
+                    baseDials.push_back ({ s->getComponentID(),
+                                           dialZone->getLocalArea (s, s->getLocalBounds()) });
+            for (const auto& spec : groupSpecs)
+                if (auto* g = findById (all, spec.id))
+                    baseCards.push_back ({ spec.id, g->getBounds() });
+        };
+
+        auto compareBaseline = [&] (const juce::String& where)
+        {
+            bool ok = true;
+            for (const auto& item : baseDials)
+            {
+                auto* s = dynamic_cast<juce::Slider*> (findControl (item.id));
+                const auto r = s != nullptr
+                             ? dialZone->getLocalArea (s, s->getLocalBounds())
+                             : juce::Rectangle<int>();
+                if (s == nullptr || r != item.rect)
+                {
+                    check (false, "dial zone at " + where + ": dial '" + item.id
+                                      + "' moved or resized");
+                    ok = false;
+                }
+            }
+            for (const auto& item : baseCards)
+            {
+                auto* g = findById (all, item.id);
+                if (g == nullptr || g->getBounds() != item.rect)
+                {
+                    check (false, "dial zone at " + where + ": card '" + item.id
+                                      + "' moved or resized");
+                    ok = false;
+                }
+            }
+            check (ok, "dial zone at " + where
+                           + ": every dial and group card keeps its baseline size/position");
+        };
+
+        editor->setSize (800, 450);
+        captureBaseline();
+        check (dialZone->getWidth() == kDialW && dialZone->getHeight() == kDialH,
+               "dial zone at 800x450: fixed 658x305 px baseline");
+        check (dialZone->getX() == kPad && dialZone->getBottom() == 450 - kPad,
+               "dial zone at 800x450: anchored bottom-left (8 px inset)");
+        check (waveform != nullptr && waveform->getWidth() == dialZone->getWidth()
+                   && waveform->getBottom() + kGap == dialZone->getY(),
+               "dial zone at 800x450: waveform sits directly above (6 px gutter)");
+        check (spectro != nullptr && spectro->getX() == dialZone->getRight() + kGap
+                   && spectro->getY() == kPad && spectro->getBottom() == 450 - kPad,
+               "dial zone at 800x450: spectrograph sits directly right (6 px gutter)");
+
+        int prevWaveH = waveform != nullptr ? waveform->getHeight() : 0;
+        int prevSpecW = spectro != nullptr ? spectro->getWidth() : 0;
+        int prevSpecH = spectro != nullptr ? spectro->getHeight() : 0;
+
+        for (const auto size : { std::pair<int, int> { 1120, 640 },
+                                 std::pair<int, int> { 1600, 900 } })
+        {
+            editor->setSize (size.first, size.second);
+            const auto where = juce::String (size.first) + "x" + juce::String (size.second);
+
+            check (dialZone->getWidth() == kDialW && dialZone->getHeight() == kDialH,
+                   "dial zone at " + where + ": still 658x305 px");
+            check (dialZone->getX() == kPad && dialZone->getBottom() == size.second - kPad,
+                   "dial zone at " + where + ": anchored bottom-left (8 px inset)");
+            check (waveform != nullptr
+                       && waveform->getX() == dialZone->getX()
+                       && waveform->getWidth() == dialZone->getWidth()
+                       && waveform->getY() == kPad + kHeader
+                       && waveform->getBottom() + kGap == dialZone->getY(),
+                   "dial zone at " + where + ": no gap between waveform and dials");
+            check (spectro != nullptr
+                       && spectro->getX() == dialZone->getRight() + kGap
+                       && spectro->getY() == kPad
+                       && spectro->getBottom() == size.second - kPad
+                       && spectro->getRight() == size.first - kPad,
+                   "dial zone at " + where + ": no gap between dials and spectrograph");
+
+            compareBaseline (where);
+
+            check (waveform != nullptr && spectro != nullptr
+                       && waveform->getHeight() > prevWaveH
+                       && spectro->getWidth() > prevSpecW
+                       && spectro->getHeight() > prevSpecH,
+                   "displays at " + where + ": waveform/spectrograph grew with the window");
+            check (waveform != nullptr
+                       && waveform->getHeight() + kHeader + 2 * kPad + kGap + kDialH
+                              == size.second,
+                   "dial zone at " + where + ": left column fully used (no dead space)");
+
+            prevWaveH = waveform != nullptr ? waveform->getHeight() : prevWaveH;
+            prevSpecW = spectro != nullptr ? spectro->getWidth() : prevSpecW;
+            prevSpecH = spectro != nullptr ? spectro->getHeight() : prevSpecH;
+        }
+    }
+
     editor->setSize (1120, 640);
     restoreDefaults();
 

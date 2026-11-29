@@ -1,0 +1,514 @@
+#include "UiEditor.h"
+
+#include <array>
+
+namespace
+{
+    constexpr int kNameDefault = 11, kNameMin = 9;
+    constexpr int kValueDefault = 11, kValueMin = 9;
+    constexpr int kHeaderDefault = 12, kHeaderMin = 10;
+    constexpr int kComboDefault = 22, kComboMin = 16;
+
+    constexpr int kPad          = 8;
+    constexpr int kGap          = 6;
+    constexpr int kCardPadH     = 0;
+    constexpr int kCardPadV     = 0;
+    constexpr int kToggleHeight = 22;
+    constexpr int kComboMax     = 24;
+
+    // (task 21 refinement) FIXED dial zone: the minimum-size tier diameters
+    // 96 / 72 / 60 / 48 are used at every window size (small = hero / 2
+    // exactly). Resizing never enlarges the dials; the extra window space
+    // goes to the waveform/spectrograph displays instead.
+    constexpr int kHeroKnob   = 96;
+    constexpr int kLargeKnob  = 72;
+    constexpr int kMediumKnob = 60;
+    constexpr int kSmallKnob  = 48;
+
+    int lerpSize (int lo, int hi, float t)
+    {
+        return juce::roundToInt ((float) lo + ((float) hi - (float) lo) * t);
+    }
+
+    int textWidth (const juce::Font& font, const juce::String& text)
+    {
+        // Font::getStringWidth is deprecated in JUCE 8 in favour of the text
+        // layout classes; the width is only used to size the compact group
+        // cells, so keep the simple metric (warning scoped like the
+        // -Wfloat-equal guards).
+#if defined (__GNUC__)
+   #pragma GCC diagnostic push
+   #pragma GCC diagnostic ignored "-Wdeprecated-declarations"
+#endif
+        return juce::roundToInt (font.getStringWidth (text));
+#if defined (__GNUC__)
+   #pragma GCC diagnostic pop
+#endif
+    }
+
+    // (task 21) The nine visible functional groups, in column order:
+    // columns 0..3 are packed left -> right. Each inner vector is one control
+    // column inside the card; each cell in it is stacked vertically.
+    struct GroupDef
+    {
+        const char* id;
+        const char* title;
+        std::vector<std::vector<const char*>> columns;
+    };
+
+    const std::array<GroupDef, 9> kGroupDefs {{
+        { "group_motion", "MOTION",
+          { { "speed" }, { "pitch" } } },
+        { "group_texture", "TEXTURE",
+          { { "residual" }, { "phaseDecorrelation" } } },
+        { "group_comb", "COMB",
+          { { "combSweep" }, { "combNotches" }, { "combRate" } } },
+
+        { "group_tonal", "TONAL",
+          { { "refractor", "formantSemis" }, { "release", "pluckAmount", "pluckCurve" } } },
+        { "group_clone", "CLONE",
+          { { "cloneAmount" }, { "cloneShift" }, { "cloneSpread" } } },
+
+        { "group_blur", "BLUR",
+          { { "blurAmount", "blurWidth" }, { "blurTension" } } },
+        { "group_output", "OUTPUT",
+          { { "enabled", "mix" }, { "gain" } } },
+
+        { "group_spectral", "SPECTRAL",
+          { { "cutoff", "balance" }, { "spectralTilt", "sineLimiterThreshold" } } },
+        { "group_engine", "ENGINE",
+          { { "bankSize", "fftSize" }, { "interpolationMode", "seed" } } },
+    }};
+
+    // Column 0: motion/texture/comb, column 1: tonal/clone, column 2:
+    // blur/output, column 3: spectral/engine.
+    constexpr int kColumnStart[] = { 0, 3, 5, 7, 9 };
+
+    bool isHeroGroup (const juce::String& id)
+    {
+        return id == "group_motion" || id == "group_tonal"
+            || id == "group_blur" || id == "group_spectral";
+    }
+}
+
+int SpectralStretchEditor::knobSizeFor (Tier tier) const
+{
+    // Fixed pixel zone (task 21 refinement): independent of the window size.
+    switch (tier)
+    {
+        case Tier::hero:   return kHeroKnob;
+        case Tier::large:  return kLargeKnob;
+        case Tier::medium: return kMediumKnob;
+        case Tier::small:  return kSmallKnob;
+    }
+    return kMediumKnob;
+}
+
+int SpectralStretchEditor::nameHeight() const
+{
+    return lerpSize (kNameMin, kNameDefault, knobScale);
+}
+
+int SpectralStretchEditor::valueHeight() const
+{
+    return lerpSize (kValueMin, kValueDefault, knobScale);
+}
+
+int SpectralStretchEditor::headerHeight() const
+{
+    return lerpSize (kHeaderMin, kHeaderDefault, knobScale);
+}
+
+int SpectralStretchEditor::comboTallHeight() const
+{
+    return lerpSize (kComboMin, kComboDefault, knobScale);
+}
+
+void SpectralStretchEditor::buildLayout()
+{
+    for (const auto& def : kGroupDefs)
+    {
+        auto* card = groupCards.add (new UiGroupCard (def.id, def.title));
+        card->setHeroGroup (isHeroGroup (def.id));
+        dialZone.addAndMakeVisible (*card);
+
+        Group group;
+        group.card = card;
+        for (const auto& column : def.columns)
+        {
+            CellColumn cells;
+            for (const char* id : column)
+                cells.push_back (buildControl (id, *card));
+            group.columns.push_back (std::move (cells));
+        }
+        groups.push_back (std::move (group));
+    }
+}
+
+void SpectralStretchEditor::layoutCell (Cell& cell, juce::Rectangle<int> r)
+{
+    const int nameH  = nameHeight();
+    const int valueH = valueHeight();
+
+    if (auto* slider = dynamic_cast<juce::Slider*> (cell.control))
+    {
+        const int knob = knobSizeFor (cell.tier);
+        const int contentH = nameH + knob + valueH;
+        const int y = r.getY() + juce::jmax (0, (r.getHeight() - contentH) / 2);
+
+        if (cell.name != nullptr)
+            cell.name->setBounds (r.getX() + 1, y, juce::jmax (1, r.getWidth() - 2), nameH);
+
+        slider->setBounds (r.getCentreX() - knob / 2, y + nameH, knob, knob);
+
+        if (cell.value != nullptr)
+            cell.value->setBounds (r.getX() + 1, y + nameH + knob,
+                                   juce::jmax (1, r.getWidth() - 2), valueH);
+    }
+    else if (auto* toggle = dynamic_cast<juce::ToggleButton*> (cell.control))
+    {
+        toggle->setBounds (r.getX() + 2, r.getCentreY() - kToggleHeight / 2,
+                           juce::jmax (20, r.getWidth() - 4), kToggleHeight);
+    }
+    else if (cell.control != nullptr)
+    {
+        const int controlWidth = juce::jmax (20, r.getWidth() - 8);
+        const int comboHeight = juce::jlimit (16, kComboMax,
+                                              r.getHeight() - nameH - 2);
+        const int contentH = nameH + comboHeight;
+        const int y = r.getY() + juce::jmax (0, (r.getHeight() - contentH) / 2);
+
+        if (cell.name != nullptr)
+            cell.name->setBounds (r.getX() + 1, y, juce::jmax (1, r.getWidth() - 2), nameH);
+
+        cell.control->setBounds (r.getCentreX() - controlWidth / 2,
+                                 y + nameH, controlWidth, comboHeight);
+    }
+}
+
+int SpectralStretchEditor::cellHeightFor (const Cell& cell) const
+{
+    if (dynamic_cast<juce::ToggleButton*> (cell.control) != nullptr)
+        return kToggleHeight;
+
+    if (dynamic_cast<juce::Slider*> (cell.control) != nullptr)
+        return nameHeight() + knobSizeFor (cell.tier) + valueHeight();
+
+    return nameHeight() + comboTallHeight();
+}
+
+int SpectralStretchEditor::cellWidthFor (const Cell& cell) const
+{
+    const auto font = juce::Font (juce::FontOptions (11.0f));
+
+    if (auto* combo = dynamic_cast<juce::ComboBox*> (cell.control))
+    {
+        juce::ignoreUnused (combo);
+        // Keep the selected text readable at the 800x450 minimum; the popup
+        // always shows the full choice list, so a long non-selected item can
+        // be ellipsised in the closed box. Pluck Curve's default 'Plucked
+        // 1/h' is visible in the closed box at both sizes.
+        if (cell.id == "pluckCurve")
+            return compactNames ? 88 : 100;
+        return compactNames ? 72 : 88;
+    }
+
+    if (dynamic_cast<juce::ToggleButton*> (cell.control) != nullptr)
+        return juce::jmax (64, textWidth (font, "Enabled") + 28);
+
+    int width = knobSizeFor (cell.tier);
+    if (cell.name != nullptr)
+        width = juce::jmax (width, textWidth (font, cell.name->getText()) + 4);
+    return width;
+}
+
+int SpectralStretchEditor::columnWidth (const CellColumn& column) const
+{
+    int w = 0;
+    for (const auto& cell : column)
+    {
+        w = juce::jmax (w, cellWidthFor (cell));
+    }
+    return w;
+}
+
+int SpectralStretchEditor::columnMinWidth (const CellColumn& column) const
+{
+    int w = 0;
+    for (const auto& cell : column)
+    {
+        const int knob = dynamic_cast<juce::ToggleButton*> (cell.control) != nullptr
+                       ? 24
+                       : dynamic_cast<juce::ComboBox*> (cell.control) != nullptr
+                           ? 56
+                           : knobSizeFor (cell.tier);
+        w = juce::jmax (w, knob);
+    }
+    return w;
+}
+
+int SpectralStretchEditor::columnContentHeight (const CellColumn& column) const
+{
+    int h = 0;
+    for (const auto& cell : column)
+        h += cellHeightFor (cell);
+    return h;
+}
+
+int SpectralStretchEditor::groupContentWidth (const Group& group) const
+{
+    int w = 0;
+    for (const auto& column : group.columns)
+        w += columnWidth (column);
+    return w;
+}
+
+int SpectralStretchEditor::groupContentHeight (const Group& group) const
+{
+    int h = 0;
+    for (const auto& column : group.columns)
+        h = juce::jmax (h, columnContentHeight (column));
+    return h;
+}
+
+int SpectralStretchEditor::groupCardHeight (const Group& group) const
+{
+    return headerHeight() + kCardPadV * 2 + groupContentHeight (group);
+}
+
+void SpectralStretchEditor::layoutGroup (Group& group, juce::Rectangle<int> cardBounds)
+{
+    auto* card = group.card;
+    card->setHeaderHeight (headerHeight());
+    card->setBounds (cardBounds);
+
+    auto content = card->getLocalBounds()
+                       .withTrimmedTop (headerHeight())
+                       .withTrimmedBottom (kCardPadV)
+                       .reduced (kCardPadH, 0);
+    if (content.getWidth() <= 0 || content.getHeight() <= 0)
+        return;
+
+    const int numColumns = (int) group.columns.size();
+    if (numColumns <= 0)
+        return;
+
+    std::vector<int> widths ((size_t) numColumns, 0);
+    std::vector<int> minWidths ((size_t) numColumns, 0);
+    int natural = 0;
+    for (int c = 0; c < numColumns; ++c)
+    {
+        widths[(size_t) c] = columnWidth (group.columns[(size_t) c]);
+        minWidths[(size_t) c] = columnMinWidth (group.columns[(size_t) c]);
+        natural += widths[(size_t) c];
+    }
+
+    // Cards get the full column width: distribute extra space between the
+    // internal control columns (controls stay centred in their share).
+    int extra = content.getWidth() - natural;
+    if (extra >= 0)
+    {
+        const int each = extra / numColumns;
+        for (auto& w : widths)
+            w += each;
+    }
+    else
+    {
+        // Never let a card overflow its column: give back the surplus
+        // proportionally while keeping each control column at knob width.
+        int deficit = -extra;
+        const auto reduce = [&] ()
+        {
+            bool progress = false;
+            for (int c = 0; c < numColumns && deficit > 0; ++c)
+            {
+                if (widths[(size_t) c] > minWidths[(size_t) c])
+                {
+                    --widths[(size_t) c];
+                    --deficit;
+                    progress = true;
+                }
+            }
+            return progress;
+        };
+        while (deficit > 0 && reduce()) {}
+    }
+
+    int x = content.getX();
+    for (int c = 0; c < numColumns; ++c)
+    {
+        auto& column = group.columns[(size_t) c];
+        const int colW = juce::jmax (1, widths[(size_t) c]);
+
+        const int contentH = columnContentHeight (column);
+        const int spare = juce::jmax (0, content.getHeight() - contentH);
+        const int gapV = (int) column.size() > 0 ? spare / ((int) column.size() + 1) : 0;
+        int y = content.getY() + gapV;
+
+        for (auto& cell : column)
+        {
+            const int h = cellHeightFor (cell);
+            layoutCell (cell, { x, y, colW, h });
+            y += h + gapV;
+        }
+        x += colW;
+    }
+}
+
+//==============================================================================
+void SpectralStretchEditor::resized()
+{
+    // (task 21 final) FIXED DIAL ZONE. The approved 800x450 baseline gives a
+    // 658 x 305 px control region; it keeps exactly that pixel size (and
+    // internal geometry) at every larger window. All extra width/height is
+    // absorbed by the two displays: the waveform above the dials and the
+    // spectrograph on the right. The dials never grow and no dead space is
+    // left inside or beside the zone.
+    constexpr int kBaseW       = 800, kBaseH = 450;
+    constexpr int kHeaderH     = 24;
+    constexpr int kWaveBaseH   = 99;                 // 22 % of 450
+    constexpr int kSpecBaseW   = 120;                // 15 % of 800
+    constexpr int kDialW       = kBaseW - 2 * kPad - kSpecBaseW - kGap;   // 658
+    constexpr int kDialH       = kBaseH - 2 * kPad - kHeaderH - kWaveBaseH - kGap; // 305
+
+    const int W = getWidth();
+    const int H = getHeight();
+    const int leftX = kPad;
+    const int leftW = kDialW;
+    const int dialY = H - kPad - kDialH;
+
+    // Header: product name + live engine status, in the fixed left column.
+    auto header = juce::Rectangle<int> (leftX, kPad, leftW, kHeaderH);
+    titleLabel.setBounds (header.removeFromLeft (juce::jmin (320, header.getWidth() / 2)));
+    statusLabel.setBounds (header);
+
+    // Waveform: 22 % of the editor height at 800x450, then it grows upward
+    // as the window gets taller (its bottom stays kGap above the dial zone).
+    const int waveY = kPad + kHeaderH;
+    const int waveH = juce::jmax (1, dialY - kGap - waveY);
+    waveform.setBounds (leftX, waveY, leftW, waveH);
+
+    // Fixed dial zone, anchored bottom-left at the 800x450 baseline size.
+    dialZone.setBounds (leftX, dialY, kDialW, kDialH);
+    controlsArea = dialZone.getBounds();
+
+    // Spectrograph: full-height right strip, 15 % of 800 at the minimum and
+    // growing with every extra pixel of width/height.
+    const int specX = leftX + kDialW + kGap;
+    const int specW = juce::jmax (1, W - kPad - specX);
+    spectrograph.setBounds (specX, kPad, specW, juce::jmax (1, H - 2 * kPad));
+
+    if (groups.empty())
+        return;
+
+    // Fixed baseline metrics: the group cards, headers, dials and spacing are
+    // the same pixels at every window size >= 800x450.
+    knobScale = 0.0f;
+    compactNames = true;
+    for (auto* combo : combos)
+        if (combo != nullptr)
+        {
+            combo->getProperties().set ("fontHeight", 9.0);
+            combo->resized();
+        }
+
+    // Lay the cards out in dial-zone-local coordinates. The zone is exactly
+    // 658 x 305, so the packing below is identical at every window size.
+    const juce::Rectangle<int> area (0, 0, kDialW, kDialH);
+
+    // Four grouped columns of cards. Natural widths come from the card
+    // contents; the leftover width is shared equally between the columns.
+    constexpr int kNumColumns = 4;
+    int naturalWidth[kNumColumns] = { 0, 0, 0, 0 };
+    int minimumWidth[kNumColumns] = { 0, 0, 0, 0 };
+    for (int c = 0; c < kNumColumns; ++c)
+    {
+        for (int g = kColumnStart[c]; g < kColumnStart[c + 1]; ++g)
+        {
+            const auto& group = groups[(size_t) g];
+            int minW = 2 * kCardPadH;
+            for (const auto& column : group.columns)
+                minW += columnMinWidth (column);
+            naturalWidth[c] = juce::jmax (naturalWidth[c],
+                                          groupContentWidth (group) + 2 * kCardPadH);
+            minimumWidth[c] = juce::jmax (minimumWidth[c], minW);
+        }
+    }
+
+    int totalWidth = 0;
+    for (int w : naturalWidth)
+        totalWidth += w;
+
+    int columnX[kNumColumns] = { 0, 0, 0, 0 };
+    int columnW[kNumColumns] = { 0, 0, 0, 0 };
+    if (totalWidth <= area.getWidth())
+    {
+        const int slack = area.getWidth() - totalWidth;
+        for (int c = 0; c < kNumColumns; ++c)
+            columnW[c] = naturalWidth[c] + slack / kNumColumns;
+    }
+    else
+    {
+        // Baseline safety net: the compact 800x450 layout fits, this only
+        // guards unusual text metrics.
+        const float factor = (float) area.getWidth() / (float) totalWidth;
+        int sum = 0;
+        for (int c = 0; c < kNumColumns; ++c)
+        {
+            columnW[c] = juce::jmax (minimumWidth[c],
+                                     juce::roundToInt ((float) naturalWidth[c] * factor));
+            sum += columnW[c];
+        }
+        int deficit = sum - area.getWidth();
+        while (deficit > 0)
+        {
+            bool progress = false;
+            for (int c = 0; c < kNumColumns && deficit > 0; ++c)
+                if (columnW[c] > minimumWidth[c])
+                {
+                    --columnW[c];
+                    --deficit;
+                    progress = true;
+                }
+            if (! progress)
+                break;
+        }
+    }
+
+    // The right-most column absorbs the integer division remainder.
+    int x = area.getX();
+    for (int c = 0; c < kNumColumns; ++c)
+    {
+        columnX[c] = x;
+        if (c == kNumColumns - 1)
+            columnW[c] = juce::jmax (1, area.getRight() - x);
+        x += columnW[c];
+    }
+
+    for (int c = 0; c < kNumColumns; ++c)
+    {
+        std::vector<Group*> columnGroups;
+        for (int g = kColumnStart[c]; g < kColumnStart[c + 1]; ++g)
+            columnGroups.push_back (&groups[(size_t) g]);
+
+        const int n = (int) columnGroups.size();
+        std::vector<int> heights ((size_t) n, 0);
+        int totalHeight = 0;
+        for (int i = 0; i < n; ++i)
+        {
+            heights[(size_t) i] = groupCardHeight (*columnGroups[(size_t) i]);
+            totalHeight += heights[(size_t) i];
+        }
+
+        const int slack = juce::jmax (0, area.getHeight() - totalHeight);
+        const int gap = n + 1 > 0 ? slack / (n + 1) : 0;
+
+        int y = area.getY() + gap;
+        for (int i = 0; i < n; ++i)
+        {
+            const int h = heights[(size_t) i];
+            layoutGroup (*columnGroups[(size_t) i], { columnX[c], y, columnW[c], h });
+            y += h + gap;
+        }
+    }
+}

@@ -68,7 +68,10 @@ target_sources(SpectralStretch
         Source/UiWaveform.cpp
         Source/UiSpectrograph.h
         Source/UiSpectrograph.cpp
+        Source/UiGroupCard.h
+        Source/UiGroupCard.cpp
         Source/UiEditor.h
+        Source/UiEditorLayout.cpp
         Source/UiEditor.cpp)
 
 target_compile_definitions(SpectralStretch
@@ -167,7 +170,10 @@ if(SPECTRALSTRETCH_BUILD_TESTS)
         Source/UiWaveform.cpp
         Source/UiSpectrograph.h
         Source/UiSpectrograph.cpp
+        Source/UiGroupCard.h
+        Source/UiGroupCard.cpp
         Source/UiEditor.h
+        Source/UiEditorLayout.cpp
         Source/UiEditor.cpp)
     target_compile_definitions(vst3smoke
         PRIVATE
@@ -218,7 +224,10 @@ if(SPECTRALSTRETCH_BUILD_TESTS)
         Source/UiWaveform.cpp
         Source/UiSpectrograph.h
         Source/UiSpectrograph.cpp
+        Source/UiGroupCard.h
+        Source/UiGroupCard.cpp
         Source/UiEditor.h
+        Source/UiEditorLayout.cpp
         Source/UiEditor.cpp)
     target_compile_definitions(gui_tests
         PRIVATE

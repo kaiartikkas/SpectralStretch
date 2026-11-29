@@ -2,43 +2,49 @@
 
 #include <juce_core/juce_core.h>
 
-// UiControlSpec — display metadata for the editor's controls (task 20).
+// UiControlSpec — display metadata for the editor's controls (task 20, task 21).
 //
 // Header-only and deliberately independent of the engine: the four-hero
-// hierarchy, the short display names, the meaningful arc floor (`arcFrom`)
-// and Seed's `noArc` are UI presentation only. Parameter IDs, ranges,
-// defaults and behaviour live in PluginProcessor.cpp and are unchanged.
+// fixed-zone hierarchy, the group-relative display names, the meaningful arc
+// floor (`arcFrom`) and Seed's `noArc` are UI presentation only. Parameter
+// IDs, ranges, defaults and behaviour live in PluginProcessor.cpp and are
+// unchanged. Task 21's labels rely on the visible group header for context
+// (BLUR shows Amount/Width/Tension, not Blur Amount/...), at every window size.
 namespace UiControlSpec
 {
     enum class Tier { hero, large, medium, small };
 
     inline juce::String shortName (const juce::String& id)
     {
+        // (task 21 refinement) Group-relative display names: the visible group
+        // header already carries the context, so the control does not repeat
+        // it (BLUR shows Amount/Width/Tension, not Blur Amount/...). Tooltips
+        // keep the full names. MOTION/OUTPUT read naturally as-is.
         if (id == "speed")               return "Speed";
         if (id == "pitch")               return "Pitch";
         if (id == "formantSemis")        return "Formant";
         if (id == "refractor")           return "Refractor";
         if (id == "release")             return "Release";
         if (id == "pluckAmount")         return "Pluck";
-        if (id == "pluckCurve")          return "Pluck Curve";
+        if (id == "pluckCurve")          return "Curve";
         if (id == "residual")            return "Residual";
-        if (id == "phaseDecorrelation")  return "Phase Decorrelation";
-        if (id == "cloneAmount")         return "Clone";
-        if (id == "cloneShift")          return "Clone Shift";
-        if (id == "cloneSpread")         return "Clone Spread";
-        if (id == "combSweep")           return "Comb Sweep";
-        if (id == "combNotches")         return "Comb Notches";
-        if (id == "combRate")            return "Comb Rate";
-        if (id == "blurAmount")          return "Blur";
-        if (id == "blurWidth")           return "Blur Width";
-        if (id == "blurTension")         return "Blur Tension";
+        if (id == "phaseDecorrelation")  return "Phase Decorr";
+        if (id == "cloneAmount")         return "Amount";
+        if (id == "cloneShift")          return "Shift";
+        if (id == "cloneSpread")         return "Spread";
+        if (id == "combSweep")           return "Sweep";
+        if (id == "combNotches")         return "Notches";
+        if (id == "combRate")            return "Rate";
+        if (id == "blurAmount")          return "Amount";
+        if (id == "blurWidth")           return "Width";
+        if (id == "blurTension")         return "Tension";
         if (id == "cutoff")              return "Cutoff";
-        if (id == "balance")             return "Weak/Strong";
-        if (id == "spectralTilt")        return "Spectral Tilt";
-        if (id == "sineLimiterThreshold") return "Sine Limiter";
-        if (id == "bankSize")            return "Bank Size";
-        if (id == "fftSize")             return "FFT Size";
-        if (id == "interpolationMode")   return "Interpolation";
+        if (id == "balance")             return "Balance";
+        if (id == "spectralTilt")        return "Tilt";
+        if (id == "sineLimiterThreshold") return "Limiter";
+        if (id == "bankSize")            return "Bank";
+        if (id == "fftSize")             return "FFT";
+        if (id == "interpolationMode")   return "Interp";
         if (id == "seed")                return "Seed";
         if (id == "enabled")             return "Enabled";
         if (id == "mix")                 return "Mix";
@@ -46,15 +52,12 @@ namespace UiControlSpec
         return id;
     }
 
-    // The 800x450 grid columns are ~65 px wide; the one long name gets a
-    // shorter display form there (the tooltip is unchanged).
+    // Kept for the editor's width fitting: the group-relative names are
+    // already compact, so both forms are now the same.
     inline juce::String compactName (const juce::String& id)
     {
-        if (id == "phaseDecorrelation")
-            return "Phase Decorr";
         return shortName (id);
     }
-
     inline Tier tierFor (const juce::String& id)
     {
         // Four heroes, then the large effects, the medium main controls and

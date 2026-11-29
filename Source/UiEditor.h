@@ -2,31 +2,48 @@
 
 #include <juce_audio_processors/juce_audio_processors.h>
 #include "UiControlSpec.h"
+#include "UiGroupCard.h"
 #include "UiLookAndFeel.h"
 #include "UiSpectrograph.h"
 #include "UiWaveform.h"
 
 class SpectralStretchAudioProcessor;
 
-// SpectralStretchEditor — fresh horizontal editor (task 18, task 19, task 20).
+// SpectralStretchEditor — fresh horizontal editor (task 18, 19, 20, 21).
 //
-// Layout (task 20): a left control region and a narrow RIGHT spectrograph
-// strip (15 % of the width, ~97 % of the height). The left region is a
-// header (name + Enabled + live engine status), a tall whole-buffer
-// waveform (22 % of the editor height), then a prominent HERO BLOCK (the
-// four heroes Speed / Refractor / Cutoff / Blur in one row, with the four
-// Engine / Pluck combos stacked on its right) and a compact 10-column grid
-// of the remaining controls. Every APVTS parameter has exactly one bound
-// control; each control's component ID is its parameter ID. The
-// spectrograph/waveform carry the stable IDs "spectrograph"/"waveform".
+// Layout (task 21 final): the 800x450 editor is the approved baseline. It
+// gives a FIXED 658x305 px dial zone (the nine group cards) anchored at the
+// bottom-left. At every larger window the dial zone keeps exactly that pixel
+// size and internal geometry; the extra width/height is absorbed by the two
+// displays: the whole-buffer waveform directly above the dial zone and the
+// narrow-right spectrograph, which keeps its full-height strip and starts
+// exactly one 6 px gutter right of the zone. At 800x450 the waveform is 22 %
+// of the editor height and the spectrograph 15 % of its width. The left
+// region is a header (name + live engine status), the waveform, then NINE
+// visible group cards:
 //
-// Tiers: hero / large / medium / small. At the 1120x640 default the dials
-// are 128 / 92 / 72 / 56 px; at the 800x450 minimum 96 / 68 / 56 / 44 px,
-// so the hierarchy stays obvious in a small window. All dials are
-// circular. Normal accents are magenta; the small tier is white; heroes
-// are a white disc with a black marker and a magenta arc starting at the
-// meaningful floor (task 20). Headless-safe: nothing here creates a
-// ComponentPeer.
+//   MOTION   Speed (hero), Pitch
+//   TONAL    Formant, Refractor (hero), Release, Pluck, Pluck Curve
+//   TEXTURE  Residual, Phase Decorrelation
+//   CLONE    Clone, Clone Shift, Clone Spread
+//   COMB     Comb Sweep, Comb Notches, Comb Rate
+//   BLUR     Blur (hero), Blur Width, Blur Tension
+//   SPECTRAL Cutoff (hero), Weak/Strong, Spectral Tilt, Sine Limiter
+//   ENGINE   Bank Size, FFT Size, Interpolation, Seed
+//   OUTPUT   Enabled, Mix, Gain
+//
+// The cards are stacked in columns (left -> right):
+//   [MOTION, TEXTURE, COMB] [TONAL, CLONE] [BLUR, OUTPUT] [SPECTRAL, ENGINE]
+// so each control sits inside exactly one labelled card. Every APVTS
+// parameter has exactly one bound control; each control's component ID is its
+// parameter ID. The spectrograph and waveform carry the stable IDs
+// "spectrograph"/"waveform"; the fixed zone has ID "dial_zone".
+//
+// Tiers: hero / large / medium / small, with a FIXED pixel zone (task 21
+// refinement): 96 / 72 / 60 / 48 px at every window size (small = hero / 2
+// exactly). Normal accents are magenta; the small tier is white; heroes are a
+// white disc with a black marker and a magenta arc starting at the meaningful
+// floor (task 20). Headless-safe: nothing here creates a ComponentPeer.
 class SpectralStretchEditor : public juce::AudioProcessorEditor,
                              private juce::Timer
 {
@@ -49,11 +66,33 @@ private:
         Tier tier = Tier::medium;
     };
 
+    // One control column inside a group card (cells stacked vertically).
+    using CellColumn = std::vector<Cell>;
+
+    struct Group
+    {
+        UiGroupCard* card = nullptr;          // owned by groupCards
+        std::vector<CellColumn> columns;      // left -> right
+    };
+
     void buildLayout();
-    Cell buildControl (const juce::String& paramID);
+    Cell buildControl (const juce::String& paramID, juce::Component& parent);
     void layoutCell (Cell&, juce::Rectangle<int>);
+    void layoutGroup (Group&, juce::Rectangle<int> cardBounds);
+
+    int nameHeight() const;
+    int valueHeight() const;
+    int headerHeight() const;
+    int comboTallHeight() const;
     int cellHeightFor (const Cell&) const;
-    int rowHeightFor (const std::vector<Cell>&) const;
+    int cellWidthFor (const Cell&) const;
+    int columnWidth (const CellColumn&) const;
+    int columnMinWidth (const CellColumn&) const;
+    int columnContentHeight (const CellColumn&) const;
+    int groupContentWidth (const Group&) const;
+    int groupContentHeight (const Group&) const;
+    int groupCardHeight (const Group&) const;
+
     void updateReadouts();
     void timerCallback() override;
 
@@ -64,15 +103,13 @@ private:
 
     juce::Label titleLabel;
     juce::Label statusLabel;
-    juce::ToggleButton* enabledToggle = nullptr;   // owned by toggles
 
+    juce::Component dialZone;        // fixed 800x450 dial region (ID "dial_zone")
     UiWaveform waveform;
     UiSpectrograph spectrograph;
 
-    std::vector<Cell> heroRow;      // speed, refractor, cutoff, blurAmount
-    std::vector<Cell> gridRow1;     // large + medium
-    std::vector<Cell> gridRow2;     // clone + comb + pluck + blur smalls, seed
-    std::vector<Cell> comboColumn;  // bank / fft / interpolation / pluck curve
+    std::vector<Group> groups;      // in column order: motion, texture, comb, tonal, ...
+    juce::OwnedArray<UiGroupCard> groupCards;
 
     juce::OwnedArray<juce::Label> nameLabels;
     juce::OwnedArray<juce::Label> valueLabels;
@@ -87,9 +124,8 @@ private:
     std::vector<std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment>> buttonAttachments;
 
     juce::Rectangle<int> controlsArea;
-    juce::Rectangle<int> heroBlockBounds;   // painted panel behind the hero row
-    int columnWidth = 0;
     float knobScale = 1.0f;   // 0 = the 800x450 tier sizes, 1 = the 1120x640 sizes
+    bool compactNames = false;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (SpectralStretchEditor)
 };
