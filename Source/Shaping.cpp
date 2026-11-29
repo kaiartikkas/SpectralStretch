@@ -144,9 +144,21 @@ void SpectralEngine::refinePeaks (const float* P, const float* R, const float* I
 {
     const float ampScale = 4.0f / static_cast<float> (N);   // Hann coherent gain
     ePart = 0.0f;
-    // (task 01b) Post-limiter energy, accumulated alongside the pre-limiter ePart. Their ratio
-    // is the limiter's energy reduction, undone by the makeup gain after the loop below.
-    float ePost = 0.0f;
+    // (task 15) Per-third-octave makeup. The old global post-limiter energy (task 01b) restored
+    // the TOTAL partial energy only, which is exactly the upward spectral tilt of the bug report:
+    // loud low bands were pushed toward the knee floor, then the global gain lifted every quiet
+    // band on top. Each band's pre/post energy is now accumulated instead, so the makeup restores
+    // each band's envelope and the limiter only equalises peaks WITHIN a band.
+    // The limiter is off (threshold >= 1 or <= 0) in every default render: the partition and the
+    // makeup pass are then skipped entirely, which keeps limiter-off bit-identical and free.
+    const float limT = p.sineLimiterThreshold;
+    const bool limiterOn = (limT > 0.0f && limT < 1.0f);
+    if (limiterOn)
+        for (int b = 0; b < limBands; ++b)
+        {
+            limPre[static_cast<size_t> (b)] = 0.0f;
+            limPost[static_cast<size_t> (b)] = 0.0f;
+        }
 
     // ---- pass 1: measured frequency, unwarped amplitude, measured phase ------------------
     // The measured peaks are in ascending frequency order (pickPeaks keeps them sorted).
@@ -375,20 +387,35 @@ void SpectralEngine::refinePeaks (const float* P, const float* R, const float* I
         // (task 05b) The spectral gate is also exempt: it multiplies the amplitude target in
         // step 8 and never touches ePart, so the compensation cannot undo the gated reduction.
         ePart += 0.5f * A_preLimit * A_preLimit;
-        ePost += 0.5f * A * A;
+
+        // (task 15) per-band pre/post energy for the multiband makeup
+        if (limiterOn)
+        {
+            const int b = limiter::bandOf (freq, limBands);
+            pkLimBand[static_cast<size_t> (j)] = b;
+            limPre[static_cast<size_t> (b)]  += 0.5f * A_preLimit * A_preLimit;
+            limPost[static_cast<size_t> (b)] += 0.5f * A * A;
+        }
     }
 
-    // (task 01b) Makeup gain: the limiter squashes the peaks, so without this the total
-    // level drops by its energy reduction. Restore the pre-limiter partial energy
-    // (ePost * makeup^2 == ePart) so the total stays put while the spectral balance
-    // distorts ("compress + makeup gain"). Step 5 still references the pre-limiter ePart,
-    // so its compensation normalises to eFrame at every limiter setting.
-    // At 0 dB (off) softLimit returns x exactly, so ePost == ePart bit-for-bit,
-    // sqrt(ePart/ePost) == 1 exactly and the multiply below is an exact no-op.
-    if (ePost > 0.0f)
+    // (task 15) Per-band makeup gain: makeup[b] = clamp(sqrt(ePre[b]/ePost[b]), 1, kMakeupMax).
+    // Every third-octave band keeps its pre-limiter energy (within float rounding), so the source
+    // envelope survives at any limiter setting; the reduction inside a band is still audible as
+    // the peaks there move towards the band level. A band with a single partial is an exact
+    // no-op (the makeup cancels the knee on that peak). Band energies sum to the same total as
+    // before, so the step-5 reference ePart (total, pre-limiter) stays correct.
+    // Limiter off: this whole block is skipped, so the old render is bit-identical.
+    if (limiterOn)
     {
-        const float makeup = std::clamp (std::sqrt (ePart / ePost), 1.0f, kMakeupMax);
-        for (int j = 0; j < np; ++j) pkAmp[static_cast<size_t> (j)] *= makeup;
+        for (int b = 0; b < limBands; ++b)
+        {
+            const float post = limPost[static_cast<size_t> (b)];
+            limGain[static_cast<size_t> (b)] = (post > 0.0f)
+                ? std::clamp (std::sqrt (limPre[static_cast<size_t> (b)] / post), 1.0f, kMakeupMax)
+                : 1.0f;
+        }
+        for (int j = 0; j < np; ++j)
+            pkAmp[static_cast<size_t> (j)] *= limGain[static_cast<size_t> (pkLimBand[static_cast<size_t> (j)])];
     }
 }
 

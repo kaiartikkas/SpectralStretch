@@ -23,6 +23,7 @@
 // ----------------------------------------------------------------------------
 
 #include "SpectralMath.h"
+#include "SineLimiterBands.h"
 #include "PartialBank.h"
 
 #include <cstdint>
@@ -207,7 +208,8 @@ public:
     // (task 01b) Sine-limiter makeup-gain cap. At the deepest setting (-96 dB, threshold
     // 10^(-96/20) = 1.585e-5) a full-scale partial is limited to ~0.1*t = 1.585e-6, so the
     // amplitude ratio can reach ~6.3e5 (~116 dB). 1e7 (140 dB) leaves margin for a partial far
-    // above the threshold and bounds a near-silent ePost (division safety).
+    // above the threshold and bounds a near-silent ePost (division safety). (task 15) the cap
+    // applies to each third-octave band's makeup.
     static constexpr float  kMakeupMax = 1.0e7f;
     // (task 05) Fixed comb reference frequency (Hz): delta_j = 0 at f = kCombRefHz and at every
     // f = kCombRefHz * 2^(k/notches). 311 Hz = 440/sqrt(2), half an octave below A4: with the
@@ -393,6 +395,12 @@ private:
     // (task 07) Harmonic blur scratch: pkBlur = output amplitude per peak; blurWeight =
     // per-source kernel weights (row-normalised before use).
     std::vector<float> pkBlur, blurWeight;
+    // (task 15) Sine-limiter multiband makeup (see SineLimiterBands.h): per-third-octave
+    // pre/post-limiter energy, the derived makeup gain, and each peak's band index. Sized
+    // from fs in allocate(); only touched while the limiter is on.
+    int limBands = 0;
+    std::vector<float> limPre, limPost, limGain;
+    std::vector<int> pkLimBand;
     std::vector<uint8_t> pkBorn;
     std::vector<float> detune;
 

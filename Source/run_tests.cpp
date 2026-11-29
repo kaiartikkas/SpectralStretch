@@ -637,6 +637,62 @@ namespace
         return 10.0 * std::log10 (acc + 1e-30);
     }
 
+    // ---- (task 15) octave-band spectrum + log-log tilt -----------------------------------
+    // Welch average (Hann, N = 8192, 50 % overlap) of the left channel, summed into the nine
+    // IEC octave bands with nominal centres 63 Hz..16 kHz (each band is fc/sqrt(2)..fc*sqrt(2),
+    // fc = 62.5*2^i, so the edges are 44.194 Hz, 88.388 Hz, ...). The tilt is the least-squares
+    // slope of the 125 Hz..8 kHz band levels (dB) against log10(fc), in dB/decade (the octave
+    // subset of the brief's 100 Hz..10 kHz range). This is the same envelope the user's
+    // spectrum analyser shows, used by the multiband-limiter acceptance checks below.
+    struct OctaveSpectrum
+    {
+        double db[9] = { 0, 0, 0, 0, 0, 0, 0, 0, 0 };
+        double tilt = 0.0;   // dB/decade, 125 Hz..8 kHz
+    };
+
+    OctaveSpectrum octaveSpectrum (const Audio& a, size_t from, size_t to)
+    {
+        OctaveSpectrum out;
+        const int order = 13, N = 1 << order, M = N / 2;
+        const double binHz = a.fs / N;
+        const double fc[9] = { 62.5, 125.0, 250.0, 500.0, 1000.0, 2000.0, 4000.0, 8000.0, 16000.0 };
+        int lo[9], hi[9];
+        for (int b = 0; b < 9; ++b)
+        {
+            lo[b] = std::max (1, static_cast<int> (std::ceil (fc[b] / std::sqrt (2.0) / binHz)));
+            hi[b] = std::min (M, static_cast<int> (std::floor (fc[b] * std::sqrt (2.0) / binHz)));
+            if (hi[b] < lo[b]) hi[b] = lo[b];
+        }
+        ss::RealFFT fft; fft.init (order);
+        std::vector<float> win (static_cast<size_t> (N)), fr (static_cast<size_t> (N)),
+                           re (static_cast<size_t> (M + 1)), im (static_cast<size_t> (M + 1));
+        for (int i = 0; i < N; ++i)
+            win[static_cast<size_t> (i)] = 0.5f - 0.5f * static_cast<float> (std::cos (2.0 * kPi * i / (N - 1)));
+        double acc[9] = { 0, 0, 0, 0, 0, 0, 0, 0, 0 };
+        for (size_t s = from; s + static_cast<size_t> (N) <= to; s += static_cast<size_t> (N / 2))
+        {
+            for (int i = 0; i < N; ++i)
+                fr[static_cast<size_t> (i)] = a.l[s + static_cast<size_t> (i)] * win[static_cast<size_t> (i)];
+            fft.forward (fr.data(), re.data(), im.data());
+            for (int b = 0; b < 9; ++b)
+                for (int k = lo[b]; k <= hi[b]; ++k)
+                    acc[b] += static_cast<double> (re[static_cast<size_t> (k)]) * re[static_cast<size_t> (k)]
+                            + static_cast<double> (im[static_cast<size_t> (k)]) * im[static_cast<size_t> (k)];
+        }
+        for (int b = 0; b < 9; ++b) out.db[b] = 10.0 * std::log10 (acc[b] + 1e-30);
+
+        double sx = 0.0, sy = 0.0, sxx = 0.0, sxy = 0.0;
+        for (int b = 1; b <= 7; ++b)
+        {
+            const double x = std::log10 (fc[b]);
+            sx += x; sy += out.db[b]; sxx += x * x; sxy += x * out.db[b];
+        }
+        const int n = 7;
+        const double den = n * sxx - sx * sx;
+        out.tilt = std::fabs (den) > 1e-12 ? (n * sxy - sx * sy) / den : 0.0;
+        return out;
+    }
+
     // Render with the input history PRE-FILLED and the playhead walking backwards (speed < 0),
     // so reverse playback is actually exercised. The normal render loop feeds the input forward
     // while rendering, which clamps a negative playhead to the write head (it never reverses).
@@ -959,6 +1015,18 @@ int main (int argc, char** argv)
         const double t = static_cast<double> (i) / fs;
         l = r = static_cast<float> (0.5 * std::sin (2 * kPi * 440.0 * t) + 0.005 * std::sin (2 * kPi * 3000.0 * t));
     });
+    // (task 15) within-band probe for the multiband Sine Limiter: three tones INSIDE one
+    // 1/3-octave limiter band at 0 / -6 / -12 dB (0.5 / 0.25 / 0.125 amplitude). The limiter
+    // partition is anchored on the 63 Hz octave edge (44.194 Hz), so this band is
+    // [891.4, 1122.5) Hz and the three tones do not cross a band edge. The tones are 100 Hz
+    // apart (~4.3 FFT bins at N=2048), i.e. resolved by the peak picker.
+    const Audio cluster = makeSig (fs, 3.0, [&] (size_t i, float& l, float& r)
+    {
+        const double t = static_cast<double> (i) / fs;
+        l = r = static_cast<float> (0.5 * std::sin (2 * kPi * 900.0 * t)
+                                  + 0.25 * std::sin (2 * kPi * 1000.0 * t)
+                                  + 0.125 * std::sin (2 * kPi * 1100.0 * t));
+    });
     // (task 05b) middle-zone probe: at cutoff 1 gate_high = 1 and gate_low = 0.6, so the
     // 0.8-amplitude 440 falls in the muted middle zone and the 0.4-amplitude 3 kHz is weak.
     const Audio midGate = makeSig (fs, 3.0, [&] (size_t i, float& l, float& r)
@@ -1042,6 +1110,12 @@ int main (int argc, char** argv)
     { Settings s5; s5.release = 0.5f; addJob (stepDown, s5); }                  // longer exponential tail
     { Settings s; s.sineLimiter = std::pow (10.0f, -24.0f / 20.0f); addJob (two, s); }
     { Settings s; s.sineLimiter = std::pow (10.0f, -96.0f / 20.0f); addJob (two, s); }    // deepest (task 01b)
+    // (task 15) multiband limiter: the within-band cluster at the same two settings plus its
+    // limiter-off reference (the old two-tone checks pinned the GLOBAL makeup's cross-band
+    // redistribution, which this task removes; the cluster tests the behaviour that replaces it)
+    addJob (cluster, Settings ());                                                        // limiter off
+    { Settings s; s.sineLimiter = std::pow (10.0f, -40.0f / 20.0f); addJob (cluster, s); }
+    { Settings s; s.sineLimiter = std::pow (10.0f, -96.0f / 20.0f); addJob (cluster, s); }
     { Settings s; s.spectralTilt = -1.0f; addJob (two, s); }
     { Settings s; s.spectralTilt = -2.0f; addJob (two, s); }
     { Settings s; s.spectralTilt = 1.0f; addJob (two, s); }
@@ -1338,34 +1412,61 @@ int main (int argc, char** argv)
         check (allFinite (w0) && allFinite (w5) && l5 > l0 + 20.0 && l5 > pre - 6.0,
                "partial release: a stepped-down tone leaves a longer exponential tail (release 0.5 vs 0)", buf);
     }
-    { // limiter -24 dB (task 01b): makeup restores the total level while the spectral balance
-      // distorts. Assert: total wet RMS within 1.5 dB of the no-limiter wet RMS, AND the
-      // 440/3k spread narrows by > 6 dB. (The quiet partial is boosted by the makeup now, so
-      // the old "quiet within 1.5 dB of dry" clause is wrong and removed.)
+    { // limiter -24 dB on the cross-band two-tone (task 15): the multiband makeup restores each
+      // 1/3-octave band, so the 440 Hz and 3 kHz partials are each alone in their band and the
+      // render is essentially the no-limiter one. This REPLACES the task-01b "spread narrows
+      // > 6 dB" clause, which pinned the removed global makeup's cross-band redistribution:
+      // the new invariant is that strong limiting does NOT move a lone cross-band partial.
         Audio& w = res ().wet;
         const double a = toneDb (w, 440.0, from, to), b = toneDb (w, 3000.0, from, to);
         const double rw = rmsDb (w, from, to);
         std::snprintf (buf, sizeof buf,
-                       "(440 Hz %.1f [%+.1f], 3 kHz %.1f [%+.1f], spread %.1f -> %.1f dB, RMS %.2f vs %.2f dB)",
-                       a, a - base440, b, b - base3k, base440 - base3k, a - b, rw, baseRms);
+                       "(440 Hz %+.2f dB, 3 kHz %+.2f dB re no-limiter, RMS %.2f vs %.2f dB)",
+                       a - base440, b - base3k, rw, baseRms);
         check (allFinite (w) && std::fabs (rw - baseRms) < 1.5
-                 && (base440 - base3k) - (a - b) > 6.0,
-               "sine limiter -24 dB: total RMS within 1.5 dB of no-limiter, spread narrows > 6 dB", buf);
+                 && std::fabs (a - base440) < 1.0 && std::fabs (b - base3k) < 1.0,
+               "sine limiter -24 dB: per-band makeup keeps each band's level (no cross-band tilt)", buf);
     }
-    { // limiter at the deepest setting (-96 dB, task 01b): the makeup gain restores the total
-      // level and the spectrum is strongly flattened (both partials are far above the threshold,
-      // so softLimit's 0.1*t floor maps them to nearly the same amplitude). No >126 dB reduction
-      // assertion any more: the range stops at -96 dB and the level is restored by design.
+    { // limiter at the deepest setting (-96 dB, task 01b) on the same cross-band two-tone: still
+      // no cross-band redistribution (each lone band is a no-op), and finite. The old
+      // "spectrum strongly flattened" clause is replaced by the within-band cluster checks below.
         Audio& w = res ().wet;
         const double a = toneDb (w, 440.0, from, to), b = toneDb (w, 3000.0, from, to);
         const double rw = rmsDb (w, from, to);
-        const double spread = a - b;
         std::snprintf (buf, sizeof buf,
-                       "(440 Hz %.1f, 3 kHz %.1f, spread %.1f -> %.1f dB, RMS %.2f vs %.2f dB)",
-                       a, b, base440 - base3k, spread, rw, baseRms);
+                       "(440 Hz %+.2f dB, 3 kHz %+.2f dB re no-limiter, RMS %.2f vs %.2f dB)",
+                       a - base440, b - base3k, rw, baseRms);
         check (allFinite (w) && std::fabs (rw - baseRms) < 1.5
-                 && (spread < 5.0 || (base440 - base3k) - spread > 20.0),
-               "sine limiter -96 dB: total RMS within 1.5 dB of no-limiter, spectrum strongly flattened", buf);
+                 && std::fabs (a - base440) < 1.0 && std::fabs (b - base3k) < 1.0,
+               "sine limiter -96 dB: per-band makeup keeps each band's level (no cross-band tilt)", buf);
+    }
+    { // (task 15) within-band limiting: 900/1000/1100 Hz sit in ONE 1/3-octave band at
+      // 0 / -6 / -12 dB. Strong limiting must equalise the peaks towards the band level
+      // (loudest-quietest spread drops) while the band's total energy stays put.
+        Audio& wOff = res ().wet;
+        const double off[3] = { tone (wOff, 900.0), tone (wOff, 1000.0), tone (wOff, 1100.0) };
+        const double spreadOff = std::max (off[0], std::max (off[1], off[2]))
+                               - std::min (off[0], std::min (off[1], off[2]));
+        const double totalOff = 10.0 * std::log10 (std::pow (10.0, off[0] / 10.0)
+                                                 + std::pow (10.0, off[1] / 10.0)
+                                                 + std::pow (10.0, off[2] / 10.0));
+        auto withinBand = [&] (Audio& w, double limDb, const char* name)
+        {
+            const double d[3] = { tone (w, 900.0), tone (w, 1000.0), tone (w, 1100.0) };
+            const double spread = std::max (d[0], std::max (d[1], d[2]))
+                                - std::min (d[0], std::min (d[1], d[2]));
+            const double total = 10.0 * std::log10 (std::pow (10.0, d[0] / 10.0)
+                                                  + std::pow (10.0, d[1] / 10.0)
+                                                  + std::pow (10.0, d[2] / 10.0));
+            std::snprintf (buf, sizeof buf,
+                           "(%.0f dB: spread %.2f -> %.2f dB [-%.2f], band total %+.2f dB, tones %.1f/%.1f/%.1f dB)",
+                           limDb, spreadOff, spread, spreadOff - spread, total - totalOff,
+                           d[0], d[1], d[2]);
+            check (allFinite (w) && spreadOff - spread >= 3.0 && std::fabs (total - totalOff) <= 1.0,
+                   name, buf);
+        };
+        withinBand (res ().wet, 40.0, "sine limiter -40 dB: within-band peaks equalise, band energy preserved");
+        withinBand (res ().wet, 96.0, "sine limiter -96 dB: within-band peaks equalise, band energy preserved");
     }
     { // tilt: exact spectral balance shift. Negative tilt is exact; positive is owned by task 03.
         Audio& w = res ().wet;
@@ -2796,6 +2897,56 @@ int main (int argc, char** argv)
                                r0, rUp, rUp - r0, q0, qDn, qDn - q0);
                 check (rUp < r0 - 6.0 && qDn > q0 + 6.0,
                        "task 12: formant +12/-12 moves the residual layer's envelope with the partials", buf);
+            }
+            // ---- (task 15) Sine Limiter multiband makeup: envelope preservation -------------
+            // The user's bug: at strong limiting the sample tilted up (measured -6.0 -> +2.3
+            // dB/decade at -40 dB) because one global makeup re-normalised the total energy.
+            // The per-1/3-octave makeup must leave every octave band 63 Hz..16 kHz within 2 dB
+            // of the limiter-off render and the 125 Hz..8 kHz tilt within 1 dB/decade, at -40
+            // and -96 dB. (Within-band limiting is pinned by the cluster check in section 3;
+            // the 1/3-octave bands nest three-per-octave with these exact octave edges.)
+            {
+                std::vector<Job> jobsLim;
+                for (int i = 0; i < 2; ++i)
+                {
+                    Settings s; s.bank = 512; s.residual = 0.0f;
+                    s.sineLimiter = std::pow (10.0f, (i == 0 ? -40.0f : -96.0f) / 20.0f);
+                    Job j; j.in = &seg; j.s = s; j.force = true;
+                    jobsLim.push_back (j);
+                }
+                runJobs (jobsLim);
+
+                Audio& off = g_entries[jobs7[0].slot].wet;
+                const size_t o0 = static_cast<size_t> (seg.fs * 0.3);
+                const OctaveSpectrum offSpec = octaveSpectrum (off, o0, seg.l.size());
+                OctaveSpectrum on[2];
+                for (int i = 0; i < 2; ++i)
+                    on[i] = octaveSpectrum (g_entries[jobsLim[static_cast<size_t> (i)].slot].wet,
+                                            o0, seg.l.size());
+                std::printf ("  octave bands (dB re arbitrary; limiter off vs -40 / -96 dB):\n");
+                std::printf ("  %-6s %10s %10s %10s\n", "Hz", "off", "-40", "-96");
+                const char* names[9] = { "63", "125", "250", "500", "1k", "2k", "4k", "8k", "16k" };
+                for (int b = 0; b < 9; ++b)
+                    std::printf ("  %-6s %10.1f %10.1f %10.1f\n", names[b], offSpec.db[b], on[0].db[b], on[1].db[b]);
+                std::printf ("  %-6s %10.1f %10.1f %10.1f\n", "tilt", offSpec.tilt, on[0].tilt, on[1].tilt);
+                std::printf ("  (CPU: off %.1f%%, -40 %.1f%%, -96 %.1f%% of one core)\n", cpu7[0],
+                             100.0 * g_entries[jobsLim[0].slot].secs / segSecs,
+                             100.0 * g_entries[jobsLim[1].slot].secs / segSecs);
+
+                char b40[300], b96[300];
+                for (int i = 0; i < 2; ++i)
+                {
+                    double worst = 0.0;
+                    for (int b = 0; b < 9; ++b)
+                        worst = std::max (worst, std::fabs (on[i].db[b] - offSpec.db[b]));
+                    std::snprintf (i == 0 ? b40 : b96, 300,
+                                   "(worst octave %+.2f dB, tilt %+.2f vs %+.2f dB/dec = %+.2f dB/dec)",
+                                   worst, on[i].tilt, offSpec.tilt, on[i].tilt - offSpec.tilt);
+                    check (worst <= 2.0 && std::fabs (on[i].tilt - offSpec.tilt) <= 1.0,
+                           i == 0 ? "task 15: sample at limiter -40 dB keeps the octave-band envelope and tilt"
+                                  : "task 15: sample at limiter -96 dB keeps the octave-band envelope and tilt",
+                           i == 0 ? b40 : b96);
+                }
             }
         }
     }

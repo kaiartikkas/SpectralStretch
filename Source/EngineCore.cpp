@@ -76,6 +76,12 @@ void SpectralEngine::allocate (int fftSize)
     pkAmpRaw.assign (maxPk, 0.0f);
     pkBlur.assign (maxPk, 0.0f);      // (task 07) harmonic blur output
     blurWeight.assign (maxPk, 0.0f);  // (task 07) per-source kernel weights
+    // (task 15) third-octave sine-limiter makeup partition (see SineLimiterBands.h)
+    limBands = limiter::bandCount (fs);
+    limPre.assign (static_cast<size_t> (limBands), 0.0f);
+    limPost.assign (static_cast<size_t> (limBands), 0.0f);
+    limGain.assign (static_cast<size_t> (limBands), 1.0f);
+    pkLimBand.assign (maxPk, 0);
     pkCr.assign (maxPk, 0.0f);
     pkCi.assign (maxPk, 0.0f);
     pkSlot.assign (maxPk, -1);
