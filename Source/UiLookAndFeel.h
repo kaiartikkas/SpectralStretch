@@ -2,12 +2,15 @@
 
 #include <juce_gui_basics/juce_gui_basics.h>
 
-// UiLookAndFeel — the fresh SpectralStretch UI theme (task 18, task 19).
+// UiLookAndFeel — the fresh SpectralStretch UI theme (task 18, task 19, task 20).
 //
 // Dark, flat, CIRCULAR rotary knobs, sharp (radius 0) combo boxes and
 // toggles. All visible text is ASCII; the labels themselves live in
 // UiEditor. Task 19: the normal accent is MAGENTA; the small/niche dials
-// use a WHITE accent instead. There is no green in the theme.
+// use a WHITE accent instead. Task 20: the four heroes are a WHITE disc
+// with a BLACK marker and a magenta arc (no ring); the arc starts at the
+// meaningful floor (`arcFrom`) and Seed draws no arc (`noArc`). There is
+// no green in the theme.
 namespace UiTheme
 {
     const juce::Colour bg          (0xff1b1b1e);   // editor background
@@ -19,12 +22,24 @@ namespace UiTheme
     const juce::Colour accentWhite (0xffffffff);   // white: small/niche dials only
 }
 
+// How a rotary is drawn, derived from the display properties the editor sets on
+// the slider. Exposed so gui_tests can gate the style without pixel comparison.
+namespace UiKnob
+{
+    juce::Colour arcColour (const juce::Slider&);      // arc + (non-hero) marker
+    juce::Colour discColour (const juce::Slider&);     // white for heroes, dark otherwise
+    juce::Colour markerColour (const juce::Slider&);   // black on heroes, accent otherwise
+    float arcFrom (const juce::Slider&);               // meaningful floor, 0..1
+    bool drawsArc (const juce::Slider&);               // false for Seed (`noArc`)
+    bool hasVisibleArc (juce::Slider&);                // a non-empty arc at the current value
+}
+
 class UiLookAndFeel : public juce::LookAndFeel_V4
 {
 public:
     UiLookAndFeel();
 
-    // Large circular knob: flat disc, 1px rim, accent value arc and pointer.
+    // Circular knob: flat disc, 1px rim, arc from the meaningful floor and a pointer.
     void drawRotarySlider (juce::Graphics&, int x, int y, int width, int height,
                            float sliderPosProportional, float rotaryStartAngle,
                            float rotaryEndAngle, juce::Slider&) override;

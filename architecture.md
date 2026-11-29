@@ -87,11 +87,12 @@ are the test tools):
 | `run_tests.cpp` | Offline test tool + WAV renderer (no JUCE) | `renderNew` / `renderOld` (v4 is CLI-only), `renderCustom` (mono/seed probes), `runJobs` (render pool), `compare`, `diffStats`, `toneDb` / `tonePhase`, `bandSnr`, `qualityEquiv`, `compareHarmonics`, `renderPrefilledReverse`, `loadBaseline` / `writeBaseline`, `check` / `checkKnown`, sections 1, 1b, 1c, 2, 3, 3b, 3c, 3d, 3e, 4, 5, 6, 7 |
 | `vst3smoke.cpp` | Headless in-process VST3 host harness (the second ctest test) | VST3 discovery → instantiate → `prepareToPlay` → 1 s render → `hasEditor() == true` → real editor create/size/paint → parameter contract |
 | `PluginProcessor.cpp/.h` | JUCE APVTS glue | APVTS params + 20 ms smoothing (15 ms for `enabled`), `prepareToPlay`, `getStateInformation` / `setStateInformation`, `timerCallback` (FFT-size swap: builds off-lock, commits under `engineLock`; task 10), `processBlock` (mix/gain/enable, holds `engineLock` for the block), `createEditor()` → `SpectralStretchEditor` |
-| `UiLookAndFeel.{h,cpp}` | (task 18/19) fresh theme | dark flat palette, circular `drawRotarySlider` with a per-slider accent, sharp combo/toggle drawing; normal accent **magenta**, small dials **white**, hero ring |
-| `UiEditor.{h,cpp}` | (task 18/19) the real editor | horizontal header + whole-buffer waveform + 7-column control grid + narrow right spectrograph; one bound control per APVTS parameter (`setComponentID(paramID)`); importance-sized dials + tooltips |
+| `UiControlSpec.h` | (task 20) UI display metadata | header-only four-hero hierarchy, short/compact labels, arc floors and Seed's `noArc`; parameter IDs/ranges untouched |
+| `UiLookAndFeel.{h,cpp}` | (task 18/19/20) fresh theme | dark flat palette, circular `drawRotarySlider` with a per-slider accent, sharp combo/toggle drawing; normal accent **magenta**, small dials **white**, heroes **white disc + black marker + magenta arc** (no ring), arcs from the meaningful `arcFrom` floor (`noArc` for Seed) |
+| `UiEditor.{h,cpp}` | (task 18/19/20) the real editor | horizontal header + tall whole-buffer waveform + hero block (4 heroes + stacked combos) + compact 10-column grid + narrow right spectrograph; one bound control per APVTS parameter (`setComponentID(paramID)`); importance-sized dials + tooltips |
 | `UiWaveform.{h,cpp}` | (task 18) input history display | 20 Hz lock-serialised `getEngineSpectrumView()` snapshot; whole buffer mapped to width, no zoom state/controls |
-| `UiSpectrograph.{h,cpp}` | (task 18) right strip placeholder | stable ID `spectrograph`; geometry final, real rendering/tilt in task 20 |
-| `gui_tests.cpp` | (task 18/19) headless GUI contract | editor/params/types/combo-sync/tooltips/hierarchy/units/geometry/no-zoom/ASCII + advisory PNG snapshots |
+| `UiSpectrograph.{h,cpp}` | (task 18) right strip placeholder | stable ID `spectrograph`; geometry final, real rendering/tilt in task 21 |
+| `gui_tests.cpp` | (task 18/19/20) headless GUI contract | editor/params/types/combo-sync/tooltips/hierarchy/arcs/hero style/units/displays/geometry/no-zoom/ASCII + advisory PNG snapshots |
 
 The fork now **has** the fresh `Ui*` files above. The frozen specfreeze5 UI
 (`UiTheme`, `UiControls`, `UiEditor`, `UiSpectrum`, `UiPlayhead`) remains reference only and
@@ -672,8 +673,8 @@ symmetric kernel then runs verbatim, bit-identical — task 17 makes nonzero ten
 asymmetric-width directional smear, see step 4a);
 Amount and Tension are 20 ms-smoothed (Width is an Int, block-rate like `seed`).
 **Pluck (task 08):** `pluckAmount` is "Pluck (%)" 0…100 step 1 (×0.01, default **0 = off**,
-20 ms-smoothed); `pluckCurve` is "Pluck Curve" choice `Plucked (bright to dull)` /
-`Bloom (highs ring)` (default index **0**, block-rate), inert while Amount is 0. Pluck
+20 ms-smoothed); `pluckCurve` is "Pluck Curve" choice `Plucked 1/h` /
+`Bloom linear` (default index **0**, block-rate), inert while Amount is 0. Pluck
 composes with "Partial Release": with `release = 0` (the default ramp) it has **no effect** —
 it shapes an existing release, it does not create one.
 `fftSize` choices are `1024/2048/4096/8192/Auto/16384/32768` (default **Auto**, index 4, so
@@ -685,33 +686,48 @@ for every value except `enabled`, which uses a 15 ms fade (`kEnableFadeSeconds`)
 `mix`/`gain`/`enabled` live only in the plugin (dry is `engine.delayedDry`, delayed by
 exactly the engine latency, soft-limited at knee 0.95).
 
-## 4b. Fresh UI (task 18, extended by task 19, `Source/Ui*`)
+## 4b. Fresh UI (task 18, extended by tasks 19–20, `Source/Ui*`)
 
 The fork's editor is a **real** JUCE `AudioProcessorEditor` returned by
 `SpectralStretchAudioProcessor::createEditor()` (`hasEditor()` is `true`). It is built
 from four small UI modules and adds no engine code:
 
-* **Layout.** Horizontal. Default **1280x720**, minimum **960x540**, resizable
-  (`setResizeLimits`). The left region is a header (name + live FFT/hop/latency status),
-  the whole-buffer input **waveform**, then a 7-column control grid. The **spectrograph**
-  is the narrow **right** strip: 15 % of the editor width and ~97 % of its height
-  (`UiEditor::resized`), fixed by `gui_tests`.
+* **Layout (task 20).** Horizontal. Default **1120x640**, minimum **800x450**, resizable
+  (`setResizeLimits`). The left region is a header (name + **Enabled** + live
+  FFT/hop/latency status), the whole-buffer input **waveform** at **22 % of the editor
+  height**, then a prominent **hero block** (the four heroes in one row, with the four
+  Engine/Pluck combos stacked on its right) and a compact **10-column, 2-row** control
+  grid. The **spectrograph** is the narrow **right** strip: 15 % of the editor width and
+  ~97 % of its height (`UiEditor::resized`), fixed by `gui_tests`.
 * **Controls.** Every APVTS parameter has exactly one bound control and
   `setComponentID(paramID)` on it. Continuous parameters (including **Phase
   Decorrelation**, **Residual** and **Release**) are `Slider`s with a rotary style and no
   text box; Bank Size / FFT Size / Interpolation / Pluck Curve are `ComboBox`es populated
   from the choice parameter and bound with `ComboBoxAttachment`; `enabled` is a
   `ToggleButton` with `ButtonAttachment`.
-* **Importance-sized dials (task 19).** All knobs stay circular. At the 1280x720 default:
-  **Speed** is the hero (116 px, highlighted magenta ring); **Pitch, Formant, Refractor,
-  Cutoff, Residual, Release** are large (92 px); **Phase Decorrelation, Blur, Spectral
-  Tilt, Weak/Strong, Sine Limiter, Mix, Gain, Clone** are medium (76 px); **Clone Shift,
-  Clone Spread, Comb Sweep, Comb Notches, Comb Rate, Blur Width, Blur Tension, Pluck,
-  Seed** are small (60 px) with a **white** accent. Normal accents (arcs, pointers, values,
-  playhead) are **magenta**; there is no green. At 960x540 the tiers scale down with a
-  56 px floor and stay strictly ordered, so the fixed 7-column grouping still fits without
-  clipping; `gui_tests` checks the hierarchy at the default and in-bounds geometry at all
-  three sizes.
+* **Importance-sized dials (task 20).** All knobs stay circular. The four **heroes** are
+  **Speed, Refractor, Cutoff, Blur** (128 px at the default, 96 px at the minimum);
+  **Pitch, Formant, Residual, Release** are large (92 / 68 px); **Phase Decorrelation,
+  Spectral Tilt, Weak/Strong, Sine Limiter, Mix, Gain, Clone** are medium (72 / 56 px);
+  **Clone Shift, Clone Spread, Comb Sweep, Comb Notches, Comb Rate, Blur Width, Blur
+  Tension, Pluck, Seed** are small (56 / 44 px) with a **white** accent. The dials
+  interpolate linearly between the 1120x640 and 800x450 sets (and also shrink for a
+  tall-but-narrow window), so the hierarchy stays obvious in a small window. Normal
+  accents (arcs, pointers, values) are **magenta**; there is no green. Hero dials are a
+  **white disc with a black marker and a magenta arc** (the old hero ring is gone);
+  medium/large are a dark disc with a magenta arc/pointer; small is a dark disc with a
+  white arc/pointer.
+* **Arc floors (task 20).** The value arc starts at the meaningful floor, not the raw
+  range minimum: `arcFrom` is 0.5 for Speed (0 % of −400…400), Pitch/Formant/Clone Shift
+  (0 st), Gain (0 dB), Weak/Strong (50 %), Spectral Tilt (0 dB/oct) and Blur Tension
+  (0 %); **1.0 for Sine Limiter** (0 dB at the right, so the arc fills leftwards as the
+  threshold goes negative); 0.0 for the unipolar controls (Residual, Phase
+  Decorrelation, Clone, Comb, Blur, Pluck, Mix, Cutoff); **Seed has no arc** (`noArc`).
+  The arc is drawn from `arcFrom` to the value in either direction and is empty at the
+  floor (never a full ring). `UiLookAndFeel::drawRotarySlider` reads the `arcFrom` /
+  `noArc` / `heroStyle` / accent properties; `UiKnob` exposes the derived colours and
+  arc state so `gui_tests` can gate them without pixel comparison. At the 800x450
+  minimum the long "Phase Decorrelation" label switches to the compact "Phase Decorr".
 * **Units and tooltips (task 19).** The value line uses the parameter's own
   `getCurrentValueAsText()` (display-only `withStringFromValueFunction` lambdas, no
   range/default/ID/behaviour change): semitones read `0.0 st` / `+12.0 st`, Release reads
@@ -720,24 +736,33 @@ from four small UI modules and adds no engine code:
   read `%`, Comb Rate reads `Hz`, and the integer parameters read as integers. Every
   interactive control (and its name label) carries a one-line ASCII tooltip from
   `SpectralStretchAudioProcessor::getParameterTooltip()`.
+* **Pluck curve names (task 20).** The two display strings now name the actual per-rank
+  time-constant shapes — `Plucked 1/h` (`tau(h) = release/(1 + a*h)`) and `Bloom linear`
+  (`tau(h) = release*(1 + 3a*min(h,8)/8)`); the amplitude decay is exponential in both.
+  IDs, indices and engine behaviour are unchanged (`pluckCurve` 0/1).
 * **Combo sync.** `ComboBoxAttachment` sets `selectedId = index + 1` from the APVTS value
   on construction and on every parameter change, so bank 512 (index 8 → ID 9) and FFT
   Auto/16384/32768 (indices 4/5/6 → IDs 5/6/7) always show the true selection.
-* **Text.** All visible labels/items are ASCII-only. The Pluck Curve choice strings are
-  now the short `Plucked` / `Bloom` (IDs, indices and engine behaviour unchanged).
+* **Text.** All visible labels/items are ASCII-only. The Pluck Curve choice strings name
+  the actual shapes, `Plucked 1/h` / `Bloom linear` (IDs, indices and engine behaviour
+  unchanged).
 * **Waveform.** `UiWaveform` (stable ID `waveform`) draws the whole used input history
   returned by the processor (up to the engine's 30 s look-back horizon), mapping the
   complete buffer to the width. There are no zoom buttons, viewport or zoom state.
 * **Spectrograph.** `UiSpectrograph` (stable ID `spectrograph`) is a placeholder panel in
-  this task; its final geometry and ID are fixed now. Real colour rendering and the
-  display-only tilt arrive in task 20.
+  this task at the final geometry (15 % width, ~97 % height, right); real colour
+  rendering and the display-only tilt arrive in task 21.
 
 `gui_tests` walks the component tree (by component ID, never display text) and hard-gates
-the editor contract, parameter binding, control types, combo sync for every value, unit
-strings, a one-line ASCII tooltip on every interactive control, the importance hierarchy
-and accent markers, geometry (in-bounds children, square knobs >= 56 px, spectrograph
-10–20 % width / >= 90 % height / right), absence of zoom controls, and ASCII-only visible
-text. It renders 960x540 / 1280x720 / 1600x900 Images and writes advisory PNG snapshots to
+the editor contract (1120x640 default, 800x450 minimum), parameter binding, control types,
+combo sync for every value, unit strings, a one-line ASCII tooltip on every interactive
+control, the four-hero hierarchy and its 128/92/72/56 and 96/68/56/44 tier/delta sizes, the
+arc floors (incl. the inverted Sine Limiter and Seed's `noArc`), the hero white-disc / black-
+marker / magenta-arc style (no ring), the white small vs magenta medium/large accents, the
+Pluck labels, display geometry (waveform >= 20 % height, spectrograph 14–18 % width /
+>= 90 % height / right), non-overlapping and in-bounds children, square knobs (>= 56 px
+default, >= 44 px minimum), absence of zoom controls, and ASCII-only visible text. It
+renders 800x450 / 1120x640 / 1600x900 Images and writes advisory PNG snapshots to
 `build/gui-snapshots/editor_<w>x<h>.png` (the file is deleted first so repeated runs do not
 concatenate PNGs); snapshots are not pixel-gated.
 

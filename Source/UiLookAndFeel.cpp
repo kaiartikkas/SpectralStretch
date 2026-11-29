@@ -1,5 +1,46 @@
 #include "UiLookAndFeel.h"
 
+namespace UiKnob
+{
+    juce::Colour arcColour (const juce::Slider& slider)
+    {
+        return slider.findColour (juce::Slider::rotarySliderFillColourId);
+    }
+
+    bool drawsArc (const juce::Slider& slider)
+    {
+        return ! (bool) slider.getProperties().getWithDefault ("noArc", false);
+    }
+
+    float arcFrom (const juce::Slider& slider)
+    {
+        return juce::jlimit (0.0f, 1.0f,
+                             (float) (double) slider.getProperties().getWithDefault ("arcFrom", 0.0));
+    }
+
+    bool hasVisibleArc (juce::Slider& slider)
+    {
+        if (! drawsArc (slider))
+            return false;
+        const float pos = (float) slider.valueToProportionOfLength (slider.getValue());
+        return std::abs (pos - arcFrom (slider)) > 1.0e-4f;
+    }
+
+    juce::Colour discColour (const juce::Slider& slider)
+    {
+        return (bool) slider.getProperties().getWithDefault ("heroStyle", false)
+                   ? juce::Colours::white
+                   : UiTheme::panel;
+    }
+
+    juce::Colour markerColour (const juce::Slider& slider)
+    {
+        return (bool) slider.getProperties().getWithDefault ("heroStyle", false)
+                   ? juce::Colours::black
+                   : arcColour (slider);
+    }
+}
+
 UiLookAndFeel::UiLookAndFeel()
 {
     setColourScheme (juce::LookAndFeel_V4::getDarkColourScheme());
@@ -46,42 +87,40 @@ void UiLookAndFeel::drawRotarySlider (juce::Graphics& g, int x, int y, int width
     const float inner  = radius - rim;
     const float angle  = rotaryStartAngle + sliderPos * (rotaryEndAngle - rotaryStartAngle);
 
-    // (task 19) Each slider carries its own accent: magenta for the normal
-    // tiers, white for the small/niche dials. The hero (Speed) also carries
-    // a highlighted outer ring set by the editor as a component property.
-    const auto accent = slider.findColour (juce::Slider::rotarySliderFillColourId);
-    const bool heroRing = (bool) slider.getProperties().getWithDefault ("heroRing", false);
+    const auto accent = UiKnob::arcColour (slider);
+    const auto discFill = UiKnob::discColour (slider);
+    const auto marker = UiKnob::markerColour (slider);
 
-    // Flat dark disc with a sharp 1px-equivalent rim.
-    g.setColour (UiTheme::panel);
+    // White disc for the four heroes, dark disc for every other tier.
+    g.setColour (discFill);
     g.fillEllipse (disc);
     g.setColour (UiTheme::line);
     g.drawEllipse (disc.reduced (rim * 0.5f), rim);
 
-    if (heroRing)
+    // Value arc from the meaningful floor (`arcFrom`) to the current value.
+    // An empty arc at the floor is intentional: no full ring.
+    if (inner > 2.0f && UiKnob::drawsArc (slider))
     {
-        g.setColour (accent.withAlpha (0.85f));
-        g.drawEllipse (disc.reduced (rim * 1.6f), juce::jmax (1.5f, rim * 1.1f));
+        const float fromAngle = rotaryStartAngle
+                              + UiKnob::arcFrom (slider) * (rotaryEndAngle - rotaryStartAngle);
+        if (std::abs (fromAngle - angle) > 1.0e-4f)
+        {
+            juce::Path arc;
+            arc.addCentredArc (disc.getCentreX(), disc.getCentreY(), inner, inner,
+                               0.0f, juce::jmin (fromAngle, angle), juce::jmax (fromAngle, angle), true);
+            g.setColour (accent);
+            g.strokePath (arc, juce::PathStrokeType (juce::jmax (2.0f, diameter * 0.07f),
+                                                     juce::PathStrokeType::curved,
+                                                     juce::PathStrokeType::rounded));
+        }
     }
 
-    // Accent value arc from the start angle to the current value.
-    if (inner > 2.0f)
-    {
-        juce::Path arc;
-        arc.addCentredArc (disc.getCentreX(), disc.getCentreY(), inner, inner,
-                           0.0f, rotaryStartAngle, angle, true);
-        g.setColour (accent);
-        g.strokePath (arc, juce::PathStrokeType (juce::jmax (2.0f, diameter * 0.07f),
-                                                 juce::PathStrokeType::curved,
-                                                 juce::PathStrokeType::rounded));
-    }
-
-    // Pointer from the centre to the rim.
+    // Pointer from the centre to the rim: black on a hero, accent elsewhere.
     const float pointerLength = inner * 0.72f;
     const juce::Point<float> tip (disc.getCentreX() + pointerLength * std::sin (angle),
                                   disc.getCentreY() - pointerLength * std::cos (angle));
-    g.setColour (accent);
-    g.drawLine (juce::Line<float> (disc.getCentre(), tip), juce::jmax (1.5f, diameter * 0.03f));
+    g.setColour (marker);
+    g.drawLine (juce::Line<float> (disc.getCentre(), tip), juce::jmax (1.5f, diameter * 0.035f));
 }
 
 void UiLookAndFeel::drawComboBox (juce::Graphics& g, int width, int height, bool,
@@ -113,8 +152,10 @@ void UiLookAndFeel::drawToggleButton (juce::Graphics& g, juce::ToggleButton& but
 {
     auto r = button.getLocalBounds().toFloat();
     const float boxSize = juce::jmin (r.getHeight() - 4.0f, 22.0f);
-    auto box = juce::Rectangle<float> (0.0f, 0.0f, boxSize, boxSize)
-                   .withCentre ({ r.getCentreX(), r.getCentreY() });
+    // Left-aligned tick box in the header; the text follows it.
+    const auto box = juce::Rectangle<float> (r.getX() + 2.0f,
+                                             r.getCentreY() - boxSize * 0.5f,
+                                             boxSize, boxSize);
 
     g.setColour (button.getToggleState() ? UiTheme::accent : UiTheme::panel);
     g.fillRect (box);

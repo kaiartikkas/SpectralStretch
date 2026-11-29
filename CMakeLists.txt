@@ -61,6 +61,7 @@ target_sources(SpectralStretch
         Source/Partials.cpp
         Source/Shaping.cpp
         Source/Leakage.cpp
+        Source/UiControlSpec.h
         Source/UiLookAndFeel.h
         Source/UiLookAndFeel.cpp
         Source/UiWaveform.h
@@ -159,6 +160,7 @@ if(SPECTRALSTRETCH_BUILD_TESTS)
         Source/Partials.cpp
         Source/Shaping.cpp
         Source/Leakage.cpp
+        Source/UiControlSpec.h
         Source/UiLookAndFeel.h
         Source/UiLookAndFeel.cpp
         Source/UiWaveform.h
@@ -209,6 +211,7 @@ if(SPECTRALSTRETCH_BUILD_TESTS)
         Source/Partials.cpp
         Source/Shaping.cpp
         Source/Leakage.cpp
+        Source/UiControlSpec.h
         Source/UiLookAndFeel.h
         Source/UiLookAndFeel.cpp
         Source/UiWaveform.h

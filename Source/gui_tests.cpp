@@ -1,25 +1,29 @@
 /*
   gui_tests — headless GUI contract for the fresh SpectralStretch editor
-  (task 18, extended by task 19).
+  (task 18, extended by tasks 19 and 20).
 
   No ComponentPeer, no X display: the editor is created directly from the
   processor, sized, laid out and painted into Images. Hard gates:
-    1. editor contract (non-null, resizable, 1280x720 default, 960x540 min)
+    1. editor contract (non-null, resizable, 1120x640 default, 800x450 min)
     2. every APVTS parameter has exactly one bound control
     3. control types (Phase Decorrelation / Residual / Release rotary;
-       Bank / FFT / Interpolation ComboBox)
+       Bank / FFT / Interpolation / Pluck Curve ComboBox)
     4. combo selection sync for every choice value (incl. bank 512 and
        FFT 32768) — the reported highlight bug
     5. tooltips (every interactive control has a one-line ASCII tooltip)
-    6. importance hierarchy (Speed hero; large/medium/small tiers ordered;
-       small dials carry the white accent; normals are magenta)
+    6. importance hierarchy (heroes Speed/Refractor/Cutoff/Blur, the four
+       largest; 128/92/72/56 at the default and 96/68/56/44 at the minimum;
+       the deltas stay obvious; small dials white, medium/large magenta)
     7. unit-bearing values (st / s / % / dB / dB/oct / Off; integer values)
-    8. pluck choice names Plucked / Bloom
-    9. geometry (spectrograph 10-20 % width, >=90 % height, right; knobs
-       >=56 px and ~square; no zero-size / out-of-bounds visible child)
-   10. no zoom control/component in the waveform area
-   11. ASCII-only visible Label/Button/Combo text
-   12. snapshots at 960x540 / 1280x720 / 1600x900 (non-blank; advisory PNGs)
+    8. pluck choice names 'Plucked 1/h' / 'Bloom linear'
+    9. arcs: `arcFrom` table, inverted Sine Limiter, Seed `noArc`; hero
+       style white disc / black marker / magenta arc / no ring
+   10. geometry (spectrograph 14-18 % width, >=90 % height, right; waveform
+       >=20 % height; knobs square, >=56 px default / >=44 px minimum; no
+       overlap / zero-size / out-of-bounds visible child)
+   11. no zoom control/component in the waveform area
+   12. ASCII-only visible Label/Button/Combo text
+   13. snapshots at 800x450 / 1120x640 / 1600x900 (non-blank; advisory PNGs)
 
   Exit code 0 = all hard gates pass. The PNGs are written to
   build/gui-snapshots/ for the user, never compared pixel-by-pixel.
@@ -133,18 +137,18 @@ int main()
 
     check (proc.hasEditor(), "editor: hasEditor() == true");
     check (editor->isResizable(), "editor: resizable");
-    check (editor->getWidth() == 1280 && editor->getHeight() == 720,
-           juce::String ("editor: default size 1280x720 (actual ")
+    check (editor->getWidth() == 1120 && editor->getHeight() == 640,
+           juce::String ("editor: default size 1120x640 (actual ")
                + juce::String (editor->getWidth()) + "x" + juce::String (editor->getHeight()) + ")");
     check (editor->getWidth() > editor->getHeight(), "editor: horizontal (width > height)");
     check (editor->getConstrainer() != nullptr, "editor: has a size constrainer");
     if (auto* constrainer = editor->getConstrainer())
     {
-        check (constrainer->getMinimumWidth() == 960 && constrainer->getMinimumHeight() == 540,
-               "editor: minimum size 960x540");
+        check (constrainer->getMinimumWidth() == 800 && constrainer->getMinimumHeight() == 450,
+               "editor: minimum size 800x450");
     }
 
-    editor->setSize (1280, 720);
+    editor->setSize (1120, 640);
 
     std::vector<juce::Component*> all;
     collect (*editor, all);
@@ -162,24 +166,18 @@ int main()
 
         const auto id = ranged->getParameterID();
         int matches = 0;
-        juce::Component* found = nullptr;
         for (auto* c : all)
             if (c->getComponentID() == id
                 && (dynamic_cast<juce::Slider*> (c) != nullptr
                     || dynamic_cast<juce::ComboBox*> (c) != nullptr
                     || dynamic_cast<juce::ToggleButton*> (c) != nullptr))
-            {
                 ++matches;
-                found = c;
-            }
 
         if (matches != 1)
             check (false, "parameter '" + id + "' bound exactly once (found "
                               + juce::String (matches) + ")");
         else
             ++boundParams;
-
-        juce::ignoreUnused (found);
     }
     check (boundParams == paramCount && paramCount > 0,
            "parameters: " + juce::String (boundParams) + "/" + juce::String (paramCount)
@@ -199,7 +197,7 @@ int main()
         check (s != nullptr && isRotary (*s),
                juce::String ("control type: '") + id + "' is a rotary Slider");
     }
-    for (const char* id : { "bankSize", "fftSize", "interpolationMode" })
+    for (const char* id : { "bankSize", "fftSize", "interpolationMode", "pluckCurve" })
     {
         auto* c = findControl (id);
         check (dynamic_cast<juce::ComboBox*> (c) != nullptr,
@@ -217,7 +215,15 @@ int main()
 #endif
     };
 
-    for (const char* id : { "bankSize", "fftSize", "interpolationMode" })
+    auto restoreDefaults = [&] ()
+    {
+        for (auto* p : proc.getParameters())
+            if (auto* ranged = dynamic_cast<juce::RangedAudioParameter*> (p))
+                ranged->setValueNotifyingHost (ranged->getDefaultValue());
+        pump();
+    };
+
+    for (const char* id : { "bankSize", "fftSize", "interpolationMode", "pluckCurve" })
     {
         auto* combo = dynamic_cast<juce::ComboBox*> (findControl (id));
         auto* choice = dynamic_cast<juce::AudioParameterChoice*> (
@@ -286,6 +292,7 @@ int main()
                 }
         }
     }
+    restoreDefaults();
 
     //======================================================================
     // 4b. Unit-bearing value text (task 19). These read the parameters'
@@ -350,8 +357,8 @@ int main()
     checkText ("blurTension", "+50 %");
     setValue ("blurTension", 0.0f);
 
-    check (textOf ("pluckCurve") == "Plucked",
-           "pluck curve: default choice text is 'Plucked'");
+    check (textOf ("pluckCurve") == "Plucked 1/h",
+           "pluck curve: default choice text is 'Plucked 1/h'");
 
     //======================================================================
     // 4c. Every interactive control carries a one-line ASCII tooltip.
@@ -381,8 +388,8 @@ int main()
                + " interactive controls have a one-line ASCII tooltip");
 
     //======================================================================
-    // 4d. Importance hierarchy (task 19). At the 1280x720 default the tier
-    //     diameters are exact; smaller windows scale but stay ordered.
+    // 4d. Importance hierarchy (task 20). Four heroes; the tier diameters are
+    //     128/92/72/56 at the 1120x640 default and 96/68/56/44 at 800x450.
     auto knobOf = [&] (const char* id) -> juce::Slider*
     {
         return dynamic_cast<juce::Slider*> (findControl (id));
@@ -393,106 +400,218 @@ int main()
         return s != nullptr ? juce::jmin (s->getWidth(), s->getHeight()) : 0;
     };
 
-    struct TierSpec { const char* id; int lo; int hi; };
-    const TierSpec largeTier[] = {
-        { "pitch", 88, 96 }, { "formantSemis", 88, 96 }, { "refractor", 88, 96 },
-        { "cutoff", 88, 96 }, { "residual", 88, 96 }, { "release", 88, 96 } };
-    const TierSpec mediumTier[] = {
-        { "phaseDecorrelation", 72, 80 }, { "blurAmount", 72, 80 },
-        { "spectralTilt", 72, 80 }, { "balance", 72, 80 },
-        { "sineLimiterThreshold", 72, 80 }, { "mix", 72, 80 },
-        { "gain", 72, 80 }, { "cloneAmount", 72, 80 } };
-    const TierSpec smallTier[] = {
-        { "cloneShift", 56, 64 }, { "cloneSpread", 56, 64 },
-        { "combSweep", 56, 64 }, { "combNotches", 56, 64 },
-        { "combRate", 56, 64 }, { "blurWidth", 56, 64 },
-        { "blurTension", 56, 64 }, { "pluckAmount", 56, 64 },
-        { "seed", 56, 64 } };
+    const char* heroIDs[]   = { "speed", "refractor", "cutoff", "blurAmount" };
+    const char* largeIDs[]  = { "pitch", "formantSemis", "residual", "release" };
+    const char* mediumIDs[] = { "phaseDecorrelation", "spectralTilt", "balance",
+                                "sineLimiterThreshold", "mix", "gain", "cloneAmount" };
+    const char* smallIDs[]  = { "cloneShift", "cloneSpread", "combSweep", "combNotches",
+                                "combRate", "blurWidth", "blurTension", "pluckAmount",
+                                "seed" };
 
-    const int speedSize = knobSize ("speed");
-    check (speedSize >= 112 && speedSize <= 120,
-           "hierarchy: Speed is the hero (" + juce::String (speedSize) + " px, 112-120)");
-    bool largest = speedSize > 0;
+    auto checkTiers = [&] (const juce::String& where, int hero, int large, int medium, int small)
+    {
+        bool ok = true;
+        const auto expect = [&] (const char* const* ids, int n, int want, const char* tier)
+        {
+            for (int i = 0; i < n; ++i)
+            {
+                const int s = knobSize (ids[i]);
+                if (s != want)
+                {
+                    check (false, "hierarchy at " + where + ": '" + juce::String (ids[i])
+                                      + "' is " + juce::String (s) + " px, expected "
+                                      + juce::String (want) + " (" + tier + ")");
+                    ok = false;
+                }
+            }
+        };
+        expect (heroIDs, (int) (sizeof (heroIDs) / sizeof (heroIDs[0])), hero, "hero");
+        expect (largeIDs, (int) (sizeof (largeIDs) / sizeof (largeIDs[0])), large, "large");
+        expect (mediumIDs, (int) (sizeof (mediumIDs) / sizeof (mediumIDs[0])), medium, "medium");
+        expect (smallIDs, (int) (sizeof (smallIDs) / sizeof (smallIDs[0])), small, "small");
+
+        check (ok, "hierarchy at " + where + ": tiers are " + juce::String (hero) + "/"
+                       + juce::String (large) + "/" + juce::String (medium) + "/"
+                       + juce::String (small) + " px (hero/large/medium/small)");
+        check (hero >= large + 20 && large >= medium + 8 && medium >= small + 8,
+               "hierarchy at " + where + ": deltas are obvious (hero >= large+20, large >= medium+8, "
+                   "medium >= small+8)");
+    };
+
+    checkTiers ("1120x640", 128, 92, 72, 56);
+
+    // Exactly the four heroes, all larger than every non-hero dial.
+    int heroCount = 0;
+    bool heroesMatch = true;
     for (auto* c : all)
         if (auto* s = dynamic_cast<juce::Slider*> (c))
-            if (s->getComponentID() != "speed")
-                largest = largest && speedSize > juce::jmin (s->getWidth(), s->getHeight());
-    check (largest, "hierarchy: Speed is the largest knob");
+            if (s->getProperties().getWithDefault ("tier", "") == "hero")
+            {
+                ++heroCount;
+                bool known = false;
+                for (const char* id : heroIDs)
+                    known = known || s->getComponentID() == id;
+                if (! known)
+                {
+                    check (false, "hierarchy: unexpected hero '" + s->getComponentID() + "'");
+                    heroesMatch = false;
+                }
+            }
+    check (heroCount == 4 && heroesMatch,
+           "hierarchy: exactly four heroes (Speed, Refractor, Cutoff, Blur)");
 
-    auto checkTier = [&] (const TierSpec& spec, const char* name)
-    {
-        const int size = knobSize (spec.id);
-        check (size >= spec.lo && size <= spec.hi,
-               juce::String ("hierarchy: '") + spec.id + "' is " + name + " ("
-                   + juce::String (size) + " px, " + juce::String (spec.lo) + "-"
-                   + juce::String (spec.hi) + ")");
-        return size;
-    };
-    int largestLarge = 0, smallestLarge = 100000;
-    for (const auto& spec : largeTier)
-    {
-        const int s = checkTier (spec, "large");
-        largestLarge = juce::jmax (largestLarge, s);
-        smallestLarge = juce::jmin (smallestLarge, s);
-    }
-    int largestMedium = 0, smallestMedium = 100000;
-    for (const auto& spec : mediumTier)
-    {
-        const int s = checkTier (spec, "medium");
-        largestMedium = juce::jmax (largestMedium, s);
-        smallestMedium = juce::jmin (smallestMedium, s);
-    }
-    int largestSmall = 0, smallestSmall = 100000;
-    for (const auto& spec : smallTier)
-    {
-        const int s = checkTier (spec, "small");
-        largestSmall = juce::jmax (largestSmall, s);
-        smallestSmall = juce::jmin (smallestSmall, s);
-    }
-    check (speedSize > largestLarge && smallestLarge > largestMedium
-               && smallestMedium > largestSmall,
-           "hierarchy: tier sizes are strictly ordered hero > large > medium > small");
-
-    // Accent markers are display properties/colours, not pixel checks.
-    bool accentsOk = true;
-    for (const auto& spec : smallTier)
-    {
-        auto* s = knobOf (spec.id);
-        if (s == nullptr
-            || s->getProperties().getWithDefault ("accent", "") != "white"
-            || s->findColour (juce::Slider::rotarySliderFillColourId) != UiTheme::accentWhite)
-        {
-            check (false, juce::String ("accent: small knob '") + spec.id + "' is not white");
-            accentsOk = false;
-        }
-    }
-    auto normalMagenta = [&] (const char* id)
-    {
-        auto* s = knobOf (id);
-        return s != nullptr
-            && s->getProperties().getWithDefault ("accent", "") == "magenta"
-            && s->findColour (juce::Slider::rotarySliderFillColourId) == UiTheme::accent;
-    };
-    for (const char* id : { "speed", "pitch", "cutoff", "phaseDecorrelation", "mix" })
-        if (! normalMagenta (id))
-        {
-            check (false, juce::String ("accent: normal knob '") + id + "' is not magenta");
-            accentsOk = false;
-        }
-    check (accentsOk, "accent: small dials white, normal dials magenta (no green)");
-    check (UiTheme::accent != juce::Colour (0xff7bd34f),
-           "accent: the old green is gone");
-    check (knobOf ("speed") != nullptr
-               && (bool) knobOf ("speed")->getProperties().getWithDefault ("heroRing", false),
-           "hierarchy: Speed carries the highlighted hero ring");
+    int largestNonHero = 0;
+    for (auto* c : all)
+        if (auto* s = dynamic_cast<juce::Slider*> (c))
+            if (s->getProperties().getWithDefault ("tier", "") != "hero")
+                largestNonHero = juce::jmax (largestNonHero,
+                                             juce::jmin (s->getWidth(), s->getHeight()));
+    check (knobSize ("speed") > largestNonHero && knobSize ("blurAmount") > largestNonHero,
+           "hierarchy: every hero is larger than every non-hero dial");
 
     //======================================================================
-    // 4e. Pluck choice names (IDs/indices/engine unchanged).
+    // 4e. Arc properties and knob style (task 20).
+    struct ArcSpec { const char* id; float from; };
+    const ArcSpec arcSpecs[] = {
+        { "speed", 0.5f }, { "pitch", 0.5f }, { "formantSemis", 0.5f },
+        { "cloneShift", 0.5f }, { "gain", 0.5f }, { "balance", 0.5f },
+        { "spectralTilt", 0.5f }, { "blurTension", 0.5f },
+        { "sineLimiterThreshold", 1.0f },
+        { "residual", 0.0f }, { "cutoff", 0.0f }, { "blurAmount", 0.0f },
+        { "refractor", 0.0f }, { "mix", 0.0f }, { "phaseDecorrelation", 0.0f },
+        { "cloneAmount", 0.0f }, { "combSweep", 0.0f }, { "blurWidth", 0.0f },
+        { "pluckAmount", 0.0f }, { "combNotches", 0.0f }, { "combRate", 0.0f },
+        { "cloneSpread", 0.0f }
+    };
+
+    bool arcsOk = true;
+    for (const auto& spec : arcSpecs)
+    {
+        auto* s = knobOf (spec.id);
+        if (s == nullptr || std::abs (UiKnob::arcFrom (*s) - spec.from) > 1.0e-4f)
+        {
+            check (false, juce::String ("arc: '") + spec.id + "' arcFrom is "
+                              + (s != nullptr ? juce::String (UiKnob::arcFrom (*s), 3)
+                                              : juce::String ("<no slider>"))
+                              + ", expected " + juce::String (spec.from, 3));
+            arcsOk = false;
+        }
+    }
+    check (arcsOk, "arc: every arcFrom value matches the meaningful-floor table");
+
+    auto* seedSlider = knobOf ("seed");
+    check (seedSlider != nullptr && ! UiKnob::drawsArc (*seedSlider)
+               && (bool) seedSlider->getProperties().getWithDefault ("noArc", false),
+           "arc: Seed draws no arc (noArc)");
+
+    bool otherArcs = true;
+    for (auto* c : all)
+        if (auto* s = dynamic_cast<juce::Slider*> (c))
+            if (s->getComponentID() != "seed" && ! UiKnob::drawsArc (*s))
+                otherArcs = false;
+    check (otherArcs, "arc: only Seed suppresses its arc");
+
+    // At the floor the arc is empty, not a full ring (checked through the
+    // parameter position and the same helper the LookAndFeel uses).
+    restoreDefaults();
+    auto paramPos = [&] (const char* id) -> float
+    {
+        auto* p = proc.apvts.getParameter (id);
+        return p != nullptr ? p->getValue() : -1.0f;   // getValue() is already 0..1
+    };
+    int arcChecks = 0;
+    bool floorOk = true;
+    for (const auto& spec : arcSpecs)
+    {
+        auto* s = knobOf (spec.id);
+        if (s == nullptr)
+            continue;
+        const bool expectVisible = std::abs (paramPos (spec.id) - spec.from) > 1.0e-3f;
+        const bool visible = UiKnob::hasVisibleArc (*s);
+        if (visible != expectVisible)
+        {
+            check (false, juce::String ("arc: '") + spec.id + "' visible-arc state is "
+                              + (visible ? "on" : "off") + ", expected "
+                              + (expectVisible ? "on" : "off"));
+            floorOk = false;
+        }
+        ++arcChecks;
+    }
+    check (floorOk && arcChecks > 0,
+           "arc: at the floor the arc is empty (and fills from the floor otherwise)");
+
+    auto* limiter = knobOf ("sineLimiterThreshold");
+    if (limiter != nullptr)
+    {
+        setValue ("sineLimiterThreshold", -40.0f);
+        pump();
+        check (std::abs (UiKnob::arcFrom (*limiter) - 1.0f) < 1.0e-4f
+                   && UiKnob::hasVisibleArc (*limiter)
+                   && paramPos ("sineLimiterThreshold") < 1.0f,
+               "arc: Sine Limiter is inverted (0 dB at the right, fills leftwards)");
+        restoreDefaults();
+    }
+    else
+    {
+        check (false, "arc: Sine Limiter slider exists");
+    }
+
+    // Hero style: white disc + black marker + magenta arc, no ring.
+    bool heroStyleOk = true;
+    for (const char* id : heroIDs)
+    {
+        auto* s = knobOf (id);
+        if (s == nullptr
+            || ! (bool) s->getProperties().getWithDefault ("heroStyle", false)
+            || UiKnob::discColour (*s) != juce::Colours::white
+            || UiKnob::markerColour (*s) != juce::Colours::black
+            || UiKnob::arcColour (*s) != UiTheme::accent
+            || s->getProperties().contains ("heroRing"))
+        {
+            check (false, juce::String ("hero style: '") + id
+                              + "' is not white-disc / black-marker / magenta-arc / no-ring");
+            heroStyleOk = false;
+        }
+    }
+    check (heroStyleOk, "hero style: white disc, black marker, magenta arc, no hero ring");
+
+    bool tierStyleOk = true;
+    for (const char* id : largeIDs)
+    {
+        auto* s = knobOf (id);
+        if (s == nullptr || UiKnob::discColour (*s) != UiTheme::panel
+            || UiKnob::markerColour (*s) != UiTheme::accent
+            || UiKnob::arcColour (*s) != UiTheme::accent
+            || (bool) s->getProperties().getWithDefault ("heroStyle", false))
+            tierStyleOk = false;
+    }
+    for (const char* id : mediumIDs)
+    {
+        auto* s = knobOf (id);
+        if (s == nullptr || UiKnob::discColour (*s) != UiTheme::panel
+            || UiKnob::markerColour (*s) != UiTheme::accent
+            || UiKnob::arcColour (*s) != UiTheme::accent)
+            tierStyleOk = false;
+    }
+    for (const char* id : smallIDs)
+    {
+        auto* s = knobOf (id);
+        if (s == nullptr || UiKnob::discColour (*s) != UiTheme::panel
+            || UiKnob::markerColour (*s) != UiTheme::accentWhite
+            || UiKnob::arcColour (*s) != UiTheme::accentWhite)
+            tierStyleOk = false;
+    }
+    check (tierStyleOk, "accent: small dials white, medium/large dials magenta (dark disc)");
+    check (UiTheme::accent != juce::Colour (0xff7bd34f),
+           "accent: the old green is gone");
+
+    //======================================================================
+    // 4f. Pluck choice names (IDs/indices/engine unchanged; display only).
     if (auto* choice = dynamic_cast<juce::AudioParameterChoice*> (
             proc.apvts.getParameter ("pluckCurve")))
     {
-        check (choice->choices == juce::StringArray { "Plucked", "Bloom" },
-               "pluck: choices are 'Plucked' / 'Bloom'");
+        check (choice->choices == juce::StringArray { "Plucked 1/h", "Bloom linear" },
+               "pluck: choices are 'Plucked 1/h' / 'Bloom linear'");
     }
     else
     {
@@ -501,9 +620,13 @@ int main()
     if (auto* combo = dynamic_cast<juce::ComboBox*> (findControl ("pluckCurve")))
     {
         check (combo->getNumItems() == 2
-                   && combo->getItemText (0) == "Plucked"
-                   && combo->getItemText (1) == "Bloom",
-               "pluck: ComboBox items are 'Plucked' / 'Bloom'");
+                   && combo->getItemText (0) == "Plucked 1/h"
+                   && combo->getItemText (1) == "Bloom linear",
+               "pluck: ComboBox items are 'Plucked 1/h' / 'Bloom linear'");
+        check (combo->getTooltip().contains ("tau(h)")
+                   && combo->getTooltip().contains ("min(h,8)")
+                   && combo->getTooltip().containsIgnoreCase ("exponential"),
+               "pluck: tooltip states the hyperbolic/linear time constants");
     }
     else
     {
@@ -511,30 +634,42 @@ int main()
     }
 
     // Restore defaults after the value/choice probes (snapshots show defaults).
-    for (auto* p : proc.getParameters())
-        if (auto* ranged = dynamic_cast<juce::RangedAudioParameter*> (p))
-            ranged->setValueNotifyingHost (ranged->getDefaultValue());
-    pump();
+    restoreDefaults();
 
     //======================================================================
-    // 5. Geometry.
+    // 5. Geometry: displays plus in-bounds, circular, non-overlapping controls.
     auto* spectro = findControl ("spectrograph");
     auto* waveform = findControl ("waveform");
     check (spectro != nullptr && spectro->isVisible(), "geometry: spectrograph exists and is visible");
     check (waveform != nullptr && waveform->isVisible(), "geometry: waveform exists and is visible");
 
-    if (spectro != nullptr)
+    auto checkDisplays = [&] (const juce::String& where)
     {
-        const auto b = spectro->getBounds();
-        const float widthPct = 100.0f * (float) b.getWidth() / (float) editor->getWidth();
-        const float heightPct = 100.0f * (float) b.getHeight() / (float) editor->getHeight();
-        check (widthPct >= 10.0f && widthPct <= 20.0f,
-               "geometry: spectrograph width " + juce::String (widthPct, 2) + " % of editor (10-20)");
-        check (heightPct >= 90.0f,
-               "geometry: spectrograph height " + juce::String (heightPct, 2) + " % of editor (>=90)");
-        check (b.getX() > editor->getWidth() / 2,
-               "geometry: spectrograph is on the right");
-    }
+        if (spectro == nullptr || waveform == nullptr)
+            return;
+        const float waveHpct = 100.0f * (float) waveform->getHeight() / (float) editor->getHeight();
+        const float waveWpct = 100.0f * (float) waveform->getWidth() / (float) editor->getWidth();
+        const float specWpct = 100.0f * (float) spectro->getWidth() / (float) editor->getWidth();
+        const float specHpct = 100.0f * (float) spectro->getHeight() / (float) editor->getHeight();
+
+        check (waveHpct >= 20.0f,
+               "displays at " + where + ": waveform height " + juce::String (waveHpct, 2)
+                   + " % of editor (>=20)");
+        check (waveWpct >= 55.0f,
+               "displays at " + where + ": waveform width " + juce::String (waveWpct, 2)
+                   + " % of editor (>=55)");
+        check (specWpct >= 14.0f && specWpct <= 18.0f,
+               "displays at " + where + ": spectrograph width " + juce::String (specWpct, 2)
+                   + " % of editor (14-18)");
+        check (specHpct >= 90.0f,
+               "displays at " + where + ": spectrograph height " + juce::String (specHpct, 2)
+                   + " % of editor (>=90)");
+        check (spectro->getX() > waveform->getRight(),
+               "displays at " + where + ": spectrograph is right of the waveform");
+    };
+
+    editor->setSize (1120, 640);
+    checkDisplays ("1120x640");
 
     int knobCount = 0;
     int minKnob = 100000;
@@ -549,8 +684,7 @@ int main()
         const int h = s->getHeight();
         minKnob = juce::jmin (minKnob, juce::jmin (w, h));
         const float ratio = (float) juce::jmin (w, h) / (float) juce::jmax (1, juce::jmax (w, h));
-        const bool square = ratio >= 0.85f;
-        if (! (w >= 56 && h >= 56 && square))
+        if (! (w >= 56 && h >= 56 && ratio >= 0.85f))
         {
             check (false, "geometry: knob '" + s->getComponentID() + "' is "
                               + juce::String (w) + "x" + juce::String (h));
@@ -558,8 +692,32 @@ int main()
         }
     }
     check (knobsOk && knobCount > 0,
-           "geometry: " + juce::String (knobCount) + " rotary knobs are >=56 px and ~square (min "
+           "geometry: " + juce::String (knobCount) + " rotary knobs are >=56 px and ~square at 1120x640 (min "
                + juce::String (minKnob) + " px)");
+
+    auto checkNoOverlap = [&] (const juce::String& where)
+    {
+        std::vector<juce::Component*> interactive;
+        for (auto* c : all)
+            if (c->isVisible()
+                && (dynamic_cast<juce::Slider*> (c) != nullptr
+                    || dynamic_cast<juce::ComboBox*> (c) != nullptr
+                    || dynamic_cast<juce::ToggleButton*> (c) != nullptr))
+                interactive.push_back (c);
+
+        bool overlapOk = true;
+        for (size_t i = 0; i < interactive.size(); ++i)
+            for (size_t j = i + 1; j < interactive.size(); ++j)
+                if (interactive[i]->getBounds().intersects (interactive[j]->getBounds()))
+                {
+                    check (false, "geometry at " + where + ": controls '"
+                                      + interactive[i]->getComponentID() + "' and '"
+                                      + interactive[j]->getComponentID() + "' overlap");
+                    overlapOk = false;
+                }
+        check (overlapOk, "geometry at " + where + ": no two interactive controls overlap");
+    };
+    checkNoOverlap ("1120x640");
 
     bool boundsOk = true;
     for (auto* c : all)
@@ -580,11 +738,14 @@ int main()
     }
     check (boundsOk, "geometry: no zero-size or out-of-bounds visible child");
 
-    // Same geometry contract at the minimum and a large size.
+    // Same contract at the minimum and a large size; the min-window tier
+    // hierarchy is pinned explicitly.
     bool otherSizesOk = true;
-    for (const auto size : { std::pair<int, int> { 960, 540 }, std::pair<int, int> { 1600, 900 } })
+    for (const auto size : { std::pair<int, int> { 800, 450 }, std::pair<int, int> { 1600, 900 } })
     {
         editor->setSize (size.first, size.second);
+        checkDisplays (juce::String (size.first) + "x" + juce::String (size.second));
+
         for (auto* c : all)
         {
             if (c == editor.get() || ! c->isVisible())
@@ -606,7 +767,9 @@ int main()
                 continue;
             const int w = s->getWidth();
             const int h = s->getHeight();
-            if (w < 56 || h < 56 || (float) juce::jmin (w, h) / (float) juce::jmax (1, juce::jmax (w, h)) < 0.85f)
+            const int floor = (size.first == 800) ? 44 : 56;
+            if (w < floor || h < floor
+                || (float) juce::jmin (w, h) / (float) juce::jmax (1, juce::jmax (w, h)) < 0.85f)
             {
                 otherSizesOk = false;
                 check (false, "geometry: knob '" + s->getComponentID() + "' is "
@@ -614,9 +777,15 @@ int main()
                                   + juce::String (size.first) + "x" + juce::String (size.second));
             }
         }
+        checkNoOverlap (juce::String (size.first) + "x" + juce::String (size.second));
+
+        if (size.first == 800)
+            checkTiers ("800x450", 96, 68, 56, 44);
     }
-    check (otherSizesOk, "geometry: 960x540 and 1600x900 also in-bounds with >=56 px square knobs");
-    editor->setSize (1280, 720);
+    check (otherSizesOk, "geometry: 800x450 and 1600x900 are in-bounds with circular knobs "
+                         "(>=44 px at the minimum, >=56 px above it)");
+    editor->setSize (1120, 640);
+    restoreDefaults();
 
     //======================================================================
     // 6. No zoom control/component in the waveform area (or anywhere).
@@ -681,15 +850,10 @@ int main()
     check (asciiOk, "ASCII: all " + juce::String (textCount) + " visible texts are ASCII-only");
 
     //======================================================================
-    // 8. Render at the three sizes and write advisory PNG snapshots.
-    //    Restore the parameter defaults first so the snapshots show the
-    //    default UI (the combo-sync test above left 512 / 32768 selected).
-    for (auto* p : proc.getParameters())
-        if (auto* ranged = dynamic_cast<juce::RangedAudioParameter*> (p))
-            ranged->setValueNotifyingHost (ranged->getDefaultValue());
-    pump();
+    // 8. Render at the three contract sizes and write advisory PNG snapshots.
+    restoreDefaults();
 
-    const struct { int w, h; } sizes[] = { { 960, 540 }, { 1280, 720 }, { 1600, 900 } };
+    const struct { int w, h; } sizes[] = { { 800, 450 }, { 1120, 640 }, { 1600, 900 } };
     juce::File dir (GUI_SNAPSHOT_DIR);
     dir.createDirectory();
 

@@ -131,12 +131,14 @@ Expected: **3/3**
 2. `vst3smoke` — a headless in-process VST3 host: discovers, instantiates, round-trips
    parameters, renders 1 s, checks `hasEditor() == true`, and creates/sizes/paints the real
    editor into an Image.
-3. `gui_tests` — the headless GUI contract: editor size/resizability, one bound control per
-   APVTS parameter, control types (rotary dials and combos), combo selection sync for every
-   choice value (including bank 512 and FFT 32768), the horizontal geometry (narrow right
-   spectrograph, large square knobs, in-bounds children), no zoom controls, ASCII-only
-   visible text, and non-blank renders at 960x540 / 1280x720 / 1600x900. The PNG snapshots
-   in `build/gui-snapshots/` are advisory artefacts.
+3. `gui_tests` — the headless GUI contract: editor size/resizability (1120x640 default,
+   800x450 minimum), one bound control per APVTS parameter, control types (rotary dials
+   and combos), combo selection sync for every choice value (including bank 512 and FFT
+   32768), the four-hero hierarchy and tier sizes, arc floors and hero styling, the
+   horizontal geometry (tall waveform, narrow right spectrograph, square knobs, in-bounds
+   non-overlapping children), no zoom controls, ASCII-only visible text, and non-blank
+   renders at 800x450 / 1120x640 / 1600x900. The PNG snapshots in `build/gui-snapshots/`
+   are advisory artefacts.
 
 The battery prints `PASS` / `FAIL` / `KNOWN-ISSUE` lines; only `FAIL` fails the run.
 
@@ -206,10 +208,11 @@ host (or its plugin host process) before replacing the `.so`.
 | `Source/Leakage.cpp` | leakage-corrected peak re-estimation (step 4 pass 1b) |
 | `Source/Shaping.cpp` | limiter, gate, tilt, envelope lock, blur (steps 4–6) |
 | `Source/PluginProcessor.{h,cpp}` | JUCE processor, parameter layout, real editor factory |
-| `Source/UiLookAndFeel.{h,cpp}` | dark flat theme, large circular rotary knobs |
-| `Source/UiEditor.{h,cpp}` | horizontal editor, 7-column bound-control grid |
+| `Source/UiControlSpec.h` | display metadata: hero tiers, labels, arc floors |
+| `Source/UiLookAndFeel.{h,cpp}` | dark flat theme, circular rotary knobs, arc floors + hero style |
+| `Source/UiEditor.{h,cpp}` | horizontal editor, hero block + compact 10-column bound-control grid |
 | `Source/UiWaveform.{h,cpp}` | whole-buffer input history display (no zoom) |
-| `Source/UiSpectrograph.{h,cpp}` | narrow right spectrograph strip (task 19 placeholder) |
+| `Source/UiSpectrograph.{h,cpp}` | narrow right spectrograph strip (task 20 placeholder; rendering in task 21) |
 | `Source/run_tests.cpp` | the offline oracle / WAV renderer |
 | `Source/vst3smoke.cpp` | headless VST3 host harness (real editor) |
 | `Source/gui_tests.cpp` | headless GUI contract + advisory snapshots |

@@ -254,7 +254,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout SpectralStretchAudioProcesso
             .withStringFromValueFunction ([] (float v, int) { return percentText (v); })));
     params.push_back (std::make_unique<juce::AudioParameterChoice> (
         juce::ParameterID { "pluckCurve", 1 }, "Pluck Curve",
-        juce::StringArray { "Plucked", "Bloom" }, 0));
+        juce::StringArray { "Plucked 1/h", "Bloom linear" }, 0));
 
     // (task 05b) Spectral gate (SpectralSuite-style): replaces the old floor + loudness
     // gates. Cutoff 0 = OFF (exact no-op; the reference's 0.6 is deliberately not used so the
@@ -347,7 +347,7 @@ juce::String SpectralStretchAudioProcessor::getParameterTooltip (const juce::Str
     if (parameterID == "refractor")              return "Per-partial frequency refraction amount (%).";
     if (parameterID == "release")                return "Exponential partial release time in seconds (0-1.5 s).";
     if (parameterID == "pluckAmount")            return "Pluck depth: rank-dependent partial decay (%).";
-    if (parameterID == "pluckCurve")             return "Pluck curve: Plucked (bright to dull) or Bloom (highs ring).";
+    if (parameterID == "pluckCurve")             return "Pluck curve: tau(h)=release/(1+a*h) (Plucked 1/h) or release*(1+3a*min(h,8)/8) (Bloom linear); amplitude decay is exponential in both.";
     if (parameterID == "residual")               return "Measured residual noise layer level (%).";
     if (parameterID == "phaseDecorrelation")     return "Randomise partial phases across the stereo field (%).";
     if (parameterID == "cloneAmount")            return "Harmonic clone level (%).";
