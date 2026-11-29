@@ -3,7 +3,13 @@
 A spectral time-stretcher: freeze, stretch, shift and reshape sound by resynthesising its
 tones.
 
-**[Download here](https://github.com/kaiartikkas/SpectralStretch/releases)**
+> **Pre-alpha / internal build.** This v7 fork is an **internal pre-alpha**: features and
+> layout may still change, and nothing is tagged or published until the maintainer decides
+> to. The **public build remains v1**; treat every build from this tree as a preview, not a
+> stable release.
+
+**[Releases page](https://github.com/kaiartikkas/SpectralStretch/releases)** - pre-alpha
+builds for Linux, Windows and macOS, when they have been tagged.
 
 ![The SpectralStretch editor at its default 1120 x 640 size](docs/screenshot-1120x640.png)
 
@@ -33,14 +39,16 @@ It ships as a VST3 plugin and as a standalone application for Linux, Windows and
 
 ## Download and install
 
-**[Download here](https://github.com/kaiartikkas/SpectralStretch/releases)** - the release
-page with the Linux tarball, the Windows zip/installer and the macOS package.
+**[Releases page](https://github.com/kaiartikkas/SpectralStretch/releases)** - pre-alpha
+builds, when tagged: the Linux tarball, the Windows zip/installer and the macOS package.
 
-> The release page may be empty until the first tagged build is published. If it is, build
+> This v7 fork is an **internal pre-alpha** and the **public build remains v1**. Nothing is
+> tagged or published from this tree yet, so the release page may be empty. If it is, build
 > it yourself with the commands in the next section (they take about as long as a coffee).
 
-Downloads are **unsigned**. On macOS, right-click the package and choose **Open** the first
-time (if needed, see the Gatekeeper note in [BUILDING.md](BUILDING.md#5-unsigned-artifacts-gatekeeper--smartscreen)).
+Downloads are **unsigned** (no signing or notarization). On macOS, right-click the package
+and choose **Open** the first time (if needed, see the Gatekeeper note in
+[BUILDING.md](BUILDING.md#5-unsigned-artifacts-gatekeeper--smartscreen)).
 On Windows, SmartScreen will show "Windows protected your PC": click **More info**, then
 **Run anyway**. See [BUILDING.md](BUILDING.md) for the details.
 
@@ -124,10 +132,13 @@ suites, which is why the quick blocks above do not use them.
 
 ## The controls
 
-The editor is laid out as nine cards. Four controls are deliberately large white discs -
-**Speed**, **Refractor**, **Cutoff** and **Blur Amount** - because they are the ones you
-reach for most; everything else is sized by how often it is needed. The ranges below are what
-the knobs show on screen.
+The editor is laid out as nine cards, and the dials come in exactly three sizes: **hero**
+(96 px), **large** (62 px) and **small** (48 px). Four controls are deliberately large
+white discs - **Speed**, **Refractor**, **Cutoff** and **Blur Amount** - because they are
+the ones you reach for most; the main effect and mix controls are **large**; the niche
+controls are **small**. The size never changes: the dial zone keeps the same fixed pixel
+size at every window size, and the extra room goes to the waveform and the spectrograph.
+The ranges below are what the knobs show on screen.
 
 ### MOTION
 
@@ -224,8 +235,9 @@ Limiter (-10 dB) gives a dense, saturated spectral tone that still holds its pit
 | **Gain** | Output trim. | -24 ... +24 dB | 0 dB |
 | **FREE RUN** | Ignore the host transport and free-run through the input history (default off). With it off, starting playback or locating snaps the wet playhead to the latest input, and once playback has started, pausing/stopping fades the wet to silence (the dry path is unchanged); with it on the engine keeps running exactly as it did before transport follow existed. | Off / On | Off |
 
-The editor resizes; at the minimum size (800 x 450) it keeps the same cards and control
-order, just smaller:
+The editor resizes; at the minimum size (800 x 450) it keeps the same cards, dials and
+control order. At larger sizes the dial zone stays exactly the same size and the extra room
+goes to the displays:
 
 ![The same editor at its minimum 800 x 450 size](docs/screenshot-800x450.png)
 
@@ -278,7 +290,8 @@ are documented in [architecture.md](architecture.md).
 
 ## Links
 
-- [Download the latest release](https://github.com/kaiartikkas/SpectralStretch/releases)
+- [Releases page (pre-alpha builds)](https://github.com/kaiartikkas/SpectralStretch/releases)
+  - the public build is still v1; this v7 fork is an internal pre-alpha
 - [GitHub repository](https://github.com/kaiartikkas/SpectralStretch)
 - [DEVELOPING.md](DEVELOPING.md) - build, test and hack on the engine (Linux walkthrough,
   options, troubleshooting)

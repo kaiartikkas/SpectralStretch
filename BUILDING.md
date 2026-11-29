@@ -6,8 +6,10 @@ engine has a scalar fallback. The offline tests (`engine_tests`, `vst3smoke`, `g
 a **hard gate** on every platform.
 
 The canonical repository is **https://github.com/kaiartikkas/SpectralStretch**, branch
-`main`. Prebuilt unsigned downloads are attached to the tag releases at
-<https://github.com/kaiartikkas/SpectralStretch/releases> (`v*` tags).
+`main`. This v7 fork is an **internal pre-alpha**; the **public build remains v1**.
+Prebuilt unsigned downloads would be attached to the tag releases at
+<https://github.com/kaiartikkas/SpectralStretch/releases> (`v*` tags), but nothing is
+tagged or published from this tree until the maintainer explicitly decides to.
 
 > **This fork's engine diverges from `specfreeze6` since task 23** (pitch-LFO zero-crossing
 > fix and the exposed render frequency / playhead). Do not assume the `specfreeze6` engine
@@ -174,10 +176,12 @@ the pinned 8.0.4) → configure with `-DSPECTRALSTRETCH_BUILD_TESTS=ON` and
 `-DSPECTRALSTRETCH_COPY_PLUGIN_AFTER_BUILD=OFF` → build → `ctest` → package → upload
 artifacts.
 
-**Tag releases.** Pushing a tag `v*` (after the three platform jobs pass) runs the
-`release` job, which downloads all artifacts and creates/updates a GitHub Release with
-`softprops/action-gh-release` using the built-in `GITHUB_TOKEN`. No signing secrets are
-used.
+**Tag releases (dormant).** The `release` job **is present but dormant**: it only runs
+when the maintainer explicitly creates and pushes a `v*` tag (after the three platform
+jobs pass), and then it downloads all artifacts and creates/updates a GitHub Release with
+`softprops/action-gh-release` using the built-in `GITHUB_TOKEN`. Normal work on this v7
+fork never tags or publishes anything: it is an **internal pre-alpha** and the public
+build remains **v1**. No signing secrets are used and no artifact is signed.
 
 ---
 
@@ -212,12 +216,14 @@ local history, so the first push must replace it:
 ```bash
 git remote add github https://github.com/kaiartikkas/SpectralStretch.git   # if missing
 git push --force github main        # user action; this task cannot push
+# Only when the maintainer decides to cut a pre-alpha release (never automatic):
 git tag v7.0.0 && git push github v7.0.0
 ```
 
-The tag push is what builds and attaches the release artifacts that the README's
-"Download here" link points at. Force-pushing `main` after every local rebase would drop
-the previous GitHub history; do it deliberately.
+A tag push is what would build and attach release artifacts for the README's "Releases
+page" link. The `v*` job stays dormant until then; this v7 fork is an internal pre-alpha
+and nothing is tagged by the normal workflow. Force-pushing `main` after every local
+rebase would drop the previous GitHub history; do it deliberately.
 
 ---
 

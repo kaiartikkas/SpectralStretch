@@ -12,8 +12,9 @@
        FFT 32768) — the reported highlight bug
     5. tooltips (every interactive control has a one-line ASCII tooltip)
     6. importance hierarchy (heroes Speed/Refractor/Cutoff/Blur, the four
-       largest; FIXED pixel zone 96/72/60/48 at every size, small = hero/2;
-       the deltas stay obvious; small dials white, medium/large magenta)
+       largest; FIXED pixel zone 96/62/48 at every size, small = hero/2;
+       exactly three dial sizes (task 31: medium promoted to large); the
+       deltas stay obvious; small dials white, large magenta)
     7. unit-bearing values (st / s / % / dB / dB/oct / Off; integer values)
     8. pluck choice names 'Plucked 1/h' / 'Bloom linear'
     9. arcs: `arcFrom` table, inverted Sine Limiter, Seed `noArc`; hero
@@ -450,9 +451,11 @@ int main()
                + " interactive controls have a one-line ASCII tooltip");
 
     //======================================================================
-    // 4d. Importance hierarchy (task 20, fixed-zone refinement task 21).
-    //     Four heroes; the tier diameters are 96/72/60/48 px at EVERY size
-    //     (small = hero / 2 exactly), so resizing never grows the dials.
+    // 4d. Importance hierarchy (task 20; fixed zone task 21; three tiers task
+    //     31). Four heroes; the tier diameters are 96/62/48 px at EVERY size
+    //     (small = hero / 2 exactly), so resizing never grows the dials. The
+    //     former medium controls (Phase Decorr, Tilt, Balance, Limiter, Mix,
+    //     Gain, Clone Amount) were promoted to large; there is no medium tier.
     auto knobOf = [&] (const char* id) -> juce::Slider*
     {
         return dynamic_cast<juce::Slider*> (findControl (id));
@@ -464,14 +467,14 @@ int main()
     };
 
     const char* heroIDs[]   = { "speed", "refractor", "cutoff", "blurAmount" };
-    const char* largeIDs[]  = { "pitch", "formantSemis", "residual", "release" };
-    const char* mediumIDs[] = { "phaseDecorrelation", "spectralTilt", "balance",
+    const char* largeIDs[]  = { "pitch", "formantSemis", "residual", "release",
+                                "phaseDecorrelation", "spectralTilt", "balance",
                                 "sineLimiterThreshold", "mix", "gain", "cloneAmount" };
     const char* smallIDs[]  = { "cloneShift", "cloneSpread", "combSweep", "combNotches",
                                 "combRate", "blurWidth", "blurTension", "pluckAmount",
                                 "seed" };
 
-    auto checkTiers = [&] (const juce::String& where, int hero, int large, int medium, int small)
+    auto checkTiers = [&] (const juce::String& where, int hero, int large, int small)
     {
         bool ok = true;
         const auto expect = [&] (const char* const* ids, int n, int want, const char* tier)
@@ -490,18 +493,35 @@ int main()
         };
         expect (heroIDs, (int) (sizeof (heroIDs) / sizeof (heroIDs[0])), hero, "hero");
         expect (largeIDs, (int) (sizeof (largeIDs) / sizeof (largeIDs[0])), large, "large");
-        expect (mediumIDs, (int) (sizeof (mediumIDs) / sizeof (mediumIDs[0])), medium, "medium");
         expect (smallIDs, (int) (sizeof (smallIDs) / sizeof (smallIDs[0])), small, "small");
 
         check (ok, "hierarchy at " + where + ": tiers are " + juce::String (hero) + "/"
-                       + juce::String (large) + "/" + juce::String (medium) + "/"
-                       + juce::String (small) + " px (hero/large/medium/small)");
-        check (hero >= large + 20 && large >= medium + 8 && medium >= small + 8,
-               "hierarchy at " + where + ": deltas are obvious (hero >= large+20, large >= medium+8, "
-                   "medium >= small+8)");
+                       + juce::String (large) + "/" + juce::String (small)
+                       + " px (hero/large/small)");
+        check (hero >= large + 20 && large >= small + 8,
+               "hierarchy at " + where + ": deltas are obvious (hero >= large+20, "
+                   "large >= small+8)");
+
+        // Task 31: exactly three distinct dial sizes across every knob, and no
+        // control still carries the retired medium tier.
+        std::vector<int> sizes;
+        bool noMedium = true;
+        for (auto* c : all)
+            if (auto* s = dynamic_cast<juce::Slider*> (c))
+            {
+                sizes.push_back (juce::jmin (s->getWidth(), s->getHeight()));
+                if (s->getProperties().getWithDefault ("tier", "").toString() == "medium")
+                    noMedium = false;
+            }
+        std::sort (sizes.begin(), sizes.end());
+        sizes.erase (std::unique (sizes.begin(), sizes.end()), sizes.end());
+        check (sizes.size() == 3,
+               "hierarchy at " + where + ": exactly three distinct dial sizes (found "
+                   + juce::String ((int) sizes.size()) + ")");
+        check (noMedium, "hierarchy at " + where + ": no control is still tier 'medium'");
     };
 
-    checkTiers ("1120x640", 96, 72, 60, 48);
+    checkTiers ("1120x640", 96, 62, 48);
 
     // Exactly the four heroes, all larger than every non-hero dial.
     int heroCount = 0;
@@ -650,14 +670,6 @@ int main()
             || (bool) s->getProperties().getWithDefault ("heroStyle", false))
             tierStyleOk = false;
     }
-    for (const char* id : mediumIDs)
-    {
-        auto* s = knobOf (id);
-        if (s == nullptr || UiKnob::discColour (*s) != UiTheme::panel
-            || UiKnob::markerColour (*s) != UiTheme::accent
-            || UiKnob::arcColour (*s) != UiTheme::accent)
-            tierStyleOk = false;
-    }
     for (const char* id : smallIDs)
     {
         auto* s = knobOf (id);
@@ -666,7 +678,7 @@ int main()
             || UiKnob::arcColour (*s) != UiTheme::accentWhite)
             tierStyleOk = false;
     }
-    check (tierStyleOk, "accent: small dials white, medium/large dials magenta (dark disc)");
+    check (tierStyleOk, "accent: small dials white, large dials magenta (dark disc)");
     check (UiTheme::accent != juce::Colour (0xff7bd34f),
            "accent: the old green is gone");
 
@@ -835,7 +847,11 @@ int main()
                                               > spectroC->getScreenBounds().getX()))
             {
                 check (false, "group geometry at " + where + ": '" + spec.id
-                                  + "' is not inside the control zone");
+                                  + "' is not inside the control zone (card "
+                                  + bounds.toString()
+                                  + ", zone " + (dialZoneC != nullptr
+                                                     ? dialZoneC->getLocalBounds().toString()
+                                                     : juce::String ("<none>")) + ")");
                 cardsOk = false;
             }
 
@@ -1054,12 +1070,12 @@ int main()
 
         if (size.first == 800 || size.first == 1600)
             checkTiers (juce::String (size.first) + "x" + juce::String (size.second),
-                        96, 72, 60, 48);
+                        96, 62, 48);
     }
     check (otherSizesOk, "geometry: 800x450 and 1600x900 are in-bounds with circular knobs "
                          "(>=48 px at every size; the dials never grow with the window)");
     check (knobSize ("speed") == 96 && knobSize ("seed") == 48,
-           "hierarchy: fixed pixel zone - dials are 96/48 at 1600x900 too");
+           "hierarchy: fixed pixel zone - hero 96 / small 48 at 1600x900 too");
 
     //======================================================================
     // 5b. Fixed dial zone (task 21 final). The 800x450 control region is the

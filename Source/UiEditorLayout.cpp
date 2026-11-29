@@ -16,14 +16,16 @@ namespace
     constexpr int kToggleHeight = 22;
     constexpr int kComboMax     = 24;
 
-    // (task 21 refinement) FIXED dial zone: the minimum-size tier diameters
-    // 96 / 72 / 60 / 48 are used at every window size (small = hero / 2
+    // (task 21 refinement, task 31 three tiers) FIXED dial zone: the tier
+    // diameters 96 / 62 / 48 are used at every window size (small = hero / 2
     // exactly). Resizing never enlarges the dials; the extra window space
-    // goes to the waveform/spectrograph displays instead.
-    constexpr int kHeroKnob   = 96;
-    constexpr int kLargeKnob  = 72;
-    constexpr int kMediumKnob = 60;
-    constexpr int kSmallKnob  = 48;
+    // goes to the waveform/spectrograph displays instead. Large is 62 px
+    // because the former medium dials were promoted into it: 72 px would no
+    // longer fit the fixed 658x305 zone at 800x450, and 62 keeps the zone and
+    // both display baselines (waveform 22 %, spectrograph 15 %) untouched.
+    constexpr int kHeroKnob  = 96;
+    constexpr int kLargeKnob = 62;
+    constexpr int kSmallKnob = 48;
 
     int lerpSize (int lo, int hi, float t)
     {
@@ -56,11 +58,15 @@ namespace
         std::vector<std::vector<const char*>> columns;
     };
 
+    // (task 31) Repacked for the promoted large dials (the former medium
+    // controls now share the large tier): ENGINE moved up into the first card
+    // column and TEXTURE down into the last one, which keeps every card's
+    // height inside the fixed 658 x 305 zone with a visible gap between cards.
     const std::array<GroupDef, 9> kGroupDefs {{
         { "group_motion", "MOTION",
           { { "speed" }, { "pitch" } } },
-        { "group_texture", "TEXTURE",
-          { { "residual" }, { "phaseDecorrelation" } } },
+        { "group_engine", "ENGINE",
+          { { "bankSize", "fftSize" }, { "interpolationMode", "seed" } } },
         { "group_comb", "COMB",
           { { "combSweep" }, { "combNotches" }, { "combRate" } } },
 
@@ -76,12 +82,12 @@ namespace
 
         { "group_spectral", "SPECTRAL",
           { { "cutoff", "balance" }, { "spectralTilt", "sineLimiterThreshold" } } },
-        { "group_engine", "ENGINE",
-          { { "bankSize", "fftSize" }, { "interpolationMode", "seed" } } },
+        { "group_texture", "TEXTURE",
+          { { "residual" }, { "phaseDecorrelation" } } },
     }};
 
-    // Column 0: motion/texture/comb, column 1: tonal/clone, column 2:
-    // blur/output, column 3: spectral/engine.
+    // Column 0: motion/engine/comb, column 1: tonal/clone, column 2:
+    // blur/output, column 3: spectral/texture.
     constexpr int kColumnStart[] = { 0, 3, 5, 7, 9 };
 
     bool isHeroGroup (const juce::String& id)
@@ -93,15 +99,15 @@ namespace
 
 int SpectralStretchEditor::knobSizeFor (Tier tier) const
 {
-    // Fixed pixel zone (task 21 refinement): independent of the window size.
+    // Fixed pixel zone (task 21 refinement, task 31 three tiers): independent
+    // of the window size.
     switch (tier)
     {
         case Tier::hero:   return kHeroKnob;
         case Tier::large:  return kLargeKnob;
-        case Tier::medium: return kMediumKnob;
         case Tier::small:  return kSmallKnob;
     }
-    return kMediumKnob;
+    return kSmallKnob;
 }
 
 int SpectralStretchEditor::nameHeight() const

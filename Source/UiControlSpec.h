@@ -2,7 +2,8 @@
 
 #include <juce_core/juce_core.h>
 
-// UiControlSpec — display metadata for the editor's controls (task 20, task 21).
+// UiControlSpec — display metadata for the editor's controls (task 20, task 21,
+// task 31).
 //
 // Header-only and deliberately independent of the engine: the four-hero
 // fixed-zone hierarchy, the group-relative display names, the meaningful arc
@@ -10,9 +11,11 @@
 // IDs, ranges, defaults and behaviour live in PluginProcessor.cpp and are
 // unchanged. Task 21's labels rely on the visible group header for context
 // (BLUR shows Amount/Width/Tension, not Blur Amount/...), at every window size.
+// Task 31 reduces the hierarchy to three tiers (hero / large / small): the old
+// medium controls were promoted to large, so there is no medium tier any more.
 namespace UiControlSpec
 {
-    enum class Tier { hero, large, medium, small };
+    enum class Tier { hero, large, small };
 
     inline juce::String shortName (const juce::String& id)
     {
@@ -61,18 +64,17 @@ namespace UiControlSpec
     }
     inline Tier tierFor (const juce::String& id)
     {
-        // Four heroes, then the large effects, the medium main controls and
-        // the white small/niche tier.
+        // (task 31) Three tiers only: four heroes, then the large effects (the
+        // former medium main controls now live here too), then the white
+        // small/niche tier.
         if (id == "speed" || id == "refractor" || id == "cutoff" || id == "blurAmount")
             return Tier::hero;
 
-        if (id == "pitch" || id == "formantSemis" || id == "residual" || id == "release")
-            return Tier::large;
-
-        if (id == "phaseDecorrelation" || id == "spectralTilt" || id == "balance"
+        if (id == "pitch" || id == "formantSemis" || id == "residual" || id == "release"
+            || id == "phaseDecorrelation" || id == "spectralTilt" || id == "balance"
             || id == "sineLimiterThreshold" || id == "mix" || id == "gain"
             || id == "cloneAmount")
-            return Tier::medium;
+            return Tier::large;
 
         return Tier::small;
     }
@@ -80,8 +82,7 @@ namespace UiControlSpec
     inline const char* tierName (Tier tier)
     {
         return tier == Tier::hero ? "hero"
-             : tier == Tier::large ? "large"
-             : tier == Tier::medium ? "medium" : "small";
+             : tier == Tier::large ? "large" : "small";
     }
 
     // The arc is drawn from this normalised position to the current value;

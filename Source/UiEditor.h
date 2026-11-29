@@ -33,17 +33,18 @@ class SpectralStretchAudioProcessor;
 //   OUTPUT   Enabled, Mix, Gain, Free Run
 //
 // The cards are stacked in columns (left -> right):
-//   [MOTION, TEXTURE, COMB] [TONAL, CLONE] [BLUR, OUTPUT] [SPECTRAL, ENGINE]
+//   [MOTION, ENGINE, COMB] [TONAL, CLONE] [BLUR, OUTPUT] [SPECTRAL, TEXTURE]
 // so each control sits inside exactly one labelled card. Every APVTS
 // parameter has exactly one bound control; each control's component ID is its
 // parameter ID. The spectrograph and waveform carry the stable IDs
 // "spectrograph"/"waveform"; the fixed zone has ID "dial_zone".
 //
-// Tiers: hero / large / medium / small, with a FIXED pixel zone (task 21
-// refinement): 96 / 72 / 60 / 48 px at every window size (small = hero / 2
-// exactly). Normal accents are magenta; the small tier is white; heroes are a
-// white disc with a black marker and a magenta arc starting at the meaningful
-// floor (task 20). Headless-safe: nothing here creates a ComponentPeer.
+// Tiers (task 31): hero / large / small only, with a FIXED pixel zone (task 21
+// refinement): 96 / 62 / 48 px at every window size (small = hero / 2
+// exactly; the former medium controls were promoted to large). Normal accents
+// are magenta; the small tier is white; heroes are a white disc with a black
+// marker and a magenta arc starting at the meaningful floor (task 20).
+// Headless-safe: nothing here creates a ComponentPeer.
 class SpectralStretchEditor : public juce::AudioProcessorEditor,
                              private juce::Timer
 {
@@ -63,7 +64,7 @@ private:
         juce::Component* control = nullptr;   // slider / combo / toggle (owned by the editor)
         juce::Label* name = nullptr;          // owned by nameLabels
         juce::Label* value = nullptr;         // owned by valueLabels (sliders only)
-        Tier tier = Tier::medium;
+        Tier tier = Tier::small;
     };
 
     // One control column inside a group card (cells stacked vertically).

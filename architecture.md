@@ -109,7 +109,7 @@ are the test tools):
 | `UiLookAndFeel.{h,cpp}` | (task 18/19/20/21) fresh theme | dark flat palette, circular `drawRotarySlider` with a per-slider accent, sharp combo/toggle drawing; normal accent **magenta**, small dials **white**, heroes **white disc + black marker + magenta arc** (no ring), arcs from the meaningful `arcFrom` floor (`noArc` for Seed); per-combo font height for the minimum-size cards |
 | `UiGroupCard.{h,cpp}` | (task 21) one functional-group card | bordered panel + header strip (`<groupID>_header`), hero tick, children = that group's controls |
 | `UiEditor.{h,cpp}` | (task 18/19/20/21) the real editor | horizontal header + waveform + spectrograph + fixed `dial_zone` container; one bound control per APVTS parameter (`setComponentID(paramID)`), tooltips, readouts, paint |
-| `UiEditorLayout.cpp` | (task 21) dial-zone packing | 658x305 fixed zone from the 800x450 baseline; four card columns, content-sized cards, dials fixed at 96/72/60/48; displays absorb all extra window space |
+| `UiEditorLayout.cpp` | (task 21) dial-zone packing | 658x305 fixed zone from the 800x450 baseline; four card columns, content-sized cards, dials fixed at 96/62/48 (three tiers, task 31); displays absorb all extra window space |
 | `UiHistory.h` | (task 22; follow copy task 27) UI-only waveform history, lock-free | 4096-bucket min/max envelope over the engine's 30 s horizon + 4096-sample high-resolution recent rings; task 27 adds `followStart` / `followMono`, a ~2048-sample read-only copy of the engine's real history around the playhead (filled by `SpectralEngine::copyHistoryAt`) that the Follow window draws A from; audio thread is the only writer, every value is a relaxed/acquire-release `std::atomic` (no audio-thread lock); `getSnapshot` copies for the message thread |
 | `UiWaveform.{h,cpp}`, `UiWaveformEnvelope.cpp` | (task 22, reworked 24, 27) input history + playhead + A/B + Follow | whole used buffer mapped to width (no zoom), one fixed **10 ms** `followPlayhead` window, buffer-relative readout `t <pos> s / <30 s>`, `showWet` A/B overlay drawn as one antialiased envelope in four opaque colours (dry A / wet B / a real 50/50 mixed overlap / a white-or-black contrast playhead), a solid 2-px outline + 2-px minimum band (task 27), a quantised whole-column full-buffer scroll (task 27), faint ASCII `WARMING UP` until the 30 s history is full; repaints at 20 Hz, paint() refreshes the snapshot. `UiWaveformEnvelope.cpp` holds the sub-column envelope sampling, the dry/wet/overlap split and the filled/stroked envelope Paths |
 | `UiSpectrograph.{h,cpp}` | (task 22, reworked 24 and 28) colour spectrogram strip | rolling trail with **per-column display data** (frequency + pre-tilt level) so display changes re-render the stored history; **scroll speed 1x-4x (default 2x)** pushes that many columns per 20 Hz tick; width resizes copy columns 1:1 (nearest) and height resizes re-render from the data (no bilinear blur); **absolute-bandwidth band** (fat lows, thin highs); tick-to-tick vertical interpolation (continuous vibrato); level map **black -90 dB / magenta -45 dB / white 0 dB**; display-only `displayTilt` (±12 dB/oct), `displayBias` (±24 st) and `displaySpeed` (1x-4x) controls; never writes an audio parameter |
@@ -755,7 +755,7 @@ from four small UI modules and adds no engine code:
   control region is a fixed **658x305 px dial zone** (component ID `dial_zone`) anchored at
   the bottom-left (8 px inset), containing **nine visible group cards** stacked in four
   columns (left -> right:
-  `[MOTION, TEXTURE, COMB] [TONAL, CLONE] [BLUR, OUTPUT] [SPECTRAL, ENGINE]`). Each card is
+  `[MOTION, ENGINE, COMB] [TONAL, CLONE] [BLUR, OUTPUT] [SPECTRAL, TEXTURE]`). Each card is
   a bordered `UiGroupCard` with its group name in the header strip; its component ID is
   `group_motion` … `group_output` and the controls are direct children of the card, so
   the functional relationship is explicit. At every window larger than 800x450 the dial
@@ -774,19 +774,24 @@ from four small UI modules and adds no engine code:
   `freeRunning` (task 30) are `ToggleButton`s with `ButtonAttachment`, placed inside
   OUTPUT (not the header); a toggle carries its own button text, so it has no separate
   name label.
-* **Fixed dial zone and groups (task 21).** All knobs stay circular and **never grow with
-  the window**: the fixed diameters are **96 / 72 / 60 / 48 px** (hero / large / medium /
-  small; small = hero / 2 exactly) at every size, which is the 800x450 set. The four
-  **heroes** are **Speed** (MOTION), **Refractor** (TONAL), **Cutoff** (SPECTRAL) and
-  **Blur/Amount** (BLUR) and are larger than their group peers. **Pitch, Formant,
-  Residual, Release** are large (72 px); **Phase Decorr, Spectral Tilt/Balance, Sine
-  Limiter/Limiter, Mix, Gain and Clone Amount** are medium (60 px); the remaining niche
-  controls are small (48 px) with a **white** accent. Normal accents (arcs, pointers,
-  values) are **magenta**; there is no green. Hero dials are a **white disc with a black
-  marker and a magenta arc** (the old hero ring is gone); medium/large are a dark disc
-  with a magenta arc/pointer; small is a dark disc with a white arc/pointer. Header and
-  value text metrics are also fixed at the baseline (name/value 9 px, header 10 px,
-  combo 16 px / 9 px font) so the zone is pixel-identical at every size.
+* **Fixed dial zone and groups (task 21; three tiers task 31).** All knobs stay circular
+  and **never grow with the window**: the fixed diameters are **96 / 62 / 48 px**
+  (hero / large / small; small = hero / 2 exactly) at every size, which is the 800x450
+  set. The four **heroes** are **Speed** (MOTION), **Refractor** (TONAL), **Cutoff**
+  (SPECTRAL) and **Blur/Amount** (BLUR) and are larger than their group peers. Task 31
+  reduced the hierarchy to **three** tiers: the former medium controls (**Phase Decorr,
+  Spectral Tilt/Balance, Sine Limiter/Limiter, Mix, Gain and Clone Amount**) were
+  promoted into the large tier together with **Pitch, Formant, Residual and Release**
+  (62 px; the old medium value was 60 px and the old large 72 px — 72 no longer fits the
+  fixed zone once the medium dials share it). To keep the fixed 658x305 zone and the
+  22 %/15 % display baselines untouched, the cards were repacked: ENGINE moved into the
+  first card column and TEXTURE into the last, so every column fits with a visible gap.
+  The remaining niche controls are small (48 px) with a **white** accent. Normal accents
+  (arcs, pointers, values) are **magenta**; there is no green. Hero dials are a **white
+  disc with a black marker and a magenta arc** (the old hero ring is gone); large is a
+  dark disc with a magenta arc/pointer; small is a dark disc with a white arc/pointer.
+  Header and value text metrics are also fixed at the baseline (name/value 9 px, header
+  10 px, combo 16 px / 9 px font) so the zone is pixel-identical at every size.
 * **Arc floors (task 20).** The value arc starts at the meaningful floor, not the raw
   range minimum: `arcFrom` is 0.5 for Speed (0 % of −400…400), Pitch/Formant/Clone Shift
   (0 st), Gain (0 dB), Weak/Strong (50 %), Spectral Tilt (0 dB/oct) and Blur Tension
@@ -927,10 +932,11 @@ from four small UI modules and adds no engine code:
 `gui_tests` walks the component tree (by component ID, never display text) and hard-gates
 the editor contract (1120x640 default, 800x450 minimum), parameter binding, control types,
 combo sync for every value, unit strings, a one-line ASCII tooltip on every interactive
-control, the four-hero hierarchy and its **fixed 96/72/60/48** tier/delta sizes at every
-window size (small = hero / 2; dials never grow), the arc floors (incl. the inverted Sine
+control, the four-hero hierarchy and its **fixed 96/62/48** tier/delta sizes at every
+window size (exactly three distinct dial sizes with no medium tier, task 31; small =
+hero / 2; dials never grow), the arc floors (incl. the inverted Sine
 Limiter and Seed's `noArc`), the hero white-disc / black-marker / magenta-arc style (no
-ring), the white small vs magenta medium/large accents, the Pluck labels, display geometry
+ring), the white small vs magenta large accents, the Pluck labels, display geometry
 (waveform **22 %** height / spectrograph **15 %** width at 800x450; both displays grow
 monotonically above it, spectrograph >= 90 % height and right), the **fixed 658x305 dial
 zone** and the identical card/dial positions inside it at 800x450, 1120x640 and 1600x900,
