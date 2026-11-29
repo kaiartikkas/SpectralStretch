@@ -67,6 +67,7 @@ target_sources(SpectralStretch
         Source/UiLookAndFeel.cpp
         Source/UiWaveform.h
         Source/UiWaveform.cpp
+        Source/UiWaveformEnvelope.cpp
         Source/UiSpectrograph.h
         Source/UiSpectrograph.cpp
         Source/UiGroupCard.h
@@ -170,6 +171,7 @@ if(SPECTRALSTRETCH_BUILD_TESTS)
         Source/UiLookAndFeel.cpp
         Source/UiWaveform.h
         Source/UiWaveform.cpp
+        Source/UiWaveformEnvelope.cpp
         Source/UiSpectrograph.h
         Source/UiSpectrograph.cpp
         Source/UiGroupCard.h
@@ -225,6 +227,7 @@ if(SPECTRALSTRETCH_BUILD_TESTS)
         Source/UiLookAndFeel.cpp
         Source/UiWaveform.h
         Source/UiWaveform.cpp
+        Source/UiWaveformEnvelope.cpp
         Source/UiSpectrograph.h
         Source/UiSpectrograph.cpp
         Source/UiGroupCard.h

@@ -392,8 +392,6 @@ void SpectralStretchAudioProcessor::prepareToPlay (double sampleRate, int)
     // (task 22) fresh UI waveform history for this sample rate; no audio
     // path effect (UI-only, lock-free atomics).
     uiHistory.prepare (sampleRate, kEngineMaxZoneSeconds);
-    uiLagMax = kEngineMaxZoneSeconds * sampleRate;
-    uiWetPos = 0.0;
 
     const bool isEnabled = enabledParam->load() > 0.5f;
 
@@ -574,9 +572,6 @@ void SpectralStretchAudioProcessor::processBlock (juce::AudioBuffer<float>& buff
             {
                 engine.resetSynth();     // must run after writeFrame() of the current sample
                 synthRunning = true;
-                // resetSynth() puts the engine playhead at
-                // writeCount - 1 - latency; mirror it for the UI wet ring.
-                uiWetPos = (double) (uiHistory.getInputCount() - 1) - (double) engine.getLatencySamples();
             }
             ss::Params p;
             p.speed = speed;
@@ -601,27 +596,24 @@ void SpectralStretchAudioProcessor::processBlock (juce::AudioBuffer<float>& buff
             p.phaseDecorrelation = phaseDecorrelationSmoothed.getNextValue();
             p.sineLimiterThreshold = sineLimiterThresholdSmoothed.getNextValue();
             p.interpolation = interp;
+
+            // (task 24) The wet sample is tagged with the engine's ACTUAL analysis
+            // position for THIS sample, read BEFORE renderSample(): renderSample()
+            // advances the playhead at its end, and resetSynth() (also reached from
+            // commitFftChange()) re-syncs it. The old UI-side `uiWetPos` mirror was
+            // not re-synced by those resets, so after a mid-playback FFT change it
+            // drifted by the latency change (B drew phase-offset from A) and after a
+            // far-clamp reset by up to the whole 30 s horizon (the wet tags left the
+            // display buffer and the waveform appeared to drop out).
+            const int64_t wetTag = (int64_t) std::llround (engine.getReadPos())
+                                 + wetTagOffset.load (std::memory_order_relaxed);
             engine.renderSample (p, wet);
 
             // (task 22) UI waveform B: the wet component as heard, stored at
             // the input position the playhead reconstructs (so it overlays A
             // in the same input-time axis). UI only.
             const float wetMono = numCh > 1 ? 0.5f * (wet[0] + wet[1]) : wet[0];
-            uiHistory.pushWet (softLimit (wetMono) * gain * (mix * enableG),
-                               (int64_t) std::llround (uiWetPos));
-
-            // Mirror SpectralEngine::advancePlayhead() for the next sample so
-            // the wet overlay stays on the same input-time axis.
-            const int latency = engine.getLatencySamples();
-            const int64_t latest = uiHistory.getInputCount() - 1;
-            uiWetPos += (double) speed;
-            const double lagNext = (double) (latest + 1) - uiWetPos;
-            const double lagCap = std::max ((double) latency,
-                                            std::min (uiLagMax, (double) (latest + 1)));
-            if (lagNext < (double) latency)
-                uiWetPos = (double) (latest + 1 - latency);
-            else if (lagNext > lagCap)
-                uiWetPos = (double) (latest + 1) - lagCap;
+            uiHistory.pushWet (softLimit (wetMono) * gain * (mix * enableG), wetTag);
         }
         else
         {

@@ -1,6 +1,6 @@
 /*
   gui_tests — headless GUI contract for the fresh SpectralStretch editor
-  (task 18, extended by tasks 19 and 20).
+  (task 18, extended by tasks 19, 20, 21, 22 and 24).
 
   No ComponentPeer, no X display: the editor is created directly from the
   processor, sized, laid out and painted into Images. Hard gates:
@@ -28,9 +28,18 @@
    11. no zoom control/component in the waveform area
    12. ASCII-only visible Label/Button/Combo text
    13. snapshots at 800x450 / 1120x640 / 1600x900 (non-blank; advisory PNGs)
+       plus a 1120x640 A+B overlay snapshot (its three colours are gated)
+   14. task 24 display gates (items 1-12): FFT-change A/B/envelope survival,
+       the far-clamp wet dropout, sub-column envelope continuity + painted
+       edge match, the exact 10 ms Follow window, the clamped buffer readout
+       vs the drawn playhead, the contrast playhead, lag-0 A/B alignment (and
+       a deliberate +250 ms mis-tag), the four opaque colours, trail history
+       across resizes + the width cap, the continuous partial line / pitch
+       ramp, the mono image, renderFreq's octave, and the vibrato trace
 
   Exit code 0 = all hard gates pass. The PNGs are written to
-  build/gui-snapshots/ for the user, never compared pixel-by-pixel.
+  build/gui-snapshots/ for the user, never compared pixel-by-pixel (only the
+  overlay snapshot's defined colours are checked).
 */
 
 #include <juce_audio_utils/juce_audio_utils.h>
@@ -1346,7 +1355,7 @@ int main()
                    + juce::String (blendedPixels) + " px)");
     }
 
-    // Follow: one fixed 1 ms window, playhead centred.
+    // Follow: one fixed 10 ms window, playhead centred.
     auto* followButton = dynamic_cast<juce::Button*> (findControl ("followPlayhead"));
     check (followButton != nullptr, "waveform: Follow toggle exists");
     if (followButton != nullptr)
@@ -1356,8 +1365,8 @@ int main()
         paintToImage (*wave);
         check (wave->getFollowState() != wasFollowing,
                "waveform: Follow toggles");
-        check (wave->getFollowWindowSamples() == 48,
-               "waveform: Follow uses the fixed 1 ms window ("
+        check (wave->getFollowWindowSamples() == 480,
+               "waveform: Follow uses the fixed 10 ms window ("
                    + juce::String (wave->getFollowWindowSamples())
                    + " samples at 48 kHz)");
         const int centre = wavePlot.getX() + wavePlot.getWidth() / 2;
@@ -1440,12 +1449,988 @@ int main()
     // 9. Render at the three contract sizes and write advisory PNG snapshots.
     restoreDefaults();
 
+    //======================================================================
+    // 9. Task 24 — waveform quality/behaviour (items 1-7) + spectrograph
+    //    history/resolution/mono/pitch (items 8-12). Every gate below is
+    //    data- or pixel-level; items 1/6 also ran with the fix reverted (see
+    //    architecture.md task-24 notes) to show the gate is not vacuous.
+    editor->setSize (1120, 640);
+
+    auto* wetBtn = dynamic_cast<juce::Button*> (findControl ("showWet"));
+    auto* followBtn = dynamic_cast<juce::Button*> (findControl ("followPlayhead"));
+    auto setWet = [&] (bool on)
+    {
+        if (wetBtn != nullptr && wave->getWetOverlayState() != on)
+            wetBtn->onClick();
+    };
+    auto setFollow = [&] (bool on)
+    {
+        if (followBtn != nullptr && wave->getFollowState() != on)
+            followBtn->onClick();
+    };
+
+    // A pure sine, panned hard left (-1), centre (0) or hard right (+1).
+    auto processSine = [&] (double freq, double seconds, float amp, int pan)
+    {
+        const double twoPi = juce::MathConstants<double>::twoPi;
+        const double inc = twoPi * freq / kTestSampleRate;
+        const int blocks = (int) ((seconds * kTestSampleRate) / (double) kTestBlock);
+        juce::AudioBuffer<float> buf (2, kTestBlock);
+        juce::MidiBuffer midi;
+        for (int b = 0; b < blocks; ++b)
+        {
+            for (int i = 0; i < kTestBlock; ++i)
+            {
+                const float s = amp * (float) std::sin (phase + inc * (double) i);
+                buf.setSample (0, i, pan > 0 ? 0.0f : s);
+                buf.setSample (1, i, pan < 0 ? 0.0f : s);
+            }
+            phase = std::fmod (phase + inc * (double) kTestBlock, twoPi);
+            proc.processBlock (buf, midi);
+        }
+    };
+
+    // A slowly amplitude-modulated sine: a non-degenerate envelope for the
+    // A/B alignment correlation (a constant tone correlates at every lag).
+    double amTime = 0.0;
+    auto processAmSine = [&] (double freq, double amHz, double seconds, float amp)
+    {
+        const double twoPi = juce::MathConstants<double>::twoPi;
+        const double inc = twoPi * freq / kTestSampleRate;
+        const int blocks = (int) ((seconds * kTestSampleRate) / (double) kTestBlock);
+        juce::AudioBuffer<float> buf (2, kTestBlock);
+        juce::MidiBuffer midi;
+        for (int b = 0; b < blocks; ++b)
+        {
+            for (int i = 0; i < kTestBlock; ++i)
+            {
+                const double t = amTime + (double) i / kTestSampleRate;
+                const float m = (float) (0.15 + 0.85 * 0.5
+                                         * (1.0 + std::sin (twoPi * amHz * t)));
+                const float s = amp * m * (float) std::sin (phase + inc * (double) i);
+                buf.setSample (0, i, s);
+                buf.setSample (1, i, s);
+            }
+            phase = std::fmod (phase + inc * (double) kTestBlock, twoPi);
+            amTime += (double) kTestBlock / kTestSampleRate;
+            proc.processBlock (buf, midi);
+        }
+    };
+
+    // Column-envelope heights (hi - lo) of the dry and wet traces.
+    auto columnEnvelopes = [&] (std::vector<float>& dry, std::vector<float>& wetEnv)
+    {
+        const int w = juce::jmax (0, wave->getPlotBounds().getWidth());
+        dry.assign ((size_t) w, 0.0f);
+        wetEnv.assign ((size_t) w, 0.0f);
+        for (int x = 0; x < w; ++x)
+        {
+            float lo = 0.0f, hi = 0.0f;
+            if (wave->getColumnEnvelope (x, false, lo, hi))
+                dry[(size_t) x] = hi - lo;
+            if (wave->getColumnEnvelope (x, true, lo, hi))
+                wetEnv[(size_t) x] = hi - lo;
+        }
+    };
+
+    auto normalisedLag = [] (const std::vector<float>& a, const std::vector<float>& b,
+                             int maxLag, float& bestCorr)
+    {
+        int bestLag = 0;
+        float best = -2.0f;
+        const int n = (int) juce::jmin (a.size(), b.size());
+        for (int lag = -maxLag; lag <= maxLag; ++lag)
+        {
+            // Proper (mean-removed) Pearson over the overlapping columns.
+            double ma = 0.0, mb = 0.0;
+            int used = 0;
+            for (int i = 0; i < n; ++i)
+            {
+                const int j = i + lag;
+                if (j < 0 || j >= n) continue;
+                ma += (double) a[(size_t) i];
+                mb += (double) b[(size_t) j];
+                ++used;
+            }
+            if (used < 9) continue;
+            ma /= (double) used;
+            mb /= (double) used;
+            double sab = 0.0, saa = 0.0, sbb = 0.0;
+            for (int i = 0; i < n; ++i)
+            {
+                const int j = i + lag;
+                if (j < 0 || j >= n) continue;
+                const double da = (double) a[(size_t) i] - ma;
+                const double db = (double) b[(size_t) j] - mb;
+                sab += da * db;
+                saa += da * da;
+                sbb += db * db;
+            }
+            if (saa > 1.0e-12 && sbb > 1.0e-12)
+            {
+                const float c = (float) (sab / std::sqrt (saa * sbb));
+                if (c > best) { best = c; bestLag = lag; }
+            }
+        }
+        bestCorr = best;
+        return bestLag;
+    };
+
+    // Apply a mid-playback FFT change through the processor's real timer path.
+    auto changeFft = [&] (int choiceIndex)
+    {
+        auto* choice = dynamic_cast<juce::AudioParameterChoice*> (
+            proc.apvts.getParameter ("fftSize"));
+        if (choice == nullptr)
+            return;
+        const int before = proc.getAppliedFFTSize();
+        const float norm = (float) choiceIndex / (float) (choice->choices.size() - 1);
+        choice->setValueNotifyingHost (norm);
+        for (int tries = 0; tries < 8 && proc.getAppliedFFTSize() == before; ++tries)
+        {
+            juce::Thread::sleep (40);
+            juce::Timer::callPendingTimersSynchronously();
+            pump();
+        }
+    };
+
+    auto headColumns = [&] (bool wetTrace, int count)
+    {
+        const int w = wave->getPlotBounds().getWidth();
+        int n = 0;
+        for (int x = juce::jmax (0, w - count); x < w; ++x)
+            if (wetTrace ? wave->columnHasB (x) : wave->columnHasA (x))
+                ++n;
+        return n;
+    };
+    auto newestWetColumn = [&] ()
+    {
+        int newest = -1;
+        const int w = wave->getPlotBounds().getWidth();
+        for (int x = 0; x < w; ++x)
+            if (wave->columnHasB (x))
+                newest = x;
+        return newest;
+    };
+    // The wet is the reconstruction of the analysis position, which is one
+    // engine latency behind the newest input, so B cannot exist in the last
+    // latency/samplesPerColumn columns. It MUST exist right behind them.
+    auto wetReachesHead = [&] (juce::String& detail)
+    {
+        const int w = juce::jmax (1, wave->getPlotBounds().getWidth());
+        const double samplesPerCol = (double) juce::jmax<int64_t> (1, wave->getUsedSamples())
+                                   / (double) w;
+        const int allowed = (int) std::ceil ((double) proc.getEngineLatencySamples()
+                                             / juce::jmax (1.0, samplesPerCol)) + 4;
+        const int newest = newestWetColumn();
+        detail = "newest B column " + juce::String (newest) + " of " + juce::String (w - 1)
+               + " (one latency = " + juce::String (allowed - 4) + " columns)";
+        return newest >= w - 1 - allowed;
+    };
+
+    //----------------------------------------------------------------------
+    // Item 4: playhead readout = position inside the buffer, clamped.
+    restoreDefaults();
+    setWet (false);
+    setFollow (false);
+    proc.prepareToPlay (kTestSampleRate, kTestBlock);
+    processTone (110.0, 31.0, 0.30);                   // > 30 s: buffer full
+    paintToImage (*wave);
+    {
+        const auto plot = wave->getPlotBounds();
+        const double capSeconds = wave->getCapacitySeconds();
+        const double posSeconds = wave->getPlayheadSeconds();
+        const auto readout = wave->getTimeReadoutText();
+
+        double textPos = -1.0, textCap = -1.0;
+        std::sscanf (readout.toRawUTF8(), "t %lf s / %lf s", &textPos, &textCap);
+        check (std::abs (textCap - 30.0) < 0.05 && std::abs (textCap - capSeconds) < 0.005,
+               "task24/4: capacity reads the 30 s horizon ('" + readout + "')");
+        check (textPos >= 0.0 && textPos <= capSeconds + 1.0e-9
+                   && std::abs (textPos - posSeconds) < 0.005,
+               "task24/4: playhead position is inside [0, capacity] ('" + readout + "')");
+
+        const double frac = (double) (wave->getPlayheadX() - plot.getX())
+                          / (double) juce::jmax (1, plot.getWidth() - 1);
+        const double msPerPx = 1000.0 * capSeconds / (double) juce::jmax (1, plot.getWidth() - 1);
+        check (std::abs (frac * capSeconds - textPos) * 1000.0 <= 1.5 * msPerPx,
+               "task24/4: readout matches the drawn playhead x ("
+                   + juce::String (std::abs (frac * capSeconds - textPos) * 1000.0, 1)
+                   + " ms apart; 1 px = " + juce::String (msPerPx, 1) + " ms)");
+        std::printf ("info : task24/4 readout '%s' playheadX %d/%d, %.1f ms/px\n",
+                     readout.toRawUTF8(), wave->getPlayheadX() - plot.getX(),
+                     plot.getWidth(), msPerPx);
+    }
+
+    //----------------------------------------------------------------------
+    // Item 6: A/B alignment at speed 1 (5 Hz AM so the correlation is sharp).
+    setWet (true);
+    setFollow (false);
+    proc.prepareToPlay (kTestSampleRate, kTestBlock);
+    processAmSine (110.0, 5.0, 3.0, 0.30);
+    paintToImage (*wave);
+    {
+        std::vector<float> dry, wetEnv;
+        columnEnvelopes (dry, wetEnv);
+        float corr = 0.0f;
+        const int lag = normalisedLag (dry, wetEnv, 8, corr);
+        check (std::abs (lag) <= 1 && corr > 0.90f,
+               "task24/6: speed 1 A/B envelopes align at lag " + juce::String (lag)
+                   + " px (correlation " + juce::String (corr, 3) + ")");
+        std::printf ("info : task24/6 alignment lag %d px, corr %.3f\n", lag, corr);
+    }
+
+    //----------------------------------------------------------------------
+    // Item 1 (+6): a mid-playback FFT change keeps A and B and the envelope.
+    // 8192 (latency grows) then 1024 (latency shrinks by ~3.8 k samples).
+    processSine (220.0, 2.0, 0.30, 0);
+    paintToImage (*wave);
+    auto tailPeaks = [&] (float& dryPeak, float& wetPeak)
+    {
+        dryPeak = 0.0f;
+        wetPeak = 0.0f;
+        const int w = wave->getPlotBounds().getWidth();
+        for (int x = juce::jmax (0, w - 120); x < w; ++x)
+        {
+            float lo = 0.0f, hi = 0.0f;
+            if (wave->getColumnEnvelope (x, false, lo, hi)) dryPeak = juce::jmax (dryPeak, hi);
+            if (wave->getColumnEnvelope (x, true, lo, hi))  wetPeak = juce::jmax (wetPeak, hi);
+        }
+    };
+    {
+        float dry0 = 0.0f, wet0 = 0.0f;
+        tailPeaks (dry0, wet0);
+        changeFft (3);                                   // 8192
+        processSine (220.0, 0.40, 0.30, 0);
+        paintToImage (*wave);
+        float dry1 = 0.0f, wet1 = 0.0f;
+        tailPeaks (dry1, wet1);
+        std::printf ("info : task24/1 envelope dry %.3f -> %.3f, wet %.3f -> %.3f (fft %d)\n",
+                     dry0, dry1, wet0, wet1, proc.getAppliedFFTSize());
+        juce::String wetDetail;
+        const bool wetOk = wetReachesHead (wetDetail);
+        check (headColumns (false, 24) >= 22 && wetOk,
+               "task24/1: after an 8192 FFT change both A (" + juce::String (headColumns (false, 24))
+                   + "/24) and B reach the newest columns (" + wetDetail + ")");
+        check (std::abs (dry1 - dry0) <= 0.15f * dry0 + 0.01f
+                   && std::abs (wet1 - wet0) <= 0.20f * wet0 + 0.01f,
+               "task24/1: the static tone envelope is unchanged across the change (dry "
+                   + juce::String (dry0, 3) + " -> " + juce::String (dry1, 3) + ", wet "
+                   + juce::String (wet0, 3) + " -> " + juce::String (wet1, 3) + ")");
+
+        changeFft (0);                                   // 1024: latency shrinks
+        processSine (220.0, 0.40, 0.30, 0);
+        paintToImage (*wave);
+        float dry2 = 0.0f, wet2 = 0.0f;
+        tailPeaks (dry2, wet2);
+        check (std::abs (dry2 - dry0) <= 0.15f * dry0 + 0.01f
+                   && std::abs (wet2 - wet0) <= 0.20f * wet0 + 0.01f,
+               "task24/1: the envelope is still unchanged after the latency-shrinking "
+               "change (dry " + juce::String (dry2, 3) + ", wet " + juce::String (wet2, 3) + ")");
+
+        std::vector<float> dry, wetEnv;
+        processAmSine (110.0, 5.0, 3.0, 0.30);
+        paintToImage (*wave);
+        columnEnvelopes (dry, wetEnv);
+        float corr = 0.0f;
+        const int lag = normalisedLag (dry, wetEnv, 8, corr);
+        check (std::abs (lag) <= 1 && corr > 0.90f,
+               "task24/6: A/B still align after the latency-shrinking FFT change (lag "
+                   + juce::String (lag) + " px, correlation " + juce::String (corr, 3) + ")");
+    }
+
+    // Item 1 dropout case: reverse playback pins the engine playhead at the
+    // 30 s far clamp; an FFT change re-syncs it to the newest sample. Tagging B
+    // with the engine's own position keeps the wet in the display; the old UI
+    // mirror stayed 30 s behind, so the wet tags fell out of the buffer.
+    setValue ("speed", -400.0f);
+    processSine (220.0, 8.0, 0.30, 0);
+    paintToImage (*wave);
+    changeFft (4);                                       // Auto (2048)
+    setValue ("speed", 100.0f);
+    processSine (220.0, 0.30, 0.30, 0);
+    paintToImage (*wave);
+    {
+        juce::String wetDetail;
+        const bool wetOk = wetReachesHead (wetDetail);
+        check (wetOk,
+               "task24/1: after a far-clamp reset the wet (B) still reaches the newest "
+               "columns (" + wetDetail + ")");
+        check (nonBackgroundPixels (paintToImage (*wave)) > 200,
+               "task24/1: the waveform is not blank after the FFT changes");
+    }
+
+    //----------------------------------------------------------------------
+    // Item 5: playhead contrast (bright fill => black, dark panel => white).
+    setFollow (false);
+    proc.prepareToPlay (kTestSampleRate, kTestBlock);
+    processSine (1500.0, 2.0, 0.95, 0);   // many cycles per column: full band
+    paintToImage (*wave);
+    {
+        const auto plot = wave->getPlotBounds();
+        auto img = paintToImage (*wave);
+        const int px = wave->getPlayheadX();
+        const auto cp = img.getPixelAt (juce::jlimit (0, img.getWidth() - 1, px),
+                                        juce::jlimit (0, img.getHeight() - 1, plot.getCentreY()));
+        std::printf ("info : task24/5 loud brightness %.3f, playhead pixel (%d,%d,%d)\n",
+                     wave->getPlayheadBrightness(), cp.getRed(), cp.getGreen(), cp.getBlue());
+        check (wave->getPlayheadIsDark()
+                   && cp.getRed() <= 40 && cp.getGreen() <= 40 && cp.getBlue() <= 40,
+               "task24/5: across a bright filled trace the playhead is BLACK (brightness "
+                   + juce::String (wave->getPlayheadBrightness(), 3) + ", pixel "
+                   + juce::String (cp.toDisplayString (false)) + ")");
+    }
+    proc.prepareToPlay (kTestSampleRate, kTestBlock);
+    processSine (1500.0, 2.0, 0.10, 0);
+    paintToImage (*wave);
+    {
+        const auto plot = wave->getPlotBounds();
+        auto img = paintToImage (*wave);
+        const int px = wave->getPlayheadX();
+        const auto cp = img.getPixelAt (juce::jlimit (0, img.getWidth() - 1, px),
+                                        juce::jlimit (0, img.getHeight() - 1, plot.getCentreY()));
+        std::printf ("info : task24/5 quiet brightness %.3f, playhead pixel (%d,%d,%d)\n",
+                     wave->getPlayheadBrightness(), cp.getRed(), cp.getGreen(), cp.getBlue());
+        check (! wave->getPlayheadIsDark()
+                   && cp.getRed() >= 200 && cp.getGreen() >= 200 && cp.getBlue() >= 200,
+               "task24/5: on the dark panel/quiet trace the playhead is WHITE (brightness "
+                   + juce::String (wave->getPlayheadBrightness(), 3) + ", pixel "
+                   + juce::String (cp.toDisplayString (false)) + ")");
+    }
+
+    //----------------------------------------------------------------------
+    // Item 7: four colours — dry (A), wet (B), a genuine mixed overlap, and
+    // the playhead colour. The overlap is one exact colour, not two
+    // translucent strokes.
+    {
+        const auto mix = UiWaveform::overlapColour();
+        const auto dryCol = UiWaveform::inputColour();
+        const auto wetCol = UiWaveform::wetColour();
+        const auto legacy = UiTheme::panel.overlaidWith (dryCol.withAlpha (0.80f))
+                                        .overlaidWith (wetCol.withAlpha (0.80f));
+        check (maxChannelDifference (mix, dryCol) > 20
+                   && maxChannelDifference (mix, wetCol) > 20,
+               "task24/7: the overlap colour is a third colour, distinct from A and B");
+        check (maxChannelDifference (mix, legacy) > 20,
+               "task24/7: the overlap colour is the defined mix, not the old translucent "
+               "A-over-B composite");
+
+        auto* legendA = dynamic_cast<juce::Label*> (findById (all, "legendA"));
+        auto* legendB = dynamic_cast<juce::Label*> (findById (all, "legendB"));
+        auto* legendM = dynamic_cast<juce::Label*> (findById (all, "legendAB"));
+        check (legendA != nullptr && legendB != nullptr && legendM != nullptr
+                   && legendA->getText() == "A INPUT" && legendB->getText() == "B WET"
+                   && legendM->getText() == "A+B"
+                   && legendA->findColour (juce::Label::textColourId) == dryCol
+                   && legendB->findColour (juce::Label::textColourId) == wetCol
+                   && legendM->findColour (juce::Label::textColourId) == mix,
+               "task24/7: the legend shows A / B / overlap with their own colours");
+
+        setWet (true);
+        setValue ("mix", 20.0f);                          // B inside A: A + mix
+        setValue ("gain", 0.0f);
+        proc.prepareToPlay (kTestSampleRate, kTestBlock);
+        processSine (110.0, 2.0, 0.60, 0);
+        paintToImage (*wave);
+        {
+            const auto plot = wave->getPlotBounds();
+            auto img = paintToImage (*wave);
+            int bestCol = -1;
+            for (int x = 0; x < plot.getWidth(); ++x)
+                if (wave->columnKind (x) == 3
+                    && std::abs ((plot.getX() + x) - wave->getPlayheadX()) > 8
+                    && wave->getColumnBottomY (x) - wave->getColumnTopY (x) > 20.0f)
+                {
+                    bestCol = x;
+                    break;
+                }
+            check (bestCol >= 0, "task24/7: a column has both A and B overlapping");
+            if (bestCol >= 0)
+            {
+                int nA = 0, nB = 0, nM = 0, nLegacy = 0, nOther = 0;
+                for (int y = plot.getY(); y < plot.getBottom(); ++y)
+                {
+                    const auto p = img.getPixelAt (plot.getX() + bestCol, y);
+                    const bool isA = maxChannelDifference (p, dryCol) <= 2;
+                    const bool isB = maxChannelDifference (p, wetCol) <= 2;
+                    const bool isM = maxChannelDifference (p, mix) <= 2;
+                    const bool isL = maxChannelDifference (p, legacy) <= 2;
+                    nA += isA ? 1 : 0;
+                    nB += isB ? 1 : 0;
+                    nM += isM ? 1 : 0;
+                    nLegacy += isL ? 1 : 0;
+                    if (! isA && ! isB && ! isM && ! isL)
+                        ++nOther;
+                }
+                std::printf ("info : task24/7 mix=20 col %d: A %d, B %d, mix %d, legacy %d, other %d px\n",
+                             bestCol, nA, nB, nM, nLegacy, nOther);
+                check (nM >= 8 && nA >= 8 && nB == 0,
+                       "task24/7: a mix=20 column is dry + one exact overlap colour (A "
+                           + juce::String (nA) + " px, mix " + juce::String (nM)
+                           + " px, pure B " + juce::String (nB) + " px)");
+                check (nLegacy == 0,
+                       "task24/7: no pixel is the old translucent A-over-B composite ("
+                           + juce::String (nLegacy) + " px)");
+            }
+        }
+
+        setValue ("mix", 100.0f);
+        setValue ("gain", 9.0f);                         // B outside A: B + mix
+        proc.prepareToPlay (kTestSampleRate, kTestBlock);
+        processSine (110.0, 2.0, 0.60, 0);
+        paintToImage (*wave);
+        {
+            const auto plot = wave->getPlotBounds();
+            auto img = paintToImage (*wave);
+            int bestCol = -1;
+            for (int x = 0; x < plot.getWidth(); ++x)
+                if (wave->columnKind (x) == 3
+                    && std::abs ((plot.getX() + x) - wave->getPlayheadX()) > 8
+                    && wave->getColumnBottomY (x) - wave->getColumnTopY (x) > 20.0f)
+                {
+                    bestCol = x;
+                    break;
+                }
+            if (bestCol >= 0)
+            {
+                int nA = 0, nB = 0, nM = 0;
+                for (int y = plot.getY(); y < plot.getBottom(); ++y)
+                {
+                    const auto p = img.getPixelAt (plot.getX() + bestCol, y);
+                    nA += maxChannelDifference (p, dryCol) <= 2 ? 1 : 0;
+                    nB += maxChannelDifference (p, wetCol) <= 2 ? 1 : 0;
+                    nM += maxChannelDifference (p, mix) <= 2 ? 1 : 0;
+                }
+                std::printf ("info : task24/7 gain=9 col %d: A %d, B %d, mix %d px\n",
+                             bestCol, nA, nB, nM);
+                check (nM >= 8 && nB >= 8,
+                       "task24/7: a louder wet column is wet + one exact overlap colour (B "
+                           + juce::String (nB) + " px, mix " + juce::String (nM) + " px)");
+            }
+            else
+            {
+                check (false, "task24/7: a louder wet column overlaps the dry trace");
+            }
+        }
+        setValue ("mix", 100.0f);
+        setValue ("gain", 0.0f);
+    }
+
+    //----------------------------------------------------------------------
+    // Item 2 (+3): the envelope is a continuous antialiased curve, not 1-px
+    // sticks; the Follow window is exactly round(fs * 10 ms).
+    setWet (false);
+    setFollow (true);
+    proc.prepareToPlay (kTestSampleRate, kTestBlock);
+    processSine (110.0, 0.30, 0.50, 0);
+    paintToImage (*wave);
+    {
+        const auto plot = wave->getPlotBounds();
+        const int w = plot.getWidth();
+        float maxJump = 0.0f;
+        int maxRun = 0, run = 1;
+        int valid = 0;
+        for (int x = 0; x < w; ++x)
+        {
+            const float top = wave->getColumnTopY (x);
+            if (top < 0.0f)
+                continue;
+            ++valid;
+            if (x > 0)
+            {
+                const float prevTop = wave->getColumnTopY (x - 1);
+                if (prevTop >= 0.0f)
+                {
+                    maxJump = juce::jmax (maxJump, std::abs (top - prevTop));
+                    if (std::abs (top - prevTop) < 1.0e-4f) { ++run; maxRun = juce::jmax (maxRun, run); }
+                    else run = 1;
+                }
+            }
+        }
+        check (valid > w / 2 && maxJump <= 3.0f,
+               "task24/2: the drawn top edge is continuous (max step "
+                   + juce::String (maxJump, 2) + " px/column over " + juce::String (valid)
+                   + " columns)");
+        check (maxRun <= 2,
+               "task24/2: the edge is sub-column interpolated, not a staircase "
+               "(longest run of an identical value is " + juce::String (maxRun)
+                   + " columns; the old 1-px sticks repeated for 13)");
+        std::printf ("info : task24/2 top edge max step %.2f px/column, longest identical "
+                     "run %d cols\n", maxJump, maxRun);
+
+        // Pixel-level: the painted top edge follows the model edge.
+        auto img = paintToImage (*wave);
+        int checked = 0, matched = 0;
+        for (int x = 0; x < w; ++x)
+        {
+            const float modelTop = wave->getColumnTopY (x);
+            if (modelTop < 0.0f)
+                continue;
+            if (std::abs ((plot.getX() + x) - wave->getPlayheadX()) <= 6)
+                continue;
+            int detected = -1;
+            for (int y = plot.getY(); y < plot.getBottom(); ++y)
+            {
+                const auto c = img.getPixelAt (plot.getX() + x, y);
+                const int mx = juce::jmax (c.getRed(), juce::jmax (c.getGreen(), c.getBlue()));
+                const int mn = juce::jmin (c.getRed(), juce::jmin (c.getGreen(), c.getBlue()));
+                if (mx - mn > 40) { detected = y; break; }
+            }
+            if (detected < 0)
+                continue;
+            ++checked;
+            if (std::abs ((float) detected - modelTop) <= 3.0f)
+                ++matched;
+        }
+        check (checked > w / 2 && matched == checked,
+               "task24/2: every painted column's top edge matches the model envelope ("
+                   + juce::String (matched) + "/" + juce::String (checked) + " columns)");
+
+        // Item 3: exactly round(fs * 0.010) samples, playhead centred, label.
+        const int expectFollow = juce::roundToInt (kTestSampleRate * 0.010);
+        check (wave->getFollowWindowSamples() == expectFollow,
+               "task24/3: the Follow window is exactly round(fs * 10 ms) = "
+                   + juce::String (expectFollow) + " samples ("
+                   + juce::String (wave->getFollowWindowSamples()) + ")");
+        check (wave->getModeText() == "FOLLOW 10 ms",
+               "task24/3: the mode label reads 'FOLLOW 10 ms' (actual '"
+                   + wave->getModeText() + "')");
+        const int centre = plot.getX() + plot.getWidth() / 2;
+        check (std::abs (wave->getPlayheadX() - centre) <= 1,
+               "task24/3: the playhead stays centred within 1 px ("
+                   + juce::String (wave->getPlayheadX()) + " vs " + juce::String (centre) + ")");
+    }
+    setFollow (false);
+
+    //----------------------------------------------------------------------
+    // Item 7 (cont.): the +N-sample mis-tag must fail the item-6 gate.
+    {
+        proc.prepareToPlay (kTestSampleRate, kTestBlock);
+        proc.setWetTagOffsetForTest ((int64_t) (0.25 * kTestSampleRate));   // +250 ms
+        processAmSine (110.0, 5.0, 3.0, 0.30);
+        paintToImage (*wave);
+        std::vector<float> dry, wetEnv;
+        columnEnvelopes (dry, wetEnv);
+        float corr = 0.0f;
+        const int lag = normalisedLag (dry, wetEnv, 80, corr);
+        const double samplesPerPx = (double) juce::jmax<int64_t> (1, wave->getUsedSamples())
+                                  / (double) juce::jmax (1, wave->getPlotBounds().getWidth());
+        const int expectLag = juce::roundToInt (0.25 * kTestSampleRate / juce::jmax (1.0, samplesPerPx));
+        std::printf ("info : task24/6 injected +250 ms: best lag %d px (expected ~%d, corr %.3f)\n",
+                     lag, expectLag, corr);
+        check (std::abs (lag) >= juce::jmax (3, expectLag - 3),
+               "task24/6: a deliberate +250 ms wet mis-tag moves the correlation peak to "
+               + juce::String (lag) + " px (expected ~" + juce::String (expectLag)
+               + "): the alignment gate is not vacuous");
+        proc.setWetTagOffsetForTest (0);
+    }
+
+    //----------------------------------------------------------------------
+    // Items 10-12: spectrograph mono image, faithful rendered pitch, vibrato.
+    auto latestTrailTick = [&] (int& rowOut, int& heightOut)
+    {
+        const auto& img = spec->getTrailImage();
+        heightOut = img.getHeight();
+        rowOut = -1;
+        if (! img.isValid() || img.getWidth() < 2)
+            return false;
+        const int x = img.getWidth() - 1;
+        const auto base = juce::Colour (0xff0a0710);
+        int bestRow = -1;
+        float bestLum = -1.0f;
+        for (int y = 0; y < img.getHeight(); ++y)
+        {
+            const auto p = img.getPixelAt (x, y);
+            if (maxChannelDifference (p, base) <= 2)
+                continue;
+            const float lum = p.getPerceivedBrightness();
+            if (lum > bestLum) { bestLum = lum; bestRow = y; }
+        }
+        rowOut = bestRow;
+        return bestRow >= 0;
+    };
+
+    setWet (false);
+    setFollow (false);
+    setValue ("pitch", 0.0f);
+    setValue ("speed", 100.0f);
+    proc.prepareToPlay (kTestSampleRate, kTestBlock);
+    processSine (440.0, 1.5, 0.35, 1);                 // hard-right only
+    {
+        const auto view = proc.getEngineSpectrumView();
+        float maxL = 0.0f, maxR = 0.0f;
+        if (view.channels.size() > 0)
+            for (const auto& p : view.channels[0].partials) maxL = juce::jmax (maxL, p.amp);
+        if (view.channels.size() > 1)
+            for (const auto& p : view.channels[1].partials) maxR = juce::jmax (maxR, p.amp);
+        std::printf ("info : task24/10 hard-right partial energy L %.4f, R %.4f\n", maxL, maxR);
+        check (maxR > 0.01f && maxL < 0.01f,
+               "task24/10: the hard-right source only excites the R channel (L "
+                   + juce::String (maxL, 4) + ", R " + juce::String (maxR, 4) + ")");
+    }
+    paintToImage (*spec);
+    spec->advanceTrail();
+    paintToImage (*spec);
+    {
+        int row = -1, h = 0;
+        const bool lit = latestTrailTick (row, h);
+        const int expectRow = spec->rowForHz (440.0);
+        std::printf ("info : task24/10 newest trail column row %d (440 Hz row %d, trail h %d)\n",
+                     row, expectRow, h);
+        check (lit && std::abs (row - expectRow) <= 3,
+               "task24/10: a hard-right-only partial still lights the spectrograph (row "
+                   + juce::String (row) + " vs " + juce::String (expectRow) + ")");
+    }
+
+    // Item 7 (user clarification): the WAVEFORM is mono — hard-panning must not
+    // change it. A hard-left and a hard-right sine must give the same dry
+    // envelope, and it must be the 0.5 * (L + R) mix (half of the centre case).
+    {
+        auto dryPeak = [&] ()
+        {
+            paintToImage (*wave);
+            float peak = 0.0f;
+            const int w = wave->getPlotBounds().getWidth();
+            for (int x = 0; x < w; ++x)
+            {
+                float lo = 0.0f, hi = 0.0f;
+                if (wave->getColumnEnvelope (x, false, lo, hi))
+                    peak = juce::jmax (peak, hi);
+            }
+            return peak;
+        };
+        const float amp = 0.40f;
+        proc.prepareToPlay (kTestSampleRate, kTestBlock);
+        processSine (440.0, 1.5, amp, 1);            // hard right
+        const float peakRight = dryPeak();
+        proc.prepareToPlay (kTestSampleRate, kTestBlock);
+        processSine (440.0, 1.5, amp, -1);           // hard left
+        const float peakLeft = dryPeak();
+        proc.prepareToPlay (kTestSampleRate, kTestBlock);
+        processSine (440.0, 1.5, amp, 0);            // centre (L == R)
+        const float peakCentre = dryPeak();
+        std::printf ("info : task24/7 mono waveform: R %.3f, L %.3f, centre %.3f (amp %.2f)\n",
+                     (double) peakRight, (double) peakLeft, (double) peakCentre, (double) amp);
+        check (std::abs (peakRight - peakLeft) <= 0.02f
+                   && std::abs (peakRight - 0.5f * amp) <= 0.03f
+                   && std::abs (peakCentre - amp) <= 0.05f,
+               "task24/7: the waveform is the mono mix (hard L " + juce::String (peakLeft, 3)
+                   + " == hard R " + juce::String (peakRight, 3) + " = half the centre peak "
+                   + juce::String (peakCentre, 3) + ")");
+    }
+
+    // Item 11: +12 st moves a 440 Hz partial up one octave in the display.
+    {
+        auto strongest = [&] (int& rowOut, float& hzOut, float& measuredOut)
+        {
+            rowOut = -1;
+            hzOut = 0.0f;
+            measuredOut = 0.0f;
+            const auto view = proc.getEngineSpectrumView();
+            if (view.channels.empty())
+                return false;
+            const auto& parts = view.channels[0].partials;
+            float bestAmp = 0.0f;
+            int bestI = -1;
+            for (size_t i = 0; i < parts.size(); ++i)
+                if (parts[i].amp > bestAmp) { bestAmp = parts[i].amp; bestI = (int) i; }
+            if (bestI < 0)
+                return false;
+            rowOut = spec->getLastDrawnRow (0, bestI);
+            hzOut = spec->getLastDrawnHz (0, bestI);
+            measuredOut = parts[(size_t) bestI].freq;
+            return true;
+        };
+
+        proc.prepareToPlay (kTestSampleRate, kTestBlock);
+        setValue ("pitch", 0.0f);
+        processSine (440.0, 1.5, 0.35, 0);
+        paintToImage (*spec);
+        int row0 = -1, h = 0;
+        float hz0 = 0.0f, measured0 = 0.0f;
+        const bool ok0 = strongest (row0, hz0, measured0);
+        check (ok0 && hz0 > 400.0f && hz0 < 480.0f,
+               "task24/11: at 0 st the display draws the 440 Hz partial (" + juce::String (hz0, 1)
+                   + " Hz, row " + juce::String (row0) + ")");
+
+        setValue ("pitch", 12.0f);
+        processSine (440.0, 1.5, 0.35, 0);
+        paintToImage (*spec);
+        int row1 = -1, rowTick = -1;
+        float hz1 = 0.0f, measured1 = 0.0f;
+        const bool ok1 = strongest (row1, hz1, measured1);
+        latestTrailTick (rowTick, h);
+        (void) rowTick;
+
+        const int octaveRows = spec->rowForHz (880.0) - spec->rowForHz (440.0);
+        std::printf ("info : task24/11 440 Hz row %d -> +12 st row %d (drawn Hz %.1f, "
+                     "measured %.1f, octave = %d rows)\n",
+                     row0, row1, (double) hz1, (double) measured1, octaveRows);
+        check (ok1 && hz1 > 800.0f && hz1 < 960.0f && std::abs (row1 - (row0 + octaveRows)) <= 2,
+               "task24/11: +12 st moves the displayed 440 Hz partial up one octave ("
+                   + juce::String (row1 - row0) + " rows, expected " + juce::String (octaveRows) + ")");
+        check (ok1 && std::abs (row1 - spec->rowForHz ((double) hz1)) <= 1,
+               "task24/11: the drawn row matches renderFreq (row " + juce::String (row1)
+                   + " vs " + juce::String (spec->rowForHz ((double) hz1)) + ")");
+        check (ok1 && std::abs (row1 - spec->rowForHz ((double) measured1)) > 40,
+               "task24/11: the display follows renderFreq, not the measured input frequency "
+               "(offset " + juce::String (std::abs (row1 - spec->rowForHz ((double) measured1)))
+                   + " rows)");
+        setValue ("pitch", 0.0f);
+    }
+
+    // Item 12: a slow pitch vibrato is a sine trace in the display.
+    {
+        proc.prepareToPlay (kTestSampleRate, kTestBlock);
+        setValue ("pitch", 0.0f);
+        const int steps = 60;
+        const double stepSeconds = 0.02;
+        std::vector<float> pitchSeq, rowSeq;
+        for (int i = 0; i < steps; ++i)
+        {
+            const double t = (double) i * stepSeconds;
+            const float pitch = 2.0f * (float) std::sin (juce::MathConstants<double>::twoPi
+                                                         * 2.0 * t);
+            setValue ("pitch", pitch);
+            processSine (440.0, stepSeconds, 0.35, 1);
+            spec->advanceTrail();
+            int row = -1, h = 0;
+            if (latestTrailTick (row, h) && row >= 0)
+            {
+                pitchSeq.push_back (pitch);
+                rowSeq.push_back ((float) (h - 1 - row));   // height above the bottom
+            }
+        }
+
+        float bestCorr = 0.0f;
+        int bestLagSteps = 0;
+        const int nTicks = (int) juce::jmin (pitchSeq.size(), rowSeq.size());
+        for (int lag = -3; lag <= 3; ++lag)
+        {
+            double ma = 0.0, mb = 0.0;
+            int used = 0;
+            for (int i = 0; i < nTicks; ++i)
+            {
+                const int j = i + lag;
+                if (j < 0 || j >= nTicks) continue;
+                ma += (double) pitchSeq[(size_t) i];
+                mb += (double) rowSeq[(size_t) j];
+                ++used;
+            }
+            if (used < 9) continue;
+            ma /= (double) used;
+            mb /= (double) used;
+            double sab = 0.0, saa = 0.0, sbb = 0.0;
+            for (int i = 0; i < nTicks; ++i)
+            {
+                const int j = i + lag;
+                if (j < 0 || j >= nTicks) continue;
+                const double da = (double) pitchSeq[(size_t) i] - ma;
+                const double db = (double) rowSeq[(size_t) j] - mb;
+                sab += da * db;
+                saa += da * da;
+                sbb += db * db;
+            }
+            if (saa > 1.0e-12 && sbb > 1.0e-12)
+            {
+                const float c = (float) (sab / std::sqrt (saa * sbb));
+                if (c > bestCorr) { bestCorr = c; bestLagSteps = lag; }
+            }
+        }
+        float lo = 1.0e9f, hi = -1.0e9f;
+        for (float r : rowSeq) { lo = juce::jmin (lo, r); hi = juce::jmax (hi, r); }
+        std::printf ("info : task24/12 vibrato: %d ticks, corr %.3f at lag %d steps, "
+                     "row swing %.0f px\n",
+                     (int) rowSeq.size(), bestCorr, bestLagSteps, (double) (hi - lo));
+
+        check ((int) rowSeq.size() >= steps - 4 && bestCorr > 0.85f && std::abs (bestLagSteps) <= 2,
+               "task24/12: the trace row follows the pitch vibrato (correlation "
+                   + juce::String (bestCorr, 3) + " at lag " + juce::String (bestLagSteps)
+                   + " ticks over a full LFO period)");
+        check (hi - lo >= 10.0f,
+               "task24/12: the vibrato produces a visible row swing ("
+                   + juce::String (hi - lo, 0) + " rows peak-to-peak)");
+        setValue ("pitch", 0.0f);
+    }
+
+    //----------------------------------------------------------------------
+    // Item 9: a constant partial is one continuous line; a slow pitch ramp is
+    // a monotone, gap-free trace.
+    {
+        proc.prepareToPlay (kTestSampleRate, kTestBlock);
+        setValue ("pitch", 0.0f);
+        processSine (440.0, 0.5, 0.35, 1);
+        paintToImage (*spec);
+        spec->advanceTrail();
+
+        auto columnRows = [&] (int x, int& top, int& bottom)
+        {
+            const auto& img = spec->getTrailImage();
+            top = -1; bottom = -1;
+            if (! img.isValid() || x < 0 || x >= img.getWidth())
+                return false;
+            const auto base = juce::Colour (0xff0a0710);
+            for (int y = 0; y < img.getHeight(); ++y)
+                if (maxChannelDifference (img.getPixelAt (x, y), base) > 2)
+                {
+                    if (top < 0) top = y;
+                    bottom = y;
+                }
+            return top >= 0;
+        };
+
+        int top = 0, bottom = 0;
+        const int lastCol = spec->getTrailWidth() - 1;
+        const bool lit = columnRows (lastCol, top, bottom);
+        int gaps = 0;
+        for (int y = top + 1; y <= bottom; ++y)
+        {
+            const auto& img = spec->getTrailImage();
+            if (maxChannelDifference (img.getPixelAt (lastCol, y),
+                                      juce::Colour (0xff0a0710)) <= 2)
+                ++gaps;
+        }
+        check (lit && bottom > top && gaps == 0,
+               "task24/9: a constant partial is a continuous line (rows "
+                   + juce::String (top) + ".." + juce::String (bottom) + ", "
+                   + juce::String (gaps) + " empty rows inside)");
+
+        // Slow pitch ramp: -1.5 st .. +1.5 st over 30 ticks (a smooth trace).
+        // Prime the engine at the ramp's start so the smoothed pitch has settled.
+        const int rampSteps = 30;
+        setValue ("pitch", -1.5f);
+        processSine (440.0, 0.15, 0.35, 1);
+        std::vector<int> tops, bots;
+        for (int i = 0; i < rampSteps; ++i)
+        {
+            const float pitch = -1.5f + 3.0f * (float) i / (float) (rampSteps - 1);
+            setValue ("pitch", pitch);
+            processSine (440.0, 0.02, 0.35, 1);
+            spec->advanceTrail();
+            const int x = spec->getTrailWidth() - 1;
+            int t0 = -1, b0 = -1;
+            columnRows (x, t0, b0);
+            tops.push_back (t0);
+            bots.push_back (b0);
+        }
+        bool monotone = true, noGap = true, touching = true;
+        for (size_t i = 1; i < tops.size(); ++i)
+        {
+            if (tops[i] < 0 || bots[i] < 0) { noGap = false; continue; }
+            if (tops[i - 1] < 0 || bots[i - 1] < 0) continue;
+            if (tops[i] > tops[i - 1] + 1) monotone = false;   // y decreases as pitch rises
+            if (tops[i] > bots[i - 1] + 1) touching = false;   // the line must stay connected
+        }
+        std::printf ("info : task24/9 ramp rows %d..%d\n",
+                     tops.empty() ? -1 : tops.front(), tops.empty() ? -1 : tops.back());
+        check (noGap && monotone && touching,
+               "task24/9: a slow pitch ramp is a monotone, gap-free trace (every tick lit, "
+               "adjacent bands touch, y moves monotonically)");
+        setValue ("pitch", 0.0f);
+    }
+
+    //----------------------------------------------------------------------
+    // Item 8: the trail keeps its history across resizes, grows with width and
+    // is capped at kTrailMax (the 57.5 % strip width of a 3840-wide window).
+    {
+        editor->setSize (1120, 640);
+        paintToImage (*spec);
+        spec->advanceTrail();
+        paintToImage (*spec);
+
+        const int w0 = spec->getTrailWidth();
+        const int plotW0 = spec->getPlotBounds().getWidth();
+        check (w0 == juce::jmin (UiSpectrograph::kTrailMax, plotW0),
+               "task24/8: the trail is one column per tick and as wide as the plot ("
+                   + juce::String (w0) + " px)");
+
+        // A known pattern well inside the history (full-height green column).
+        const juce::Colour marker (0xff00ff00);
+        int markerX = juce::jmax (1, w0 / 4);
+        for (int y = 0; y < spec->getTrailHeight(); ++y)
+            spec->getTrailImage().setPixelAt (markerX, y, marker);
+
+        auto trailMarkerOk = [&] (int x)
+        {
+            const auto& img = spec->getTrailImage();
+            if (! img.isValid() || x < 0 || x >= img.getWidth())
+                return false;
+            return maxChannelDifference (img.getPixelAt (x, img.getHeight() / 2), marker) <= 6;
+        };
+
+        const double secs0 = spec->getTrailSeconds();
+
+        editor->setSize (1400, 640);
+        const int w1 = spec->getTrailWidth();
+        const double secs1 = spec->getTrailSeconds();
+        const int dx1 = w1 - w0;
+        const bool kept1 = trailMarkerOk (markerX + dx1);
+        check (w1 > w0 && kept1,
+               "task24/8: widening the window keeps the old columns right-aligned (marker "
+                   + juce::String (markerX) + " -> " + juce::String (markerX + dx1)
+                   + " px, trail " + juce::String (w0) + " -> " + juce::String (w1) + ")");
+
+        editor->setSize (1120, 640);
+        const bool kept2 = trailMarkerOk (markerX);
+        check (spec->getTrailWidth() == w0 && kept2,
+               "task24/8: narrowing back keeps the same columns at the same offsets");
+        check (secs1 > secs0 && std::abs (secs1 - (double) w1 / 20.0) < 1.0e-9,
+               "task24/8: the visible history span grows with the strip width ("
+                   + juce::String (secs0, 1) + " s -> " + juce::String (secs1, 1) + " s)");
+
+        editor->setSize (4096, 1200);
+        check (spec->getTrailWidth() == UiSpectrograph::kTrailMax,
+               "task24/8: the trail is capped at " + juce::String (UiSpectrograph::kTrailMax)
+                   + " px / " + juce::String (UiSpectrograph::kTrailMax / 20.0, 1)
+                   + " s of history (actual " + juce::String (spec->getTrailWidth()) + " px)");
+        check (spec->getTrailHeight() >= spec->getPlotBounds().getHeight(),
+               "task24/9: the trail height is never below the plot height ("
+                   + juce::String (spec->getTrailHeight()) + " >= "
+                   + juce::String (spec->getPlotBounds().getHeight()) + ")");
+
+        editor->setSize (1120, 640);
+        restoreDefaults();
+        pump();
+        paintToImage (*wave);
+    }
+
+    // Restore the default display state for the user snapshots.
+    setWet (false);
+    setFollow (false);
+    if (auto* down = dynamic_cast<juce::Button*> (findControl ("displayTiltDown")))
+        while (spec->getDisplayTilt() > 0.01f)
+            down->onClick();
+    proc.prepareToPlay (kTestSampleRate, kTestBlock);
+    processTone (110.0, 31.0, 0.30);          // a full 30 s history for the snapshots
+    paintToImage (*wave);
+    paintToImage (*spec);
+    restoreDefaults();
+
+    // Fill the spectrograph trail with a readable sweep (one column per tick,
+    // a gentle 3-semitone rise) after a resize, so the snapshots show a full
+    // history rather than the cropped remainder of the previous size.
+    auto refillSpectrograph = [&] (int ticks)
+    {
+        for (int i = 0; i < ticks; ++i)
+        {
+            const float p = ticks > 1 ? -3.0f + 3.0f * (float) i / (float) (ticks - 1) : 0.0f;
+            setValue ("pitch", p);
+            processTone (110.0, 0.011, 0.30);
+            spec->advanceTrail();
+        }
+        setValue ("pitch", 0.0f);
+    };
+
+
     const struct { int w, h; } sizes[] = { { 800, 450 }, { 1120, 640 }, { 1600, 900 } };
     juce::File dir (GUI_SNAPSHOT_DIR);
     dir.createDirectory();
 
     for (const auto& size : sizes)
     {
+        editor->setSize (size.w, size.h);
+        paintToImage (*spec);                       // allocate the trail at this size
+        refillSpectrograph (spec->getTrailWidth() + 2);
         const auto img = renderToImage (*editor, size.w, size.h);
         const int painted = nonBackgroundPixels (img);
         check (painted > 100,
@@ -1463,6 +2448,92 @@ int main()
         check (written, "snapshot: wrote " + file.getFullPathName());
         if (written)
             std::printf ("info : snapshot %s\n", file.getFullPathName().toRawUTF8());
+    }
+
+    // Extra snapshot (task 24): A+B overlay with the mixed third colour and a
+    // tilted spectrograph, so the overlay is visible in a PNG as well as gated.
+    {
+        editor->setSize (1120, 640);
+        restoreDefaults();
+        setValue ("mix", 35.0f);          // wet inside dry: A + overlap bands
+        setWet (true);
+        setFollow (false);
+        if (auto* up = dynamic_cast<juce::Button*> (findControl ("displayTiltUp")))
+            up->onClick();               // display-only +3 dB/oct
+        proc.prepareToPlay (kTestSampleRate, kTestBlock);   // snap the smoothers
+        paintToImage (*spec);          // re-render the history with the new tilt
+        refillSpectrograph (spec->getTrailWidth() + 2);
+        // A full 30 s of a steady 220 Hz tone: a clean A band with the mixed
+        // wet core in the middle, and the refill's audio scrolled out.
+        processSine (220.0, 31.0, 0.70, 0);
+        paintToImage (*wave);
+        paintToImage (*spec);
+
+        const auto img = renderToImage (*editor, 1120, 640);
+        const auto plot = wave->getPlotBounds();
+        const int ox = wave->getX() + plot.getX();
+        const int oy = wave->getY() + plot.getY();
+        int nA = 0, nB = 0, nM = 0;
+        for (int y = oy; y < oy + plot.getHeight(); ++y)
+            for (int x = ox; x < ox + plot.getWidth(); ++x)
+            {
+                const auto px = img.getPixelAt (x, y);
+                nA += maxChannelDifference (px, UiWaveform::inputColour()) <= 2 ? 1 : 0;
+                nB += maxChannelDifference (px, UiWaveform::wetColour()) <= 2 ? 1 : 0;
+                nM += maxChannelDifference (px, UiWaveform::overlapColour()) <= 2 ? 1 : 0;
+            }
+        check (nA > 50 && nM > 50,
+               "snapshot: the overlay snapshot shows dry (" + juce::String (nA)
+                   + " px), wet (" + juce::String (nB) + " px) and overlap ("
+                   + juce::String (nM) + " px) colours");
+
+        const auto file = dir.getChildFile ("editor_1120x640_overlay.png");
+        file.deleteFile();
+        auto stream = file.createOutputStream();
+        juce::PNGImageFormat png;
+        const bool written = stream != nullptr && png.writeImageToStream (img, *stream);
+        check (written, "snapshot: wrote " + file.getFullPathName());
+        if (written)
+            std::printf ("info : snapshot %s\n", file.getFullPathName().toRawUTF8());
+
+        // A second extra snapshot: showWet + Follow ON, i.e. the 10 ms window
+        // centred on the playhead with the A/B overlay.
+        setValue ("mix", 100.0f);
+        setFollow (true);
+        paintToImage (*wave);
+        {
+            const auto fplot = wave->getPlotBounds();
+            const int centre = fplot.getX() + fplot.getWidth() / 2;
+            const int phCol = juce::jlimit (1, fplot.getWidth() - 1,
+                                            wave->getPlayheadX() - fplot.getX());
+            // The wet tag can only exist up to the analysis position, so look
+            // just LEFT of the playhead (the window's future is dry-only).
+            const int probe = juce::jmax (0, phCol - 20);
+            check (std::abs (wave->getPlayheadX() - centre) <= 1
+                       && wave->columnHasA (probe) && wave->columnHasB (probe),
+                   "snapshot: the Follow snapshot is centred on the playhead with A and B (x "
+                       + juce::String (wave->getPlayheadX()) + " vs " + juce::String (centre) + ")");
+        }
+        const auto followImg = renderToImage (*editor, 1120, 640);
+        const auto followFile = dir.getChildFile ("editor_1120x640_follow.png");
+        followFile.deleteFile();
+        auto followStream = followFile.createOutputStream();
+        juce::PNGImageFormat followPng;
+        const bool followWritten = followStream != nullptr
+                                && followPng.writeImageToStream (followImg, *followStream);
+        check (followWritten, "snapshot: wrote " + followFile.getFullPathName());
+        if (followWritten)
+            std::printf ("info : snapshot %s\n", followFile.getFullPathName().toRawUTF8());
+
+        // Back to the default display state.
+        setValue ("mix", 100.0f);
+        setWet (false);
+        setFollow (false);
+        if (auto* down = dynamic_cast<juce::Button*> (findControl ("displayTiltDown")))
+            while (spec->getDisplayTilt() > 0.01f)
+                down->onClick();
+        restoreDefaults();
+        editor->setSize (1120, 640);
     }
 
     std::printf (failures == 0 ? "gui_tests: PASS\n" : "gui_tests: FAIL\n");

@@ -9,7 +9,7 @@
 //   * a DECIMATED min/max envelope over the whole 30 s horizon, in a small
 //     ring of ~4096 buckets (a few thousand columns), and
 //   * a HIGH-RESOLUTION recent ring of 4096 samples per signal, used only for
-//     the 1 ms Follow window.
+//     the 10 ms Follow window.
 //
 // The input (A) can be taken from either; the wet output (B) is not in the
 // engine at all, so `SpectralStretchAudioProcessor` feeds both signals here
@@ -92,8 +92,6 @@ public:
         addDecimated (mono, pos, wetMin, wetMax, wetStart);
         pushHiRes (mono, pos, hiWet, hiWetTag, hiWetLatest);
     }
-
-    int64_t getInputCount() const noexcept { return inputCount; }
 
     void getSnapshot (WaveSnapshot& out) const
     {

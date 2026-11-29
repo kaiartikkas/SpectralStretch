@@ -1,0 +1,407 @@
+#include "UiWaveform.h"
+#include "PluginProcessor.h"
+#include "UiLookAndFeel.h"
+
+#include <algorithm>
+#include <cmath>
+
+// UiWaveformEnvelope — the data half of UiWaveform (task 24): sub-column
+// envelope sampling (decimated buckets for the whole buffer, the
+// high-resolution ring for the 10 ms Follow window), the per-column
+// dry/wet/overlap split, and the antialiased envelope Paths. Kept in its own
+// translation unit so UiWaveform.cpp stays the paint/state half.
+
+namespace
+{
+    // (task 24, item 5) The playhead turns black above this coverage-weighted
+    // brightness. A quiet trace (~10-25 % coverage) stays far below it; a loud
+    // filled trace (>57 % of the plot covered) is far above it.
+    constexpr float kHotBrightness = 0.28f;
+
+    float clampSample (float v) { return juce::jlimit (-1.0f, 1.0f, v); }
+
+    // One column boundary's dry/wet bands, in component y (top <= bottom).
+    struct Bands
+    {
+        bool hasA = false, hasB = false;
+        float aTop = 0.0f, aBot = 0.0f, bTop = 0.0f, bBot = 0.0f;
+    };
+
+    struct Region { bool valid = false; float top = 0.0f, bot = 0.0f; };
+
+    // The three disjoint draw regions of one column: dry only, wet only, and
+    // their true overlap (the mixed third colour).
+    struct Regions
+    {
+        Region aOnly[2];
+        Region bOnly[2];
+        Region mix;
+    };
+
+    void addRegion (juce::Path& path, const Region& l, const Region& r, float x0, float x1)
+    {
+        if (! l.valid && ! r.valid)
+            return;
+        // One-sided boundaries repeat the other side's interval, so no 1-px gap
+        // is ever left where a region ends inside a column.
+        const float top0 = l.valid ? l.top : r.top;
+        const float bot0 = l.valid ? l.bot : r.bot;
+        const float top1 = r.valid ? r.top : l.top;
+        const float bot1 = r.valid ? r.bot : l.bot;
+        path.startNewSubPath (x0, top0);
+        path.lineTo (x1, top1);
+        path.lineTo (x1, bot1);
+        path.lineTo (x0, bot0);
+        path.closeSubPath();
+    }
+
+    void splitBands (const Bands& b, Regions& out)
+    {
+        if (b.hasA)
+        {
+            Region a { true, b.aTop, b.aBot };
+            if (b.hasB)
+            {
+                const float mixTop = juce::jmax (b.aTop, b.bTop);
+                const float mixBot = juce::jmin (b.aBot, b.bBot);
+                if (mixBot > mixTop)
+                {
+                    out.mix = { true, mixTop, mixBot };
+                    const float above = juce::jmin (b.aBot, mixTop);
+                    if (above > b.aTop)
+                        out.aOnly[0] = { true, b.aTop, above };
+                    const float below = juce::jmax (b.aTop, mixBot);
+                    if (b.aBot > below)
+                        out.aOnly[1] = { true, below, b.aBot };
+                    return;
+                }
+            }
+            out.aOnly[0] = a;
+            return;
+        }
+        if (b.hasB)
+            out.bOnly[0] = { true, b.bTop, b.bBot };
+    }
+
+    void splitWetBands (const Bands& b, Regions& out)
+    {
+        // Wet-only remainder when the dry body does not cover the wet body.
+        if (! b.hasB)
+            return;
+        if (! b.hasA)
+        {
+            out.bOnly[0] = { true, b.bTop, b.bBot };
+            return;
+        }
+        const float mixTop = juce::jmax (b.aTop, b.bTop);
+        const float mixBot = juce::jmin (b.aBot, b.bBot);
+        if (mixBot <= mixTop)
+        {
+            out.bOnly[0] = { true, b.bTop, b.bBot };
+            return;
+        }
+        const float above = juce::jmin (b.bBot, mixTop);
+        if (above > b.bTop)
+            out.bOnly[0] = { true, b.bTop, above };
+        const float below = juce::jmax (b.bTop, mixBot);
+        if (b.bBot > below)
+            out.bOnly[1] = { true, below, b.bBot };
+    }
+}
+
+UiWaveform::Envelope UiWaveform::envelopeAt (double pos, bool wet) const
+{
+    Envelope e;
+    if (pos < 0.0)
+        return e;
+
+    // Follow uses the high-resolution ring: interpolate between samples.
+    if (followPlayhead)
+    {
+        const auto& data = wet ? snap.hiWet : snap.hiIn;
+        const auto& tags = wet ? snap.hiWetTag : snap.hiInTag;
+        if (data.empty() || tags.empty())
+            return e;
+
+        const int64_t i0 = (int64_t) std::floor (pos);
+        const int64_t i1 = i0 + 1;
+        const float f = (float) (pos - (double) i0);
+        const auto sample = [&] (int64_t i, float& v)
+        {
+            const int idx = (int) (i & (int64_t) (ss::UiWaveHistory::kHiRes - 1));
+            if ((size_t) idx < tags.size() && tags[(size_t) idx] == i)
+            {
+                v = data[(size_t) idx];
+                return true;
+            }
+            return false;
+        };
+        float v0 = 0.0f, v1 = 0.0f;
+        const bool ok0 = sample (i0, v0);
+        const bool ok1 = sample (i1, v1);
+        if (ok0 && ok1) { e.lo = e.hi = v0 + f * (v1 - v0); e.has = true; }
+        else if (ok0)   { e.lo = e.hi = v0; e.has = true; }
+        else if (ok1)   { e.lo = e.hi = v1; e.has = true; }
+        return e;
+    }
+
+    // Whole buffer: interpolate between the two bucket envelope centres that
+    // bracket this position (sub-column interpolation between buckets).
+    const auto& mins = wet ? snap.wetMin : snap.inMin;
+    const auto& maxs = wet ? snap.wetMax : snap.inMax;
+    const auto& starts = wet ? snap.wetStart : snap.inStart;
+    if (mins.empty() || starts.empty())
+        return e;
+
+    const double B = (double) juce::jmax (1, snap.bucketSize);
+    const double bf = pos / B;
+    const int64_t b = (int64_t) std::floor (bf);
+    const double frac = bf - (double) b;   // 0..1 across bucket b (centre at 0.5)
+
+    int64_t b0 = 0, b1 = 0;
+    double w = 0.0;
+    if (frac >= 0.5) { b0 = b; b1 = b + 1; w = frac - 0.5; }
+    else             { b0 = b - 1; b1 = b; w = frac + 0.5; }
+
+    const auto at = [&] (int64_t bb, float& lo, float& hi)
+    {
+        const int idx = (int) (bb % (int64_t) ss::UiWaveHistory::kBuckets);
+        if ((size_t) idx >= starts.size() || starts[(size_t) idx] != bb)
+            return false;
+        lo = mins[(size_t) idx];
+        hi = maxs[(size_t) idx];
+        return true;
+    };
+
+    float lo0 = 0.0f, hi0 = 0.0f, lo1 = 0.0f, hi1 = 0.0f;
+    const bool ok0 = at (b0, lo0, hi0);
+    const bool ok1 = at (b1, lo1, hi1);
+    if (ok0 && ok1)
+    {
+        e.lo = (float) ((double) lo0 + w * ((double) lo1 - (double) lo0));
+        e.hi = (float) ((double) hi0 + w * ((double) hi1 - (double) hi0));
+        e.has = true;
+    }
+    else if (ok0) { e.lo = lo0; e.hi = hi0; e.has = true; }
+    else if (ok1) { e.lo = lo1; e.hi = hi1; e.has = true; }
+    return e;
+}
+
+void UiWaveform::bandToPixels (const Envelope& env, float& top, float& bottom) const
+{
+    const float halfH = (float) plotBounds.getHeight() * 0.5f;
+    const float midY = (float) plotBounds.getCentreY();
+    top = midY - clampSample (env.hi) * halfH;
+    bottom = midY - clampSample (env.lo) * halfH;
+    if (bottom <= top)
+        bottom = top + 1.0f;
+}
+
+void UiWaveform::storeColumn (int px, const Envelope& a, const Envelope& b)
+{
+    if (px < 0 || (size_t) px >= kind.size())
+        return;
+    kind[(size_t) px] = (uint8_t) ((a.has && b.has) ? 3 : a.has ? 1 : b.has ? 2 : 0);
+    columnA[(size_t) px] = a.has ? 1 : 0;
+    columnB[(size_t) px] = b.has ? 1 : 0;
+    aLo[(size_t) px] = clampSample (a.lo);
+    aHi[(size_t) px] = clampSample (a.hi);
+    bLo[(size_t) px] = clampSample (b.lo);
+    bHi[(size_t) px] = clampSample (b.hi);
+}
+
+void UiWaveform::computeColumns()
+{
+    const int w = juce::jmax (0, plotBounds.getWidth());
+    const size_t n = (size_t) w;
+    kind.assign (n, 0);
+    columnA.assign (n, 0);
+    columnB.assign (n, 0);
+    aLo.assign (n, 0.0f); aHi.assign (n, 0.0f);
+    bLo.assign (n, 0.0f); bHi.assign (n, 0.0f);
+    topY.assign (n, 0.0f); botY.assign (n, 0.0f);
+    aTopB.assign (n + 1, 0.0f); aBotB.assign (n + 1, 0.0f);
+    bTopB.assign (n + 1, 0.0f); bBotB.assign (n + 1, 0.0f);
+    aHasB.assign (n + 1, 0);
+    bHasB.assign (n + 1, 0);
+    playheadBrightness = 0.0f;
+    playheadDark = false;
+    playheadX = plotBounds.getX();
+    if (w <= 0 || plotBounds.getHeight() <= 0)
+        return;
+
+    const int64_t written = juce::jmax<int64_t> (0, snap.writeCount);
+
+    double start = 0.0;
+    double span = 1.0;
+    if (followPlayhead)
+    {
+        int64_t len = juce::jmax<int64_t> (1, followSamples);
+        if (written < len)
+            len = juce::jmax<int64_t> (1, written);
+        const double maxStart = (double) juce::jmax<int64_t> (0, written - len);
+        start = juce::jlimit (0.0, maxStart, snap.readPos - 0.5 * (double) len);
+        span = (double) len;
+    }
+    else if (usedSamples > 0)
+    {
+        start = (double) (written - usedSamples);
+        span = (double) usedSamples;
+    }
+
+    // ---- envelope edges at every column BOUNDARY (sub-column interpolation).
+    for (int i = 0; i <= w; ++i)
+    {
+        const double pos = start + span * (double) i / (double) w;
+        const Envelope a = envelopeAt (pos, false);
+        const Envelope b = envelopeAt (pos, true);
+        if (a.has)
+        {
+            aHasB[(size_t) i] = 1;
+            bandToPixels (a, aTopB[(size_t) i], aBotB[(size_t) i]);
+        }
+        if (b.has)
+        {
+            bHasB[(size_t) i] = 1;
+            bandToPixels (b, bTopB[(size_t) i], bBotB[(size_t) i]);
+        }
+    }
+
+    // ---- per-column metadata (kind, envelope, drawn extent).
+    const float halfH = (float) plotBounds.getHeight() * 0.5f;
+    const float midY = (float) plotBounds.getCentreY();
+    for (int px = 0; px < w; ++px)
+    {
+        const size_t l = (size_t) px, r = (size_t) px + 1;
+        Envelope a, b;
+        if (aHasB[l] != 0 || aHasB[r] != 0)
+        {
+            a.has = true;
+            float lo = 1.0e9f, hi = -1.0e9f;
+            const auto take = [&] (size_t i)
+            {
+                if (aHasB[i] == 0) return;
+                hi = juce::jmax (hi, (midY - aTopB[i]) / halfH);
+                lo = juce::jmin (lo, (midY - aBotB[i]) / halfH);
+            };
+            take (l); take (r);
+            a.lo = lo; a.hi = hi;
+        }
+        if (bHasB[l] != 0 || bHasB[r] != 0)
+        {
+            b.has = true;
+            float lo = 1.0e9f, hi = -1.0e9f;
+            const auto take = [&] (size_t i)
+            {
+                if (bHasB[i] == 0) return;
+                hi = juce::jmax (hi, (midY - bTopB[i]) / halfH);
+                lo = juce::jmin (lo, (midY - bBotB[i]) / halfH);
+            };
+            take (l); take (r);
+            b.lo = lo; b.hi = hi;
+        }
+        storeColumn (px, a, b);
+
+        float top = 1.0e9f, bot = -1.0e9f;
+        if (aHasB[l] != 0) { top = juce::jmin (top, aTopB[l]); bot = juce::jmax (bot, aBotB[l]); }
+        if (aHasB[r] != 0) { top = juce::jmin (top, aTopB[r]); bot = juce::jmax (bot, aBotB[r]); }
+        if (bHasB[l] != 0) { top = juce::jmin (top, bTopB[l]); bot = juce::jmax (bot, bBotB[l]); }
+        if (bHasB[r] != 0) { top = juce::jmin (top, bTopB[r]); bot = juce::jmax (bot, bBotB[r]); }
+        topY[(size_t) px] = top;
+        botY[(size_t) px] = bot;
+    }
+
+    // ---- playhead x (same fraction as the readout) + contrast decision.
+    const double f = span > 0.0 ? juce::jlimit (0.0, 1.0, (snap.readPos - start) / span) : 0.0;
+    playheadX = plotBounds.getX() + juce::roundToInt (f * (double) juce::jmax (1, w - 1));
+
+    const int phCol = juce::jlimit (0, w - 1, playheadX - plotBounds.getX());
+    Bands bands;
+    bands.hasA = aHasB[(size_t) phCol] != 0;
+    bands.aTop = aTopB[(size_t) phCol];
+    bands.aBot = aBotB[(size_t) phCol];
+    bands.hasB = bHasB[(size_t) phCol] != 0;
+    bands.bTop = bTopB[(size_t) phCol];
+    bands.bBot = bBotB[(size_t) phCol];
+
+    const float plotH = (float) plotBounds.getHeight();
+    float lum = 0.0f;
+    const auto addLum = [&] (const Region& reg, juce::Colour c)
+    {
+        if (! reg.valid) return;
+        lum += (reg.bot - reg.top) * c.getPerceivedBrightness();
+    };
+    if (showWet)
+    {
+        Regions regs;
+        splitBands (bands, regs);
+        splitWetBands (bands, regs);
+        addLum (regs.aOnly[0], inputColour());
+        addLum (regs.aOnly[1], inputColour());
+        addLum (regs.bOnly[0], wetColour());
+        addLum (regs.bOnly[1], wetColour());
+        addLum (regs.mix, overlapColour());
+    }
+    else if (bands.hasA)
+    {
+        // Only the dry body is painted, so the whole dry band composites.
+        addLum ({ true, bands.aTop, bands.aBot }, inputColour());
+    }
+    playheadBrightness = plotH > 0.0f ? lum / plotH : 0.0f;
+    playheadDark = playheadBrightness > kHotBrightness;
+}
+
+void UiWaveform::drawEnvelopes (juce::Graphics& g) const
+{
+    const auto plot = plotBounds;
+    const int w = plot.getWidth();
+    if (w <= 0)
+        return;
+
+    juce::Path pathA, pathB, pathMix;
+    for (int px = 0; px < w; ++px)
+    {
+        const size_t l = (size_t) px, r = (size_t) px + 1;
+        Bands b0, b1;
+        b0.hasA = aHasB[l] != 0; b0.aTop = aTopB[l]; b0.aBot = aBotB[l];
+        b0.hasB = bHasB[l] != 0; b0.bTop = bTopB[l]; b0.bBot = bBotB[l];
+        b1.hasA = aHasB[r] != 0; b1.aTop = aTopB[r]; b1.aBot = aBotB[r];
+        b1.hasB = bHasB[r] != 0; b1.bTop = bTopB[r]; b1.bBot = bBotB[r];
+
+        const float x0 = (float) (plot.getX() + px);
+        const float x1 = x0 + 1.0f;
+
+        if (! showWet)
+        {
+            // Dry only: the whole A band, one opaque colour.
+            addRegion (pathA,
+                       Region { b0.hasA, b0.aTop, b0.aBot },
+                       Region { b1.hasA, b1.aTop, b1.aBot }, x0, x1);
+            continue;
+        }
+
+        Regions r0, r1;
+        splitBands (b0, r0);
+        splitWetBands (b0, r0);
+        splitBands (b1, r1);
+        splitWetBands (b1, r1);
+        for (int i = 0; i < 2; ++i)
+        {
+            addRegion (pathA, r0.aOnly[i], r1.aOnly[i], x0, x1);
+            addRegion (pathB, r0.bOnly[i], r1.bOnly[i], x0, x1);
+        }
+        addRegion (pathMix, r0.mix, r1.mix, x0, x1);
+    }
+
+    // Opaque fills: exactly four colours, each region painted once. B and the
+    // A+B mix are only drawn while the overlay is switched on.
+    g.setColour (inputColour());
+    g.fillPath (pathA);
+    if (showWet)
+    {
+        g.setColour (wetColour());
+        g.fillPath (pathB);
+        g.setColour (overlapColour());
+        g.fillPath (pathMix);
+    }
+}

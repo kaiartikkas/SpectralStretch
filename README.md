@@ -140,9 +140,25 @@ Expected: **3/3**
    renders at 800x450 / 1120x640 / 1600x900. Task 22 adds the live displays: the test
    drives `prepareToPlay()`/`processBlock()` with a deterministic sine, then gates the
    colour spectrograph and its display-only tilt (pixels change, `spectralTilt` does not),
-   the waveform's full-buffer mapping, moving playhead, faint `WARMING UP` state, centred
-   1 ms Follow window and the mixed A/B overlay pixel. The PNG snapshots in
-   `build/gui-snapshots/` are advisory artefacts.
+   the waveform's full-buffer mapping, moving playhead, faint `WARMING UP` state and the
+   mixed A/B overlay pixel. Task 24 adds twelve hard display gates: the waveform keeps A+B
+   and its envelope across a mid-playback FFT change (and after a far-clamp reset), the
+   drawn edge is a sub-column-interpolated continuous curve (max step < 3 px, no run of an
+   identical value), Follow is exactly `round(fs·0.010)` = 480 samples / `FOLLOW 10 ms`
+   with the playhead centred, the readout is the clamped buffer position and matches the
+   drawn playhead fraction, the playhead is black across a bright fill and white on a quiet
+   trace, the dry/wet envelopes correlate at lag 0 (and a deliberate +250 ms mis-tag moves
+   the peak), the legend and the pixels show the four defined opaque colours (dry / wet /
+   mixed overlap / playhead) with no legacy translucent composite, the waveform is the
+   mono mix (hard left == hard right == half the centre peak), the spectrograph trail
+   keeps its history across wider/narrower/capped resizes and grows with the strip width
+   (cap 2208 px = 110.4 s), a constant partial is a continuous line and a slow pitch ramp a
+   monotone gap-free trace, a hard-right-only partial still lights the mono image, `+12 st`
+   draws a 440 Hz partial one octave up at its `renderFreq` row, and a slow pitch vibrato is
+   a sine trace (row vs pitch correlation > 0.85). The PNG snapshots in
+   `build/gui-snapshots/` are advisory artefacts (`editor_800x450`, `editor_1120x640`,
+   `editor_1600x900`, plus `editor_1120x640_overlay` with the mixed A+B colour and a tilted
+   spectrograph).
 
 The battery prints `PASS` / `FAIL` / `KNOWN-ISSUE` lines; only `FAIL` fails the run.
 
@@ -215,9 +231,10 @@ host (or its plugin host process) before replacing the `.so`.
 | `Source/UiControlSpec.h` | display metadata: hero tiers, labels, arc floors |
 | `Source/UiLookAndFeel.{h,cpp}` | dark flat theme, circular rotary knobs, arc floors + hero style |
 | `Source/UiEditor.{h,cpp}` | horizontal editor, hero block + compact 10-column bound-control grid |
-| `Source/UiHistory.h` | UI-only lock-free input/wet history: decimated 30 s envelope + 1 ms Follow ring |
-| `Source/UiWaveform.{h,cpp}` | full-buffer waveform, playhead/time, 1 ms Follow, A/B wet overlay, WARMING UP |
-| `Source/UiSpectrograph.{h,cpp}` | narrow right colour spectrogram strip with display-only tilt |
+| `Source/UiHistory.h` | UI-only lock-free input/wet history: decimated 30 s envelope + 10 ms Follow ring |
+| `Source/UiWaveform.{h,cpp}` | full-buffer waveform, antialiased envelope, contrast playhead, buffer-relative readout, 10 ms Follow, A/B overlay + legend, WARMING UP |
+| `Source/UiWaveformEnvelope.cpp` | sub-column envelope sampling, dry/wet/overlap region split, filled envelope Paths |
+| `Source/UiSpectrograph.{h,cpp}` | narrow right colour spectrogram strip (width-sized trail capped at 2208 px, history kept across resizes, mono, sub-row + bilinear, `renderFreq`) with display-only tilt |
 | `Source/run_tests.cpp` | the offline oracle / WAV renderer |
 | `Source/vst3smoke.cpp` | headless VST3 host harness (real editor) |
 | `Source/gui_tests.cpp` | headless GUI contract + advisory snapshots |

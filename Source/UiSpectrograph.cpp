@@ -11,6 +11,9 @@ namespace
     constexpr float kTiltLimit = 12.0f;
     constexpr float kFloorDb = -90.0f;   // bottom of the colour map
     constexpr double kFMin = 20.0;       // log-frequency axis
+    constexpr double kFMaxDefault = 20000.0;
+
+    juce::Colour trailBase() { return juce::Colour (0xff0a0710); }
 
     juce::Colour heatColour (float t)
     {
@@ -32,6 +35,12 @@ namespace
             }
         }
         return juce::Colour (stops[n - 1].argb);
+    }
+
+    double topHz (const ss::SpectrumView& view)
+    {
+        const double fs = view.sampleRate > 0.0 ? view.sampleRate : 48000.0;
+        return juce::jmax (2.0 * kFMin, juce::jmin (kFMaxDefault, fs * 0.5));
     }
 }
 
@@ -92,11 +101,18 @@ void UiSpectrograph::resized()
 
 void UiSpectrograph::timerCallback()
 {
+    advanceTrail();
+    repaint();
+}
+
+void UiSpectrograph::advanceTrail()
+{
     lastView = proc.getEngineSpectrumView();
     ensureTrail();
     if (trailValid)
         scrollAndPush (lastView);
-    repaint();
+    else
+        fillTrail (lastView);
 }
 
 void UiSpectrograph::updateTiltLabel()
@@ -119,15 +135,37 @@ void UiSpectrograph::nudgeTilt (float delta)
 
 void UiSpectrograph::ensureTrail()
 {
-    const int w = juce::jlimit (96, 512, juce::jmax (1, plotBounds.getWidth() / 2));
+    // (task 24, item 8) 1 column per tick, sized to the display width and
+    // capped at the 3840-wide strip. A resize KEEPS the history: the old image
+    // is copied right-aligned (newest column stays at the right edge), cropped
+    // when narrower and left-padded with the dark base when wider; rows are
+    // resampled with the graphics quality filter.
+    const int w = juce::jlimit (1, kTrailMax, juce::jmax (1, plotBounds.getWidth()));
     const int h = juce::jmax (1, plotBounds.getHeight());
     if (trail.isValid() && trailW == w && trailH == h)
         return;
+
+    juce::Image next (juce::Image::ARGB, w, h, true);
+    {
+        juce::Graphics g (next);
+        g.fillAll (trailBase());
+        if (trail.isValid() && trailW > 0 && trailH > 0)
+        {
+            const int dx = w - trailW;
+            const int srcX = juce::jmax (0, -dx);
+            const int dstX = juce::jmax (0, dx);
+            const int cw = juce::jmin (trailW - srcX, w - dstX);
+            if (cw > 0)
+            {
+                g.setImageResamplingQuality (juce::Graphics::highResamplingQuality);
+                g.drawImage (trail, dstX, 0, cw, h, srcX, 0, cw, trailH);
+            }
+        }
+    }
+    trail = std::move (next);
     trailW = w;
     trailH = h;
-    trail = juce::Image (juce::Image::ARGB, trailW, trailH, true);
-    trailValid = false;
-    trailDirty = true;
+    // The copied history stays valid; a pending tilt re-render stays pending.
 }
 
 void UiSpectrograph::drawColumn (juce::Graphics& g, int x, int width, int height,
@@ -139,40 +177,58 @@ void UiSpectrograph::drawColumn (juce::Graphics& g, int x, int width, int height
     rowEnergy.assign ((size_t) height, 0.0f);
     auto& scratch = rowEnergy;
 
-    const double fs = view.sampleRate > 0.0 ? view.sampleRate : 48000.0;
-    const double fMax = juce::jmax (2.0 * kFMin, juce::jmin (20000.0, fs * 0.5));
+    const double fMax = topHz (view);
     const double logSpan = std::log (fMax / kFMin);
 
-    const ss::ChannelView* ch = view.channels.empty() ? nullptr : &view.channels.front();
-    if (ch != nullptr && logSpan > 0.0)
+    // Reset the drawn-mapping record for this column.
+    lastRow.assign (view.channels.size(), {});
+    lastHz.assign (view.channels.size(), {});
+
+    // (task 24, item 10) MONO image: per-row maximum over ALL channels, never
+    // channels.front() only. (task 24, item 11) renderFreq, falling back to freq.
+    for (size_t c = 0; c < view.channels.size(); ++c)
     {
-        for (const auto& part : ch->partials)
+        const auto& parts = view.channels[c].partials;
+        lastRow[c].assign (parts.size(), -1);
+        lastHz[c].assign (parts.size(), 0.0f);
+
+        for (size_t i = 0; i < parts.size(); ++i)
         {
-            if (part.amp <= 1.0e-7f || part.freq <= 0.0f)
+            const auto& part = parts[i];
+            const float hz = part.renderFreq > 0.0f ? part.renderFreq : part.freq;
+            lastHz[c][i] = hz;
+            if (part.amp <= 1.0e-7f || hz <= 0.0f || logSpan <= 0.0)
                 continue;
 
-            const double f = juce::jlimit (kFMin, fMax, (double) part.freq);
+            const double f = juce::jlimit (kFMin, fMax, (double) hz);
             const double tF = std::log (f / kFMin) / logSpan;   // 0 bottom .. 1 top
-            const int y = juce::jlimit (0, height - 1,
-                                        height - 1 - juce::roundToInt (tF * (double) (height - 1)));
+            // Fractional row from the bottom; sub-row weighting (item 9).
+            const float rowF = (float) (tF * (double) (height - 1));
+            const int r0 = (int) std::floor (rowF);
+            const int topRow = height - 1 - r0;
 
             const double db = 20.0 * std::log10 ((double) juce::jmax (1.0e-7f, part.amp))
                             + (double) displayTilt * std::log2 (f / 1000.0);
             const float t = juce::jlimit (0.0f, 1.0f,
                                           (float) ((db - kFloorDb) / (0.0 - kFloorDb)));
-            // Soft 5-row band so a single partial reads as a spectrogram line
-            // (display smoothing only; the colour is still partial amplitude).
-            const float spread[] = { 0.25f, 0.55f, 1.0f, 0.55f, 0.25f };
+            lastRow[c][i] = juce::jlimit (0, height - 1, topRow);
+
+            // Triangular kernel centred on the FRACTIONAL row: energy is split
+            // between the adjacent rows (no hard 1-px row, no empty gap).
             for (int d = -2; d <= 2; ++d)
             {
-                const int yy = juce::jlimit (0, height - 1, y + d);
-                scratch[(size_t) yy] = juce::jmax (scratch[(size_t) yy], t * spread[d + 2]);
+                const float dist = std::abs (rowF - (float) (r0 + d));
+                const float wgt = juce::jmax (0.0f, 1.0f - dist * 0.55f);
+                if (wgt <= 0.0f)
+                    continue;
+                const int yy = juce::jlimit (0, height - 1, height - 1 - (r0 + d));
+                scratch[(size_t) yy] = juce::jmax (scratch[(size_t) yy], t * wgt);
             }
         }
     }
 
     // Dark base for this column, then the heat rows.
-    g.setColour (juce::Colour (0xff0a0710));
+    g.setColour (trailBase());
     g.fillRect (x, 0, width, height);
     for (int y = 0; y < height; ++y)
     {
@@ -189,8 +245,8 @@ void UiSpectrograph::fillTrail (const ss::SpectrumView& view)
     juce::Graphics g (trail);
     for (int x = 0; x < trailW; ++x)
         drawColumn (g, x, 1, trailH, view);
-    trailValid = true;
     trailDirty = false;
+    trailValid = true;
 }
 
 void UiSpectrograph::scrollAndPush (const ss::SpectrumView& view)
@@ -228,12 +284,13 @@ void UiSpectrograph::paint (juce::Graphics& g)
     if (plot.getWidth() <= 1 || plot.getHeight() <= 1)
         return;
 
+    // (task 24, item 9) Bilinear upsample/downsample of the trail to the plot.
+    g.setImageResamplingQuality (juce::Graphics::highResamplingQuality);
     g.drawImage (trail, plot.getX(), plot.getY(), plot.getWidth(), plot.getHeight(),
                  0, 0, trailW, trailH);
 
     // Log-frequency grid: 100 Hz / 1 kHz / 10 kHz (labels ASCII).
-    const double fs = lastView.sampleRate > 0.0 ? lastView.sampleRate : 48000.0;
-    const double fMax = juce::jmax (2.0 * kFMin, juce::jmin (20000.0, fs * 0.5));
+    const double fMax = topHz (lastView);
     const double logSpan = std::log (fMax / kFMin);
     g.setFont (juce::Font (juce::FontOptions (8.0f)));
     for (const double f : { 100.0, 1000.0, 10000.0 })
@@ -250,4 +307,45 @@ void UiSpectrograph::paint (juce::Graphics& g)
         g.drawText (label, plot.getX() + 2, y - 4, 24, 8,
                     juce::Justification::centredLeft, false);
     }
+}
+
+//==============================================================================
+int UiSpectrograph::rowForHz (double hz) const
+{
+    const int h = juce::jmax (1, trailH > 0 ? trailH : plotBounds.getHeight());
+    const double fMax = topHz (lastView);
+    const double logSpan = std::log (fMax / kFMin);
+    if (logSpan <= 0.0 || hz <= 0.0)
+        return -1;
+    const double f = juce::jlimit (kFMin, fMax, hz);
+    const double tF = std::log (f / kFMin) / logSpan;
+    return juce::jlimit (0, h - 1,
+                         h - 1 - juce::roundToInt (tF * (double) (h - 1)));
+}
+
+int UiSpectrograph::getLastDrawnRow (int channel, int partial) const
+{
+    if (channel < 0 || (size_t) channel >= lastRow.size())
+        return -1;
+    const auto& rows = lastRow[(size_t) channel];
+    if (partial < 0 || (size_t) partial >= rows.size())
+        return -1;
+    return rows[(size_t) partial];
+}
+
+float UiSpectrograph::getLastDrawnHz (int channel, int partial) const
+{
+    if (channel < 0 || (size_t) channel >= lastHz.size())
+        return 0.0f;
+    const auto& hz = lastHz[(size_t) channel];
+    if (partial < 0 || (size_t) partial >= hz.size())
+        return 0.0f;
+    return hz[(size_t) partial];
+}
+
+int UiSpectrograph::getLastPartialCount (int channel) const
+{
+    if (channel < 0 || (size_t) channel >= lastRow.size())
+        return 0;
+    return (int) lastRow[(size_t) channel].size();
 }

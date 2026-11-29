@@ -71,11 +71,19 @@ public:
 
     // (task 22) UI-only waveform history: the decimated input/wet envelopes
     // over the whole 30 s horizon plus the recent high-resolution rings used
-    // by the 1 ms Follow window. Filled from processBlock without changing the
-    // audio output; read by UiWaveform on the message thread. The playhead /
-    // writeCount fields are taken from the engine (cheap metadata read, no
+    // by the 10 ms Follow window. Filled from processBlock without changing
+    // the audio output; read by UiWaveform on the message thread. The playhead
+    // / writeCount fields are taken from the engine (cheap metadata read, no
     // history copy). Never blocks the audio thread.
     ss::WaveSnapshot getWaveformSnapshot() const;
+
+    // (task 24) Test-only seam: adds a deliberate sample offset to the wet
+    // ring tag, so gui_tests can prove the A/B alignment gate fails when B is
+    // mis-tagged (default 0; UI display data only, never the audio path).
+    void setWetTagOffsetForTest (int64_t samples) noexcept
+    {
+        wetTagOffset.store (samples, std::memory_order_relaxed);
+    }
 
 private:
     static juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout();
@@ -115,14 +123,13 @@ private:
     int preparedChannels = 2;
     bool synthRunning = false;
 
-    // (task 22) UI-side wet/input history (see UiHistory.h). `uiWetPos` tracks
-    // the engine's input-time playhead for the wet ring; it is reset whenever
-    // resetSynth() runs and advanced with the same smoothed speed, with the
-    // same edge clamp as SpectralEngine::advancePlayhead, so B overlays A at
-    // speed 1 and shows the stretch at speed != 1.
+    // (task 22) UI-side wet/input history (see UiHistory.h). The wet sample is
+    // tagged in processBlock with SpectralEngine::getReadPos() read BEFORE
+    // renderSample(); there is deliberately NO processor-side playhead mirror
+    // (task 24 deleted it: it drifted across the resetSynth() in
+    // commitFftChange() and after the far-clamp reset).
     ss::UiWaveHistory uiHistory;
-    double uiWetPos = 0.0;
-    double uiLagMax = 0.0;
+    std::atomic<int64_t> wetTagOffset { 0 };   // (task 24) test seam, default 0
 
     // FFT-size changes are applied on the message thread (Timer), never on the audio thread.
     void timerCallback() override;

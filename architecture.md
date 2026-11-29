@@ -10,9 +10,14 @@
 > one-pole that removes the pitch-LFO zero-crossing click, the read-only
 > `PartialInfo::renderFreq` view field and two playhead getters (§3 step 8, §4b, §9). The
 > golden `tests/reconstruction-baseline.txt` is unchanged and every constant-setting render
-> (including all defaults) is bit-identical. The UI itself adds no engine behaviour. The
-> frozen specfreeze5 custom UI (`Source/Ui*.*`) remains reference only (Appendix §5). The
-> engine sections below are authoritative.
+> (including all defaults) is bit-identical. **Task 24** is a UI/display-only task on top of
+> it: the waveform is now an antialiased four-colour envelope with a 10 ms Follow window, a
+> buffer-relative time readout and a contrast-aware playhead, the wet sample is tagged with
+> `SpectralEngine::getReadPos()` (the drifting processor mirror is gone), and the
+> spectrograph keeps its history across resizes, is mono, resolves sub-row and follows
+> `renderFreq` (§4b, §9). No engine DSP line changed in task 24. The frozen specfreeze5
+> custom UI (`Source/Ui*.*`) remains reference only (Appendix §5). The engine sections below
+> are authoritative.
 >
 > **Task numbering (read before cross-referencing).** This doc carries **two** task
 > number series: the inherited **specfreeze5-era** numbers (01 = UI-blank fix, 07 =
@@ -20,7 +25,9 @@
 > **fork's restarted** queue. Fork status (2026-11-29): **done** — 00 fork setup, 01/01b
 > sine limiter, 02/02b formant, 03 harmonic cloning, 05 spectral comb, 05b spectral gate,
 > 07 harmonic blur, 08 pluck, 10 performance (build flags / split re-prepare / live-slot
-> render — §7b/§9), 16 stereo image, 17 blur tension, 18–22 UI, 23 pitch-LFO click + view
+> render — §7b/§9), 16 stereo image, 17 blur tension, 18–24 UI (24 = waveform
+> envelope/colours/10 ms/readout/alignment + spectrograph history/resolution/mono/pitch),
+> 23 pitch-LFO click + view
 > `renderFreq` + playhead getters (§3 step 8, §4b, §9); **withdrawn** — 04 partial FM;
 > **dropped** — 06 noise shimmer, 09 stereo unison; **queued** — 13 improve reconstruction,
 > 14 CPU. The two series are independent: the fork's
@@ -98,9 +105,9 @@ are the test tools):
 | `UiEditor.{h,cpp}` | (task 18/19/20/21) the real editor | horizontal header + waveform + spectrograph + fixed `dial_zone` container; one bound control per APVTS parameter (`setComponentID(paramID)`), tooltips, readouts, paint |
 | `UiEditorLayout.cpp` | (task 21) dial-zone packing | 658x305 fixed zone from the 800x450 baseline; four card columns, content-sized cards, dials fixed at 96/72/60/48; displays absorb all extra window space |
 | `UiHistory.h` | (task 22) UI-only waveform history, lock-free | 4096-bucket min/max envelope over the engine's 30 s horizon + 4096-sample high-resolution recent rings; audio thread is the only writer, every value is a relaxed/acquire-release `std::atomic` (no audio-thread lock); `getSnapshot` copies for the message thread |
-| `UiWaveform.{h,cpp}` | (task 22) input history + playhead + A/B + Follow | whole used buffer mapped to width (no zoom), analysis playhead line + time readout, one fixed **1 ms** `followPlayhead` window, `showWet` A/B overlay (alpha composite, colours mix), faint ASCII `WARMING UP` in the header until the 30 s history is full; repaints at 20 Hz, paint() refreshes the snapshot |
-| `UiSpectrograph.{h,cpp}` | (task 22) colour spectrogram strip | rolling image trail (log-freq vertical, time horizontal, colour = partial amplitude, dark → magenta/heat) fed from `getEngineSpectrumView()` at 20 Hz; display-only `displayTilt` control (+/- 3 dB/oct, range ±12, stable IDs `displayTilt`/`displayTiltDown`/`displayTiltUp`); never writes `spectralTilt` |
-| `gui_tests.cpp` | (task 18/19/20/21/22) headless GUI contract | editor/params/types/combo-sync/tooltips/hierarchy/arcs/hero style/units/displays/**groups + containment**/geometry/no-zoom/ASCII + **spectrograph colour + display-tilt pixels (audio param unchanged) + waveform warming/playhead/follow-centre/1 ms/A-B blend** + advisory PNG snapshots |
+| `UiWaveform.{h,cpp}`, `UiWaveformEnvelope.cpp` | (task 22, reworked 24) input history + playhead + A/B + Follow | whole used buffer mapped to width (no zoom), one fixed **10 ms** `followPlayhead` window, buffer-relative readout `t <pos> s / <30 s>`, `showWet` A/B overlay drawn as one antialiased envelope in four opaque colours (dry A / wet B / a real 50/50 mixed overlap / a white-or-black contrast playhead), faint ASCII `WARMING UP` until the 30 s history is full; repaints at 20 Hz, paint() refreshes the snapshot. `UiWaveformEnvelope.cpp` holds the sub-column envelope sampling, the dry/wet/overlap split and the filled envelope Paths |
+| `UiSpectrograph.{h,cpp}` | (task 22, reworked 24) colour spectrogram strip | rolling image trail, **1 column per 20 Hz tick, as wide as the plot, capped at `kTrailMax = 2208` px (110.4 s)**, history kept right-aligned across resizes (rows resampled); partials drawn with sub-row weighting from `PartialInfo::renderFreq`, mono per-row maximum over the channels, bilinear upsampled to the plot; display-only `displayTilt` control (+/- 3 dB/oct, range ±12, stable IDs `displayTilt`/`displayTiltDown`/`displayTiltUp`); never writes `spectralTilt` |
+| `gui_tests.cpp` | (task 18/19/20/21/22/24) headless GUI contract | editor/params/types/combo-sync/tooltips/hierarchy/arcs/hero style/units/displays/**groups + containment**/geometry/no-zoom/ASCII + **spectrograph colour + display-tilt pixels (audio param unchanged) + waveform warming/playhead/follow-centre/A-B blend** + **task 24 items 1–12** (FFT-change envelope/A+B, sub-column continuity, 10 ms window, clamped readout vs drawn playhead, contrast playhead, lag-0 A/B alignment + injected mis-tag, four colours, trail history across resizes + width cap, continuous partial line, mono image, `renderFreq` octave, vibrato trace correlation) + advisory PNG snapshots (incl. a 1120x640 overlay) |
 
 The fork now **has** the fresh `Ui*` files above. The frozen specfreeze5 UI
 (`UiTheme`, `UiControls`, `UiEditor`, `UiSpectrum`, `UiPlayhead`) remains reference only and
@@ -783,38 +790,73 @@ from four small UI modules and adds no engine code:
 * **Text.** All visible labels/items are ASCII-only. The Pluck Curve choice strings name
   the actual shapes, `Plucked 1/h` / `Bloom linear` (IDs, indices and engine behaviour
   unchanged).
-* **Waveform (task 22).** `UiWaveform` (stable ID `waveform`) draws the whole used input
-  history (up to the engine's 30 s look-back horizon), mapping the complete buffer to the
-  width; no zoom buttons, viewport or zoom state. The analysis playhead (`readPos`) is a
-  magenta line and the footer shows `t <current> s / <used> s` plus `FULL BUFFER` /
-  `FOLLOW 1 ms`. `followPlayhead` toggles one fixed **1 ms** window (48 samples at 48 kHz)
-  centred on the playhead; the playhead stays centred and the waveform scrolls, with the
-  window clamped at the buffer edges while the history is short. `showWet` overlays the
-  wet output (B, cyan) on the input (A, magenta) in the same window with an 80 % alpha
-  composite, so the colours mix where they overlap rather than covering each other. While
-  the used history is shorter than the 30 s capacity the display maps the available buffer
-  to the full width and draws a faint (alpha 0.35) ASCII `WARMING UP` caption in the
-  header, never over the trace. A short legend `A INPUT` / `B WET` is ASCII.
-* **Waveform history (task 22).** Copying the full 30 s history every UI frame is too
-  heavy, so `UiHistory` keeps a decimated min/max envelope (4096 buckets over the whole
-  horizon, `bucketSize = ceil(lagMax/4096)`) plus a 4096-sample high-resolution recent ring
-  used only for the 1 ms Follow window. The input (A) and the wet output (B) are both
-  pushed from `processBlock` (the input before rendering, the wet component after) without
-  changing the audio output. The wet sample is stored at the input-time position the
-  engine playhead reconstructs, so at speed 1 B overlays A and at speed ≠ 1 the overlay
-  shows the stretch. All ring state is lock-free atomics: the audio thread never waits for
-  the UI, and the message thread only copies (`getWaveformSnapshot`, plus the cheap engine
-  playhead metadata).
-* **Spectrograph (task 22).** `UiSpectrograph` (stable ID `spectrograph`) is a scrolling
-  colour spectrogram: log-frequency vertical axis (20 Hz–20 kHz), time horizontal, colour
-  = partial amplitude (dark → violet → magenta → hot pink/white). Each 20 Hz timer tick
-  scrolls a small bitmap trail and draws the new column from the engine's read-only
-  `SpectrumView` partial list; `paint()` also refreshes the newest column so the headless
-  tests see the live spectrum. The `displayTilt` control (`−` / `+` buttons, ±3 dB/oct per
-  click, clamped ±12, default 0) changes a frequency-dependent display gain
-  (`dB += tilt·log2(f/1 kHz)`) and re-renders the visible history; it is **display only**
-  and never writes the audio `spectralTilt` parameter. Geometry is unchanged from task 21
-  (narrow right strip, full height; 15 % width at 800x450, growing with the window).
+* **Waveform (task 22, reworked by task 24).** `UiWaveform` (stable ID `waveform`) draws
+  the whole used input history (up to the engine's 30 s look-back horizon), mapping the
+  complete buffer to the width; no zoom buttons, viewport or zoom state. The display is
+  **mono** (the processor pushes the mono mix of L/R, so a hard-panned input shows the same
+  trace). The trace is an **antialiased envelope**, not 1-px sticks: the envelope is
+  sampled at every column boundary — sub-column interpolation between decimated buckets
+  for the whole buffer, between high-resolution samples for Follow — and filled as a Path
+  built from trapezoiids between consecutive boundaries, so the top/bottom edges are
+  continuous curves (`UiWaveformEnvelope.cpp`). **Four opaque colours, exactly:**
+  dry **A** = `UiTheme::accent` (magenta), wet **B** = `0xff38b8ff` (blue), their true
+  row-overlap **A+B** = `UiWaveform::overlapColour()`, a fixed 50/50 mix (a genuine third
+  colour: where both bodies cover a row, the column is split into disjoint dry-only /
+  wet-only / overlap regions, each painted once, so nothing is drawn twice opaquely and
+  the old translucent-A-over-B composite is gone). The legend (`A INPUT` / `B WET` /
+  `A+B`) is three real `juce::Label`s with those colours; B and A+B appear only while
+  `showWet` is on.
+  The footer shows `t <pos> s / <capacity> s` **relative to the buffer** (capacity = the
+  30 s horizon; the position is clamped to `[0, capacity]`, so it no longer grows forever)
+  plus `FULL BUFFER` / `FOLLOW 10 ms`. `followPlayhead` toggles one fixed **10 ms** window
+  (`round(fs · 0.010)`, 480 samples at 48 kHz) centred on the playhead; the playhead stays
+  centred and the waveform scrolls, with the window clamped at the buffer edges while the
+  history is short. The playhead is **white normally and black when it crosses a bright
+  filled area**: `computeColumns` composites the drawn column's coverage-weighted
+  perceived brightness (0..1) and flips at 0.28 — a quiet trace (~0.05) keeps a white
+  playhead, a loud filled trace (~0.5) gets a black one. While the used history is shorter
+  than the 30 s capacity the display maps the available buffer to the full width and draws
+  a faint (alpha 0.35) ASCII `WARMING UP` caption in the header, never over the trace.
+* **Waveform history (task 22; wet tagging fixed by task 24).** Copying the full 30 s
+  history every UI frame is too heavy, so `UiHistory` keeps a decimated min/max envelope
+  (4096 buckets over the whole horizon, `bucketSize = ceil(lagMax/4096)`) plus a
+  4096-sample high-resolution recent ring used for the 10 ms Follow window. The input (A)
+  and the wet output (B) are both pushed from `processBlock` (the input before rendering,
+  the wet component after) without changing the audio output. **The wet sample is tagged
+  with `SpectralEngine::getReadPos()` read immediately BEFORE `renderSample()`** — the
+  analysis position that sample renders, which `resetSynth()` (also reached from
+  `commitFftChange()`) re-syncs. There is deliberately **no processor-side playhead
+  mirror** any more: the old `uiWetPos` drifted by the latency change across a
+  mid-playback FFT change (B drew phase-offset from A) and by up to the whole 30 s horizon
+  after a far-clamp reset (the wet tags left the display buffer and the waveform appeared
+  to drop out). Because both rings carry the same input-time tag, at speed 1 B overlays A
+  and at speed ≠ 1 the overlay shows the stretch. All ring state is lock-free atomics: the
+  audio thread never waits for the UI, and the message thread only copies
+  (`getWaveformSnapshot`, plus the cheap engine playhead metadata).
+* **Spectrograph (task 22, reworked by task 24).** `UiSpectrograph` (stable ID
+  `spectrograph`) is a scrolling colour spectrogram: log-frequency vertical axis
+  (20 Hz–20 kHz), time horizontal, colour = partial amplitude (dark → violet → magenta →
+  hot pink/white). The trail is **one column per 20 Hz tick, sized to the display width**
+  (so a wider strip shows more history) and capped at `kTrailMax = 2208` px = **110.4 s**
+  (the 57.5 % strip width of a 3840-wide window). A resize reallocates and **copies the
+  existing history right-aligned** (cropped when narrower, older columns revealed when
+  wider) and resamples rows, so history is never cleared; `getTrailSeconds()` = trailW/20.
+  Partials are drawn with **sub-row (fractional-row) weighting** — a triangular kernel
+  centred on the fractional row splits each partial's amplitude over adjacent rows, so a
+  line is continuous, never a dashed 1-px row — and the trail is upsampled to the plot with
+  `setImageResamplingQuality(highResamplingQuality)` (bilinear); the trail height is never
+  below the plot height. The image is **mono**: per row the maximum over ALL channels'
+  partial energy (not `channels.front()`), so a hard-right-only partial still lights it.
+  Partials use task 23's `PartialInfo::renderFreq` (falling back to `freq`), so the Pitch
+  control moves the displayed partial faithfully (a 440 Hz partial at `+12 st` is drawn one
+  octave — 60 rows — higher, and at the `renderFreq` row, not the measured-input row).
+  `advanceTrail()` is the tick (the timer calls it; the headless tests call it directly to
+  build a time history); `paint()` also refreshes the newest column. The `displayTilt`
+  control (`−` / `+` buttons, ±3 dB/oct per click, clamped ±12, default 0) changes a
+  frequency-dependent display gain (`dB += tilt·log2(f/1 kHz)`) and re-renders the visible
+  history; it is **display only** and never writes the audio `spectralTilt` parameter.
+  Geometry is unchanged from task 21 (narrow right strip, full height; 15 % width at
+  800x450, growing with the window).
 
 `gui_tests` walks the component tree (by component ID, never display text) and hard-gates
 the editor contract (1120x640 default, 800x450 minimum), parameter binding, control types,
@@ -831,9 +873,22 @@ ENGINE/OUTPUT), every control contained in exactly one group, the four heroes in
 expected groups, card/control containment and no card overlap at all three sizes, the
 6 px gutters that leave no dead space between the zone and the displays, non-overlapping
 and in-bounds children, square knobs (>= 48 px at every size), absence of zoom controls,
-and ASCII-only visible text. It renders 800x450 / 1120x640 / 1600x900 Images and writes
-advisory PNG snapshots to `build/gui-snapshots/editor_<w>x<h>.png` (the file is deleted
-first so repeated runs do not concatenate PNGs); snapshots are not pixel-gated.
+and ASCII-only visible text. Task 24 added twelve hard display gates (items 1–12 of
+`tasks/24-*`): the FFT-change A/B/envelope survival and the far-clamp wet dropout (with
+`getReadPos()` tagging; both fail with the processor fix reverted), the sub-column
+continuity of the drawn top edge and its painted pixel match, the exact 10 ms window, the
+clamped buffer-relative readout against the drawn playhead fraction, the contrast playhead
+on bright/quiet traces, the lag-0 A/B envelope correlation plus a deliberate +250 ms
+mis-tag that must (and does) move the peak, the four defined opaque colours with no legacy
+translucent pixel plus the mono (pan-invariant) waveform mix, the trail history across
+wider/narrower/capped resizes, the continuous
+partial line and gap-free monotone pitch ramp, the mono image from a hard-right-only
+source, the `renderFreq` octave, and the vibrato trace correlation. It renders 800x450 /
+1120x640 / 1600x900 Images and writes advisory PNG snapshots to
+`build/gui-snapshots/editor_<w>x<h>.png` (plus `editor_1120x640_overlay.png`, an A+B
+overlay with the mixed colour and a tilted spectrograph); the files are deleted first so
+repeated runs do not concatenate PNGs, and only the overlay's three colours are
+pixel-gated (the snapshots themselves stay advisory).
 
 ## 5. Appendix — frozen specfreeze5 UI reference (not part of this fork)
 
@@ -1847,6 +1902,53 @@ that size (~0.2–0.5 s @ 48 kHz for a 2–4 s signal), not ~20 s.
 
 ## 9. Known issues & parked work
 
+* **Fork task 24 (2026-11-29) — GUI waveform + spectrograph fixes (no engine change).**
+  User report: the waveform disappears when FFT Size leaves Auto; it looks like a staircase;
+  Follow's 1 ms window is too short; the time readout grows forever; the playhead has no
+  contrast; wet and dry look phase-offset; A/B read as an overlay; and the spectrograph
+  loses its history on resize, is coarse/stepped, uses only the left channel and ignores
+  the Pitch control.
+  **Root causes.** (a) The processor kept a UI-side `uiWetPos` playhead mirror; it was not
+  re-synced by the `resetSynth()` inside `commitFftChange()`, so after a mid-playback FFT
+  change the wet tag was wrong by the latency change (a 8192→1024 change is 3.8 k samples ≈
+  10 columns of phase offset in the 3 s view) and after a far-clamp reset (reverse playback
+  pins the playhead at the 30 s limit) by up to the whole horizon — the wet tags fell out
+  of the displayed range and B vanished (measured pre-fix: newest B column **329 of 645**).
+  (b) The waveform painted one `drawVerticalLine` per column and had no interpolation.
+  (c) `kFollowSeconds = 0.001` (48 samples) made 48 samples span 646 columns: 13 columns
+  per sample, i.e. the staircase. (d) `readPos/fs` grows forever. (e) The playhead was
+  always the magenta accent. (f) The overlap was two 80 % alpha strokes, not a colour.
+  (g) `ensureTrail()` recreated the image on any size change (history cleared) and clamped
+  the trail at 512 px; (h) partials were drawn as hard 1-px rows with no resampling;
+  (i) only `channels.front()` was used; (j) the display used the measured `freq`.
+  **Fixes.** Wet tag = `engine.getReadPos()` read before `renderSample()`; the mirror and
+  `uiLagMax` are deleted (the test-only `setWetTagOffsetForTest` seam proves the alignment
+  gate is not vacuous). The waveform envelope is sampled at column boundaries with
+  sub-column interpolation and filled as Path trapezoiids; opaque A / B / 50-50 mixed
+  overlap regions are painted once each (no translucent double stroke), with real legend
+  labels; Follow is exactly `round(fs·0.010)` = 480 samples labelled `FOLLOW 10 ms`; the
+  readout is the buffer position clamped to `[0, capacity]`; the playhead colour is a real
+  coverage-weighted brightness decision (black above 0.28, white below). The spectrograph
+  trail is one column per tick sized to the plot and capped at 2208 px (110.4 s), resizes
+  copy the history right-aligned and resample rows, partials use a fractional-row kernel
+  plus bilinear upsampling, the image is the per-row maximum over the channels, and the
+  frequency is `renderFreq`. **Measured / gates** (`gui_tests`, 208 → **252 ok**):
+  A/B lag **0 px, r 0.994** (pre-fix after the latency-shrinking change: **r 0.558**, and
+  the far-clamp wet dropout gate fails); envelope top edge max step **0.72 px/column**,
+  longest identical run **2** columns (the old 1 ms sticks repeated for 13); readout
+  `t 29.98 s / 30.00 s` within 20 ms (0.4 px) of the drawn playhead; playhead pixel
+  `000000` at brightness 0.507 on a loud trace and `FFFFFF` at 0.053 on a quiet one; no
+  legacy-composite pixel in an overlap column; the +250 ms mis-tag moves the correlation
+  peak to **54 px** as predicted; the waveform's mono mix is gated too (a hard-left and a
+  hard-right 440 Hz sine both give a **0.200** dry envelope = half the **0.400** centre
+  peak, so panning cannot change the trace); trail 436 px → 716 px keeps the marked column and grows
+  the span 21.8 s → 35.8 s, capped at 2208 px / 110.4 s; a constant partial is 3 contiguous
+  rows with no gap and a ±1.5 st ramp is monotone and connected; a hard-right 440 Hz source
+  lights row 331 like the mono case; `+12 st` draws 880 Hz at row 271 (octave = 60 rows,
+  measured `freq` still 440 → 60 rows away); vibrato trace row vs pitch r **0.998**
+  (19-row swing). No engine DSP changed: the `run_tests` oracle stays at 0 FAIL, the
+  golden `tests/reconstruction-baseline.txt` is byte-identical and the installed
+  `~/.vst3/SpectralStretch.vst3` payload equals the Release artefact.
 * **Fork task 23 (2026-11-29) — pitch-LFO zero-crossing clicks (FIXED); rendered-frequency
   view field; playhead getters.** User report: a **steady single sine** through the plugin,
   with the plugin's own **Pitch parameter** modulated (host automation / a slow LFO), clicks
@@ -1871,7 +1973,8 @@ that size (~0.2–0.5 s @ 48 kHz for a 2–4 s signal), not ~20 s.
   the measured `freq` (`trkFreq`); `takeSpectrumView()` copies it and `updateRotors` writes
   it next to `trkFreq` — a pure read, no audio change. **Getters:** `getReadPos()` /
   `getWriteCount()` expose the analysis playhead for the task-24 UI (pure `const` reads; the
-  processor's `uiWetPos` mirror drifts and is not reset by `resetSynth()`). **Tests:** new
+  processor's `uiWetPos` mirror drifts and is not reset by `resetSynth()` — task 24 then
+  deleted the mirror and tags the wet sample with `getReadPos()` itself). **Tests:** new
   section **3g** (click metric + `renderFreq`); it fails on the pre-fix engine (3.26× vs the
   1.6× gate) and passes after. Deliberate engine divergence from `specfreeze6` — its
   `specfreeze6/architecture.md` is untouched.
