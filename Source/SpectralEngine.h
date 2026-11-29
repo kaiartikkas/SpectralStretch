@@ -202,9 +202,27 @@ public:
     // Re-select the FFT size mid-playback WITHOUT wiping the input history or losing the
     // playhead (a plain prepare() would zero writeCount and recreate the channel buffers).
     // Preserves the most recent input samples and the write count; clears the (now stale)
-    // synthesis state via resetSynth(). Safe to call from a non-audio thread while audio
-    // continues, provided it is excluded from the audio thread (see the plugin's lock).
+    // synthesis state via resetSynth(). This is the single-threaded convenience form.
     void reprepare (int fftSize);
+
+    // (task 10, P1-3b) The same FFT-size change, split so the AUDIO THREAD never waits for
+    // the expensive part (the sub-bin calibration table, FFT tables, buffers):
+    //   buildFftChange(fftSize)  call WITHOUT the audio lock (message thread): builds the
+    //                            complete new N-dependent state into a scratch engine while
+    //                            audio keeps rendering the old one. Cheap to abandon.
+    //   commitFftChange()        call UNDER the audio lock: copies the recent input history
+    //                            into the new ring buffers and swaps the state (the only
+    //                            pause the audio thread ever sees - measured ~1 ms for a
+    //                            30 s history; the stall used to be the full 67-69 ms).
+    // buildFftChange() is idempotent (a newer call discards the uncommitted one); prepare()
+    // discards any pending change. The 4-argument form takes the runtime settings the plugin
+    // otherwise writes from the audio thread (bank size / residual / seed), so building
+    // off-lock never reads a field the audio thread is writing; the 1-argument form uses the
+    // engine's own current settings (single-threaded callers only).
+    void buildFftChange (int fftSize);
+    void buildFftChange (int fftSize, int newBankSize, float newResidual, int newSeed);
+    void commitFftChange();
+    bool hasPendingFftChange() const noexcept { return pending != nullptr; }
 
     // v4's rate-based FFT sizing (the "Auto" default): keeps the long analysis window
     // (~kWindowSeconds) constant in time, so N scales with the sample rate.
@@ -395,6 +413,10 @@ private:
     std::vector<float> pkGateTarget;
 
     std::unique_ptr<Channel> chan[kMaxChannels];
+
+    // (task 10, P1-3b) The FFT-size change built by buildFftChange() and swapped in by
+    // commitFftChange() (see the API comment above). Null when nothing is pending.
+    std::unique_ptr<SpectralEngine> pending;
 };
 
 } // namespace ss

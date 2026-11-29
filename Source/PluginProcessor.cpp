@@ -319,7 +319,11 @@ void SpectralStretchAudioProcessor::releaseResources()
 
 // Message-thread side of an FFT-size change: re-prepares the engine WITHOUT touching the
 // input history or the playhead (reprepare() keeps both; a plain prepare() would wipe them).
-// The audio thread is excluded via engineLock for the duration of the swap.
+// (task 10, P1-3b) The expensive part (the sub-bin calibration table + FFT tables + buffers,
+// measured ~22 ms at N = 32768 on the optimized build) is built here with NO lock held, so
+// audio keeps running; the audio thread is excluded only for commitFftChange(), which copies
+// the recent history and swaps the state in (measured 0.65 ms for a full 35 s history; the
+// stall used to be the full 67-69 ms because the build ran inside this lock).
 void SpectralStretchAudioProcessor::timerCallback()
 {
     if (! prepared)
@@ -330,9 +334,16 @@ void SpectralStretchAudioProcessor::timerCallback()
         return;
 
     const int fftSize = fftSizeForIndex (index);   // 0 == "Auto"
+    // (task 10, P1-3b) The runtime settings are written from the audio thread every block, so
+    // pass them in explicitly: the build below runs with no lock held and must not read any
+    // field the audio thread owns.
+    const int bankSize = 2 << juce::jlimit (0, 8, static_cast<int> (bankSizeParam->load() + 0.5f));
+    const float residual = residualParam->load() * 0.01f;
+    const int seed = static_cast<int> (seedParam->load() + 0.5f);
+    engine.buildFftChange (fftSize, bankSize, residual, seed);   // message thread, no audio lock
     {
         juce::ScopedLock lock (engineLock);
-        engine.reprepare (fftSize);
+        engine.commitFftChange();                  // brief critical section: the only pause
     }
     appliedFftIndex = index;
     setLatencySamples (engine.getLatencySamples());

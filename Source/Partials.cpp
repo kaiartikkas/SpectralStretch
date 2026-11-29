@@ -348,12 +348,22 @@ void SpectralEngine::trackPartials (Channel& ch, int np, const Params& p)
     ch.orderCount = no;
 
     // silent / dying slots: finish the fade or clean up
+    //
+    // (task 10, P1-2) Render-cost floor. A slot is DEAD iff alive == 0 && amp == 0 && step == 0
+    // (both are zeroed for a cleaned slot just below, and a born slot's rotor state + ramp are
+    // re-initialised from the measured phase in updateRotors), so a dead slot's contribution to
+    // bank.render() is 0 * Re(z) forever and its rotor never needs to advance. The render loop
+    // therefore only has to cover the highest LIVE or still-FADING slot instead of the old
+    // roundUp8(bankSize) floor (which iterated all 512 slots every sample, even for one tone:
+    // 33-41 % of the default CPU). Slots between the highest live/fading one and bankSize stay
+    // covered by `scanTo`, so a birth can never land outside loopCount (births take the lowest
+    // free slot, and the alive/amp checks below raise newLoop before this hop renders).
     const int scanTo = std::max (ch.loopCount, roundUp8 (bankSize));
     const float invHop = 1.0f / static_cast<float> (hop);
-    int newLoop = roundUp8 (bankSize);
+    int newLoop = 8;   // bank.render() needs a multiple of 8
     for (int i = 0; i < scanTo; ++i)
     {
-        if (alive[i]) continue;
+        if (alive[i]) { newLoop = std::max (newLoop, roundUp8 (i + 1)); continue; }
         if (std::fabs (amp[i]) < 1.0e-4f) { amp[i] = 0.0f; step[i] = 0.0f; }
         else
         {

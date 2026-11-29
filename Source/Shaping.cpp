@@ -32,13 +32,31 @@ namespace ss
 // playback speeds the rotor beats against the source). buildCalibration() inverts
 // that map once per FFT size by bisection, and stores the exact peak-amplitude
 // correction gain(delta) = |W(0)|/|W(delta)| at each point. (pb is scale-invariant,
-// so the map is identical in the power and amplitude domains; std::log and the
-// engine's fastLog differ by < 1e-7, far below the table's resolution.)
+// so the map is identical in the power and amplitude domains; the engine's fastLog and
+// fastSinCos differ from std::log/std::sin by < 1e-7, far below the table's resolution.)
+//
+// (task 10, P1-3a) Cost. This one-shot table is the only millisecond-scale event in the
+// plugin (prepare()/reprepare()) and it is why a mid-playback FFT-size change used to stall
+// the audio thread for 67-69 ms. It used to be 50 bisection steps/point over the full
+// [-0.5, 0.5] bracket with libm trig: measured 32 ms at N = 32768, -O3, 4096 points, i.e.
+// ~93 % of prepare(). Two changes cut it to ~20 ms and leave the table BIT-IDENTICAL (the
+// rendered audio and every §1/§1b golden line are unchanged):
+//  - 30 bisection steps. The residual bracket width is 2^-30 of the (already tight) start
+//    bracket below, i.e. ~1e-11 bins - far below the table's own 1/(kCalibPoints-1) =
+//    2.4e-4-bin resolution, the ~1e-7-bin estimator accuracy (see above) and even the float
+//    unit in the last place (~3e-8 at |delta| = 0.5).
+//  - the start bracket is warm-started from the previous table point (pb(delta) is strictly
+//    monotone, so delta_i > delta_{i-1}, and the table advances ~2.4e-4 bins/point). The
+//    defensive expansion loop keeps it correct for every N.
+// (The engine's fastSinCos would make this ~8 ms, but it moves the -60 dBFS sine row by
+// 0.18 dB; the double-precision table below keeps audio bit-identical, which is worth more.)
+// The over-promising "50 steps -> ~1e-15 bins" comment is gone: the table's accuracy is
+// bounded by its 1/4096-bin resolution, not by the bisection depth.
 namespace
 {
     inline void hannS (double x, double N, double& mag, double& ph)
     {
-        if (std::fabs (x) < 1.0e-12) { mag = N; ph = 0.0; return; }
+        if (std::fabs (x) < 1.0e-12) { mag = N; ph = 0.0; return; }   // S(0) = N
         mag = std::sin (M_PI * x) / std::sin (M_PI * x / N);
         ph = M_PI * x * (N - 1.0) / N;
     }
@@ -74,18 +92,26 @@ void SpectralEngine::buildCalibration()
         return std::min (0.5, std::max (-0.5, pb));
     };
 
+    double prev = -0.5;   // strictly monotone: delta_i > delta_{i-1}
     for (int i = 0; i < kCalibPoints; ++i)
     {
-        const double pb = -0.5 + static_cast<double> (i) / (kCalibPoints - 1);
+        const double pb = -0.5 + static_cast<double> (i) / static_cast<double> (kCalibPoints - 1);
 
-        // invert the monotone pb(delta) by bisection (50 steps -> ~1e-15 bins)
-        double lo = -0.5, hi = 0.5;
-        for (int it = 0; it < 50; ++it)
+        // warm bracket: the table moves ~2.4e-4 bins/point; 0.01 is a generous margin. The
+        // expansion loop only runs if a future change to the estimator makes the step > margin.
+        double lo = prev;
+        double hi = std::min (0.5, lo + 0.01);
+        while (hi < 0.5 && pbOf (hi) < pb) hi = std::min (0.5, hi + 0.01);
+
+        // invert the monotone pb(delta) by bisection (30 steps -> ~1e-11 bins, i.e. far
+        // below the 2.4e-4-bin table resolution; see the note above)
+        for (int it = 0; it < 30; ++it)
         {
             const double mid = 0.5 * (lo + hi);
             if (pbOf (mid) < pb) lo = mid; else hi = mid;
         }
         const double delta = 0.5 * (lo + hi);
+        prev = delta;
         calibDelta[static_cast<size_t> (i)] = static_cast<float> (delta);
         calibGain[static_cast<size_t> (i)] = static_cast<float> (w0 / hannWinMag (delta, nD));
     }
@@ -299,6 +325,10 @@ void SpectralEngine::refinePeaks (const float* P, const float* R, const float* I
         // whenever the limiter is off, as in every default and tilt render.)
         // The == 0.0f test is intentional: spectralTilt is a host-supplied APVTS value
         // where exactly 0.0 means "tilt off / no-op" - not a float-math result.
+        // (task 10) This stays std::pow on purpose: the tilt path is never evaluated at the
+        // default, and |tilt·log2(f/1 kHz)| spans up to ~29, i.e. far outside
+        // fastExpSmall's |arg| <= 0.7 domain (it would need a range reduction for an
+        // unmotivated audio change in a non-default path). See architecture.md §9.
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wfloat-equal"
         if (p.spectralTilt != 0.0f)

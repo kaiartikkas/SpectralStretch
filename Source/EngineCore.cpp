@@ -89,7 +89,9 @@ void SpectralEngine::allocate (int fftSize)
     // (task 05b) spectral-gate target gain per peak (step 5 -> step 8)
     pkGateTarget.assign (maxPk, 1.0f);
 
-    buildCalibration();      // step-4 sub-bin tables (task 07) — N-dependent, ~30 ms one-shot
+    buildCalibration();      // step-4 sub-bin tables (task 07) — N-dependent, one-shot; task 10:
+                             // 30 warm-bracketed bisection steps, ~20 ms at N = 32768 (was
+                             // ~32 ms at 50 steps; see Shaping.cpp and architecture.md §7)
 
     prepareShortAnalysis();
     prepareNoise();
@@ -121,6 +123,7 @@ void SpectralEngine::allocate (int fftSize)
 
 void SpectralEngine::prepare (double sampleRate, int numChannels, int fftSize, double maxZone)
 {
+    pending.reset();   // (task 10) a full re-prepare discards any uncommitted FFT-size change
     fs = sampleRate > 0.0 ? sampleRate : 48000.0;
     nCh = std::max (1, std::min (kMaxChannels, numChannels));
     maxZoneSeconds = maxZone > 0.0 ? maxZone : 30.0;
@@ -133,29 +136,66 @@ void SpectralEngine::prepare (double sampleRate, int numChannels, int fftSize, d
     resetSynth();
 }
 
+// (task 10, P1-3b) Mid-playback FFT-size change, split so the audio thread never waits for
+// the expensive part. buildFftChange() constructs the complete new N-dependent state in a
+// scratch engine on the calling (message) thread while audio keeps rendering the old state;
+// commitFftChange() swaps it in under the plugin's brief audio lock. reprepare() is the
+// single-threaded convenience form (prepare + commit) used by the offline tests.
+void SpectralEngine::buildFftChange (int fftSize)
+{
+    buildFftChange (fftSize, bankSize, residual, seed);   // single-threaded callers only
+}
+
+void SpectralEngine::buildFftChange (int fftSize, int newBankSize, float newResidual, int newSeed)
+{
+    // Nothing the audio thread reads is modified here: no lock is needed (or wanted - the
+    // whole point is that the calibration table / FFT tables / buffers are built off the
+    // audio thread). The input history is copied at commit time, when the audio thread is
+    // excluded.
+    auto next = std::make_unique<SpectralEngine>();
+    next->fs = fs;
+    next->nCh = nCh;
+    next->maxZoneSeconds = maxZoneSeconds;
+    next->seed = newSeed;
+    next->bankSize = newBankSize;
+    next->residual = newResidual;
+    next->prepare (fs, nCh, fftSize, maxZoneSeconds);
+    pending = std::move (next);
+}
+
+void SpectralEngine::commitFftChange()
+{
+    if (pending == nullptr)
+        return;
+
+    // From here to the end the caller holds the audio lock: the recent input history is
+    // copied into the new ring buffers (the only O(history) work) and the state is swapped
+    // (O(1) member moves). The old N-dependent state is freed by the move assignment.
+    std::unique_ptr<SpectralEngine> next = std::move (pending);
+
+    for (int c = 0; c < nCh; ++c)
+    {
+        auto& nb = next->chan[static_cast<size_t> (c)]->buf;
+        const auto& ob = chan[static_cast<size_t> (c)]->buf;
+        const int64_t oldMask = static_cast<int64_t> (ob.size()) - 1;
+        const int64_t K = std::min<int64_t> (writeCount, static_cast<int64_t> (nb.size()));
+        const int64_t start = writeCount - K;
+        for (int64_t i = start; i < writeCount; ++i)
+            nb[static_cast<size_t> (i & next->mask)] = ob[static_cast<size_t> (i & oldMask)];
+    }
+    next->writeCount = writeCount;
+    next->outCount = outCount;
+
+    *this = std::move (*next);   // swap the N-dependent state in
+    next.reset();                // frees the moved-from scratch shell
+    resetSynth();                // clears the (stale) synthesis state and re-syncs the playhead
+}
+
 void SpectralEngine::reprepare (int fftSize)
 {
     // Mid-playback FFT-size change: preserve the input history and the playhead.
-    const int64_t W = writeCount;   // samples written so far (kept, so the history stays valid)
-    std::vector<std::vector<float>> saved (static_cast<size_t> (nCh));
-    for (int c = 0; c < nCh; ++c)
-        saved[static_cast<size_t> (c)] = std::move (chan[static_cast<size_t> (c)]->buf);
-
-    if (fftSize <= 0) fftSize = autoFFTSize (fs);
-    allocate (fftSize);   // re-allocates the channels (fresh, zeroed input-history buffers)
-
-    // restore the most recent history into the new buffers, at the same absolute positions
-    for (int c = 0; c < nCh; ++c)
-    {
-        auto& nb = chan[static_cast<size_t> (c)]->buf;
-        const int64_t oldMask = static_cast<int64_t> (saved[static_cast<size_t> (c)].size()) - 1;
-        const int64_t K = std::min<int64_t> (W, static_cast<int64_t> (nb.size()));
-        const int64_t start = W - K;
-        for (int64_t i = start; i < W; ++i)
-            nb[static_cast<size_t> (i & mask)] = saved[static_cast<size_t> (c)][static_cast<size_t> (i & oldMask)];
-    }
-
-    resetSynth();   // clears the (stale) synthesis state and re-syncs the playhead to W
+    buildFftChange (fftSize);
+    commitFftChange();
 }
 
 int SpectralEngine::autoFFTSize (double sampleRate)

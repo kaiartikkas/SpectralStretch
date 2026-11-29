@@ -15,9 +15,11 @@
 > number series: the inherited **specfreeze5-era** numbers (01 = UI-blank fix, 07 =
 > sub-bin bias, 08 parked, 13–18 UI, 20 = VST3 crash — see Appendix §5 and §9) and the
 > **fork's restarted** queue. Fork status (2026-11-29): **done** — 00 fork setup, 01/01b
-> sine limiter, 02/02b formant, 03 harmonic cloning, 05 spectral comb, 05b spectral gate;
-> **withdrawn** — 04 partial FM; **dropped** — 06 noise shimmer, 09 stereo unison;
-> **queued** — 07 harmonic blur, 08 pluck, 10 performance. The two series are independent: the fork's
+> sine limiter, 02/02b formant, 03 harmonic cloning, 05 spectral comb, 05b spectral gate,
+> 07 harmonic blur, 08 pluck, 10 performance (build flags / split re-prepare / live-slot
+> render — §7b/§9); **withdrawn** — 04 partial FM; **dropped** — 06 noise shimmer, 09
+> stereo unison; **queued** — 13 improve reconstruction, 14 CPU. The two series are
+> independent: the fork's
 > **task 01 (sine limiter strength)** is not the specfreeze5-era **task 01 (UI blank)**.
 > Context disambiguates each mention.
 
@@ -56,10 +58,16 @@ prints `max|diff vs v4|` for a manual A/B; ctest does not.
 (exit code of the `engine_tests` test). `KNOWN-ISSUE` lines (`checkKnown`) are documented,
 task-owned engine limitations: they print but never fail the suite, and the owning brief must
 promote them to real `check`s (passing) when the limitation is resolved. Observed state
-(oracle v2.1 + tasks 11/12): **102 PASS, 0 FAIL, 0 KNOWN-ISSUE, ~28 s (ctest 2/2)** — task 11
+(oracle v2.1 + tasks 11/12/05b/05/07/08/10): **122 PASS, 0 FAIL, 0 KNOWN-ISSUE**,
+`ctest` 2/2 in **~6.1 s** on this machine (engine battery ~6.0 s + vst3smoke 0.09 s; it was
+~36 s before task 10's -O3 build, so the wall time also follows the build flags — it is
+machine-dependent, not a contract) — task 11
 fixed the reverse-playback asymmetry on impulse material (§3c/§9) and promoted the suite's
 last `checkKnown` to a real `check`. Task 07's fractional-speed finding was a real
 (v4-inherited) sub-bin bias and is now **fixed** and pinned phase-invariantly (§3b/§8).
+Task 10 added the -O3 build (§7/§10), the split `buildFftChange`/`commitFftChange`
+re-prepare (§7) and the live-slots-only bank render (§3 step 7/8); it added one check
+(the audio-thread stall < 10 ms) and relaxed nothing.
 
 ## 2. Module map
 
@@ -68,16 +76,16 @@ are the test tools):
 
 | File | Role | Key functions |
 |---|---|---|
-| `SpectralEngine.h` | API surface, `Params` struct, per-channel `Channel` state, tuning constants | `prepare` / `reprepare`, `renderSample`, `setSeed` / `setBankSize` / `setResidual`, `autoFFTSize`, `writeFrame` / `delayedDry`, `resetSynth`, `SpectrumView` / `takeSpectrumView()` (task 17, const pure-read UI snapshot) / `extendWithPlayhead()` (task 18, const pure-read playhead/buffer snapshot extension) |
-| `SpectralMath.h` | Fast math + real FFT (stable, rarely touched) | `fastSinCos`, `fastAtan2`, `fastLog`, `softLimit` (sine limiter), `RealFFT` (radix-2 + split, `forward`/`inverse`) |
-| `PartialBank.h` | Per-channel synthesis voices | `PartialBank::render` (AVX2/FMA or scalar), `NoiseLayer` (residual overlap-add ring, `pop`) |
-| `EngineCore.cpp` | Setup, reset, per-sample render, playhead, frame loading | `allocate`, `prepare`, `reprepare`, `autoFFTSize`, `resetSynth`, `renderSample`, `advancePlayhead`, `copyRange`, `loadFrameN` |
+| `SpectralEngine.h` | API surface, `Params` struct, per-channel `Channel` state, tuning constants | `prepare` / `reprepare`, `buildFftChange` / `commitFftChange` (task 10: split mid-playback FFT change), `renderSample`, `setSeed` / `setBankSize` / `setResidual`, `autoFFTSize`, `writeFrame` / `delayedDry`, `resetSynth`, `SpectrumView` / `takeSpectrumView()` (task 17, const pure-read UI snapshot) / `extendWithPlayhead()` (task 18, const pure-read playhead/buffer snapshot extension) |
+| `SpectralMath.h` | Fast math + real FFT (stable, rarely touched) | `fastSinCos`, `fastAtan2`, `fastLog`, `fastExpSmall` (task 07 blur kernel), `softLimit` (sine limiter), `RealFFT` (radix-2 + split, `forward`/`inverse`) |
+| `PartialBank.h` | Per-channel synthesis voices | `PartialBank::render` (AVX2/FMA or scalar; renders `loopCount` slots — task 10 makes that the live/fading prefix, not `bankSize`), `NoiseLayer` (residual overlap-add ring, `pop`) |
+| `EngineCore.cpp` | Setup, reset, per-sample render, playhead, frame loading | `allocate`, `prepare`, `reprepare` (= build + commit), `buildFftChange` / `commitFftChange` (task 10), `autoFFTSize`, `resetSynth`, `renderSample`, `advancePlayhead`, `copyRange`, `loadFrameN` |
 | `Analysis.cpp` | Short-window + measured-residual analysis | `prepareShortAnalysis`, `prepareNoise` (fine bands, residual frame, exact complex Hann kernel), `hannKernelLut`, `shortBandPower`, `estimateNoiseShape` (view), `subtractSinusoid` (05a), `updateNoise` (step 9) |
 | `Partials.cpp` | Per-hop orchestrator, peak picking, cloning, tracking, rotor/amplitude updates | `analyseAndPrepare` (orchestrator), `pickPeaks` (steps 1–3), `appendClonePeaks` (6b), `trackPartials` (7), `updateRotors` (8) |
-| `Shaping.cpp` | The v5 artistic stages + sub-bin calibration | `buildCalibration` (task 07), `refinePeaks` (4, sub-bin + **formant envelope warp** + **harmonic blur** + sine limiter + tilt), `applySpectralGate` (5, task 05b: gate target + compensation), `envelopeLock` (6) |
+| `Shaping.cpp` | The v5 artistic stages + sub-bin calibration | `buildCalibration` (task 07; task 10: 30 warm-bracketed bisection steps, ~20 ms at N=32768), `refinePeaks` (4, sub-bin + **formant envelope warp** + **harmonic blur** + sine limiter + tilt), `applySpectralGate` (5, task 05b: gate target + compensation), `envelopeLock` (6) |
 | `run_tests.cpp` | Offline test tool + WAV renderer (no JUCE) | `renderNew` / `renderOld` (v4 is CLI-only), `renderCustom` (mono/seed probes), `runJobs` (render pool), `compare`, `diffStats`, `toneDb` / `tonePhase`, `bandSnr`, `qualityEquiv`, `compareHarmonics`, `renderPrefilledReverse`, `loadBaseline` / `writeBaseline`, `check` / `checkKnown`, sections 1, 1b, 1c, 2, 3, 3b, 3c, 3d, 3e, 4, 5, 6, 7 |
 | `vst3smoke.cpp` | Headless in-process VST3 host harness (the second ctest test) | VST3 discovery → instantiate → `prepareToPlay` → 1 s render → `hasEditor()` / `createEditor()` contract → `GenericAudioProcessorEditor` (TreeView) default-UI check |
-| `PluginProcessor.cpp/.h` | JUCE APW glue | APVTS params + 20 ms smoothing (15 ms for `enabled`), `prepareToPlay`, `getStateInformation` / `setStateInformation`, `timerCallback` (deferred FFT-size swap), `processBlock` (mix/gain/enable), `createEditor()` → `nullptr` |
+| `PluginProcessor.cpp/.h` | JUCE APW glue | APVTS params + 20 ms smoothing (15 ms for `enabled`), `prepareToPlay`, `getStateInformation` / `setStateInformation`, `timerCallback` (FFT-size swap: builds off-lock, commits under `engineLock`; task 10), `processBlock` (mix/gain/enable, holds `engineLock` for the block), `createEditor()` → `nullptr` |
 
 The fork has **no `Ui*` files**: they were deleted in task 00 and exist only in the frozen
 specfreeze5 (`UiTheme`, `UiControls`, `UiEditor`, `UiSpectrum`, `UiPlayhead`). Their
@@ -122,7 +130,9 @@ latency `M + hop` = 1088):
     fit `pb = 0.5(l0−l2)/(l0−2l1+l2)` is a monotone but *biased* function of the true offset δ
     for the Hann window, so `buildCalibration()` (built in `allocate`, N-dependent) inverts it
     once per FFT size into a 4096-point `pb → δ` table plus the exact peak-amplitude correction
-    `gain(δ) = |W(0)|/|W(δ)|` (≤ 1.178). `refinePeaks` interpolates the table:
+    `gain(δ) = |W(0)|/|W(δ)|` (≤ 1.178); the table is inverted by 30 warm-bracketed bisection
+    steps (task 10; bit-identical to the old 50-step/wide-bracket version, ~20 ms at N=32768 —
+    §7). `refinePeaks` interpolates the table:
     `freq = (k+δ)·binHz`, `magPk = mag·gain(δ)`, then the Hann coherent gain `4/N`; flat
     profiles (`den ≥ −1e−6`, e.g. a noise floor) fall back to the bin centre with gain 1, and
     the sinusoid phase *at the window centre* (`arg X[k] + πk`) is unchanged. The **unshaped,
@@ -268,8 +278,14 @@ latency `M + hop` = 1088):
    slot, and already-matched slots are skipped, so the second near-duplicate peak reuses the
    remaining slot instead of failing to match and re-birthing every hop. At
    `cloneAmount == 0` the original matcher path is unchanged (bit-identical no-op). The new
-   frequency-sorted order becomes the bank's `loopCount` range (rounded up to 8 for the SIMD
-   loop).
+   frequency-sorted order becomes the bank's `orderCount`; **(task 10)** `loopCount` — the
+   number of slots `PartialBank::render` iterates every sample — is no longer the
+   `roundUp8(bankSize)` floor: the same scan computes the highest **live or still-fading**
+   slot and rounds it up to 8, so a single tone renders 8 lanes instead of 512 (a slot is
+   dead iff `alive == 0 && amp == 0 && step == 0`; a birth's rotor state and ramp are
+   re-initialised from the measured phase, so a dead slot's rotor never needs to advance).
+   This cut the pinned single-tone render cost by ~25 % (1.6 → 1.2 % of one core at -O3) and
+   is mathematically identical — the skipped lanes contribute exactly `0·Re(z)`.
 7. **Step 8, rotors + amplitudes** (`updateRotors`) — per kept peak:
    * **Phase lock.** Effective rate `fEff = f·exp2((pitchSemis + detune[s]·refractor·36)/12)`
      (refractor spreads slots by a seeded per-slot detune `detune[s] ∈ [−1, 1]` from
@@ -426,6 +442,25 @@ latency `M + hop` = 1088):
    click train under pitch still loses RMS: that is the *partial bank* losing the coherent
    spike when `lockP` releases (measured, §9), not the layer — real drum material
    (`prog-amen-8a`) stays within 1 dB.
+
+**Per-sample cost model (task 10).** Between hops, `renderSample` does one
+`bank.render(loopCount)` per channel plus one `noise.pop`; everything else
+(`refinePeaks`, tracking, `updateRotors`, `updateNoise`) runs once per hop and is amortised
+over `hop` samples. So the per-sample cost is **∝ `loopCount`, not the number of live
+partials**: before task 10 `loopCount` was floored at `roundUp8(bankSize)` (= 512 at the
+default bank, i.e. 512 complex rotors + amplitude ramps *every sample* even for one tone,
+33-41 % of the default CPU); now it is the highest live/fading slot rounded up to 8 (§3 step
+7), so a single tone renders 8 lanes and dense material still renders up to
+`roundUp8(bankSize)`. The hop-rate work scales with the *peak count* (≤ `bankSize`) and the
+FFT size, which is why a large FFT or the residual layer costs more. Measured on this
+machine, pinned to one core (`taskset -c 2`, 48 kHz, block 512, 4 s): sine 440 **1.2 %** of
+one core, 40-harmonic saw **1.5 %**, noise + residual 50 % **7.0 %** (task 10's -O3 build;
+-O0 was 11.9 / 14.3 / 42.8 %). The suite's "% of one core" column is the same quantity
+measured through the 16-way render pool (so it carries some contention); its section-2
+defaults read **1.1 %** (sine 440), **2.0 %** (40-harmonic saw) and **5.2 %** (white noise),
+and section 7's real-material row (bank 512, residual 50 %) dropped from **38.4 % to 6.2 %**.
+The column is **only meaningful with the build flags it was measured at** — the same source
+at -O0 reads ~6-11× higher. §7's table records the before/after.
 
 **Non-obvious cross-step wiring:** `pkAmpRaw` is the key of the task-03 fix — the
 envelope-lock energy error (step 6) must be computed from the **unshaped** amplitudes so the
@@ -1019,7 +1054,17 @@ plugin (VST3 + Standalone) builds clean.
 * The only randomness is seeded:
   * `detune[]` — `std::mt19937(seed)` uniform [−1, 1], per slot (engine-wide);
   * `Channel::phaseRng` — 32-bit xorshift, seeded in `allocate` as `seed·2654435761u + 0x9E3779B9u·(c+1) + 1u`: deterministic per seed, **independent per channel** (so L ≠ R);
-  * `Channel::noise.rng` — 32-bit xorshift, `0x9E3779B9u·(c+1) + 12345u` (fixed per channel, independent of the engine seed).
+  * the residual layer has no random stream any more (task 05a replaced it with the
+    measured input-minus-model residual; the old `Channel::noise.rng` is gone).
+* **(task 10, A4) Seed scope at runtime.** `setSeed(newSeed)` (the plugin calls it every
+  block from the `seed` parameter) regenerates **only the `detune[]` table**; the
+  per-channel `phaseRng` streams are seeded **once in `allocate`**. So a mid-session Seed
+  change re-seeds the refractor/clone-spread detune immediately but **does not** re-seed the
+  phase-decorrelation stream (that stream advances with the audio, so it keeps its state
+  until the next `prepare`/`reprepare`). This is deliberate (a seed change must not
+  re-randomise a running decorrelation stream mid-note), but it is observable: at
+  `phaseDecorrelation > 0`, changing Seed does not change the decorrelation pattern until a
+  re-prepare. §4's determinism check (`same seed → bit-identical wet`) is unaffected.
 * Consequence: a render is a pure function of (input, settings, seed, sample rate, FFT
   size). Two renders of the same setup are **bit-identical** (asserted in section 4(a) with
   two forced, cache-bypassing renders), and independent renders are thread-safe — this is
@@ -1031,7 +1076,10 @@ plugin (VST3 + Standalone) builds clean.
   estimate unbiased, so v5 now differs from the biased v4. That is the intended "better is
   allowed" improvement, not a regression (the never-worse gate still reads ≤ 0.03 dB).
 * In the plugin the engine is shared with the message thread (mid-playback FFT-size swap),
-  so `processBlock` and `timerCallback` both take `engineLock`.
+  so `processBlock` and `timerCallback` both take `engineLock`. **(task 10)** The lock is now
+  only held by the message thread for the **commit** of an FFT-size change
+  (`commitFftChange`, ~0.65 ms); the expensive build (`buildFftChange`, ~22 ms) runs
+  **without** the lock, so it cannot block `processBlock` (see §7).
 
 ## 7. Multi-rate & mid-playback changes
 
@@ -1046,20 +1094,41 @@ plugin (VST3 + Standalone) builds clean.
   **unchanged** and still caps at 8192 (it keeps the 42.6 ms window). At 48 kHz a 32768
   window is 683 ms with hop 1024 and latency 17408 samples (363 ms): maximum frequency
   resolution at the cost of time resolution — it is an effect/analysis size, not a better
-  default. **Measured one-off cost of a `prepare`/`reprepare` at 32768: ~67/68 ms** (mostly
-  `buildCalibration`'s 4096-point bisection table + the 32768-point FFT tables and buffers);
-  rendering is cheap (4 s of the 40-harmonic saw: ~3.0 % of one core at 32768 vs ~2.0 % at
-  2048). Task 10 will optimise the re-prepare cost; the default sizes are not lowered.
-* **Mid-playback FFT change** goes through `reprepare(int fftSize)` (`EngineCore.cpp`), not
-  `prepare`: it saves the input history (the most recent `writeCount` samples, at their
-  *absolute* positions), re-runs `allocate` (fresh N-dependent state, zeroed channel
-  buffers), migrates the history into the new ring, and `resetSynth()`s — which clears the
-  now-stale synthesis state and re-syncs the playhead (`readPos = writeCount − 1 −
-  latency`, "analyse immediately"). A plain `prepare()` would zero the write count and go
-  silent (the Phase-4 trap the reprepare test guards against).
+  default.
+  **(task 10) One-off `prepare`/`reprepare` cost and where it goes.** `allocate` is the only
+  millisecond-scale event in the engine. At N = 32768 (the largest size) it is **~21.5 ms**
+  on the -O3 build (it was **66.5 ms** at -O0): ~93 % of it is `buildCalibration`'s
+  4096-point sub-bin table (30 warm-bracketed bisection steps; the table is bit-identical to
+  the old 50-step version — see §3 step 4/`Shaping.cpp`), the rest is the 32768-point FFT
+  twiddles, the window/`selTilt` tables and the ~25 peak scratch vectors. Rendering is cheap
+  by comparison (4 s of the 40-harmonic saw: ~1.5 % of one core at -O3, ~3.0 % at N = 32768).
+  A `prepare` therefore costs ~21 ms on the **message thread** (`prepareToPlay`); it is not
+  an audio-path operation.
+* **Mid-playback FFT change** is split in two (`EngineCore.cpp`, task 10) so the audio thread
+  never waits for the build:
+  * `buildFftChange(int fftSize)` — **message thread, no lock**: prepares a complete scratch
+    `SpectralEngine` (calibration table, FFT tables, scratch vectors, zeroed channel
+    buffers) and parks it in the private `pending` member. Audio keeps rendering the old
+    state the whole time. Repeating the call discards the uncommitted change; `prepare()`
+    discards it too. Measured **~22 ms**.
+  * `commitFftChange()` — **called under `engineLock`**: copies the recent input history
+    (the most recent `writeCount` samples, at their *absolute* positions, wrap-around aware)
+    into the new channel rings, moves the scratch state in (`*this = std::move(*next)`,
+    O(1) vector moves) and `resetSynth()`s — clearing the stale synthesis state and
+    re-syncing the playhead (`readPos = writeCount − 1 − latency`, "analyse immediately").
+    **The audio thread's only pause is this call: 0.65-0.70 ms with a full 35 s history**
+    (measured by the suite's new check; the old code held the lock for the whole 67-69 ms
+    build, i.e. the audio thread stalled for the full duration).
+  * `reprepare(int fftSize)` is the single-threaded convenience form
+    (`buildFftChange` + `commitFftChange`) used by the offline tests: **22.6 ms**
+    end-to-end, down from 67.9 ms at -O0 — its history copy is `min(writeCount, bufSize)`.
+    A plain `prepare()` would zero the write count and go silent (the Phase-4 trap the
+    reprepare test guards against).
 * In the plugin this is **deferred to the message thread**: `processBlock` never re-prepares;
   a 50 ms timer (`timerCallback`) polls the `fftSize` parameter and, when the index changed,
-  calls `reprepare` under `engineLock` and updates the reported latency.
+  builds off-lock and then commits under `engineLock`, and updates the reported latency.
+  `processBlock` itself still holds `engineLock` for the whole rendered block (so a commit
+  waits for at most one block, and the audio thread is never blocked by the build).
 * **`loadFrameN`** (also the frame loader for the short window and every window size) reads
   n samples centred on a possibly fractional position from the circular history via
   `copyRange` (handles wrap-around and zero-fills out-of-range), then resolves the fractional
@@ -1068,6 +1137,39 @@ plugin (VST3 + Standalone) builds clean.
   takes the fast path for *all* modes, which is why off/linear/cubic are bit-identical at
   exactly 100% speed / 0 st. When N changes, the same loader simply reads the migrated
   history at the new window length — no special migration code in the frame path.
+
+### 7b. Task 10 performance table (measured on this machine)
+
+Build: `Release` (= `-O3 -DNDEBUG`) + `-ffp-contract=off` on the DSP targets (`CMakeLists.txt`).
+The DSP had been compiled at **-O0** before task 10 (no `CMAKE_BUILD_TYPE`). `-O2` was also
+measured and rejected: with the same flags it is audio-neutral too but **slower** (1.9 / 2.2 /
+7.5 % vs 1.6 / 1.9 / 7.2 % of one core on the three signals, both levels measured on the same
+pre-live-slot source), so -O3 wins on both counts. At
+`-ffp-contract=off` **both levels reproduce the -O0 render bit-for-bit** (the suite's §1/§1b
+lines are identical, so no golden-baseline change was needed); without that flag, -O3 moves
+three §1/§1b rows by up to 0.67 dB and -O2 moves the sine-440 and clicks rows by > 1 dB.
+
+Pinned to one core (`taskset -c 2`), 48 kHz, default settings, 512-sample blocks, 4 s of audio;
+"CPU" = total process CPU (`getrusage`, all threads) / audio duration; wall = whole render.
+Peak thread count was 1 in every row (the engine is single-threaded; no worker pool was added).
+
+| signal | -O0 before | after (task 10, -O3) | wall before → after | RT factor before → after |
+|---|---|---|---|---|
+| sine 440 default | 11.9 % (0.47 s CPU) | **1.2 %** (0.05 s) | 474 → 46 ms | ×8.5 → ×87 |
+| saw 40 h default | 14.3 % (0.57 s) | **1.5 %** (0.06 s) | 571 → 61 ms | ×7.1 → ×66 |
+| noise + residual 50 % | 42.8 % (1.71 s) | **7.0 %** (0.28 s) | 1712 → 281 ms | ×2.4 → ×14.4 |
+
+| one-off | -O0 before | after |
+|---|---|---|
+| `prepare(32768)` | 69.4 ms | **22.0 ms** |
+| `reprepare(2048→32768)` end-to-end | 70.1 ms | **22.1 ms** |
+| audio-thread stall (commit, 35 s history) | 67-69 ms (full build under the lock) | **0.66 ms** |
+| suite `ctest` wall | 35.9 s | **~6.1 s** (6.05-6.08 s over repeated runs) |
+
+The suite's own "% of one core" column (16-way render pool) for the same signals reads
+1.1 % / 2.0 % / 5.2 % at defaults, and section 7's real-material bank-512 + residual-50 %
+row went **38.4 % → 6.2 %**. The live-slots-only bank render (task 10, P1-2) is worth ~25 % of
+the single-tone render on its own (1.6 % → 1.2 %); the rest is the -O3 build.
 
 ## 8. Test harness reference (`run_tests.cpp`)
 
@@ -1100,7 +1202,9 @@ Two modes: the synthetic suite (no args) and a CLI WAV renderer.
   `fftSize = 0` (Auto): finite, SNR > 20 dB, `|level| < 1.5 dB`. Complements the per-size
   battery above with the actual plugin default at ordinary rates.
 * **2. quality table (informational)** — SNR / level / CPU at defaults; served from the
-  section-1 pool cache.
+  section-1 pool cache. The CPU column is "% of one core" through the 16-way render pool and
+  therefore only comparable to itself **at the same build flags** (task 10: -O3; the same
+  source read ~6-11× higher at -O0 — see §7b for the pinned single-core numbers).
 * **3. artistic controls** — Auto-size mapping (2048/4096/8192), `prepare(0)` resolution,
   mid-playback `reprepare()` (history survives, not silent, SNR > 15 dB after the change),
   interpolation (linear runs; stepped keeps the harmonic envelope at 50% speed; stepped
@@ -1112,7 +1216,9 @@ Two modes: the synthetic suite (no args) and a CLI WAV renderer.
   (−13.31 dB strong, weak tone ≥ 20 dB down); the smeared decay is pinned at N=2048 and
   N=32768 (max ≤ 6 dB/hop, ≥ 20/≥ 5 hops for −12→−30 dB, settling on the weak scale); FFT
   32768 prepares at the expected grid with its measured cost and a mid-playback
-  `reprepare` render**, sine limiter (**0 dB: deterministic
+  `reprepare` render**; **(task 10) the two-phase stall check: `buildFftChange` +
+  `commitFftChange` with a full 35 s history must commit in < 10 ms** (measured 0.65 ms;
+  the build ~22 ms runs off the audio thread); sine limiter (**0 dB: deterministic
   default render** — reproducibility, not identity; **−24 dB: total RMS within 1.5 dB of the
   no-limiter RMS and the 440-vs-3 kHz spread narrows > 6 dB; −96 dB: total RMS within 1.5 dB
   and the spectrum is strongly flattened** — task 01b's make-up gain), tilt (exact −1 and −2
@@ -1264,6 +1370,40 @@ that size (~0.2–0.5 s @ 48 kHz for a 2–4 s signal), not ~20 s.
 
 ## 9. Known issues & parked work
 
+* **Fork task 10 (2026-11-29) — performance: -O3 build, split re-prepare, live-slots render.**
+  The DSP shipped compiled at **-O0** (no `CMAKE_BUILD_TYPE`): the same source at -O3 is
+  **9.7× faster** on sine 440 (11.9 → 1.2 % of one core), 9.5× on the 40-harmonic saw and
+  6.1× on noise + residual 50 %; `ctest` drops from 35.9 s to ~6.1 s. `-O2` was measured and
+  rejected: it is slower (1.9/2.2/7.5 % on those signals) with the same audio neutrality. The
+  DSP targets get
+  `-ffp-contract=off` because GCC/Clang's default FMA contraction at -O2/-O3 moved three
+  §1/§1b golden rows by up to 0.67 dB with **no** algorithmic change; with it, -O3 reproduces
+  the -O0 render bit-for-bit (§1/§1b lines identical, golden baseline untouched) and the
+  explicit AVX2 bank intrinsics keep their FMA. `reprepare()` is split into
+  `buildFftChange` (off-lock, ~22 ms) + `commitFftChange` (under `engineLock`, 0.65 ms with a
+  35 s history), so the 67-69 ms audio-thread stall is gone; the sub-bin table is built with
+  30 warm-bracketed bisection steps instead of 50 (bit-identical table, ~32 → ~20 ms at
+  N = 32768). `PartialBank::render` now iterates the highest live/fading slot
+  (`loopCount`, floor 8) instead of `roundUp8(bankSize)`. **No known issue is retired or
+  added by this task**; nothing was relaxed (one check was added: the commit < 10 ms gate).
+  Parked: multithreading (a per-channel worker pool would need a block-based engine API —
+  `renderSample` is per sample, so the sync cost would swamp the win; measured single-threaded
+  RT factors are already ×87/×66/×14), report 09's P2-1/P2-3/P2-4/P1-1 (not in the plan row).
+* **`fastExpSmall` decision (task 10).** It is **live** in `Source/` — the task-07 harmonic
+  blur kernel uses it twice per kernel tap (`exp(-u²/2)` via `^8`, and the tension tilt).
+  The brief's "dead in the fork's Source/" note is stale (it applies to the pre-07 tree). It
+  is therefore **kept, and not wired into the spectral tilt**: tilt's `pow(f·1e-3, tilt)` only
+  runs when `spectralTilt != 0` (never at the default, so it is outside the CPU gate), and its
+  exponent `tilt·log2(f·1e-3)` spans ±29, which would need a range reduction around
+  `fastExpSmall`'s |arg| ≤ 0.7 domain — an unmotivated audio change in a non-default path.
+  The tilt rows are unchanged by this task (measured −1: −16.67 dB, −2: −33.35 dB, +1:
+  −23.3 dB; identical before and after).
+* **Stale v4-identity comments (task 10 §1.2 cleanup).** The two comments the brief cites
+  (`run_tests.cpp` "frozen v4 baseline (v5 default is bit-identical to it)" and "the
+  v4-equivalent default with which v5 is bit-identical") **no longer exist** — oracle v2
+  removed them with the quality-identity pins (tasks 05b/11/12). Every remaining `v4` mention
+  in `run_tests.cpp` was re-checked: they are historical notes or CLI-only references.
+
 * **Fork task 05b (2026-11-29) — spectral gate replaces the floor + loudness gates; max FFT
   32768.** The user reported the old gates sounding "steppy instead of smooth like the
   spectral gate example" and spectral content "dying too quick instead of being smeared".
@@ -1293,8 +1433,10 @@ that size (~0.2–0.5 s @ 48 kHz for a 2–4 s signal), not ~20 s.
   over 187 ms = 140 hops) and **2.35 dB/hop** (N=32768; 213 ms = 10 hops), settling on the
   weak scale (−41.8 dB); the same decay measured 0.14/0.57 dB/hop. **FFT 32768:** selectable
   (choices appended after Auto, so old saved indices keep their meaning), stable, latency
-  17408 (363 ms) at 48 kHz; one-off `prepare`/`reprepare` **66.7/68.0 ms**, 4 s saw render
-  ~3.0 % of one core (2048 ~2.0 %). **Known limitation (documented):** a hard step can excite
+  17408 (363 ms) at 48 kHz; one-off `prepare`/`reprepare` **66.7/68.0 ms** at the then-`-O0`
+  build (task 10: **21.5/22.6 ms** at -O3, and the audio-thread stall is only the 0.65 ms
+  commit — §7), 4 s saw render
+  ~1.5 % of one core at -O3 (was ~3.0 % at N = 32768, ~2.0 % at 2048, -O0). **Known limitation (documented):** a hard step can excite
   a second near-identical peak and churn slots; a re-birth re-seeds the smoothed gain to the
   new frame's target (an attack), which shows up as ≤ ~2.4 dB/hop in the step test — well
   inside the brief's 6 dB/hop bound, but an exact continuation of the gain across a re-birth
@@ -1591,8 +1733,11 @@ that size (~0.2–0.5 s @ 48 kHz for a 2–4 s signal), not ~20 s.
   `Partials.cpp::updateRotors` (`pitchSemis`/`refractor`/`cloneSpread` `needRatio` guard).
   They pick the exact no-op code path; **do not "fix" them** (AGENTS.md). Each site keeps
   its scoped `-Wfloat-equal` pragma.
-* **Test-suite timing:** ctest is ~37 s on this machine (engine battery 118 PASS /
-  0 FAIL / 0 KNOWN-ISSUE, ~36 s; `vst3smoke` ~0.5 s).
+* **Test-suite timing (machine-dependent, and it follows the build flags):** after task 10
+  (-O3) ctest is **~6.1 s** on this machine (engine battery 122 PASS / 0 FAIL /
+  0 KNOWN-ISSUE, 5.97-5.99 s; `vst3smoke` 0.09 s). At the old -O0 build it was ~36 s (the suite
+  had one check fewer before task 10's stall check). Re-measure rather than quoting these
+  elsewhere.
 
 ## 10. Build & run quick reference
 
@@ -1600,9 +1745,22 @@ that size (~0.2–0.5 s @ 48 kHz for a 2–4 s signal), not ~20 s.
 cd specfreeze6
 cmake -B build -DSPECTRALSTRETCH_BUILD_TESTS=ON        # one-time configure (JUCE via FetchContent; tests default OFF)
 cmake --build build --target SpectralStretch6Tests -j  # offline engine + tests (no JUCE)
-ctest --test-dir build --output-on-failure             # ~37 s; two tests: engine_tests (118 PASS, 0 FAIL, 0 KNOWN-ISSUE) + vst3smoke (host load, 1 s render, default-UI contract)
+ctest --test-dir build --output-on-failure             # ~6 s; two tests: engine_tests (122 PASS, 0 FAIL, 0 KNOWN-ISSUE) + vst3smoke (host load, 1 s render, default-UI contract)
 cmake --build build --target SpectralStretch6_All -j   # JUCE plugin (VST3 + Standalone) and install to ~/.vst3
 ```
+
+* **(task 10) Build flags.** The project now defaults `CMAKE_BUILD_TYPE` to **Release** when
+  the caller does not set one, i.e. `-O3 -DNDEBUG` for the plugin, the test binary and
+  `vst3smoke` (verified in `build/CMakeFiles/*/flags.make`); the DSP targets add
+  **`-ffp-contract=off`** (see §9). MSVC gets `/O2` next to `/arch:AVX2` (non-Debug configs).
+  Before task 10 there was no build type at all and everything compiled at -O0. Configure an
+  explicit build type if you want a debug build (`-DCMAKE_BUILD_TYPE=Debug`), and expect the
+  Debug build's suite CPU column to be ~6-11× higher (§7b).
+* JUCE writes the plugin bundle to `build/SpectralStretch6_artefacts/<config>/VST3/...` once
+  a build type is set (`Release/` here); the `vst3smoke` test points at `$<CONFIG>` so it
+  always loads the bundle it just built. Compare the installed plugin with
+  `md5sum ~/.vst3/SpectralStretch6.vst3/Contents/x86_64-linux/SpectralStretch6.so`
+  and the same file under `build/SpectralStretch6_artefacts/Release/`.
 
 * Test binaries: `build/SpectralStretch6Tests` (ctest: `engine_tests`) and
   `build/vst3smoke` (ctest: `vst3smoke`, task 20). Run `engine_tests` directly for the full

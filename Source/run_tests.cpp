@@ -1512,6 +1512,25 @@ int main (int argc, char** argv)
                        repMs, snr, lev);
         check (e2.getFFTSize() == 32768 && allFinite (w) && snr > 20.0,
                "reprepare() to FFT 32768 mid-playback renders a finite, correct tone", buf);
+
+        // (task 10, P1-3b) The same change through the two-phase API the plugin uses: the
+        // expensive build runs OFF the audio thread, and the audio thread only ever pauses
+        // for commitFftChange() (history copy + state swap). Worst case: a FULL input ring
+        // (30 s at 48 kHz) so the history copy is as large as it can get.
+        ss::SpectralEngine e3;
+        e3.prepare (fs, 2, 2048);
+        for (int i = 0; i < 1700000; ++i) { const float fr[2] = { 0.1f, -0.1f }; e3.writeFrame (fr); }
+        const auto t2 = std::chrono::steady_clock::now();
+        e3.buildFftChange (32768);
+        const double buildMs = 1000.0 * std::chrono::duration<double> (std::chrono::steady_clock::now() - t2).count();
+        const auto t3 = std::chrono::steady_clock::now();
+        e3.commitFftChange();   // the plugin holds the audio lock only around this call
+        const double commitMs = 1000.0 * std::chrono::duration<double> (std::chrono::steady_clock::now() - t3).count();
+        std::snprintf (buf, sizeof buf,
+                       "(build %.1f ms off the audio thread; audio-thread stall/commit %.2f ms, %.0f s history copied)",
+                       buildMs, commitMs, 1700000.0 / fs);
+        check (e3.getFFTSize() == 32768 && commitMs < 10.0,
+               "FFT-size change: audio-thread stall (commit) is < 10 ms (was the full 67-69 ms)", buf);
     }
     { // fractional-speed broadband, phase-invariant (the saw probe added above).      // At speed != 1 the phase lock is intentionally released, so sample-aligned SNR is a
       // metric artifact. The saw's job is timbre: its 40-harmonic envelope must survive. This

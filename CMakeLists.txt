@@ -4,6 +4,21 @@ project(SpectralStretch6 VERSION 6.0.0)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
+# (task 10, P0-1) The DSP must never ship at -O0. Before this the project set no build type
+# at all, so flags.make carried only -std/-mavx2/-Wall and the whole engine (plugin + test
+# binary) was compiled unoptimised. Default to Release (GCC/Clang: -O3 -DNDEBUG) when the
+# caller did not choose a build type; single-config generators only. -O3 was picked over -O2
+# by measurement (see architecture.md §7b): 1.9 -> 1.6 % of one core on sine 440,
+# 2.2 -> 1.9 % on the 40-harmonic saw, 7.5 -> 7.2 % on noise + residual 50 %, at 48 kHz.
+# Both levels reproduce the -O0 render bit-for-bit WITH the -ffp-contract=off below; -O2
+# without it moves two §1 rows by >1 dB (that flag is not optional).
+# No -ffast-math: the suite's determinism/bit-exact invariants and the wet-vs-dry golden
+# baseline rely on IEEE semantics.
+if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+    set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type (default Release: the DSP must not ship at -O0)" FORCE)
+    set_property(CACHE CMAKE_BUILD_TYPE PROPERTY STRINGS Debug Release RelWithDebInfo MinSizeRel)
+endif()
+
 # Point to your local JUCE installation if not fetched via FetchContent
 # add_subdirectory(/path/to/JUCE JUCE)
 include(FetchContent)
@@ -64,9 +79,23 @@ target_link_libraries(SpectralStretch6
 # (your Ryzen 9 9950X3D is fine). Turn OFF to build a portable binary; the engine
 # then falls back to plain C++ automatically.
 option(SPECTRALSTRETCH_AVX2 "Compile the DSP with AVX2/FMA" ON)
+
+# (task 10) Keep scalar FP rounding identical to the unoptimised build: GCC/Clang default to
+# -ffp-contract=fast at -O2/-O3, which fuses scalar a*b+c into a differently-rounded FMA
+# (the SIMD bank keeps its explicit _mm256_fmadd_ps intrinsics either way). Without this the
+# -O3 build moved three §1/§1b golden rows by up to 0.7 dB (clicks -0.67, quiet sine -0.32,
+# FFT 8192 square -0.36) even though the algorithm is unchanged; with it, -O3 reproduces the
+# -O0 renders BIT-FOR-BIT (the suite's §1/§1b lines are identical), so no baseline
+# regeneration is needed and the change is provably audio-neutral. On MSVC /fp:precise (the
+# default) is the equivalent; /O2 is added above.
+if(NOT MSVC)
+    target_compile_options(SpectralStretch6 PRIVATE -ffp-contract=off)
+endif()
 if(SPECTRALSTRETCH_AVX2 AND CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64|amd64")
     if(MSVC)
-        target_compile_options(SpectralStretch6 PRIVATE /arch:AVX2)
+        # (task 10) /O2 next to /arch:AVX2: MSVC's multi-config generators do not pick up
+        # the Release default above, and the DSP must not ship unoptimised. Debug keeps /Od.
+        target_compile_options(SpectralStretch6 PRIVATE /arch:AVX2 $<$<NOT:$<CONFIG:Debug>>:/O2>)
         if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang")   # clang-cl
             target_compile_options(SpectralStretch6 PRIVATE -mfma)
         endif()
@@ -136,16 +165,23 @@ if(SPECTRALSTRETCH_BUILD_TESTS)
             juce::juce_recommended_lto_flags
             juce::juce_recommended_warning_flags)
     add_dependencies(vst3smoke SpectralStretch6_VST3)
+    # (task 10) JUCE puts the bundle under SpectralStretch6_artefacts/<config>/ once a build
+    # type is set (the old, no-build-type build wrote it straight into SpectralStretch6_artefacts/),
+    # so the smoke test must point at the config subdirectory - otherwise it would load a
+    # stale bundle from a previous configure.
     add_test(NAME vst3smoke
-             COMMAND vst3smoke "${CMAKE_BINARY_DIR}/SpectralStretch6_artefacts/VST3/SpectralStretch6.vst3"
+             COMMAND vst3smoke "${CMAKE_BINARY_DIR}/SpectralStretch6_artefacts/$<CONFIG>/VST3/SpectralStretch6.vst3"
                             "${CMAKE_BINARY_DIR}")
     if(SPECTRALSTRETCH_AVX2 AND CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64|amd64")
         if(MSVC)
-            target_compile_options(SpectralStretch6Tests PRIVATE /arch:AVX2)
-            target_compile_options(vst3smoke PRIVATE /arch:AVX2)
+            target_compile_options(SpectralStretch6Tests PRIVATE /arch:AVX2 $<$<NOT:$<CONFIG:Debug>>:/O2>)
+            target_compile_options(vst3smoke PRIVATE /arch:AVX2 $<$<NOT:$<CONFIG:Debug>>:/O2>)
         else()
             target_compile_options(SpectralStretch6Tests PRIVATE -mavx2 -mfma)
             target_compile_options(vst3smoke PRIVATE -mavx2 -mfma)
+            # (task 10) same IEEE-rounding guarantee as the plugin target above
+            target_compile_options(SpectralStretch6Tests PRIVATE -ffp-contract=off)
+            target_compile_options(vst3smoke PRIVATE -ffp-contract=off)
         endif()
     endif()
 endif()
