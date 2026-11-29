@@ -264,12 +264,22 @@ void SpectralEngine::refinePeaks (const float* P, const float* R, const float* I
         for (int j = 0; j < np; ++j) pkAmp[static_cast<size_t> (j)] *= warpGain;
     }
 
-    // ---- pass 2a: harmonic blur (task 07) ------------------------------------------------
+    // ---- pass 2a: harmonic blur (task 07; tension kernel task 17) ------------------------
     // A unity-gain redistribution of each partial's energy across the live peaks within a
     // frequency-proportional Gaussian blur. For peak j the kernel weight of peak i is
     //     s    = w · f_j                          (Gaussian standard deviation, w = blurWidth)
     //     u    = (f_i - f_j) / s                  (support |u| <= 3, i.e. ±3·w·f_j)
     //     K(u) = exp(-u²/2) · exp(2·blurTension·u/3)   (Gaussian + top/bottom tilt)
+    // at blurTension == 0 (the default and every existing render). Task 17 makes nonzero
+    // tension a directional smear: the standard deviation is ASYMMETRIC,
+    //     s_up   = s · (1 + k·T),   s_down = s · (1 - k·T)      (k = kTensionAsym)
+    // with support ±3·s_up above / ±3·s_down below the source, and the Gaussian evaluated
+    // against the side's own s. Widening the chosen side both reaches further and gives
+    // every existing peak on that side a larger weight at the same frequency distance than
+    // its mirror below, so a rich spectrum's source energy genuinely lands further up
+    // (T > 0) or down (T < 0) instead of only re-weighting inside a symmetric ±3σ window.
+    // The tension-0 path is the ORIGINAL symmetric loop, verbatim (it keeps the task-07
+    // exp(2·T·u/3) tilt term, which is 1 at T = 0), so its output stays bit-identical.
     // The `w · f_j` scale makes the smear frequency-proportional (the same fractional width
     // at every partial); the kernel is truncated at 3σ for CPU. K is row-normalised over the
     // peaks in the support; the source's energy A_j^2 is then accumulated at every
@@ -301,40 +311,94 @@ void SpectralEngine::refinePeaks (const float* P, const float* R, const float* I
 
         for (int i = 0; i < np; ++i) pkBlur[static_cast<size_t> (i)] = 0.0f;
 
-        for (int j = 0; j < np; ++j)
+        // The == 0.0f test is intentional: blurTension is a host-supplied APVTS value where
+        // exactly 0.0 means "symmetric"; the original symmetric kernel then runs verbatim,
+        // keeping blurTension == 0 bit-identical to the task-07 render.
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wfloat-equal"
+        const bool asymmetric = (tension != 0.0f);
+#pragma GCC diagnostic pop
+
+        if (! asymmetric)
         {
-            const float fj = pkFreq[static_cast<size_t> (j)];
-            const float sigma = static_cast<float> (width) * fj;
-            const float span = 3.0f * sigma;   // truncation half-width
-            if (! (span > 0.0f)) continue;    // never a NaN width
-            const float ej = baseAmp[static_cast<size_t> (j)] * baseAmp[static_cast<size_t> (j)];
-            if (! (ej > 0.0f)) continue;
-
-            // The peak list is ascending in frequency, so the support is a contiguous range.
-            int lo = j, hi = j;
-            while (lo > 0 && fj - pkFreq[static_cast<size_t> (lo - 1)] <= span) --lo;
-            while (hi + 1 < np && pkFreq[static_cast<size_t> (hi + 1)] - fj <= span) ++hi;
-
-            float sum = 0.0f;
-            for (int i = lo; i <= hi; ++i)
+            for (int j = 0; j < np; ++j)
             {
-                const float f = pkFreq[static_cast<size_t> (i)];
-                const float u = (f - fj) / sigma;            // |u| <= 3
-                // exp(-u²/2): -u²/16 is inside fastExpSmall's |arg| <= 0.7 domain, then ^8.
-                const float q = fastExpSmall (-u * u * (1.0f / 16.0f));
-                const float q2 = q * q, q4 = q2 * q2, q8 = q4 * q4;
-                // Tension tilt exp(2T·u/3), |u| <= 3 -> fastExpSmall argument <= 0.5, then ^4.
-                const float e1 = fastExpSmall (tension * (u * (1.0f / 6.0f)));
-                const float e2 = e1 * e1;
-                const float wgt = q8 * e2 * e2;
-                blurWeight[static_cast<size_t> (i)] = wgt;
-                sum += wgt;
-            }
-            if (! (sum > 0.0f)) continue;
+                const float fj = pkFreq[static_cast<size_t> (j)];
+                const float sigma = static_cast<float> (width) * fj;
+                const float span = 3.0f * sigma;   // truncation half-width
+                if (! (span > 0.0f)) continue;    // never a NaN width
+                const float ej = baseAmp[static_cast<size_t> (j)] * baseAmp[static_cast<size_t> (j)];
+                if (! (ej > 0.0f)) continue;
 
-            const float scale = ej / sum;
-            for (int i = lo; i <= hi; ++i)
-                pkBlur[static_cast<size_t> (i)] += scale * blurWeight[static_cast<size_t> (i)];
+                // The peak list is ascending in frequency, so the support is a contiguous range.
+                int lo = j, hi = j;
+                while (lo > 0 && fj - pkFreq[static_cast<size_t> (lo - 1)] <= span) --lo;
+                while (hi + 1 < np && pkFreq[static_cast<size_t> (hi + 1)] - fj <= span) ++hi;
+
+                float sum = 0.0f;
+                for (int i = lo; i <= hi; ++i)
+                {
+                    const float f = pkFreq[static_cast<size_t> (i)];
+                    const float u = (f - fj) / sigma;            // |u| <= 3
+                    // exp(-u²/2): -u²/16 is inside fastExpSmall's |arg| <= 0.7 domain, then ^8.
+                    const float q = fastExpSmall (-u * u * (1.0f / 16.0f));
+                    const float q2 = q * q, q4 = q2 * q2, q8 = q4 * q4;
+                    // Tension tilt exp(2T·u/3), |u| <= 3 -> fastExpSmall argument <= 0.5, then ^4.
+                    const float e1 = fastExpSmall (tension * (u * (1.0f / 6.0f)));
+                    const float e2 = e1 * e1;
+                    const float wgt = q8 * e2 * e2;
+                    blurWeight[static_cast<size_t> (i)] = wgt;
+                    sum += wgt;
+                }
+                if (! (sum > 0.0f)) continue;
+
+                const float scale = ej / sum;
+                for (int i = lo; i <= hi; ++i)
+                    pkBlur[static_cast<size_t> (i)] += scale * blurWeight[static_cast<size_t> (i)];
+            }
+        }
+        else
+        {
+            // (task 17) directional smear: the Gaussian's width differs above/below the
+            // source. Because the kernel is row-normalised, this only moves where the
+            // source's energy lands (a longer tail on the chosen side, a shorter one on
+            // the other) - it is still not a gain.
+            const float kTensionAsym = 0.9f;
+            const float sigmaUp   = static_cast<float> (width) * (1.0f + kTensionAsym * tension);
+            const float sigmaDown = static_cast<float> (width) * (1.0f - kTensionAsym * tension);
+
+            for (int j = 0; j < np; ++j)
+            {
+                const float fj = pkFreq[static_cast<size_t> (j)];
+                const float sUp = sigmaUp * fj;        // |T| <= 1, k < 1 -> sUp/sDown > 0
+                const float sDn = sigmaDown * fj;
+                const float spanUp = 3.0f * sUp;       // truncation half-width, chosen side
+                const float spanDn = 3.0f * sDn;
+                if (! (spanUp > 0.0f) || ! (spanDn > 0.0f)) continue;
+                const float ej = baseAmp[static_cast<size_t> (j)] * baseAmp[static_cast<size_t> (j)];
+                if (! (ej > 0.0f)) continue;
+
+                int lo = j, hi = j;
+                while (lo > 0 && fj - pkFreq[static_cast<size_t> (lo - 1)] <= spanDn) --lo;
+                while (hi + 1 < np && pkFreq[static_cast<size_t> (hi + 1)] - fj <= spanUp) ++hi;
+
+                float sum = 0.0f;
+                for (int i = lo; i <= hi; ++i)
+                {
+                    const float f = pkFreq[static_cast<size_t> (i)];
+                    const float d = f - fj;
+                    const float u = d >= 0.0f ? d / sUp : d / sDn;   // |u| <= 3 on its side
+                    const float q = fastExpSmall (-u * u * (1.0f / 16.0f));
+                    const float q2 = q * q, q4 = q2 * q2, q8 = q4 * q4;
+                    blurWeight[static_cast<size_t> (i)] = q8;
+                    sum += q8;
+                }
+                if (! (sum > 0.0f)) continue;
+
+                const float scale = ej / sum;
+                for (int i = lo; i <= hi; ++i)
+                    pkBlur[static_cast<size_t> (i)] += scale * blurWeight[static_cast<size_t> (i)];
+            }
         }
 
         // Energy-domain crossfade with the unblurred amplitude (exact at amount 0 and 1).

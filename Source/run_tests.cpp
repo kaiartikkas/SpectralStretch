@@ -702,6 +702,36 @@ namespace
         return out;
     }
 
+    // (task 17) Power-weighted spectral centroid (Hz), Welch average of the left channel
+    // (Hann, N = 8192, 50 % overlap) over the requested range. The centroid of the power
+    // spectrum is the intuitive "where is the energy" axis for the blur-tension check: a
+    // directional smear must move it up at T +1 and down at T -1.
+    double spectralCentroidHz (const Audio& a, size_t from, size_t to)
+    {
+        const int order = 13, N = 1 << order, M = N / 2;
+        const double binHz = a.fs / N;
+        ss::RealFFT fft; fft.init (order);
+        std::vector<float> win (static_cast<size_t> (N)), fr (static_cast<size_t> (N)),
+                           re (static_cast<size_t> (M + 1)), im (static_cast<size_t> (M + 1));
+        for (int i = 0; i < N; ++i)
+            win[static_cast<size_t> (i)] = 0.5f - 0.5f * static_cast<float> (std::cos (2.0 * kPi * i / (N - 1)));
+        double num = 0.0, den = 0.0;
+        for (size_t s = from; s + static_cast<size_t> (N) <= to; s += static_cast<size_t> (N / 2))
+        {
+            for (int i = 0; i < N; ++i)
+                fr[static_cast<size_t> (i)] = a.l[s + static_cast<size_t> (i)] * win[static_cast<size_t> (i)];
+            fft.forward (fr.data(), re.data(), im.data());
+            for (int k = 1; k <= M; ++k)
+            {
+                const double p = static_cast<double> (re[static_cast<size_t> (k)]) * re[static_cast<size_t> (k)]
+                               + static_cast<double> (im[static_cast<size_t> (k)]) * im[static_cast<size_t> (k)];
+                num += p * (k * binHz);
+                den += p;
+            }
+        }
+        return den > 1e-30 ? num / den : 0.0;
+    }
+
     // Render with the input history PRE-FILLED and the playhead walking backwards (speed < 0),
     // so reverse playback is actually exercised. The normal render loop feeds the input forward
     // while rendering, which clamps a negative playhead to the write head (it never reverses).
@@ -1123,6 +1153,18 @@ int main (int argc, char** argv)
         for (int h = 1; h <= 10; ++h) v += std::sin (2 * kPi * 220.0 * h * t) / h;
         l = r = static_cast<float> (a * v);
     });
+    // (task 17) sparse blur probe: four partials, unequal spacing, decreasing amplitude.
+    // With only 3-4 neighbours in reach, a directional smear must visibly move the power
+    // centroid (and stay finite/unity-gain) - not just tilt a dense spectrum.
+    const Audio blurSparse = makeSig (fs, 2.0, [&] (size_t i, float& l, float& r)
+    {
+        const double t = static_cast<double> (i) / fs;
+        double v = 0.30 * std::sin (2 * kPi * 220.0 * t)
+                 + 0.18 * std::sin (2 * kPi * 550.0 * t)
+                 + 0.10 * std::sin (2 * kPi * 1210.0 * t)
+                 + 0.05 * std::sin (2 * kPi * 2662.0 * t);
+        l = r = static_cast<float> (v);
+    });
     char buf[160];
 
     // render phase: every section-3 render, in the exact order the checks below consume it
@@ -1198,6 +1240,10 @@ int main (int argc, char** argv)
     { Settings s; s.blurAmount = 0.5f; s.blurWidth = 2; addJob (tests[3].a, s, 0, true); }
     { Settings s; s.blurAmount = 0.5f; s.blurWidth = 8; addJob (two, s); }
     { Settings s; s.blurAmount = 0.0f; s.blurWidth = 7; s.blurTension = 1.0f; addJob (two, s); }
+    // (task 17) sparse 4-partial directional probe (no-blur + T +/-1)
+    addJob (blurSparse, Settings ());
+    { Settings s; s.blurAmount = 0.5f; s.blurWidth = 2; s.blurTension = 1.0f; addJob (blurSparse, s); }
+    { Settings s; s.blurAmount = 0.5f; s.blurWidth = 2; s.blurTension = -1.0f; addJob (blurSparse, s); }
     // (task 08) pluck: release 0.5 reference (pluck 0), the two curves at 50 %, a forced
     // re-render (determinism), the release-0 no-effect case, the curve-inert no-op, and the
     // release-0.5 energy battery over every standard signal (pluck 0 vs both curves).
@@ -1805,8 +1851,8 @@ int main (int argc, char** argv)
         check (allFinite (wTop) && allFinite (wBot)
                  && std::fabs (rmsDb (wTop, from, to) - baseSawRms) <= 0.5
                  && std::fabs (rmsDb (wBot, from, to) - baseSawRms) <= 0.5
-                 && std::fabs (upperTop - upperBot) > 1.0,
-               "blur tension +1 vs -1: both unity-gain and a measurably different spectral shape", buf);
+                 && std::fabs (upperTop - upperBot) >= 6.0,
+               "blur tension +1 vs -1: both unity-gain and >= 6 dB upper-band directional shift", buf);
 
         double dBlur, eBlur;
         diffStats (wBlurF, wBlur, dBlur, eBlur);
@@ -1830,6 +1876,29 @@ int main (int argc, char** argv)
         diffStats (wOff, base, dNoOp, eNoOp);
         std::snprintf (buf, sizeof buf, "(Blur 0 %% with Width 7 / Tension +1 vs default: max|diff| %.3g)", dNoOp);
         check (dNoOp == 0.0, "blur Amount 0 is an exact no-op (Width/Tension inert)", buf);
+
+        // (task 17) sparse 3-4 partial probe: with only a handful of destinations the
+        // directional smear must move the power centroid a long way (not just a dense-
+        // spectrum tilt), stay finite and keep the source energy (unity gain).
+        Audio& spBase = res ().wet;
+        Audio& spTop  = res ().wet;
+        Audio& spBot  = res ().wet;
+        const size_t spFrom = static_cast<size_t> (fs * 0.3);
+        const size_t spTo = std::min (static_cast<size_t> (fs * 1.9), spBase.l.size());   // 2 s probe
+        const double cSpBase = spectralCentroidHz (spBase, spFrom, spTo);
+        const double cSpTop  = spectralCentroidHz (spTop,  spFrom, spTo);
+        const double cSpBot  = spectralCentroidHz (spBot,  spFrom, spTo);
+        std::snprintf (buf, sizeof buf,
+            "(sparse 220/550/1210/2662 Hz: centroid %.0f Hz base, %.0f at T+1, %.0f at T-1 [%.2fx]; "
+            "RMS %+.2f / %+.2f dB)",
+            cSpBase, cSpTop, cSpBot, cSpTop / std::max (cSpBot, 1.0e-9),
+            rmsDb (spTop, spFrom, spTo) - rmsDb (spBase, spFrom, spTo),
+            rmsDb (spBot, spFrom, spTo) - rmsDb (spBase, spFrom, spTo));
+        check (allFinite (spTop) && allFinite (spBot)
+                 && cSpTop / std::max (cSpBot, 1.0e-9) >= 1.25
+                 && std::fabs (rmsDb (spTop, spFrom, spTo) - rmsDb (spBase, spFrom, spTo)) <= 1.0
+                 && std::fabs (rmsDb (spBot, spFrom, spTo) - rmsDb (spBase, spFrom, spTo)) <= 1.0,
+               "blur tension on 4 sparse partials: clear directional centroid shift, finite, unity gain", buf);
     }
 
     // ---- (task 08) pluck / per-harmonic decay --------------------------------------------
@@ -3186,6 +3255,117 @@ int main (int argc, char** argv)
                                   : "task 15: sample at limiter -96 dB keeps the octave-band envelope and tilt",
                            i == 0 ? b40 : b96);
                 }
+            }
+            // ---- (task 17) Blur Tension on dense real material --------------------------
+            // The user's complaint: tension was too faint to use as an artistic control.
+            // On the dense break the directional smear must move the power centroid by
+            // >= 1.4x (T+1 vs T-1), move the 16k-63 Hz octave difference by >= 6 dB, stay
+            // unity-gain (each render within 1 dB of the no-blur sample) and stay finite.
+            {
+                std::vector<Job> jobs17;
+                const float tens17[3] = { 0.0f, 1.0f, -1.0f };
+                for (int i = 0; i < 3; ++i)
+                {
+                    Settings s; s.bank = 512; s.residual = 0.0f;
+                    s.blurAmount = 0.5f; s.blurWidth = 2; s.blurTension = tens17[i];
+                    Job j; j.in = &seg; j.s = s; j.force = true;
+                    jobs17.push_back (j);
+                }
+                // (task 17) extremes: Blur 100 %, Width 8, T +/-1 on the same dense sample.
+                // (The engine's raw output preserves the source energy exactly; the output
+                // soft limiter can still shave a crest-heavy render such as a fully blurred
+                // 40-harmonic saw. The real-material sample is the acceptance material.)
+                for (int i = 0; i < 2; ++i)
+                {
+                    Settings s; s.bank = 512; s.residual = 0.0f;
+                    s.blurAmount = 1.0f; s.blurWidth = 8; s.blurTension = (i == 0) ? 1.0f : -1.0f;
+                    Job j; j.in = &seg; j.s = s; j.force = true;
+                    jobs17.push_back (j);
+                }
+                runJobs (jobs17);
+                auto wet17 = [&] (int i) -> Audio&
+                { return g_entries[jobs17[static_cast<size_t> (i)].slot].wet; };
+
+                const size_t m0 = static_cast<size_t> (seg.fs * 0.3);
+                double cen17[3], oct17[3], rms17[3];
+                OctaveSpectrum os17[3];
+                for (int i = 0; i < 3; ++i)
+                {
+                    cen17[i] = spectralCentroidHz (wet17 (i), m0, seg.l.size());
+                    os17[i] = octaveSpectrum (wet17 (i), m0, seg.l.size());
+                    oct17[i] = os17[i].db[8] - os17[i].db[0];    // 16 kHz - 63 Hz
+                    rms17[i] = rmsDb (wet17 (i), m0, seg.l.size());
+                }
+                const double rmsNoBlur = rmsDb (g_entries[jobs7[0].slot].wet, m0, seg.l.size());
+                std::printf ("  blur tension (sample, Blur 50%% W2):\n");
+                std::printf ("  %-4s %10s %10s %10s %10s\n", "T", "centroid", "16k-63", "16k", "RMSdB");
+                const char* tn[3] = { "0", "+1", "-1" };
+                for (int i = 0; i < 3; ++i)
+                    std::printf ("  %-4s %10.0f %+10.2f %10.1f %+10.2f\n", tn[i], cen17[i], oct17[i],
+                                 os17[i].db[8], rms17[i] - rmsNoBlur);
+
+                std::snprintf (buf, sizeof buf,
+                    "(levels vs no-blur: T0 %+.2f, T+1 %+.2f, T-1 %+.2f dB; centroid %.0f -> %.0f / %.0f)",
+                    rms17[0] - rmsNoBlur, rms17[1] - rmsNoBlur, rms17[2] - rmsNoBlur,
+                    cen17[0], cen17[1], cen17[2]);
+                check (allFinite (wet17 (0)) && allFinite (wet17 (1)) && allFinite (wet17 (2))
+                         && std::fabs (rms17[0] - rmsNoBlur) <= 1.0
+                         && std::fabs (rms17[1] - rmsNoBlur) <= 1.0
+                         && std::fabs (rms17[2] - rmsNoBlur) <= 1.0,
+                       "task 17: sample Blur 50% W2 stays within 1 dB of the no-blur level at T 0/+1/-1", buf);
+
+                std::snprintf (buf, sizeof buf, "(centroid T+1 %.0f Hz / T-1 %.0f Hz = %.2fx)",
+                               cen17[1], cen17[2], cen17[1] / std::max (cen17[2], 1.0e-9));
+                check (cen17[1] / std::max (cen17[2], 1.0e-9) >= 1.4,
+                       "task 17: sample Blur 50% W2 centroid ratio T+1 vs T-1 >= 1.4x", buf);
+
+                std::snprintf (buf, sizeof buf,
+                    "(16k-63 Hz octave difference T+1 %+.2f / T-1 %+.2f dB, T+1 minus T-1 %+.2f dB; "
+                    "16k band alone %+.2f dB)",
+                    oct17[1], oct17[2], oct17[1] - oct17[2], os17[1].db[8] - os17[2].db[8]);
+                check (oct17[1] - oct17[2] >= 6.0,
+                       "task 17: sample Blur 50% W2 16k-63 Hz octave difference T+1 vs T-1 >= 6 dB", buf);
+
+                // (task 17) extremes: Blur 100 %, Width 8, T +/-1 on the dense sample must
+                // stay finite, keep the level within 1.5 dB and not run away. The source
+                // energy is preserved exactly by the row-normalised kernel; this checks the
+                // rendered (soft-limited) output too.
+                const double rmsXUp = rmsDb (wet17 (3), m0, seg.l.size());
+                const double rmsXdn = rmsDb (wet17 (4), m0, seg.l.size());
+                std::snprintf (buf, sizeof buf,
+                    "(extreme Blur 100%% W8 on the sample: RMS T+1 %+.2f, T-1 %+.2f dB vs no-blur; "
+                    "finite %d/%d)",
+                    rmsXUp - rmsNoBlur, rmsXdn - rmsNoBlur,
+                    static_cast<int> (allFinite (wet17 (3))), static_cast<int> (allFinite (wet17 (4))));
+                check (allFinite (wet17 (3)) && allFinite (wet17 (4))
+                         && std::fabs (rmsXUp - rmsNoBlur) <= 1.5
+                         && std::fabs (rmsXdn - rmsNoBlur) <= 1.5,
+                       "task 17: blur tension extremes (100 % / Width 8 / T +/-1): finite, level within 1.5 dB, no runaway", buf);
+
+                // Serial CPU report (the render pool above is parallel, so time the
+                // off/on pair directly; this is the honest per-core cost).
+                Audio cpuWet;
+                Settings sCpuOff; sCpuOff.bank = 512; sCpuOff.residual = 0.0f;
+                const double secsOff = renderNew (seg, sCpuOff, cpuWet);
+                Settings sCpuOn = sCpuOff; sCpuOn.blurAmount = 0.5f; sCpuOn.blurWidth = 2;
+                const double secsOn = renderNew (seg, sCpuOn, cpuWet);
+                Settings sCpuUp = sCpuOn; sCpuUp.blurTension = 1.0f;
+                const double secsUp = renderNew (seg, sCpuUp, cpuWet);
+                Settings sCpuDn = sCpuOn; sCpuDn.blurTension = -1.0f;
+                const double secsDn = renderNew (seg, sCpuDn, cpuWet);
+                Settings sCpuZero = sCpuOff; sCpuZero.blurAmount = 0.0f; sCpuZero.blurWidth = 7;
+                sCpuZero.blurTension = 1.0f;
+                const double secsZero = renderNew (seg, sCpuZero, cpuWet);
+                std::printf ("  CPU (serial, %% of one core): blur off %.2f%%, blur 0%% (W7/T+1) %.2f%%, "
+                             "blur 50%% W2 T0 %.2f%%, T+1 %.2f%%, T-1 %.2f%%\n",
+                             100.0 * secsOff / segSecs, 100.0 * secsZero / segSecs, 100.0 * secsOn / segSecs,
+                             100.0 * secsUp / segSecs, 100.0 * secsDn / segSecs);
+                std::snprintf (buf, sizeof buf, "(Blur 0 %% CPU %.2f%% vs off %.2f%% of one core; "
+                               "tension kernel %.2f/%.2f%%)",
+                               100.0 * secsZero / segSecs, 100.0 * secsOff / segSecs,
+                               100.0 * secsUp / segSecs, 100.0 * secsDn / segSecs);
+                check (secsZero <= secsOff * 1.10 + 0.02,
+                       "task 17: no measurable CPU cost when Blur is 0", buf);
             }
         }
     }

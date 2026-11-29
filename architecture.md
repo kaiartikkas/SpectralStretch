@@ -205,27 +205,43 @@ latency `M + hop` = 1088):
     residual (input minus the *unwarped* model) could not compensate it without becoming a
     noise booster. `formantSemis == 0` skips the normalisation too (exact no-op). The residual
     **layer now follows the formant and pitch** as well — see step 9 and §9.
-   4a. **Harmonic blur (task 07).** `blurAmount > 0` redistributes every measured partial's
-    **energy** across the live peaks in the same frame, using a frequency-proportional Gaussian
-    kernel. For source peak `j` and destination `i`:
+   4a. **Harmonic blur (task 07; directional tension kernel task 17).** `blurAmount > 0`
+    redistributes every measured partial's **energy** across the live peaks in the same frame,
+    using a frequency-proportional Gaussian kernel. For source peak `j` and destination `i`:
     ```
     s    = blurWidth · f_j                       (Gaussian σ, Hz)
     u    = (f_i − f_j) / s                       (support |u| ≤ 3, i.e. ±3·blurWidth·f_j)
-    K(u) = exp(−u²/2) · exp(2·blurTension·u/3)   (Gaussian × top/bottom tilt)
+    K(u) = exp(−u²/2) · exp(2·blurTension·u/3)   (Gaussian × top/bottom tilt)   [T = 0]
     ```
-    `K` is row-normalised over the peaks inside the support, so each source contributes exactly
-    `A_j²` in energy (unity gain — a redistribution, not a gain); `pkBlur_i` accumulates the
-    contributions and the output amplitude is `√(energy)`. The dry/blurred crossfade is in the
-    energy domain (`A_out² = (1−a)·A_j² + a·blurred²`), so the total partial energy is invariant
-    at every amount. `blurWidth` is in harmonic units (the σ is `w·f_j`, so the same fractional
-    width at every pitch; default 2); `blurTension` −1…+1 tilts the kernel towards lower (−) or
-    higher (+) frequencies (default 0 = symmetric). A lone peak with no neighbour in its support
-    stays unblurred (the honest behaviour of a redistribution among the existing peak list:
-    **no new slots**, no slot starvation, lifecycle untouched). The pass runs **after** the
-    formant warp and **before** the tilt/limiter, so those act on the blurred spectrum; it does
-    not touch `pkAmpRaw`, so the envelope lock, the step-5 compensation (unity gain ⇒ `ePart`
-    is unchanged) and the residual model all keep referencing the measured/unblurred amplitudes
-    (like the formant). `blurAmount == 0` skips the pass entirely (Width/Tension inert).
+    At `blurTension == 0` (the default, and every existing render) this original symmetric
+    kernel runs verbatim, so the render stays bit-identical to task 07. At nonzero tension the
+    kernel keeps its Gaussian shape but makes the **width asymmetric**:
+    ```
+    s_up   = s · (1 + k·T),   s_down = s · (1 − k·T)      (k = 0.9, task 17)
+    support  [f_j − 3·s_down,  f_j + 3·s_up]
+    u       = (f_i − f_j) / (f_i ≥ f_j ? s_up : s_down)
+    K       = exp(−u²/2)                                  (no extra tilt term)
+    ```
+    Widening the chosen side does two things at once: the support reaches further in that
+    direction, and every existing peak on that side gets a *larger* Gaussian weight at the same
+    frequency distance than its mirror on the other side. The source's energy therefore lands
+    further up (T > 0, bright/airy) or down (T < 0, dark/warm) instead of only being re-weighted
+    inside a symmetric window — a directional **smear tail**, not a frequency gain. It reaches
+    every existing neighbouring peak (no new slots), and a lone source with no neighbour in its
+    support is unchanged. The tension-0 comparison is the intentional
+    `tension != 0.0f` guard (scoped `-Wfloat-equal`, like `blurAmount`), so the default path is
+    untouched. `K` is row-normalised over the peaks inside the support, so each source
+    contributes exactly `A_j²` in energy (unity gain — a redistribution, not a gain);
+    `pkBlur_i` accumulates the contributions and the output amplitude is `√(energy)`. The
+    dry/blurred crossfade is in the energy domain
+    (`A_out² = (1−a)·A_j² + a·blurred²`), so the total partial energy is invariant at every
+    amount. `blurWidth` is in harmonic units (the σ is `w·f_j`, so the same fractional width at
+    every pitch; default 2); `blurTension` −1…+1 (default 0 = symmetric). The pass runs
+    **after** the formant warp and **before** the tilt/limiter, so those act on the blurred
+    spectrum; it does not touch `pkAmpRaw`, so the envelope lock, the step-5 compensation
+    (unity gain ⇒ `ePart` is unchanged) and the residual model all keep referencing the
+    measured/unblurred amplitudes (like the formant). `blurAmount == 0` skips the pass entirely
+    (Width/Tension inert).
   4b. **Sine Limiter knee + multiband makeup (task 01, range capped in task 01b, makeup made
     per-band in task 15).** The plugin range is **−96…0 dB** (`PluginProcessor.cpp`; task 01b
     capped the earlier −128 dB range because the 0.1×t floor pushes deeper settings into
@@ -619,9 +635,9 @@ asserts the expected behaviour.
 | `combSweep` (Comb Sweep %, 0…1) | 0.0 (exact no-op: rotation block skipped, Notches/Rate inert) | `updateRotors` step 8 (`Partials.cpp`): `delta_j = sweep·(2π·notches·log2(fEff/kCombRefHz) + combPhase)`, one unit-rotor rotation per hop | §3 task-05 comb block (Sweep 50 %: 440/3k balance +2.84 dB, overall level +0.00 dB, output differs; Sweep 0 bit-identical with Notches 7 / Rate 10 Hz) |
 | `combNotches` (Int 1…16) | 2 | same hook: comb cycles per octave (notch spacing `1/notches` octave) | §3 task-05 comb block (Notches 2) |
 | `combRate` (0…10 Hz; inert while `combSweep == 0`) | 0.0 (static) | `combPhase += 2π·rate·hop/fs` once per hop in `renderSample` (`EngineCore.cpp`), shared by L/R | §3 task-05 comb block (Rate 1 Hz: level within 1 dB of the static comb, windows differ; deterministic) |
-| `blurAmount` (Blur %, 0…1) | 0.0 (exact no-op: blur pass skipped, Width/Tension inert) | `refinePeaks` step 4a (`Shaping.cpp`): energy-domain Gaussian redistribution across the live peaks, row-normalised (unity gain) | §3 task-07 blur block (saw Blur 50 % / W2: level ±0.00 dB, upper 2–10 kHz +2.4 dB; two-tone Blur 50 % / W8: level ±0.00 dB, 3k–440 ratio +34.4 dB; Amount 0 bit-identical with Width 7 / Tension +1) |
+| `blurAmount` (Blur %, 0…1) | 0.0 (exact no-op: blur pass skipped, Width/Tension inert) | `refinePeaks` step 4a (`Shaping.cpp`): energy-domain Gaussian redistribution across the live peaks, row-normalised (unity gain) | §3 task-07 blur block (saw Blur 50 % / W2: level ±0.00 dB, upper 2–10 kHz +2.4 dB; two-tone Blur 50 % / W8: level ±0.00 dB, 3k–440 ratio +34.4 dB; Amount 0 bit-identical with Width 7 / Tension +1); §7 task-17 sample block |
 | `blurWidth` (Int 1…8; inert while `blurAmount == 0`) | 2 | same hook: Gaussian σ = `blurWidth · f_j` (frequency-proportional), support ±3σ | §3 task-07 blur block (Width 2 saw; Width 8 two-tone) |
-| `blurTension` (−1…+1; inert while `blurAmount == 0`) | 0.0 (symmetric) | same hook: kernel tilt `exp(2·T·u/3)` (towards higher for +, lower for −) | §3 task-07 blur block (tension +1 vs −1: both ±0.00 dB level, 2–10 kHz differ by 2.39 dB) |
+| `blurTension` (−1…+1; inert while `blurAmount == 0`) | 0.0 (symmetric; original kernel, bit-identical) | same hook: asymmetric width `σ_up = σ·(1 + 0.9·T)`, `σ_down = σ·(1 − 0.9·T)` (task 17; support ±3σ on each side), tension-0 guard keeps the task-07 symmetric kernel | §3 task-17 saw: T+1 vs T−1 upper 2–10 kHz **+6.53 dB** (from +2.39), levels ±0.00 dB; 4-partial centroid T+1/T−1 **1.77×**; §7 sample centroid **2.07×** and 16k−63 Hz **+14.09 dB** (from ~3.2), levels within 0.21 dB; extremes level within 0.4 dB |
 | `sineLimiterThreshold` (linear amp) | 1.0 (off; ≥ 1 or ≤ 0 = off) | `refinePeaks` step 4 via `softLimit` (`Shaping.cpp` / `SpectralMath.h`) + **per-third-octave makeup** (`SineLimiterBands.h`, task 15); comp exemption in step 5 | §3 "sine limiter off/0 dB: exact no-op (bit-identical)"; task-15 cluster: "−40 dB: within-band spread 11.96 → 3.34 dB, band total +0.00 dB", "−96 dB: 11.96 → 0.08 dB, band total +0.00 dB"; "−24/−96 dB: each lone cross-band partial within 1 dB of no-limiter (no cross-band tilt)"; §7 task-15 sample: every octave band 63 Hz–16 kHz within 2 dB and tilt within 1 dB/decade at −40/−96 dB |
 | `interpolation` (`enum Interp`) | `cubic` (= v4 behaviour) | `loadFrameN` (`EngineCore.cpp`); also `shortBandPower` (`Analysis.cpp`) | §3 "linear… runs", "stepped runs / differs / == at 100%" |
 | engine `setBankSize` | 512 (`kMaxPartials`) | `pickPeaks` step 3 + `trackPartials` slot limit | §6 slot budget (bank 6); §7 sample benchmark (banks 32/64/128/256/512) |
@@ -647,7 +663,9 @@ smoothed over 20 ms (`kSmoothSeconds`) exactly like `pitch`/`formant`.
 Sweep and Rate are 20 ms-smoothed.
 **Blur (task 07):** `blurAmount` is "Blur (%)" 0…100 step 1 (×0.01, default **0 = off**),
 `blurWidth` is "Blur Width (harmonics)" Int 1…8 (default **2**, read per block like `combNotches`),
-`blurTension` is "Blur Tension" −1…+1 step 0.01 (default **0** = symmetric);
+`blurTension` is "Blur Tension" −1…+1 step 0.01 (default **0** = symmetric; the task-07
+symmetric kernel then runs verbatim, bit-identical — task 17 makes nonzero tension an
+asymmetric-width directional smear, see step 4a);
 Amount and Tension are 20 ms-smoothed (Width is an Int, block-rate like `seed`).
 **Pluck (task 08):** `pluckAmount` is "Pluck (%)" 0…100 step 1 (×0.01, default **0 = off**,
 20 ms-smoothed); `pluckCurve` is "Pluck Curve" choice `Plucked (bright → dull)` /
@@ -1566,15 +1584,21 @@ Two modes: the synthetic suite (no args) and a CLI WAV renderer.
   and 440/3 k/5 k originals are unchanged; (7) level ceiling — Clone/Spread 100 % on the
   two-tone and the saw → wet ≤ no-clone wet + 6 dB (documented: a coherent equal-amplitude
   copy adds at most 6.02 dB).
-* **6b. harmonic blur (task 07)** — on the 40-harmonic saw, Blur 50 % / Width 2: total
-  RMS within 0.5 dB of the no-blur render and the 2–10 kHz band moved by **+2.4 dB** (energy
-  leaked upward from the strong low harmonics); Blur **tension +1 vs −1**: both finite and
-  level-invariant (RMS −11.40 / −11.39 dB), with the 2–10 kHz band differing by **2.39 dB**
-  (top-biased vs bottom-biased); a forced re-render is **bit-identical** (determinism);
-  two-tone 440 + 3 kHz, Blur 50 % / Width 8: RMS within 0.5 dB and the 3k−440 ratio moved
-  **−40.00 → −5.57 dB** (+34.43 dB shift, the peaks are reachable at Width 8); and Blur 0 %
-  with Width 7 / Tension +1 is **bit-identical** to the default (max|diff| 0). Blur is also
-  included in the all-controls-extreme battery (every signal finite).
+* **6b. harmonic blur (task 07; tension kernel task 17)** — on the 40-harmonic saw, Blur 50 % /
+  Width 2: total RMS within 0.5 dB of the no-blur render and the 2–10 kHz band moved by
+  **+2.4 dB** (energy leaked upward from the strong low harmonics); Blur **tension +1 vs −1**:
+  both finite and level-invariant (RMS −11.39 / −11.40 dB), with the 2–10 kHz band differing by
+  **6.53 dB** (task 17; was 2.39 dB with the symmetric-support tilt); a forced re-render is
+  **bit-identical** (determinism); two-tone 440 + 3 kHz, Blur 50 % / Width 8: RMS within 0.5 dB
+  and the 3k−440 ratio moved **−40.00 → −5.57 dB** (+34.43 dB shift, the peaks are reachable at
+  Width 8); and Blur 0 % with Width 7 / Tension +1 is **bit-identical** to the default
+  (max|diff| 0). **(task 17)** a sparse 220/550/1210/2662 Hz probe: the power centroid moves
+  418 Hz (no blur) → **646 Hz at T+1 / 364 Hz at T−1 (1.77×)**, both renders finite and
+  level-neutral; and on the real sample (§7) the centroid moves **3101 → 3956 / 1908 Hz
+  (2.07×)**, the 16k−63 Hz octave difference moves **+1.47 / −12.63 dB (+14.09 dB span, from
+  ~3.2)**, every render stays within 1 dB of the no-blur level, and Blur 100 / Width 8 / T ±1
+  stays finite within 1.5 dB. Blur is also included in the all-controls-extreme battery
+  (every signal finite).
 * **6c. pluck (task 08)** — on a **decaying** 220 Hz harmonic stack (10 harmonics, 1/h;
   smooth −48 dB decay over 0.5…0.8 s) at `release = 0.5`: the 2200/220 Hz ratio at Pluck 0
   is **−19.78 → −19.79 dB** (constant); Pluck 50 % **Plucked** drives it **−21.90 → −41.92 dB**
@@ -1655,6 +1679,37 @@ a check reusing existing renders is ~free; a new (signal, settings) pair costs o
 that size (~0.2–0.5 s @ 48 kHz for a 2–4 s signal), not ~20 s.
 
 ## 9. Known issues & parked work
+
+* **Fork task 17 (2026-11-29) — Blur Tension is now a usable directional smear.** User request:
+  the control was too faint to use as artistic spectral distortion (T+1 vs T−1 only 1.30×
+  sample centroid, ~3.2 dB 16k−63 Hz, +2.39 dB saw upper−lower). **Design:** the tension-0
+  kernel is untouched (the task-07 symmetric Gaussian, verbatim, so it stays bit-identical);
+  for `T != 0` the Gaussian width becomes asymmetric — `σ_up = width·f·(1 + 0.9·T)`,
+  `σ_down = width·f·(1 − 0.9·T)`, support `[f_j − 3σ_down, f_j + 3σ_up]`, Gaussian weight
+  evaluated against the side's own σ, still row-normalised in the energy domain. Widening the
+  chosen side both reaches further and makes every existing peak on that side heavier than its
+  mirror, so the source energy lands further up/down (a directional tail, not a post-EQ gain).
+  No new slots, no new parameters, `pkAmpRaw`/envelope-lock/residual untouched, unity gain
+  per source. **Measured (Blur 50 % / Width 2 unless stated):** sample centroid
+  **2301 (no blur) / 3101 (T0) / 3956 (T+1) / 1908 (T−1) Hz**, T+1/T−1 **2.07×** (from 1.30);
+  16k−63 Hz **−1.86 (T0) / +1.47 (T+1) / −12.63 (T−1) dB**, span **+14.09 dB** (from ~3.2);
+  saw upper 2–10 kHz **61.0 vs 54.5 dB → +6.53 dB** (from +2.39); sparse 4-partial centroid
+  **418 → 646 / 364 Hz (1.77×)**; every render within **0.21 dB** (sample) / **0.00 dB** (saw)
+  of no-blur; extremes Blur 100 % / Width 8 / T ±1 on the sample within **0.36 dB**, finite.
+  **CPU (serial, % of one core on the 2 s sample, 512 peaks):** off **4.53 %**, Blur 0 %
+  (W7/T+1) **4.47 %** (no measurable cost; the pass is skipped), Blur 50 %/W2 T0 **13.03 %**,
+  T+1 **20.72 %**, T−1 **18.97 %** — the asymmetric support is ~2× the symmetric inner work,
+  bounded and measured. **Contract:** the T0 render is **bit-identical** to `1de2dad` (verified
+  by MD5 of raw renders for saw/sample/sparse via the old and new `Shaping.cpp`; the suite's
+  forced re-render, Blur 0 no-op and golden §1/§1b rows are unchanged). **Tests strengthened,
+  no relaxation:** the old `> 1 dB` tension assertion is now `>= 6 dB`; new sparse-probe,
+  sample centroid/octave/level, extreme-level and Blur-0 CPU checks were added. **Known output
+  stage interaction:** on a crest-heavy fully blurred saw (100 %/W8/T+1) the engine's raw
+  output still has the exact source energy (RMS −11.39 vs −11.40 dB), but the output
+  `softLimit` shaves its raised crest — the rendered RMS drops ~1.8 dB there (task 07's T0
+  W8 already −0.75 dB). The real-material sample stays within 0.4 dB. This is the output
+  limiter, not a blur gain; documented, not hidden. **Verified:** oracle **138 PASS / 0 FAIL /
+  0 KNOWN-ISSUE**, ctest **2/2**, golden baseline untouched, `specfreeze5` clean.
 
 * **Fork task 16 (2026-11-29) — stereo image preservation at a non-unit speed (new `§3f`).**
   User report: a *tiny* input stereo image becomes much wider when the speed is not 1.0 (a
@@ -1831,7 +1886,9 @@ that size (~0.2–0.5 s @ 48 kHz for a 2–4 s signal), not ~20 s.
   `renderSample` is per sample, so the sync cost would swamp the win; measured single-threaded
   RT factors are already ×87/×66/×14), report 09's P2-1/P2-3/P2-4/P1-1 (not in the plan row).
 * **`fastExpSmall` decision (task 10).** It is **live** in `Source/` — the task-07 harmonic
-  blur kernel uses it twice per kernel tap (`exp(-u²/2)` via `^8`, and the tension tilt).
+  blur kernel uses it twice per kernel tap in the symmetric path (`exp(-u²/2)` via `^8`, and
+  the tension tilt), and once in the task-17 asymmetric-tension path (no tilt term; the
+  asymmetry supplies the direction).
   The brief's "dead in the fork's Source/" note is stale (it applies to the pre-07 tree). It
   is therefore **kept, and not wired into the spectral tilt**: tilt's `pow(f·1e-3, tilt)` only
   runs when `spectralTilt != 0` (never at the default, so it is outside the CPU gate), and its
@@ -2190,8 +2247,9 @@ that size (~0.2–0.5 s @ 48 kHz for a 2–4 s signal), not ~20 s.
   on-screen @560×760) + headless snapshot PNGs render the full UI (pre-fix snapshot =
   uniform bg + 18×18 grip = the user's screenshot). Full walkthrough: Appendix §5
   "Rendering & resize (task 01)".
-* **Four intentional `-Wfloat-equal` comparisons** — the `!= 0.0f` fast-path guards in
-  `Shaping.cpp::refinePeaks` (`formantSemis`, `spectralTilt`, `blurAmount`) and
+* **Five intentional `-Wfloat-equal` comparisons** — the `!= 0.0f` fast-path guards in
+  `Shaping.cpp::refinePeaks` (`formantSemis`, `spectralTilt`, `blurAmount`, `blurTension` —
+  the last is task 17's symmetric-kernel guard) and
   `Partials.cpp::updateRotors` (`pitchSemis`/`refractor`/`cloneSpread` `needRatio` guard).
   They pick the exact no-op code path; **do not "fix" them** (AGENTS.md). Each site keeps
   its scoped `-Wfloat-equal` pragma.
