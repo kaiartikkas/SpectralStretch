@@ -137,8 +137,12 @@ Expected: **3/3**
    32768), the four-hero hierarchy and tier sizes, arc floors and hero styling, the
    horizontal geometry (tall waveform, narrow right spectrograph, square knobs, in-bounds
    non-overlapping children), no zoom controls, ASCII-only visible text, and non-blank
-   renders at 800x450 / 1120x640 / 1600x900. The PNG snapshots in `build/gui-snapshots/`
-   are advisory artefacts.
+   renders at 800x450 / 1120x640 / 1600x900. Task 22 adds the live displays: the test
+   drives `prepareToPlay()`/`processBlock()` with a deterministic sine, then gates the
+   colour spectrograph and its display-only tilt (pixels change, `spectralTilt` does not),
+   the waveform's full-buffer mapping, moving playhead, faint `WARMING UP` state, centred
+   1 ms Follow window and the mixed A/B overlay pixel. The PNG snapshots in
+   `build/gui-snapshots/` are advisory artefacts.
 
 The battery prints `PASS` / `FAIL` / `KNOWN-ISSUE` lines; only `FAIL` fails the run.
 
@@ -211,8 +215,9 @@ host (or its plugin host process) before replacing the `.so`.
 | `Source/UiControlSpec.h` | display metadata: hero tiers, labels, arc floors |
 | `Source/UiLookAndFeel.{h,cpp}` | dark flat theme, circular rotary knobs, arc floors + hero style |
 | `Source/UiEditor.{h,cpp}` | horizontal editor, hero block + compact 10-column bound-control grid |
-| `Source/UiWaveform.{h,cpp}` | whole-buffer input history display (no zoom) |
-| `Source/UiSpectrograph.{h,cpp}` | narrow right spectrograph strip (task 20 placeholder; rendering in task 21) |
+| `Source/UiHistory.h` | UI-only lock-free input/wet history: decimated 30 s envelope + 1 ms Follow ring |
+| `Source/UiWaveform.{h,cpp}` | full-buffer waveform, playhead/time, 1 ms Follow, A/B wet overlay, WARMING UP |
+| `Source/UiSpectrograph.{h,cpp}` | narrow right colour spectrogram strip with display-only tilt |
 | `Source/run_tests.cpp` | the offline oracle / WAV renderer |
 | `Source/vst3smoke.cpp` | headless VST3 host harness (real editor) |
 | `Source/gui_tests.cpp` | headless GUI contract + advisory snapshots |

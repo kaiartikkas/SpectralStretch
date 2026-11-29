@@ -38,7 +38,11 @@
 
 #include "PluginProcessor.h"
 #include "UiLookAndFeel.h"
+#include "UiSpectrograph.h"
+#include "UiWaveform.h"
 
+#include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <vector>
 
@@ -105,6 +109,25 @@ namespace
         g.fillAll (sentinel);
         c.paintEntireComponent (g, true);
         return img;
+    }
+
+    juce::Image paintToImage (juce::Component& c)
+    {
+        juce::Image img (juce::Image::ARGB,
+                         juce::jmax (1, c.getWidth()),
+                         juce::jmax (1, c.getHeight()), true);
+        const juce::Colour sentinel (0xffff00ff);
+        juce::Graphics g (img);
+        g.fillAll (sentinel);
+        c.paintEntireComponent (g, true);
+        return img;
+    }
+
+    int maxChannelDifference (juce::Colour a, juce::Colour b)
+    {
+        return juce::jmax (std::abs ((int) a.getRed()   - (int) b.getRed()),
+                           std::abs ((int) a.getGreen() - (int) b.getGreen()),
+                           std::abs ((int) a.getBlue()  - (int) b.getBlue()));
     }
 
     int nonBackgroundPixels (const juce::Image& img)
@@ -1187,7 +1210,234 @@ int main()
     check (asciiOk, "ASCII: all " + juce::String (textCount) + " visible texts are ASCII-only");
 
     //======================================================================
-    // 8. Render at the three contract sizes and write advisory PNG snapshots.
+    // 8. Spectrograph + waveform with real history (task 22). gui_tests does
+    //    not run audio by itself, so drive prepareToPlay() + processBlock()
+    //    with a deterministic sine to fill the engine input history and the
+    //    UI-side wet ring, then paint before asserting.
+    editor->setSize (1120, 640);
+
+    auto* wave = dynamic_cast<UiWaveform*> (findControl ("waveform"));
+    auto* spec = dynamic_cast<UiSpectrograph*> (findControl ("spectrograph"));
+    check (wave != nullptr && spec != nullptr,
+           "task22: waveform/spectrograph expose their display state");
+    if (wave == nullptr || spec == nullptr)
+    {
+        std::printf ("gui_tests: FAIL\n");
+        return 1;
+    }
+
+    proc.prepareToPlay (48000.0, 512);
+    constexpr double kTestSampleRate = 48000.0;
+    constexpr int kTestBlock = 512;
+    double phase = 0.0;
+    double elapsed = 0.0;   // slow amplitude modulation so the waveform has an envelope
+
+    // Deterministic harmonic tone (fundamental + 7 falling harmonics) so the
+    // spectrograph shows several partial bands, not a single line.
+    auto processTone = [&] (double freq, double seconds, float amp)
+    {
+        const double twoPi = juce::MathConstants<double>::twoPi;
+        const double inc = twoPi * freq / kTestSampleRate;
+        const int blocks = (int) ((seconds * kTestSampleRate) / (double) kTestBlock);
+        juce::AudioBuffer<float> buf (2, kTestBlock);
+        juce::MidiBuffer midi;
+        for (int b = 0; b < blocks; ++b)
+        {
+            const double mod = 0.35 + 0.65 * 0.5
+                             * (1.0 + std::sin (twoPi * 0.18 * elapsed + 1.2));
+            for (int i = 0; i < kTestBlock; ++i)
+            {
+                double v = 0.0;
+                for (int h = 1; h <= 8; ++h)
+                    v += std::sin ((double) h * (phase + inc * (double) i)) / (double) h;
+                const float s = amp * (float) (mod * v);
+                buf.setSample (0, i, s);
+                buf.setSample (1, i, s);
+            }
+            phase = std::fmod (phase + inc * (double) kTestBlock, twoPi);
+            elapsed += (double) kTestBlock / kTestSampleRate;
+            proc.processBlock (buf, midi);
+        }
+    };
+
+    // Short history: warming up, full-buffer mapping, playhead moves.
+    processTone (110.0, 0.15, 0.12);
+    auto waveImg = paintToImage (*wave);
+
+    auto engineMeta = proc.getEngineSpectrumView();
+    check (wave->isWarmingUp(),
+           "waveform: WARMING UP while the used history is shorter than 30 s");
+    check (wave->getUsedSamples() == engineMeta.writeCount && engineMeta.writeCount > 0,
+           "waveform: full-buffer mode maps the whole used history ("
+               + juce::String ((double) wave->getUsedSamples(), 0) + " samples)");
+
+    const auto wavePlot = wave->getPlotBounds();
+    const auto warmLabel = wave->getWarmingLabelBounds();
+    check (warmLabel.getWidth() > 0 && warmLabel.getHeight() > 0
+               && wave->getWarmingLabelAlpha() <= 0.5f
+               && ! warmLabel.intersects (wavePlot),
+           "waveform: faint WARMING UP label (alpha "
+               + juce::String (wave->getWarmingLabelAlpha(), 2)
+               + ") is inside the header and does not cover the trace");
+
+    // A non-silent input envelope should reach across the mapped used history.
+    int aColumns = 0;
+    for (int x = 0; x < wavePlot.getWidth(); ++x)
+        if (wave->columnHasA (x))
+            ++aColumns;
+    check (aColumns > wavePlot.getWidth() / 2,
+           "waveform: input history fills the mapped width ("
+               + juce::String (aColumns) + "/" + juce::String (wavePlot.getWidth())
+               + " columns with A)");
+
+    const int playheadBefore = wave->getPlayheadX();
+    processTone (110.0, 0.20, 0.12);
+    paintToImage (*wave);
+    const int playheadAfter = wave->getPlayheadX();
+    check (playheadAfter > playheadBefore,
+           "waveform: playhead x follows readPos (" + juce::String (playheadBefore)
+               + " -> " + juce::String (playheadAfter) + " px)");
+
+    // A/B overlay: toggles, and a column with both signals renders a MIX.
+    auto* wetButton = dynamic_cast<juce::Button*> (findControl ("showWet"));
+    check (wetButton != nullptr, "waveform: A/B WET overlay toggle exists");
+    if (wetButton != nullptr)
+    {
+        const bool wasOn = wave->getWetOverlayState();
+        wetButton->onClick();
+        check (wave->getWetOverlayState() != wasOn,
+               "waveform: showWet toggles the wet overlay");
+    }
+
+    paintToImage (*wave);
+    int bothColumn = -1;
+    for (int x = 0; x < wavePlot.getWidth(); ++x)
+        if (wave->columnHasA (x) && wave->columnHasB (x)
+            && std::abs ((wavePlot.getX() + x) - wave->getPlayheadX()) > 4)
+        {
+            bothColumn = x;
+            break;
+        }
+    check (bothColumn >= 0,
+           "waveform: whole-buffer view has a column where both A and B are present");
+
+    if (bothColumn >= 0)
+    {
+        const auto aCol = wave->columnAColour (bothColumn);
+        const auto bCol = wave->columnBColour (bothColumn);
+        const auto blend = wave->columnBlendColour (bothColumn);
+        check (maxChannelDifference (aCol, blend) > 4
+                   && maxChannelDifference (bCol, blend) > 4,
+               "waveform: the A/B blend colour differs from both pure colours");
+
+        waveImg = paintToImage (*wave);
+        int blendedPixels = 0;
+        for (int y = wavePlot.getY(); y < wavePlot.getBottom(); ++y)
+        {
+            const int px = wavePlot.getX() + bothColumn;
+            if (px < 0 || px >= waveImg.getWidth() || y < 0 || y >= waveImg.getHeight())
+                continue;
+            const auto p = waveImg.getPixelAt (px, y);
+            if (maxChannelDifference (p, blend) <= 10)
+                ++blendedPixels;
+        }
+        check (blendedPixels > 0,
+               "waveform: a pixel where A and B overlap is a blend, not either pure colour ("
+                   + juce::String (blendedPixels) + " px)");
+    }
+
+    // Follow: one fixed 1 ms window, playhead centred.
+    auto* followButton = dynamic_cast<juce::Button*> (findControl ("followPlayhead"));
+    check (followButton != nullptr, "waveform: Follow toggle exists");
+    if (followButton != nullptr)
+    {
+        const bool wasFollowing = wave->getFollowState();
+        followButton->onClick();
+        paintToImage (*wave);
+        check (wave->getFollowState() != wasFollowing,
+               "waveform: Follow toggles");
+        check (wave->getFollowWindowSamples() == 48,
+               "waveform: Follow uses the fixed 1 ms window ("
+                   + juce::String (wave->getFollowWindowSamples())
+                   + " samples at 48 kHz)");
+        const int centre = wavePlot.getX() + wavePlot.getWidth() / 2;
+        check (std::abs (wave->getPlayheadX() - centre) <= 1,
+               "waveform: Follow keeps the playhead centred (" + juce::String (wave->getPlayheadX())
+                   + " vs " + juce::String (centre) + " px)");
+        followButton->onClick();   // back to full buffer for the snapshots
+        paintToImage (*wave);
+    }
+
+    // Spectrograph: non-blank colour display + display-only tilt.
+    auto specImg = paintToImage (*spec);
+    int hotPixels = 0;
+    for (int y = 0; y < specImg.getHeight(); y += 2)
+        for (int x = 0; x < specImg.getWidth(); x += 2)
+        {
+            const auto p = specImg.getPixelAt (x, y);
+            if (p.getRed() > 120 && p.getBlue() > 100)
+                ++hotPixels;
+        }
+    check (hotPixels > 4,
+           "spectrograph: renders a non-blank magenta/heat display ("
+               + juce::String (hotPixels) + " sampled colour pixels)");
+
+    auto* tiltControl = findControl ("displayTilt");
+    auto* tiltUp = dynamic_cast<juce::Button*> (findControl ("displayTiltUp"));
+    check (tiltControl != nullptr && tiltUp != nullptr,
+           "spectrograph: has a display-only tilt control (displayTilt / +/-)");
+
+    const float tiltBefore = spec->getDisplayTilt();
+    auto* tiltParam = proc.apvts.getParameter ("spectralTilt");
+    const float audioTiltBefore = tiltParam != nullptr ? tiltParam->getValue() : -1.0f;
+    const auto specBefore = paintToImage (*spec);
+    if (tiltUp != nullptr)
+    {
+        tiltUp->onClick();
+        const auto specAfter = paintToImage (*spec);
+        check (std::abs (spec->getDisplayTilt() - tiltBefore) > 0.01f,
+               "spectrograph: display tilt changes (" + juce::String (tiltBefore, 1)
+                   + " -> " + juce::String (spec->getDisplayTilt(), 1) + " dB/oct)");
+        check (tiltParam != nullptr
+                   && std::abs (tiltParam->getValue() - audioTiltBefore) < 1.0e-6f,
+               "spectrograph: display tilt does NOT write the audio spectralTilt parameter");
+        int changed = 0;
+        for (int y = 0; y < specBefore.getHeight(); ++y)
+            for (int x = 0; x < specBefore.getWidth(); ++x)
+                if (specBefore.getPixelAt (x, y) != specAfter.getPixelAt (x, y))
+                    ++changed;
+        check (changed > 20,
+               "spectrograph: changing the display tilt changes the rendered pixels ("
+                   + juce::String (changed) + " sampled pixels)");
+    }
+
+    // Fill the engine's full 30 s horizon: warming clears.
+    engineMeta = proc.getEngineSpectrumView();
+    const int64_t capacity = (int64_t) std::ceil (engineMeta.lagMax);
+    const int64_t missing = juce::jmax<int64_t> (0, capacity - engineMeta.writeCount);
+    processTone (110.0, (double) (missing + 4 * kTestBlock) / kTestSampleRate, 0.12);
+    paintToImage (*wave);
+    check (! wave->isWarmingUp(),
+           "waveform: WARMING UP clears when the 30 s history is full ("
+               + juce::String ((double) wave->getUsedSamples(), 0) + " / "
+               + juce::String ((double) wave->getCapacitySamples(), 0) + " samples)");
+
+    // Leave the default display state for the user snapshots (input only,
+    // whole buffer, display tilt 0) and restore default parameter values.
+    if (auto* down = dynamic_cast<juce::Button*> (findControl ("displayTiltDown")))
+        while (spec->getDisplayTilt() > 0.01f)
+            down->onClick();
+    if (wave->getWetOverlayState())
+        if (auto* b = dynamic_cast<juce::Button*> (findControl ("showWet")))
+            b->onClick();
+    if (wave->getFollowState())
+        if (auto* b = dynamic_cast<juce::Button*> (findControl ("followPlayhead")))
+            b->onClick();
+    paintToImage (*wave);
+    restoreDefaults();
+
+    //======================================================================
+    // 9. Render at the three contract sizes and write advisory PNG snapshots.
     restoreDefaults();
 
     const struct { int w, h; } sizes[] = { { 800, 450 }, { 1120, 640 }, { 1600, 900 } };

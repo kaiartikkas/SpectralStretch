@@ -2,6 +2,7 @@
 
 #include <juce_audio_processors/juce_audio_processors.h>
 #include "SpectralEngine.h"
+#include "UiHistory.h"
 
 class SpectralStretchAudioProcessor : public juce::AudioProcessor,
                                      private juce::Timer
@@ -68,6 +69,14 @@ public:
     // involvement.
     ss::SpectrumView getEngineSpectrumView() const;
 
+    // (task 22) UI-only waveform history: the decimated input/wet envelopes
+    // over the whole 30 s horizon plus the recent high-resolution rings used
+    // by the 1 ms Follow window. Filled from processBlock without changing the
+    // audio output; read by UiWaveform on the message thread. The playhead /
+    // writeCount fields are taken from the engine (cheap metadata read, no
+    // history copy). Never blocks the audio thread.
+    ss::WaveSnapshot getWaveformSnapshot() const;
+
 private:
     static juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout();
 
@@ -105,6 +114,15 @@ private:
     ss::SpectralEngine engine;
     int preparedChannels = 2;
     bool synthRunning = false;
+
+    // (task 22) UI-side wet/input history (see UiHistory.h). `uiWetPos` tracks
+    // the engine's input-time playhead for the wet ring; it is reset whenever
+    // resetSynth() runs and advanced with the same smoothed speed, with the
+    // same edge clamp as SpectralEngine::advancePlayhead, so B overlays A at
+    // speed 1 and shows the stretch at speed != 1.
+    ss::UiWaveHistory uiHistory;
+    double uiWetPos = 0.0;
+    double uiLagMax = 0.0;
 
     // FFT-size changes are applied on the message thread (Timer), never on the audio thread.
     void timerCallback() override;

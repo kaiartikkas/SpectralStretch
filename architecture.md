@@ -92,9 +92,10 @@ are the test tools):
 | `UiGroupCard.{h,cpp}` | (task 21) one functional-group card | bordered panel + header strip (`<groupID>_header`), hero tick, children = that group's controls |
 | `UiEditor.{h,cpp}` | (task 18/19/20/21) the real editor | horizontal header + waveform + spectrograph + fixed `dial_zone` container; one bound control per APVTS parameter (`setComponentID(paramID)`), tooltips, readouts, paint |
 | `UiEditorLayout.cpp` | (task 21) dial-zone packing | 658x305 fixed zone from the 800x450 baseline; four card columns, content-sized cards, dials fixed at 96/72/60/48; displays absorb all extra window space |
-| `UiWaveform.{h,cpp}` | (task 18) input history display | 20 Hz lock-serialised `getEngineSpectrumView()` snapshot; whole buffer mapped to width, no zoom state/controls |
-| `UiSpectrograph.{h,cpp}` | (task 18) right strip placeholder | stable ID `spectrograph`; geometry final, real rendering/tilt in task 22 |
-| `gui_tests.cpp` | (task 18/19/20/21) headless GUI contract | editor/params/types/combo-sync/tooltips/hierarchy/arcs/hero style/units/displays/**groups + containment**/geometry/no-zoom/ASCII + advisory PNG snapshots |
+| `UiHistory.h` | (task 22) UI-only waveform history, lock-free | 4096-bucket min/max envelope over the engine's 30 s horizon + 4096-sample high-resolution recent rings; audio thread is the only writer, every value is a relaxed/acquire-release `std::atomic` (no audio-thread lock); `getSnapshot` copies for the message thread |
+| `UiWaveform.{h,cpp}` | (task 22) input history + playhead + A/B + Follow | whole used buffer mapped to width (no zoom), analysis playhead line + time readout, one fixed **1 ms** `followPlayhead` window, `showWet` A/B overlay (alpha composite, colours mix), faint ASCII `WARMING UP` in the header until the 30 s history is full; repaints at 20 Hz, paint() refreshes the snapshot |
+| `UiSpectrograph.{h,cpp}` | (task 22) colour spectrogram strip | rolling image trail (log-freq vertical, time horizontal, colour = partial amplitude, dark → magenta/heat) fed from `getEngineSpectrumView()` at 20 Hz; display-only `displayTilt` control (+/- 3 dB/oct, range ±12, stable IDs `displayTilt`/`displayTiltDown`/`displayTiltUp`); never writes `spectralTilt` |
+| `gui_tests.cpp` | (task 18/19/20/21/22) headless GUI contract | editor/params/types/combo-sync/tooltips/hierarchy/arcs/hero style/units/displays/**groups + containment**/geometry/no-zoom/ASCII + **spectrograph colour + display-tilt pixels (audio param unchanged) + waveform warming/playhead/follow-centre/1 ms/A-B blend** + advisory PNG snapshots |
 
 The fork now **has** the fresh `Ui*` files above. The frozen specfreeze5 UI
 (`UiTheme`, `UiControls`, `UiEditor`, `UiSpectrum`, `UiPlayhead`) remains reference only and
@@ -764,12 +765,38 @@ from four small UI modules and adds no engine code:
 * **Text.** All visible labels/items are ASCII-only. The Pluck Curve choice strings name
   the actual shapes, `Plucked 1/h` / `Bloom linear` (IDs, indices and engine behaviour
   unchanged).
-* **Waveform.** `UiWaveform` (stable ID `waveform`) draws the whole used input history
-  returned by the processor (up to the engine's 30 s look-back horizon), mapping the
-  complete buffer to the width. There are no zoom buttons, viewport or zoom state.
-* **Spectrograph.** `UiSpectrograph` (stable ID `spectrograph`) is a placeholder panel in
-  this task at the final geometry (15 % width, ~97 % height, right); real colour
-  rendering and the display-only tilt arrive in task 22.
+* **Waveform (task 22).** `UiWaveform` (stable ID `waveform`) draws the whole used input
+  history (up to the engine's 30 s look-back horizon), mapping the complete buffer to the
+  width; no zoom buttons, viewport or zoom state. The analysis playhead (`readPos`) is a
+  magenta line and the footer shows `t <current> s / <used> s` plus `FULL BUFFER` /
+  `FOLLOW 1 ms`. `followPlayhead` toggles one fixed **1 ms** window (48 samples at 48 kHz)
+  centred on the playhead; the playhead stays centred and the waveform scrolls, with the
+  window clamped at the buffer edges while the history is short. `showWet` overlays the
+  wet output (B, cyan) on the input (A, magenta) in the same window with an 80 % alpha
+  composite, so the colours mix where they overlap rather than covering each other. While
+  the used history is shorter than the 30 s capacity the display maps the available buffer
+  to the full width and draws a faint (alpha 0.35) ASCII `WARMING UP` caption in the
+  header, never over the trace. A short legend `A INPUT` / `B WET` is ASCII.
+* **Waveform history (task 22).** Copying the full 30 s history every UI frame is too
+  heavy, so `UiHistory` keeps a decimated min/max envelope (4096 buckets over the whole
+  horizon, `bucketSize = ceil(lagMax/4096)`) plus a 4096-sample high-resolution recent ring
+  used only for the 1 ms Follow window. The input (A) and the wet output (B) are both
+  pushed from `processBlock` (the input before rendering, the wet component after) without
+  changing the audio output. The wet sample is stored at the input-time position the
+  engine playhead reconstructs, so at speed 1 B overlays A and at speed ≠ 1 the overlay
+  shows the stretch. All ring state is lock-free atomics: the audio thread never waits for
+  the UI, and the message thread only copies (`getWaveformSnapshot`, plus the cheap engine
+  playhead metadata).
+* **Spectrograph (task 22).** `UiSpectrograph` (stable ID `spectrograph`) is a scrolling
+  colour spectrogram: log-frequency vertical axis (20 Hz–20 kHz), time horizontal, colour
+  = partial amplitude (dark → violet → magenta → hot pink/white). Each 20 Hz timer tick
+  scrolls a small bitmap trail and draws the new column from the engine's read-only
+  `SpectrumView` partial list; `paint()` also refreshes the newest column so the headless
+  tests see the live spectrum. The `displayTilt` control (`−` / `+` buttons, ±3 dB/oct per
+  click, clamped ±12, default 0) changes a frequency-dependent display gain
+  (`dB += tilt·log2(f/1 kHz)`) and re-renders the visible history; it is **display only**
+  and never writes the audio `spectralTilt` parameter. Geometry is unchanged from task 21
+  (narrow right strip, full height; 15 % width at 800x450, growing with the window).
 
 `gui_tests` walks the component tree (by component ID, never display text) and hard-gates
 the editor contract (1120x640 default, 800x450 minimum), parameter binding, control types,

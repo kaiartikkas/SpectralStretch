@@ -1,0 +1,215 @@
+#pragma once
+
+// UiHistory — the UI-only waveform history (task 22).
+//
+// The engine keeps the input history (30 s look-back horizon) and exposes it
+// through a read-only copy, but copying the full 30 s every UI frame is far
+// too heavy. The waveform therefore uses two cheap representations:
+//
+//   * a DECIMATED min/max envelope over the whole 30 s horizon, in a small
+//     ring of ~4096 buckets (a few thousand columns), and
+//   * a HIGH-RESOLUTION recent ring of 4096 samples per signal, used only for
+//     the 1 ms Follow window.
+//
+// The input (A) can be taken from either; the wet output (B) is not in the
+// engine at all, so `SpectralStretchAudioProcessor` feeds both signals here
+// from `processBlock` (the input before rendering, the wet output afterwards).
+// This is UI-only bookkeeping: it never changes the audio output and it does
+// not touch the engine sources.
+//
+// Threading: the audio thread is the only writer, the message thread the only
+// reader. Every published value is a plain `std::atomic` (relaxed/acquire-
+// release), so the audio thread never takes a lock and never waits for the UI.
+// A torn cross-value view is harmless for a display (the next frame corrects
+// it); individual values are always well-defined.
+
+#include <atomic>
+#include <cmath>
+#include <cstdint>
+#include <limits>
+#include <vector>
+
+namespace ss
+{
+struct WaveSnapshot
+{
+    double sampleRate = 0.0;
+    double lagMax = 0.0;
+    double readPos = 0.0;
+    double effSpeed = 1.0;
+    int64_t writeCount = 0;
+    int latency = 0;
+    int bucketSize = 1;
+    int bucketCount = 0;
+    int hiRes = 0;
+    int64_t hiInputLatest = 0;
+    int64_t hiWetLatest = 0;
+
+    // Decimated whole-buffer envelope (one entry per bucket).
+    std::vector<float> inMin, inMax, wetMin, wetMax;
+    std::vector<int64_t> inStart, wetStart;
+
+    // Recent high-resolution rings (index = absolute sample & (hiRes - 1)).
+    std::vector<float> hiIn, hiWet;
+    std::vector<int64_t> hiInTag, hiWetTag;
+};
+
+class UiWaveHistory
+{
+public:
+    static constexpr int kBuckets = 4096;
+    static constexpr int kHiRes = 4096;   // power of two
+
+    UiWaveHistory() { reset(); }
+
+    // Message thread / prepare. Safe to call repeatedly; drops the old view.
+    void prepare (double newSampleRate, double lagMaxSeconds)
+    {
+        const double newLag = std::max (0.0, lagMaxSeconds) * std::max (1.0, newSampleRate);
+        fs.store (newSampleRate, std::memory_order_relaxed);
+        lag.store (newLag, std::memory_order_relaxed);
+        const int newBucket = (int) std::max<long long> (1, (long long) std::ceil (newLag / (double) kBuckets));
+        bucketSize.store (newBucket, std::memory_order_relaxed);
+        reset();
+    }
+
+    // Audio thread: one input sample (mono mix). Uses/publishes its own
+    // monotonically increasing absolute position.
+    void pushInput (float mono) noexcept
+    {
+        const int64_t pos = inputCount++;
+        addDecimated (mono, pos, inMin, inMax, inStart);
+        pushHiRes (mono, pos, hiIn, hiInTag, hiInputLatest);
+    }
+
+    // Audio thread: one wet output sample at an absolute INPUT position
+    // (the engine playhead position it reconstructs), so B overlays A in the
+    // same input-time axis.
+    void pushWet (float mono, int64_t pos) noexcept
+    {
+        if (pos < 0)
+            return;
+        addDecimated (mono, pos, wetMin, wetMax, wetStart);
+        pushHiRes (mono, pos, hiWet, hiWetTag, hiWetLatest);
+    }
+
+    int64_t getInputCount() const noexcept { return inputCount; }
+
+    void getSnapshot (WaveSnapshot& out) const
+    {
+        out.sampleRate = fs.load (std::memory_order_relaxed);
+        out.lagMax = lag.load (std::memory_order_relaxed);
+        out.bucketSize = bucketSize.load (std::memory_order_relaxed);
+        out.bucketCount = kBuckets;
+        out.hiRes = kHiRes;
+        out.hiInputLatest = hiInputLatest.load (std::memory_order_acquire);
+        out.hiWetLatest = hiWetLatest.load (std::memory_order_acquire);
+
+        out.inMin.resize (kBuckets);
+        out.inMax.resize (kBuckets);
+        out.wetMin.resize (kBuckets);
+        out.wetMax.resize (kBuckets);
+        out.inStart.resize (kBuckets);
+        out.wetStart.resize (kBuckets);
+        for (int i = 0; i < kBuckets; ++i)
+        {
+            out.inStart[(size_t) i] = inStart[i].load (std::memory_order_acquire);
+            out.wetStart[(size_t) i] = wetStart[i].load (std::memory_order_acquire);
+            out.inMin[(size_t) i] = inMin[i].load (std::memory_order_relaxed);
+            out.inMax[(size_t) i] = inMax[i].load (std::memory_order_relaxed);
+            out.wetMin[(size_t) i] = wetMin[i].load (std::memory_order_relaxed);
+            out.wetMax[(size_t) i] = wetMax[i].load (std::memory_order_relaxed);
+        }
+
+        out.hiIn.resize (kHiRes);
+        out.hiWet.resize (kHiRes);
+        out.hiInTag.resize (kHiRes);
+        out.hiWetTag.resize (kHiRes);
+        for (int i = 0; i < kHiRes; ++i)
+        {
+            out.hiInTag[(size_t) i] = hiInTag[i].load (std::memory_order_acquire);
+            out.hiWetTag[(size_t) i] = hiWetTag[i].load (std::memory_order_acquire);
+            out.hiIn[(size_t) i] = hiIn[i].load (std::memory_order_relaxed);
+            out.hiWet[(size_t) i] = hiWet[i].load (std::memory_order_relaxed);
+        }
+    }
+
+private:
+    static constexpr int64_t kTagEmpty = std::numeric_limits<int64_t>::min();
+
+    void reset()
+    {
+        inputCount = 0;
+        for (int i = 0; i < kBuckets; ++i)
+        {
+            inStart[i].store (kTagEmpty, std::memory_order_relaxed);
+            wetStart[i].store (kTagEmpty, std::memory_order_relaxed);
+            inMin[i].store (0.0f, std::memory_order_relaxed);
+            inMax[i].store (0.0f, std::memory_order_relaxed);
+            wetMin[i].store (0.0f, std::memory_order_relaxed);
+            wetMax[i].store (0.0f, std::memory_order_relaxed);
+        }
+        for (int i = 0; i < kHiRes; ++i)
+        {
+            hiInTag[i].store (kTagEmpty, std::memory_order_relaxed);
+            hiWetTag[i].store (kTagEmpty, std::memory_order_relaxed);
+            hiIn[i].store (0.0f, std::memory_order_relaxed);
+            hiWet[i].store (0.0f, std::memory_order_relaxed);
+        }
+        hiInputLatest.store (0, std::memory_order_relaxed);
+        hiWetLatest.store (0, std::memory_order_relaxed);
+    }
+
+    void addDecimated (float v, int64_t pos,
+                       std::atomic<float>* mins, std::atomic<float>* maxs,
+                       std::atomic<int64_t>* starts) noexcept
+    {
+        if (pos < 0)
+            return;
+        const int64_t b = pos / (int64_t) std::max (1, bucketSize.load (std::memory_order_relaxed));
+        const int idx = (int) (b % (int64_t) kBuckets);
+
+        if (starts[idx].load (std::memory_order_relaxed) != b)
+        {
+            mins[idx].store (v, std::memory_order_relaxed);
+            maxs[idx].store (v, std::memory_order_relaxed);
+            starts[idx].store (b, std::memory_order_release);   // publish last
+        }
+        else
+        {
+            mins[idx].store (std::min (mins[idx].load (std::memory_order_relaxed), v),
+                             std::memory_order_relaxed);
+            maxs[idx].store (std::max (maxs[idx].load (std::memory_order_relaxed), v),
+                             std::memory_order_relaxed);
+        }
+    }
+
+    static void pushHiRes (float v, int64_t pos,
+                           std::atomic<float>* data,
+                           std::atomic<int64_t>* tags,
+                           std::atomic<int64_t>& latest) noexcept
+    {
+        if (pos < 0)
+            return;
+        const int idx = (int) (pos & (int64_t) (kHiRes - 1));
+        data[idx].store (v, std::memory_order_relaxed);
+        tags[idx].store (pos, std::memory_order_release);   // publish last
+        latest.store (pos, std::memory_order_release);
+    }
+
+    std::atomic<double> fs { 48000.0 };
+    std::atomic<double> lag { 0.0 };
+    std::atomic<int> bucketSize { 1 };
+
+    std::atomic<float> inMin[kBuckets], inMax[kBuckets];
+    std::atomic<float> wetMin[kBuckets], wetMax[kBuckets];
+    std::atomic<int64_t> inStart[kBuckets], wetStart[kBuckets];
+
+    std::atomic<float> hiIn[kHiRes], hiWet[kHiRes];
+    std::atomic<int64_t> hiInTag[kHiRes], hiWetTag[kHiRes];
+    std::atomic<int64_t> hiInputLatest { 0 }, hiWetLatest { 0 };
+
+    // Audio thread only.
+    int64_t inputCount = 0;
+};
+} // namespace ss

@@ -2,6 +2,7 @@
 #include "UiEditor.h"
 
 #include <algorithm>
+#include <cmath>
 
 const char* SpectralStretchAudioProcessor::version = "7.0.0";
 const juce::StringArray SpectralStretchAudioProcessor::bankSizeChoices { "2", "4", "8", "16", "32", "64", "128", "256", "512" };
@@ -388,6 +389,12 @@ void SpectralStretchAudioProcessor::prepareToPlay (double sampleRate, int)
     prepared = true;
     startTimer (50);   // message-thread watch for mid-playback FFT-size changes
 
+    // (task 22) fresh UI waveform history for this sample rate; no audio
+    // path effect (UI-only, lock-free atomics).
+    uiHistory.prepare (sampleRate, kEngineMaxZoneSeconds);
+    uiLagMax = kEngineMaxZoneSeconds * sampleRate;
+    uiWetPos = 0.0;
+
     const bool isEnabled = enabledParam->load() > 0.5f;
 
     speedSmoothed.reset (sampleRate, kSmoothSeconds);
@@ -541,6 +548,10 @@ void SpectralStretchAudioProcessor::processBlock (juce::AudioBuffer<float>& buff
         float in[2] = { data[0][n], numCh > 1 ? data[1][n] : 0.0f };
         engine.writeFrame (in);
 
+        // (task 22) UI waveform A: the input sample just written, at its
+        // absolute input position (mono mix; display only).
+        uiHistory.pushInput (numCh > 1 ? 0.5f * (in[0] + in[1]) : in[0]);
+
         const float speed   = speedSmoothed.getNextValue();
         const float pitch   = pitchSmoothed.getNextValue();
         const float formant = formantSmoothed.getNextValue();
@@ -563,6 +574,9 @@ void SpectralStretchAudioProcessor::processBlock (juce::AudioBuffer<float>& buff
             {
                 engine.resetSynth();     // must run after writeFrame() of the current sample
                 synthRunning = true;
+                // resetSynth() puts the engine playhead at
+                // writeCount - 1 - latency; mirror it for the UI wet ring.
+                uiWetPos = (double) (uiHistory.getInputCount() - 1) - (double) engine.getLatencySamples();
             }
             ss::Params p;
             p.speed = speed;
@@ -588,6 +602,26 @@ void SpectralStretchAudioProcessor::processBlock (juce::AudioBuffer<float>& buff
             p.sineLimiterThreshold = sineLimiterThresholdSmoothed.getNextValue();
             p.interpolation = interp;
             engine.renderSample (p, wet);
+
+            // (task 22) UI waveform B: the wet component as heard, stored at
+            // the input position the playhead reconstructs (so it overlays A
+            // in the same input-time axis). UI only.
+            const float wetMono = numCh > 1 ? 0.5f * (wet[0] + wet[1]) : wet[0];
+            uiHistory.pushWet (softLimit (wetMono) * gain * (mix * enableG),
+                               (int64_t) std::llround (uiWetPos));
+
+            // Mirror SpectralEngine::advancePlayhead() for the next sample so
+            // the wet overlay stays on the same input-time axis.
+            const int latency = engine.getLatencySamples();
+            const int64_t latest = uiHistory.getInputCount() - 1;
+            uiWetPos += (double) speed;
+            const double lagNext = (double) (latest + 1) - uiWetPos;
+            const double lagCap = std::max ((double) latency,
+                                            std::min (uiLagMax, (double) (latest + 1)));
+            if (lagNext < (double) latency)
+                uiWetPos = (double) (latest + 1 - latency);
+            else if (lagNext > lagCap)
+                uiWetPos = (double) (latest + 1) - lagCap;
         }
         else
         {
@@ -636,25 +670,36 @@ int SpectralStretchAudioProcessor::getBankSize() const
 
 ss::SpectrumView SpectralStretchAudioProcessor::getEngineSpectrumView() const
 {
-    // The single lock-serialised UI read (task 17, spec §3; extended in
-    // task 18, spec §4): both engine getters are const pure reads
-    // (EngineCore.cpp) — this only adds the lock, never a write.
+    // The single lock-serialised UI read (task 17, spec §3). Both engine
+    // getters are const pure reads (EngineCore.cpp) — this only adds the
+    // lock, never a write. (task 22) The metadata-only playhead extension:
+    // the waveform no longer copies the whole 30 s history every frame; its
+    // decimated/high-resolution copies live in UiWaveHistory instead.
     juce::ScopedLock lock (engineLock);
     ss::SpectrumView v = engine.takeSpectrumView();
-
-    // Task 18 (spec §4): the playhead fields + the WHOLE used input history
-    // (up to the engine's 30 s look-back horizon) via the engine's existing
-    // const copyRange. The first call (length 0) returns writeCount/lagMax
-    // without copying; the waveform then gets the entire recorded buffer,
-    // so it needs no zoom/scroll state. A pure read, no new engine state.
     engine.extendWithPlayhead (v, 0);
-    int64_t used = v.writeCount;
-    if (v.lagMax > 0.0)
-        used = std::min (used, (int64_t) v.lagMax);
-    if (used < 0)
-        used = 0;
-    engine.extendWithPlayhead (v, (int) used);
     return v;
+}
+
+ss::WaveSnapshot SpectralStretchAudioProcessor::getWaveformSnapshot() const
+{
+    // (task 22) UI-only waveform data: the lock-free decimated/hi-res history
+    // copy, then the cheap playhead metadata from the engine (no history
+    // copy). The engine lock is held only for takeSpectrumView /
+    // extendWithPlayhead, both const pure reads.
+    ss::WaveSnapshot snap;
+    uiHistory.getSnapshot (snap);
+
+    juce::ScopedLock lock (engineLock);
+    ss::SpectrumView meta;   // metadata only: no partial/noise copy needed
+    engine.extendWithPlayhead (meta, 0);
+    // extendWithPlayhead() fills the playhead/horizon fields (not sampleRate /
+    // latency); the sample rate comes from the prepared UI history.
+    snap.writeCount = meta.writeCount;
+    snap.readPos = meta.readPos;
+    snap.effSpeed = meta.effSpeed;
+    snap.lagMax = meta.lagMax;
+    return snap;
 }
 
 //==============================================================================
