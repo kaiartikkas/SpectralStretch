@@ -5,10 +5,14 @@
 > specfreeze5 and has since **diverged** (fork tasks 01/01b sine limiter, 02/02b formant,
 > 03 harmonic cloning; task 04 withdrawn). **Task 18** replaced the no-GUI fork with a fresh
 > horizontal editor (`Source/UiLookAndFeel`, `UiEditor`, `UiWaveform`, `UiSpectrograph`);
-> `PluginProcessor::createEditor()` returns it and `hasEditor()` is `true`. The engine,
-> tests and golden baseline are byte-identical to `specfreeze6` HEAD `b0b0df0`; the UI adds
-> no engine behaviour. The frozen specfreeze5 custom UI (`Source/Ui*.*`) remains reference
-> only (Appendix §5). The engine sections below are authoritative.
+> `PluginProcessor::createEditor()` returns it and `hasEditor()` is `true`. **Task 23** is the
+> first deliberate **engine** divergence from `specfreeze6` HEAD `b0b0df0`: the pitch-lock
+> one-pole that removes the pitch-LFO zero-crossing click, the read-only
+> `PartialInfo::renderFreq` view field and two playhead getters (§3 step 8, §4b, §9). The
+> golden `tests/reconstruction-baseline.txt` is unchanged and every constant-setting render
+> (including all defaults) is bit-identical. The UI itself adds no engine behaviour. The
+> frozen specfreeze5 custom UI (`Source/Ui*.*`) remains reference only (Appendix §5). The
+> engine sections below are authoritative.
 >
 > **Task numbering (read before cross-referencing).** This doc carries **two** task
 > number series: the inherited **specfreeze5-era** numbers (01 = UI-blank fix, 07 =
@@ -16,9 +20,10 @@
 > **fork's restarted** queue. Fork status (2026-11-29): **done** — 00 fork setup, 01/01b
 > sine limiter, 02/02b formant, 03 harmonic cloning, 05 spectral comb, 05b spectral gate,
 > 07 harmonic blur, 08 pluck, 10 performance (build flags / split re-prepare / live-slot
-> render — §7b/§9); **withdrawn** — 04 partial FM; **dropped** — 06 noise shimmer, 09
-> stereo unison; **queued** — 13 improve reconstruction, 14 CPU. The two series are
-> independent: the fork's
+> render — §7b/§9), 16 stereo image, 17 blur tension, 18–22 UI, 23 pitch-LFO click + view
+> `renderFreq` + playhead getters (§3 step 8, §4b, §9); **withdrawn** — 04 partial FM;
+> **dropped** — 06 noise shimmer, 09 stereo unison; **queued** — 13 improve reconstruction,
+> 14 CPU. The two series are independent: the fork's
 > **task 01 (sine limiter strength)** is not the specfreeze5-era **task 01 (UI blank)**.
 > Context disambiguates each mention.
 
@@ -75,7 +80,7 @@ are the test tools):
 
 | File | Role | Key functions |
 |---|---|---|
-| `SpectralEngine.h` | API surface, `Params` struct, per-channel `Channel` state, tuning constants | `prepare` / `reprepare`, `buildFftChange` / `commitFftChange` (task 10: split mid-playback FFT change), `renderSample`, `setSeed` / `setBankSize` / `setResidual`, `autoFFTSize`, `writeFrame` / `delayedDry`, `resetSynth`, `SpectrumView` / `takeSpectrumView()` (task 17, const pure-read UI snapshot) / `extendWithPlayhead()` (task 18, const pure-read playhead/buffer snapshot extension) |
+| `SpectralEngine.h` | API surface, `Params` struct, per-channel `Channel` state, tuning constants | `prepare` / `reprepare`, `buildFftChange` / `commitFftChange` (task 10: split mid-playback FFT change), `renderSample`, `setSeed` / `setBankSize` / `setResidual`, `autoFFTSize`, `writeFrame` / `delayedDry`, `resetSynth`, `SpectrumView` / `takeSpectrumView()` (task 17, const pure-read UI snapshot; task 23 adds `PartialInfo::renderFreq`) / `extendWithPlayhead()` (task 18, const pure-read playhead/buffer snapshot extension), `getReadPos` / `getWriteCount` (task 23, pure playhead getters for the UI) |
 | `SpectralMath.h` | Fast math + real FFT (stable, rarely touched) | `fastSinCos`, `fastAtan2`, `fastLog`, `fastExpSmall` (task 07 blur kernel), `softLimit` (sine limiter), `RealFFT` (radix-2 + split, `forward`/`inverse`; task 14: AVX2 butterflies + 8-wide split post-process, bit-identical) |
 | `SineLimiterBands.h` | (task 15) third-octave partition for the Sine Limiter's per-band makeup | `kAnchorHz` (44.194 Hz = IEC edge of the nominal 63 Hz octave), `bandOf` (closed-form `1 + floor(3·log2(f/anchor))`, band 0 below the anchor, O(1)/peak), `bandCount` (once per `prepare` from fs; 28 bands at 44.1/48 kHz) |
 | `PartialBank.h` | Per-channel synthesis voices | `PartialBank::render` (AVX2/FMA or scalar; renders `loopCount` slots — task 10 makes that the live/fading prefix, not `bankSize`), `NoiseLayer` (residual overlap-add ring, `pop`) |
@@ -419,6 +424,19 @@ latency `M + hop` = 1088):
      (the 220 Hz original and the 110 Hz clone's ghost) were churning slots every hop in
      step 7, and each re-birth re-seeded the ghost with the source phase. The
      duplicate-tolerant matcher removes the churn (the free-run itself is unchanged) — see §9.
+     **(task 23) Pitch-LFO click fix.** `lockP` is only nonzero inside `|pitch| < 0.02 st`
+     (~1 ms at a normal LFO rate), so a bipolar pitch sweep through 0 engaged the lock for a
+     single hop and corrected the whole accumulated phase error at once
+     (`delta = lockW·e/hop`, `e` up to ±π): a ~230 Hz one-hop frequency blip at every
+     crossing. `updateRotors` now one-poles the **pitch factor** per channel over
+     `kLockSmearSeconds = 0.015 s` (`lockWSmooth = lockS·lockPSmooth·lockR`,
+     `lockPSmooth += α·(lockP − lockPSmooth)` with `α = 1 − exp(−hop/(0.015·fs))`), so the
+     correction is spread over ~11 hops. The one-pole is seeded from `lockP` on the first hop
+     that actually applies a lock (a tracked, non-ghost partial), which keeps every constant
+     pitch render bit-identical; the speed/refractor terms are not smoothed so constant
+     speed/refractor renders are bit-identical too. At the defaults the target is exactly 1
+     and the one-pole stays exactly 1. Measured §3g: crossing-window second-difference energy
+     **3.26× → 1.20×** the clean median (gate 1.6×).
    * **Amplitude ramp.** Target = `pkAmp·ch.comp·envGain[band]·gateGain[slot]`. **The band is the
      *measured* (original) frequency's band** — a pitch shift moves the *rotor* frequency
      while the amplitude and envelope stay locked to the original band; **(task 02b)** the
@@ -627,7 +645,7 @@ asserts the expected behaviour.
 | Control | Default (= no-op) | Implemented in | Pinned in |
 |---|---|---|---|
 | `speed` | 1.0 | `advancePlayhead` + analysis centre + forward-grid re-phase (`EngineCore.cpp`), rotor mirror (`Partials.cpp`) | §3 interpolation + 50% harmonic-envelope checks; §3b 0.5× stationary tone; §3c reverse (−100%) symmetry (task 11: real checks, ~17 dB clicks / ~114 dB tone) |
-| `pitchSemis` | 0.0 | `updateRotors` `fEff` (step 8, `Partials.cpp`) | §3 "pitch +12 st moves 440 → 880 Hz"; §5 pitch −12 + formant +12 cancellation test |
+| `pitchSemis` | 0.0 | `updateRotors` `fEff` (step 8, `Partials.cpp`); **task 23** the pitch-lock factor `lockP` is one-poled over 15 ms (click fix) | §3 "pitch +12 st moves 440 → 880 Hz"; §3g pitch-LFO zero-crossing click (and `renderFreq` view); §5 pitch −12 + formant +12 cancellation test |
 | `formantSemis` (±12 st, step 0.01; **amplitude-envelope warp**, *not* a frequency shift: partial frequencies (pitch) stay at their measured values and the amplitude envelope is sampled at `f/2^(formantSemis/12)`; pitch and formant are independent and do not cancel; **energy-neutral** since task 12: the warped amplitudes are renormalised to the unwarped partial energy; complementary to `spectralTilt`, which is a *slope*, and to `refractor`, a per-slot random detune) | 0.0 (exact no-op: warp skipped) | `refinePeaks` envelope warp (step 4, `Shaping.cpp`); **not** in `updateRotors` `fEff`/`lockP`/`needRatio`; the residual layer follows via `G(f)` in `updateNoise` (step 9) | §5 formant block (no-op bit-identity, fundamental unchanged + bump moves an octave, pitch −12 + formant +12 does not cancel, ±12 RMS, determinism); §7 task-12 level/envelope checks |
 | `cloneAmount` (Clone %, 0…1) | 0.0 (exact no-op: no ghost spawn) | `appendClonePeaks` step 6b (`Partials.cpp`) | §6 (no-op bit-identity, 50 %/+12 st clone level + original kept, saw originals, slot budget) |
 | `cloneShift` (st, −24…24; inert while `cloneAmount == 0`) | +12.0 (octave up) | `appendClonePeaks` ghost frequency `f·2^(shift/12)` (step 6b) | §6 (880 Hz clone for a 440 Hz source; L/R; determinism) |
@@ -1162,12 +1180,20 @@ filling the slot on every resize).
 in the task** (verified: `git diff` on the engine/processor files is insertions-only,
 `processBlock` and the per-hop path are untouched, ctest green):
 
-* `SpectralEngine.h`: `struct PartialInfo { freq, amp }`, `struct ChannelView
+* `SpectralEngine.h`: `struct PartialInfo { freq, amp, renderFreq }`, `struct ChannelView
   { partials, noiseBandHz, noiseBandRms, residual }`, `struct SpectrumView
   { sampleRate, fftSize, hop, latency, numChannels, channels }` — plain values,
   declared above `Params`; and `SpectrumView takeSpectrumView() const noexcept;`.
+  **(task 23)** `freq` stays the **measured** input frequency (`trkFreq`); the new
+  `renderFreq` is the frequency the rotor actually renders this hop (`fEff`, including
+  pitch/refractor/clone detune, `Partials.cpp` step 8), so the spectrograph can follow the
+  Pitch control. `SpectralEngine` also gained pure getters `double getReadPos() const
+  noexcept` and `int64_t getWriteCount() const noexcept` (the analysis playhead, so the
+  processor can tag UI wet samples with the engine's actual position instead of a drifting
+  mirror; task 24 consumes them). No DSP path reads any of the three.
 * `EngineCore.cpp`: the `takeSpectrumView()` body — a pure read per channel: the live
-  sine-bank slots (`s ∈ [0, loopCount)` with `alive[s] != 0`; `trkFreq[s]` / `bank.amp[s]`
+  sine-bank slots (`s ∈ [0, loopCount)` with `alive[s] != 0`; `trkFreq[s]` /
+  `renderFreq[s]` / `bank.amp[s]`
   — the same state `renderSample` renders), plus the smoothed noise-floor shape
   (`bandRms` per fine band, band-centre Hz = `sqrt(bandLoHz·bandHiHz)`, the engine's
   own `prepareNoise` geometric-mean convention) and the engine `residual`. No state
@@ -1691,6 +1717,14 @@ Two modes: the synthetic suite (no args) and a CLI WAV renderer.
   no pre-/post-echo); (3) **two-tone IMD cleanliness** — on 440 + 3 kHz, the products
   |f2−f1|, |2f1−f2|, |2f2−f1| are ≤ −150 dBFS (gated < tone − 50 dB), so no gate/limiter/comp
   is creating intermodulation.
+* **3g. pitch modulation (task 23)** — a 440 Hz sine with the **pitch parameter** swept
+  ±2 st at 3 Hz (all zero crossings land exactly on a 64-sample hop, the worst case for the
+  hard lock). Metric: second-difference (smooth second-order high-pass) energy in 64-sample
+  windows around each crossing (mapped to wet time through the engine latency) versus the
+  median clean window. **Before the fix 3.26× the clean median (|d2| max/median 15.1×); after
+  1.20× (2.2×)**, gate **1.6×** — the test fails on the pre-fix engine. A second check renders
+  at `pitchSemis = +12` and asserts the view's `renderFreq` is ~880 Hz while `freq` stays the
+  measured ~440 Hz (measured 878.8 / 439.4).
 * **4. phase decorrelation** — (a) determinism (two forced renders bit-identical — a
   reproducibility invariant), (b) mono L==R at depth 0, L≠R at 0.7, (c) energy within 1 dB of
   defaults on every signal, (c2) steady 440 Hz stays well above the noise floor.
@@ -1812,6 +1846,35 @@ a check reusing existing renders is ~free; a new (signal, settings) pair costs o
 that size (~0.2–0.5 s @ 48 kHz for a 2–4 s signal), not ~20 s.
 
 ## 9. Known issues & parked work
+
+* **Fork task 23 (2026-11-29) — pitch-LFO zero-crossing clicks (FIXED); rendered-frequency
+  view field; playhead getters.** User report: a **steady single sine** through the plugin,
+  with the plugin's own **Pitch parameter** modulated (host automation / a slow LFO), clicks
+  each time the pitch value crosses 0. **Root cause (measured, not assumed):** the step-8
+  phase lock is fully engaged only inside `|pitch| < 0.02 st` (`lockP`, `Partials.cpp`). A
+  ±2 st / 3 Hz LFO crosses that 0.04 st window in ~1 ms, less than one 1.33 ms hop, so the
+  lock turned on for exactly one hop and the accumulated free-run phase error (`e` measured
+  ±0.98…±2.22 rad at successive crossings) was corrected in that hop
+  (`delta = lockW·e/hop`): a ~230 Hz one-hop frequency blip at each crossing. **Fix:** the
+  **pitch** factor of the lock is one-poled per channel over `kLockSmearSeconds = 0.015 s`
+  (`lockPSmooth`, seeded from `lockP` on the first hop that actually corrects a tracked
+  partial). The correction is spread over ~11 hops. `lockS`/`lockR` are deliberately not
+  smoothed (the pitch window is the reported bug; leaving them exact keeps every constant
+  speed/refractor render bit-identical). **Measured:** crossing-window second-difference
+  energy / clean median **3.26× → 1.20×** (±2 st @ 3 Hz; |d2| max/median 15.1× → 2.2×);
+  ±1 st 2.33× → 1.13×, ±0.5 st 1.99× → 1.15×, ±2 st @ 0.5 Hz 1.90× → 1.41×. **Contract:**
+  every constant-setting render is **bit-identical** to `cfb72e7` (FNV of raw stereo renders
+  for default / pitch ±12 / pitch −0.01 st / speed 0.5 / refractor 0.3 / clone 0.5;
+  the LFO case is the only one that changes); §1/§1b golden rows unchanged (no floor moved);
+  CPU unchanged (one `exp` per hop, no default-path audio work). **View:** `PartialInfo`
+  gained `renderFreq` (the rendered `fEff`, including pitch/refractor/clone detune) next to
+  the measured `freq` (`trkFreq`); `takeSpectrumView()` copies it and `updateRotors` writes
+  it next to `trkFreq` — a pure read, no audio change. **Getters:** `getReadPos()` /
+  `getWriteCount()` expose the analysis playhead for the task-24 UI (pure `const` reads; the
+  processor's `uiWetPos` mirror drifts and is not reset by `resetSynth()`). **Tests:** new
+  section **3g** (click metric + `renderFreq`); it fails on the pre-fix engine (3.26× vs the
+  1.6× gate) and passes after. Deliberate engine divergence from `specfreeze6` — its
+  `specfreeze6/architecture.md` is untouched.
 
 * **Fork task 17 (2026-11-29) — Blur Tension is now a usable directional smear.** User request:
   the control was too faint to use as artistic spectral distortion (T+1 vs T−1 only 1.30×

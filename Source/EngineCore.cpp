@@ -135,6 +135,7 @@ void SpectralEngine::allocate (int fftSize)
         ch->buf.assign (static_cast<size_t> (bufSize), 0.0f);
         ch->bank.init (kMaxPartials);
         ch->trkFreq.assign (kMaxPartials, 0.0f);
+        ch->renderFreq.assign (kMaxPartials, 0.0f);   // (task 23) rendered Hz view field
         ch->prevEffC.assign (kMaxPartials, 0.0f);
         ch->alive.assign (kMaxPartials, 0);
         ch->matched.assign (kMaxPartials, 0);
@@ -267,6 +268,9 @@ void SpectralEngine::resetSynth()
         std::fill (ch.matched.begin(), ch.matched.end(), static_cast<uint8_t> (0));
         std::fill (ch.prevEffC.begin(), ch.prevEffC.end(), 0.0f);
         std::fill (ch.trkFreq.begin(), ch.trkFreq.end(), 0.0f);
+        std::fill (ch.renderFreq.begin(), ch.renderFreq.end(), 0.0f);   // (task 23)
+        ch.lockPSmooth = 1.0f;   // (task 23) re-seed the smoothed pitch-lock factor
+        ch.lockPInit = false;
         std::fill (ch.bandRms.begin(), ch.bandRms.end(), 0.0f);
         std::fill (ch.envSlow.begin(), ch.envSlow.end(), 0.0f);
         std::fill (ch.envBelow.begin(), ch.envBelow.end(), 0);           // (task 13)
@@ -512,6 +516,7 @@ SpectrumView SpectralEngine::takeSpectrumView() const noexcept
                 continue;
             PartialInfo pi;
             pi.freq = ch->trkFreq[static_cast<size_t> (s)];
+            pi.renderFreq = ch->renderFreq[static_cast<size_t> (s)];   // (task 23) rendered fEff
             pi.amp = ch->bank.amp[static_cast<size_t> (s)];
             cv.partials.push_back (pi);
         }

@@ -706,7 +706,6 @@ void SpectralEngine::updateRotors (Channel& ch, int np, const Params& p)
     // so it must not release the hard phase lock (that would fight the reconstruction).
     const float lockP = std::clamp (1.0f - std::fabs (p.pitchSemis) / 0.02f, 0.0f, 1.0f);
     const float lockR = std::clamp (1.0f - p.refractor * 1800.0f, 0.0f, 1.0f);
-    const float lockW = lockS * lockP * lockR;
     // The != 0.0f tests are intentional: pitchSemis/refractor are host-supplied APVTS
     // values where exactly 0.0 means "feature off / no-op" — not float-math results.
     const bool cloneOn = p.cloneAmount > 0.0f;   // (task 03)
@@ -745,6 +744,12 @@ void SpectralEngine::updateRotors (Channel& ch, int np, const Params& p)
     //   C: the per-partial state / amplitude / gate update.
     // Every stored value follows the original scalar operation order and the SIMD helpers are
     // bit-identical (SpectralMath.h), so the rendered audio is unchanged.
+    // (task 23) Does this hop contain a peak the phase lock actually corrects (a tracked,
+    // non-ghost partial)? Only then is the smoothed lock weight seeded (see the update after
+    // this pass): the very first hops after reset() contain only births, whose phase is seeded
+    // from the measurement anyway, so their lock weight is irrelevant and must not seed a
+    // stale value into the one-pole.
+    bool anyLockable = false;
     for (int j = 0; j < np; ++j)
     {
         const size_t sj = static_cast<size_t> (j);
@@ -777,9 +782,12 @@ void SpectralEngine::updateRotors (Channel& ch, int np, const Params& p)
 
         const float fEffC = std::clamp (fEff * invFs, 5.0f * invFs, maxC);
         const bool born = pkBorn[sj] != 0;
+        if (!born && !ghost)
+            anyLockable = true;   // (task 23) this hop's lock weight is actually applied
         const float fAvgC = born ? fEffC : 0.5f * (ch.prevEffC[static_cast<size_t> (s)] + fEffC);
         ch.prevEffC[static_cast<size_t> (s)] = fEffC;
         ch.trkFreq[static_cast<size_t> (s)] = f;
+        ch.renderFreq[static_cast<size_t> (s)] = fEff;   // (task 23) UI view: the rendered Hz
 
         rotEff[sj] = fEff;
         rotAng[sj] = kTwoPi * fAvgC;
@@ -799,6 +807,26 @@ void SpectralEngine::updateRotors (Channel& ch, int np, const Params& p)
             bank.zi[static_cast<size_t> (s)] = zi;
         }
     }
+
+    // (task 23) Smooth the EFFECTIVE pitch-lock factor per channel over kLockSmearSeconds.
+    // The hard lock window above is only |pitch| < 0.02 st wide (~1 ms at a normal LFO rate),
+    // so a bipolar pitch sweep through 0 engages the lock for a single hop and applies the
+    // whole accumulated phase error in that hop (delta = lockW * e / hop): a ~230 Hz one-hop
+    // frequency blip, audible as a click at every crossing. One-pole smoothing spreads the
+    // correction over ~11 hops. At the defaults (pitch 0, speed 1, refractor 0) the target is
+    // exactly 1 and the one-pole stays exactly 1. The first hop that actually applies a lock
+    // (a tracked partial exists) is seeded AT that hop's target, so a constant non-default
+    // pitch reproduces the pre-task-23 audio exactly; the speed/refractor terms are left
+    // unsmoothed, so every constant speed/refractor render is bit-identical too.
+    const float lockSmear = 1.0f - std::exp (-static_cast<float> (hop)
+                                            / (kLockSmearSeconds * static_cast<float> (fs)));
+    if (!ch.lockPInit)
+    {
+        if (anyLockable) { ch.lockPSmooth = lockP; ch.lockPInit = true; }
+    }
+    else
+        ch.lockPSmooth += lockSmear * (lockP - ch.lockPSmooth);
+    const float lockW = lockS * ch.lockPSmooth * lockR;
 
     // ---- B. trig batches -------------------------------------------------------------------
 #if defined(__AVX2__)

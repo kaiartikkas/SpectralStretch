@@ -53,8 +53,13 @@ namespace ss
 // ============================================================================
 struct PartialInfo
 {
-    float freq = 0.0f;   // Hz
-    float amp = 0.0f;    // linear amplitude (already shaped by comp/envGain)
+    float freq = 0.0f;        // Hz, MEASURED input frequency (what the analysis tracker saw)
+    float amp = 0.0f;         // linear amplitude (already shaped by comp/envGain)
+    // (task 23) The frequency the rotor actually renders this hop: the measured f times the
+    // pitch / refractor / clone-spread ratio (fEff in updateRotors). A pure read of existing
+    // rotor state — the spectrograph can now follow the Pitch control. `freq` is kept as the
+    // measured value for compatibility; the audio path never reads this field.
+    float renderFreq = 0.0f;  // Hz
 };
 
 struct ChannelView
@@ -204,6 +209,15 @@ public:
     // per-hop phase-estimate noise of the two channels' independent peak measurements and
     // short enough to follow a moving image on drum loops (a slower average measured worse).
     static constexpr float  kImageSmearSeconds = 0.005f;
+    // (task 23) Pitch-modulation click fix: time constant of the per-channel one-pole that
+    // smooths the effective pitch-lock factor lockP. The hard lock window (|pitch| < 0.02 st)
+    // is crossed in less than one hop by a normal pitch LFO, so the one-hop lock correction
+    // (delta = lockW * e / hop) steps in/out and is audible as a click at every zero crossing.
+    // 15 ms spreads it over ~11 hops. At the defaults (pitch 0, speed 1, refractor 0) the
+    // target is a constant 1 and the one-pole is exactly 1, so the default render is
+    // bit-identical; a constant pitch setting is seeded on the first locked hop, so it is
+    // reproduced exactly too (the speed/refractor terms are not smoothed).
+    static constexpr float  kLockSmearSeconds = 0.015f;
     // Phase decorrelation: per-hop jitter half-width (radians) at depth 1. Coherent structures
     // (a click spike, a tone's in-band energy) lose level ~(1 - (sin j / j)^2), so j is capped
     // where that stays inside the ~1 dB energy budget: j = 0.8 rad -> -0.95 dB at full depth.
@@ -264,9 +278,16 @@ public:
     int getLatencySamples() const noexcept { return latency; }
     int getFFTSize() const noexcept { return N; }
     int getHopSize() const noexcept { return hop; }
+    // (task 23 addendum) Pure reads of the analysis playhead for the UI: the processor tags
+    // each wet sample with the engine's ACTUAL analysis position instead of mirroring it (the
+    // mirror drifts and is not reset by resetSynth(), e.g. after a mid-playback FFT change).
+    // No DSP path reads these; they are const noexcept accessors like the three above.
+    double getReadPos() const noexcept { return readPos; }
+    int64_t getWriteCount() const noexcept { return writeCount; }
 
     // Read-only UI snapshot (task 17, spec §3): copies the live partials
-    // (freq/amp per channel) + the smoothed noise-floor shape. Pure reads of
+    // (freq/amp, plus task 23's rendered frequency renderFreq, per channel)
+    // + the smoothed noise-floor shape. Pure reads of
     // existing members — no state writes, no non-const calls, no engine-state
     // allocation (only the returned copy allocates). See EngineCore.cpp.
     SpectrumView takeSpectrumView() const noexcept;
@@ -310,6 +331,7 @@ private:
         std::vector<float> buf;
         PartialBank bank;
         std::vector<float> trkFreq;     // last measured Hz of each slot
+        std::vector<float> renderFreq; // (task 23) last RENDERED Hz of each slot (fEff)
         std::vector<float> prevEffC;    // last effective cycles/sample of each slot
         std::vector<uint8_t> alive, matched;
         std::vector<int> order, newOrder;
@@ -343,6 +365,11 @@ private:
         // smoothed measured relative phasor (L->R) and a valid flag (reset on a birth).
         std::vector<float> imgCr, imgCi;
         std::vector<uint8_t> imgOk;
+        // (task 23) Per-channel one-pole-smoothed pitch-lock factor lockP (see updateRotors).
+        // The first hop that applies a lock seeds it from that hop's target, so a constant
+        // pitch setting reproduces the pre-task-23 render exactly.
+        float lockPSmooth = 1.0f;
+        bool  lockPInit = false;
     };
 
     // EngineCore.cpp

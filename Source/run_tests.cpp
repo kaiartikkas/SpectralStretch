@@ -2576,6 +2576,128 @@ int main (int argc, char** argv)
         }
     }
 
+    // ---- 3g. pitch modulation: zero-crossing clicks + rendered frequency (task 23) -------
+    // Bug 1 (user report): a steady sine with the plugin's PITCH control modulated by a slow
+    // LFO clicks each time the pitch value crosses 0.
+    // Root cause (measured): the step-8 phase lock is fully engaged only inside
+    // |pitch| < 0.02 st. A crossing LFO traverses that window in well under one hop
+    // (at 3 Hz / +-2 st: ~1 ms vs a 1.33 ms hop), so the lock switches on for a single hop.
+    // That hop then applies a whole accumulated phase error at once (delta = lockW*e/hop,
+    // e up to +-pi): a ~230 Hz, one-hop frequency blip at every crossing.
+    // Fix: the effective pitch-lock factor is one-poled per channel over kLockSmearSeconds
+    // (15 ms), so the correction is spread over ~11 hops. At the defaults the target is a
+    // constant 1 and the one-pole stays exactly 1, so the default render is bit-identical.
+    //
+    // Metric: second-difference energy (a smooth second-order high-pass) in 64-sample windows
+    // around each crossing versus the median window away from crossings. The rotor at render
+    // sample i = wet sample i + latency used the pitch at time i, so crossings map to wet time
+    // t - latency. Measured before the fix: 3.26x the clean median; after: 1.20x (gate 1.6x).
+    std::printf ("\n== 3g. pitch modulation: zero-crossing clicks + rendered frequency (task 23) ==\n");
+    {
+        const size_t n = static_cast<size_t> (fs * 4.0);
+        Audio tone; tone.fs = fs; tone.l.assign (n, 0.0f); tone.r.assign (n, 0.0f);
+        for (size_t i = 0; i < n; ++i)
+            tone.l[i] = tone.r[i] = static_cast<float> (0.5 * std::sin (2.0 * kPi * 440.0
+                                                                     * static_cast<double> (i) / fs));
+        // +-2 st at 3 Hz: zero crossings at t = k/6 s = k * 8000 samples. 8000 is a whole number
+        // of 64-sample hops, so every crossing lands exactly on a hop (the worst case: a
+        // full-strength, single-hop lock correction).
+        auto pitchLfo = [] (double t) { return static_cast<float> (2.0 * std::sin (2.0 * kPi * 3.0 * t)); };
+
+        ss::SpectralEngine e;
+        e.prepare (fs, 2, 2048);
+        e.setBankSize (512);
+        e.setResidual (0.0f);
+        const size_t lat = static_cast<size_t> (e.getLatencySamples());
+        Audio wet; wet.fs = fs; wet.l.assign (n, 0.0f); wet.r.assign (n, 0.0f);
+        for (size_t i = 0; i < n + lat; ++i)
+        {
+            const float fr[2] = { i < n ? tone.l[i] : 0.0f, i < n ? tone.r[i] : 0.0f };
+            e.writeFrame (fr);
+            if (i == 0) e.resetSynth();
+            ss::Params p;
+            p.pitchSemis = i < n ? pitchLfo (double (i) / fs) : 0.0f;
+            float w[2];
+            e.renderSample (p, w);
+            if (i >= lat) { wet.l[i - lat] = w[0]; wet.r[i - lat] = w[1]; }
+        }
+
+        const size_t start = static_cast<size_t> (fs * 0.6);
+        std::vector<double> d2 (n, 0.0);
+        for (size_t i = 2; i < n; ++i)
+            d2[i] = double (wet.l[i]) - 2.0 * double (wet.l[i - 1]) + double (wet.l[i - 2]);
+        std::vector<long long> crossings;
+        for (long long k = 1; k < 27; ++k)          // crossings inside the 4 s render
+        {
+            const long long c = k * 8000 - static_cast<long long> (lat);
+            if (c >= static_cast<long long> (start)) crossings.push_back (c);
+        }
+        auto nearCross = [&] (long long i)
+        {
+            for (long long c : crossings) if (i >= c - 32 && i <= c + 16) return true;
+            return false;
+        };
+        const size_t W = 64;
+        double crossMax = 0.0;
+        std::vector<double> clean;
+        for (size_t i = start; i + W <= n; i += 16)
+        {
+            double q = 0.0;
+            for (size_t k = 0; k < W; ++k) q += d2[i + k] * d2[i + k];
+            const double rms = std::sqrt (q / double (W));
+            if (nearCross (static_cast<long long> (i))) crossMax = std::max (crossMax, rms);
+            else clean.push_back (rms);
+        }
+        std::sort (clean.begin (), clean.end ());
+        const double cleanMed = clean.empty () ? 0.0 : clean[clean.size () / 2];
+        const double click = crossMax / (cleanMed + 1e-30);
+        std::vector<double> ad;
+        for (size_t i = start; i < n; ++i) ad.push_back (std::fabs (d2[i]));
+        std::sort (ad.begin (), ad.end ());
+        const double d2med = ad[ad.size () / 2], d2max = ad.back ();
+        char cbuf[260];
+        std::snprintf (cbuf, sizeof cbuf,
+                       "(pitch +-2 st @ 3 Hz: crossing-window d2 max %.2fx the clean median "
+                       "[%.2e vs %.2e]; |d2| max/median %.1fx; gate 1.6x)",
+                       click, crossMax, cleanMed, d2max / (d2med + 1e-30));
+        check (allFinite (wet) && click < 1.6,
+               "pitch LFO through 0: no click (crossing second-difference energy within 1.6x the clean median)",
+               cbuf);
+
+        // Bug 2 (read-only): takeSpectrumView() must expose the frequency the rotor actually
+        // renders (fEff, incl. pitch/refractor/clone detune) next to the measured input
+        // frequency, so the spectrograph can show Pitch faithfully.
+        ss::SpectralEngine e2;
+        e2.prepare (fs, 2, 2048);
+        e2.setBankSize (512);
+        e2.setResidual (0.0f);
+        const size_t lat2 = static_cast<size_t> (e2.getLatencySamples());
+        const size_t n2 = static_cast<size_t> (fs * 2.0);
+        ss::Params p12;
+        p12.pitchSemis = 12.0f;
+        for (size_t i = 0; i < n2 + lat2; ++i)
+        {
+            const float x = i < n2 ? static_cast<float> (0.5 * std::sin (2.0 * kPi * 440.0
+                                                                        * static_cast<double> (i) / fs)) : 0.0f;
+            const float fr[2] = { x, x };
+            e2.writeFrame (fr);
+            if (i == 0) e2.resetSynth();
+            float w[2];
+            e2.renderSample (p12, w);
+        }
+        const ss::SpectrumView view = e2.takeSpectrumView();
+        float bestAmp = -1.0f, meas = 0.0f, rend = 0.0f;
+        for (const auto& cv : view.channels)
+            for (const auto& pi : cv.partials)
+                if (pi.amp > bestAmp) { bestAmp = pi.amp; meas = pi.freq; rend = pi.renderFreq; }
+        std::snprintf (cbuf, sizeof cbuf,
+                       "(pitch +12: view measured freq %.1f Hz, rendered renderFreq %.1f Hz)", meas, rend);
+        check (bestAmp > 0.0f && std::fabs (rend - 880.0) < 0.02 * 880.0
+                 && std::fabs (meas - 440.0) < 0.03 * 440.0,
+               "spectrum view: renderFreq follows +12 st (880 Hz) while freq stays the measured 440 Hz",
+               cbuf);
+    }
+
     // ---- 4. phase decorrelation (task 04) -------------------------------------------------
     // Per-hop phase jitter: a phase-only, energy-preserving "cloud". Acceptance:
     //   (a) deterministic for a given seed (two consecutive renders -> bit-identical wet),
