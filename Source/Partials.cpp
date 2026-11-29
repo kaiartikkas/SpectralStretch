@@ -512,10 +512,12 @@ bool SpectralEngine::stereoFixApplies (const Params& p) const noexcept
 #if defined(__GNUC__)
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wfloat-equal"
+#endif
     // Host-supplied "feature off" APVTS values (exactly 0.0): intentional float comparisons,
     // same convention as updateRotors' needRatio / pluck guards.
     const bool diverges = (p.refractor != 0.0f) || (p.phaseDecorrelation != 0.0f)
                           || (p.cloneAmount > 0.0f && p.cloneSpread != 0.0f);
+#if defined(__GNUC__)
 #pragma GCC diagnostic pop
 #endif
     if (diverges) return false;
@@ -741,10 +743,12 @@ void SpectralEngine::updateRotors (Channel& ch, int np, const Params& p)
 #if defined(__GNUC__)
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wfloat-equal"
+#endif
     const bool needRatio = (p.pitchSemis != 0.0f) || (p.refractor != 0.0f)
                            || (cloneOn && p.cloneSpread != 0.0f);
     // (task 08) Pluck: host-supplied APVTS value where exactly 0.0 means "feature off".
     const bool pluckOn = (p.pluckAmount != 0.0f);
+#if defined(__GNUC__)
 #pragma GCC diagnostic pop
 #endif
     const float invFs = static_cast<float> (1.0 / fs);

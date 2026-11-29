@@ -239,7 +239,9 @@ void SpectralEngine::refinePeaks (const float* P, const float* R, const float* I
 #if defined(__GNUC__)
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wfloat-equal"
+#endif
     const bool warp = (p.formantSemis != 0.0f);
+#if defined(__GNUC__)
 #pragma GCC diagnostic pop
 #endif
     const float r = warp ? std::exp2 (p.formantSemis * (1.0f / 12.0f)) : 1.0f;
@@ -320,7 +322,9 @@ void SpectralEngine::refinePeaks (const float* P, const float* R, const float* I
 #if defined(__GNUC__)
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wfloat-equal"
+#endif
     const bool blur = (p.blurAmount != 0.0f);
+#if defined(__GNUC__)
 #pragma GCC diagnostic pop
 #endif
     if (blur)
@@ -338,7 +342,9 @@ void SpectralEngine::refinePeaks (const float* P, const float* R, const float* I
 #if defined(__GNUC__)
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wfloat-equal"
+#endif
         const bool asymmetric = (tension != 0.0f);
+#if defined(__GNUC__)
 #pragma GCC diagnostic pop
 #endif
 
@@ -453,8 +459,10 @@ void SpectralEngine::refinePeaks (const float* P, const float* R, const float* I
 #if defined(__GNUC__)
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wfloat-equal"
+#endif
         if (p.spectralTilt != 0.0f)
             A *= std::pow (freq * 0.001f, p.spectralTilt);
+#if defined(__GNUC__)
 #pragma GCC diagnostic pop
 #endif
 

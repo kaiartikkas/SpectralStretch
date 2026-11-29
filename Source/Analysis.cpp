@@ -259,8 +259,10 @@ void SpectralEngine::updateNoise (Channel& ch, int np, double center, double nCe
 #if defined(__GNUC__)
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wfloat-equal"
+#endif
     const bool pitchOn = (p.pitchSemis != 0.0f);
     const bool formantOn = (p.formantSemis != 0.0f);
+#if defined(__GNUC__)
 #pragma GCC diagnostic pop
 #endif
     if (pitchOn)
