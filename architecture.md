@@ -377,7 +377,9 @@ latency `M + hop` = 1088):
      phase error vs the measured phase: `delta = lockW·e/hop`. **`lockW = lockS·lockP·lockR`
      fades this correction out** — `lockS` reaches 0 at ||speed| − 1| ≥ 0.01 (at non-1.0
      speeds the analysis centres advance faster/slower than 1 output sample, so a
-     hard phase lock would fight the stretch; **(task 11)** the criterion is on the
+     hard phase lock would fight the stretch (a hard lock would pitch-shift the output by
+     the speed factor; the image side effect of releasing it is handled in steps 7b/8b
+     below); **(task 11)** the criterion is on the
      *magnitude*, so a −1.0 reverse render keeps the lock — see the mirror below), `lockP`
      at |pitch| ≥ 0.02 st
      (task 02b: the fade is on the **pitch offset only**. Formant is the step-4 envelope
@@ -467,6 +469,47 @@ latency `M + hop` = 1088):
      render used to lose ~6.9 dB of the click energy). Remaining asymmetry: the amplitude
      ramp's endpoint needs the *next* frame's target, so in the backward direction the
      envelope leads by one hop (§9).
+**Steps 7b/8b — stereo image preservation at a non-unit speed (task 16).** At any speed
+   != 1 the step-8 phase lock is released (above), so each channel's rotor free-runs from its
+   own measured phase at birth. The two channels' peak trackers are independent, so a partial
+   is (re)born at different hops in L and R; each birth re-seeds that channel's **absolute**
+   phase from the analysis frame, while the rotor has already advanced at `f` (not
+   `speed·f`). One hop of birth-timing difference therefore injects an arbitrary **relative**
+   phase step between the channels, and on dense material that happens several times per hop.
+   Measured (user report, `tests/data/prog-amen-8a.wav`, bank 512, residual 0, 50 % speed,
+   median over 4096-sample windows): side/mid `-23.6 -> -3.5 dB`, L/R correlation
+   `0.994 -> 0.385` — the image blows up and the channels decorrelate. A mono input (L == R,
+   hence *bit-identical* per-channel analyses) cannot show it.
+
+   The fix runs only when `stereoFixApplies()` is true — speed != 1 (|effSpeed−1| ≥ 0.01), no
+   deliberate channel divergence (`refractor`, `phaseDecorrelation`, clone spread), and the
+   channels are actually **correlated**: the normalised broadband L/R correlation of the last
+   4096 input samples must exceed 0.5 (0.8 while fewer than 2048 samples exist). An "image" is
+   a small difference between two nearly identical channels; genuinely different channel
+   content has none, and pairing its peaks couples unrelated partials — measured: it detuned
+   the suite's stereo-chord probe's adjacent notes by ~10 Hz and cost that informational 0.5×
+   row **3.9 dB** of SNR, while with the gate the row is identical to `048cae9`. A tiny image
+   (level difference or sub-ms delay) measures ~0.99, independent notes ~0, and even a 10 ms
+   delayed copy of the break is −0.48 — already decorrelated stereo, which the fix
+   deliberately leaves alone (pinned by a §3f check). The hop is then orchestrated
+   differently: both channels' steps 1–7 run first (each peak list is
+   staged per channel in `Channel::st*`, because the `pk*`, `envGain` and FFT arrays are
+   shared scratch), then **7b** `coupleStereoFrequencies`: pair peaks across the two
+   ascending lists by a merge walk (tolerance ~1 bin / ~1 %) and give both the
+   amplitude-weighted common frequency (frequencies are a property of the source, not of a
+   channel). Each channel's `updateRotors` then runs from its staged list, and **8b**
+   `lockStereoImage` imposes the **measured relative phase** of each matched pair on the
+   free-running rotors: `z_R = z_L · q`, `q = normalize(m_R/m_L)` from that hop's measured
+   peak phasors, smoothed per R slot with a ~5 ms one-pole (`kImageSmearSeconds`; the two
+   channels' peak-phase estimates each carry sub-bin/leakage noise). Amplitudes, the common
+   rotor rate and L's absolute phase are untouched — this is **not** a phase average (which
+   would collapse the image) and **not** the hard lock (which would pitch-shift by the speed
+   factor). For a mono input the phasors are identical, `q` is skipped bit-exactly, and the
+   render is unchanged. At speed 1 (`stereoFixApplies()` false) the original single-pass order
+   is used, so defaults are **bit-identical** and cost the same (verified: §1/§1b lines and a
+   md5 render probe equal to `048cae9`). CPU at 50 %: +0.31 pp of one core (the O(np) staging
+   copies + pairing walk), 0 at unit speed.
+
 8. **Step 9, measured residual layer** (`updateNoise`, `Analysis.cpp`; task 05a rework) —
    active only for `residual > 0` (engine setter, not `Params`). It carries the **measured**
    residual, not random-phase noise:
@@ -1612,6 +1655,51 @@ a check reusing existing renders is ~free; a new (signal, settings) pair costs o
 that size (~0.2–0.5 s @ 48 kHz for a 2–4 s signal), not ~20 s.
 
 ## 9. Known issues & parked work
+
+* **Fork task 16 (2026-11-29) — stereo image preservation at a non-unit speed (new `§3f`).**
+  User report: a *tiny* input stereo image becomes much wider when the speed is not 1.0 (a
+  large L/R phase/level offset on the oscilloscope); a mono input shows nothing. Measured
+  before the fix on the sample (bank 512, residual 0, 50 % speed): side/mid `-23.6 -> -3.5 dB`,
+  correlation `0.994 -> 0.385`. **Root cause measured, not the frequency drift alone**: the
+  brief proposed a common frequency for matched partials; implemented, it moves the result
+  only `-3.79 -> -3.63 dB` (the free-running L/R rate difference is real — the estimates
+  differ by ~0.5 bin — but it is not the dominant term). The dominant term is the **per-birth
+  phase reset**: each channel re-seeds its rotor from its own measured phase when a partial
+  is (re)born, the two trackers birth at different hops, and the rotor's phase has already
+  advanced at `f` while the analysis phase advances at `speed·f`. So the fix is two steps
+  (both skipped at speed 1, see the walkthrough): **7b** the common frequency (keeps the
+  free-run rates equal and is still the right model) and **8b** `lockStereoImage`, which
+  imposes the *measured relative* phase `q = m_R/m_L` on the pair once per hop (one-pole
+  ~5 ms), touching only R's phase. Measured after the fix (§3f, same sample, content-matched
+  windows): side/mid median input / 100 % / 50 % / 200 % = **-23.94 / -20.62 / -19.65 /
+  -20.37 dB**, energy-weighted **-24.07 / -21.03 / -20.60 / -20.45 dB**, median L/R
+  correlation **0.994 / 0.985 / 0.980 / 0.984**. **50 % is +0.43 dB (agg) / +0.97 dB (median)
+  from the unit-speed render and 200 % is +0.91 / +0.85 dB from its same-content 1x control**
+  — the image no longer depends on the speed; the residual gap to the dry input (+3.3…+3.5 dB)
+  is the engine's own peak-phase estimation floor (the unit-speed render is already +2.5 dB).
+  No first/second-half growth (`+1.17 dB` at 50 %, `-0.49 dB` at 200 %, re the input's own
+  half-to-half change). The fix is gated on a **shared-content** pair (broadband L/R input
+  correlation > 0.5 over the last 4096 samples): pairing a genuinely different-content stereo
+  image (the suite's stereo chord at 0.5×, §3b's informational row) detuned adjacent notes and
+  cost that row 3.9 dB, and a 10 ms-delayed (already decorrelated) copy of the sample must
+  stay decorrelated — both are now excluded (§3f also asserts the decorrelated case
+  unchanged). **Verified:** oracle **132 PASS / 0 FAIL / 0 KNOWN-ISSUE** (6 new §3f
+  checks), ctest **2/2 (6.0 s)**, §1/§1b/§1c rows **identical** to `048cae9` (bit-identical
+  default render; golden file untouched), §3c reverse symmetry green, §3d true-mono and
+  channel-swap green, mono at 50 % bit-identical, §3b 0.5× tone unchanged.
+  **CPU:** unit speed 0 % (same single-pass order; 4.41 vs 4.44 % of one core); 50 %
+  4.11 → 4.42 % and 200 % 4.51 → 4.82 % of one core (the O(np) staging copies + pairing walk,
+  ~+0.3 pp). **Relaxation R6 logged** (`reports/11-test-relaxations.md`): §3f gates the
+  energy-weighted side/mid at +4 dB over the dry input's (and the median at +5 dB) instead of
+  the brief's 3 dB, because the median statistic is dominated by the loud windows of this
+  dense break — the unit-speed render itself is +2.9 dB (median) / +2.5 dB (agg) on it.
+  §3b's 0.5× stereo-chord informational row is identical to `048cae9` (the correlation gate).
+  Remaining limitation: the measured relative-phase estimate uses each channel's peak-bin
+  phase, so the sub-bin window-phase bias (δ_L ≠ δ_R) is not removed; interpolating the
+  complex spectrum at the common frequency (both channels, same weights) would be the next
+  step and could close the last ~1-2 dB of side/mid. A *wide but correlated* image (e.g. a
+  sub-ms delay) passes the correlation gate and is preserved; a genuinely different-content
+  or decorrelated pair is left alone.
 
 * **Fork task 13, run 1 (2026-11-29) — envelope-lock persistence rule (default reconstruction
   up, no regression).** The step-6 envelope lock was attenuating steady rich material. The

@@ -198,6 +198,12 @@ public:
     // (hop 21.3 ms), and
     // the 20 dB part of a strong->weak fade takes ~0.2 s (a tail, not a click).
     static constexpr float  kGateSmearSeconds = 0.08f;
+    // (task 16) Stereo image lock: time constant of the per-partial one-pole that averages the
+    // measured L/R relative phase before it is imposed on the (unlocked) rotors at speed != 1.
+    // ~5 ms (a few hops; about the short analysis window) is long enough to average the
+    // per-hop phase-estimate noise of the two channels' independent peak measurements and
+    // short enough to follow a moving image on drum loops (a slower average measured worse).
+    static constexpr float  kImageSmearSeconds = 0.005f;
     // Phase decorrelation: per-hop jitter half-width (radians) at depth 1. Coherent structures
     // (a click spike, a tone's in-band energy) lose level ~(1 - (sin j / j)^2), so j is capped
     // where that stays inside the ~1 dB energy budget: j = 0.8 rad -> -0.95 dB at full depth.
@@ -323,6 +329,20 @@ private:
         // Kept per SLOT so a tracked partial's gate decision is averaged over time; a birth
         // starts at its own frame's target (no fade-in on a new peak).
         std::vector<float> gateGain;
+        // (task 16) Step-8 staging: a channel's step-1..7 peak list is kept here while the
+        // other channel is analysed (the pk* arrays are shared scratch), so the frequencies of
+        // matched L/R partials can be coupled before either rotor update (step 8).
+        int npPeaks = 0;
+        std::vector<float> stFreq, stAmp, stCr, stCi, stGate;
+        // (task 16) the step-6 envelope-lock gain bank is shared scratch too; the deferred
+        // rotor update needs this channel's copy (step 6 of the other channel overwrites it).
+        std::vector<float> stEnvGain;
+        std::vector<int>   stBand, stSlot;
+        std::vector<uint8_t> stBorn, stGhost;
+        // (task 16) relative-phase (stereo image) lock state of the DST channel (R): per-slot
+        // smoothed measured relative phasor (L->R) and a valid flag (reset on a birth).
+        std::vector<float> imgCr, imgCi;
+        std::vector<uint8_t> imgOk;
     };
 
     // EngineCore.cpp
@@ -332,7 +352,26 @@ private:
     void loadFrameN (const Channel& ch, double center, int n, const float* win, float* dst, Interp interp);
 
     // Partials.cpp
-    void analyseAndPrepare (Channel& ch, double center, double nCenter, const Params& p);
+    // (task 16) The per-hop pipeline runs in two orders. At speed ~1 (or when a feature
+    // deliberately diverges the channels, see stereoFixApplies()) it is the original
+    // per-channel order: analyseFrame -> updateRotors (step 8) -> updateNoise (step 9), with
+    // no staging and no coupling, bit-identical to the pre-task-16 code. When the stereo fix
+    // applies, BOTH channels' analyses (steps 1-7 + step 9, which reads that channel's live
+    // measured peak list) run first; each channel's peak list is staged in the Channel. Then
+    // coupleStereoFrequencies() (step 7b) puts matched L/R partials on one common frequency,
+    // each channel's updateRotors runs from its staged list, and lockStereoImage() (step 8b)
+    // restores the measured L/R relative phase.
+    void analyseFrame (Channel& ch, double center, const Params& p, bool stage);
+    bool stereoFixApplies (const Params& p) const noexcept;
+    // (task 16) broadband normalised L/R correlation of the most recent input history: ~1 for
+    // a shared-content (tiny-image) pair, ~0 for genuinely different channel content.
+    float lrCorrelation() const noexcept;
+    void stagePeaks (Channel& ch, int np);
+    void restorePeaks (Channel& ch);
+    void coupleStereoFrequencies (Channel& a, Channel& b, const Params& p);   // caller: stereoFixApplies
+    // (task 16) step 8b: impose the measured (time-smoothed) L/R relative phase of matched
+    // partials on the free-running rotors, so the stereo image survives a non-unit speed.
+    void lockStereoImage (Channel& ref, Channel& dst, const Params& p);   // caller: stereoFixApplies
     int  pickPeaks();
     // (task 03) step 6b: append one ghost peak per (budgeted) live peak, at cloneShift.
     int  appendClonePeaks (int np, const Params& p);

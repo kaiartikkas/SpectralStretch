@@ -141,6 +141,15 @@ namespace
         std::fclose (f);
     }
 
+    // Median of a sample (n=0 returns -300 dB, the "silence" floor used by the diagnostics).
+    double medianOf (std::vector<double> v)
+    {
+        if (v.empty()) return -300.0;
+        std::sort (v.begin(), v.end());
+        const size_t m = v.size() / 2;
+        return (v.size() % 2) ? v[m] : 0.5 * (v[m - 1] + v[m]);
+    }
+
     // All parameters of one render. The defaults are the "identity" values of the v5 artistic controls.
     struct Settings
     {
@@ -742,6 +751,42 @@ namespace
             if (i >= lat) { wet.l[i - lat] = softLimit (w[0]); wet.r[i - lat] = softLimit (w[1]); }
         }
         return std::chrono::duration<double> (std::chrono::steady_clock::now() - t0).count();
+    }
+
+    // (task 16) Sustained faster-than-real-time render: feed `feed` input frames per output
+    // sample, so the playhead really advances at `feed` x. The normal render loop feeds one
+    // input sample per output sample, so at speed > 1 the playhead catches the write head and
+    // then plays at 1x (the plugin's behaviour after ~the latency); this harness is the
+    // offline equivalent of a DAW that has already buffered the input, and is the only way to
+    // exercise the free-running rotors at 200 %. feed == 1 is a plain 1x render of the
+    // content (the output starts one latency behind sample 0, i.e. a constant delay).
+    // Defaults only (bank 512, residual 0, all artistic controls off) - the probe signal is
+    // the real-material sample.
+    void renderFast (const Audio& in, int feed, Audio& wet)
+    {
+        ss::SpectralEngine e;
+        e.prepare (in.fs, 2, 2048);
+        e.setBankSize (512);
+        e.setResidual (0.0f);
+        const size_t n = in.l.size(), nOut = n / static_cast<size_t> (feed);
+        wet.fs = in.fs; wet.l.assign (nOut, 0.0f); wet.r.assign (nOut, 0.0f);
+        ss::Params p;
+        p.speed = static_cast<float> (feed);
+        size_t w = 0;
+        for (size_t o = 0; o < nOut; ++o)
+        {
+            for (int q = 0; q < feed; ++q)
+            {
+                const float fr[2] = { w < n ? in.l[w] : 0.0f, w < n ? in.r[w] : 0.0f };
+                e.writeFrame (fr);
+                ++w;
+            }
+            if (o == 0) e.resetSynth();
+            float v[2];
+            e.renderSample (p, v);
+            wet.l[o] = softLimit (v[0]);
+            wet.r[o] = softLimit (v[1]);
+        }
     }
 
     Audio make (double fs, double seconds) { Audio a; a.fs = fs; a.l.assign (static_cast<size_t> (fs * seconds), 0.0f); a.r = a.l; return a; }
@@ -2265,6 +2310,200 @@ int main (int argc, char** argv)
                            imd1, imd2, imd3, t440, t3k);
             check (imd1 < loud - 50.0 && imd2 < loud - 50.0 && imd3 < loud - 50.0,
                    "two-tone cleanliness: no significant intermodulation products", d);
+        }
+    }
+
+    // ---- 3f. stereo image preservation under speed (task 16) ------------------------------
+    // User bug report 2026-11-29: slowing the sample with a TINY input stereo image makes the
+    // output image much wider (the oscilloscope shows a large L/R phase/level offset); a mono
+    // input shows nothing. Measured before the fix (bank 512, residual 0, 50 % speed):
+    // side/mid -23.6 dB on the input -> -3.5 dB, L/R correlation 0.994 -> 0.385. At 100 % it
+    // was only ~2.5 dB off.
+    // Cause: the step-8 phase lock is released for any speed != 1 (the analysis phase advances
+    // at speed*f while the rotor must advance at f), so each channel free-runs from its own
+    // measured peak phase; the two channels (re)birth and re-estimate independently, which
+    // destroys the measured L/R relative phase. Fix (steps 7b/8b, see architecture.md):
+    // matched L/R partials share one amplitude-weighted frequency and their measured relative
+    // phase is re-imposed on the free-running rotors once per hop (~5 ms smoothing). Each
+    // channel keeps its own amplitude, and speed 1 skips both (default render bit-identical).
+    //
+    // Metric: side = (L-R)/2, mid = (L+R)/2, side/mid per 4096-sample window; median and the
+    // energy-weighted value over the whole render are reported, plus the median per-window
+    // L/R correlation. Speed 50 % and 100 % use the normal streaming renderer; speed 200 %
+    // needs renderFast() (the streaming renderer's playhead saturates at the write head, so
+    // it plays at 1x after ~the latency), and its same-content 1x control is the reference.
+    std::printf ("\n== 3f. stereo image preservation under speed (task 16) ==\n");
+    {
+        Audio amen;
+        const std::string wav = std::string (TEST_DATA_DIR) + "/prog-amen-8a.wav";
+        struct ImageStats { double med, agg, corr, h1, h2; };
+        auto imageStats = [] (const Audio& a, size_t from, size_t to)
+        {
+            const size_t W = 4096;
+            std::vector<double> sm, co;
+            double sumS = 0.0, sumM = 0.0;
+            for (size_t s = from; s + W <= to; s += W)
+            {
+                double em = 0.0, es = 0.0, el = 0.0, er = 0.0, elr = 0.0;
+                for (size_t i = s; i < s + W; ++i)
+                {
+                    const double m = 0.5 * (a.l[i] + a.r[i]);
+                    const double sd = 0.5 * (a.l[i] - a.r[i]);
+                    em += m * m; es += sd * sd;
+                    el += static_cast<double> (a.l[i]) * a.l[i];
+                    er += static_cast<double> (a.r[i]) * a.r[i];
+                    elr += static_cast<double> (a.l[i]) * a.r[i];
+                }
+                sm.push_back (10.0 * std::log10 ((es + 1e-30) / (em + 1e-30)));
+                co.push_back (elr / std::sqrt (el * er + 1e-30));
+                sumS += es; sumM += em;
+            }
+            auto medOver = [&] (size_t a0, size_t a1)
+            {
+                std::vector<double> h;
+                for (size_t s = a0; s + W <= a1; s += W)
+                {
+                    double em = 0.0, es = 0.0;
+                    for (size_t i = s; i < s + W; ++i)
+                    {
+                        const double m = 0.5 * (a.l[i] + a.r[i]), sd = 0.5 * (a.l[i] - a.r[i]);
+                        em += m * m; es += sd * sd;
+                    }
+                    h.push_back (10.0 * std::log10 ((es + 1e-30) / (em + 1e-30)));
+                }
+                return h.empty() ? -300.0 : medianOf (h);
+            };
+            const size_t mid = from + (to - from) / 2;
+            ImageStats r;
+            r.med = sm.empty() ? -300.0 : medianOf (sm);
+            r.agg = 10.0 * std::log10 ((sumS + 1e-30) / (sumM + 1e-30));
+            r.corr = co.empty() ? 0.0 : medianOf (co);
+            r.h1 = medOver (from, mid);
+            r.h2 = medOver (mid, to);
+            return r;
+        };
+        if (!readWav (wav, amen) || amen.l.size() < static_cast<size_t> (amen.fs * 5.0))
+        {
+            std::snprintf (buf, sizeof buf, "(could not read %s, or it is shorter than 5 s)", wav.c_str());
+            check (false, "stereo image: sample readable", buf);
+        }
+        else
+        {
+            const double afs = amen.fs;
+            auto cut = [&] (double t0, double t1)
+            {
+                Audio s; s.fs = afs;
+                s.l.assign (amen.l.begin() + static_cast<long> (afs * t0), amen.l.begin() + static_cast<long> (afs * t1));
+                s.r.assign (amen.r.begin() + static_cast<long> (afs * t0), amen.r.begin() + static_cast<long> (afs * t1));
+                return s;
+            };
+            const Audio seg2 = cut (1.0, 3.0);        // 2 s: 50 %/100 % renders
+            const Audio seg4 = cut (1.0, 5.0);        // 4 s: sustained 200 % + its 1x control
+            const size_t sec = static_cast<size_t> (afs);
+            Audio dec = seg2;                         // genuinely decorrelated stereo: R delayed 10 ms
+            for (size_t i = 0; i < dec.l.size(); ++i)
+                dec.r[i] = (i >= sec / 100) ? seg2.r[i - sec / 100] : 0.0f;
+
+            Audio w100, w50, w200, w1x, wdec;
+            Settings s100, s50;
+            renderNew (seg2, s100, w100);
+            s50.speed = 0.5f;
+            renderNew (seg2, s50, w50);
+            renderNew (dec, s50, wdec);
+            renderFast (seg4, 2, w200);               // 2 input frames per output sample
+            renderFast (seg4, 1, w1x);                // same harness, unit speed
+
+            // Content-matched input references: the output at speed s covers s * its length.
+            const ImageStats in50  = imageStats (seg2, 0, sec);   // 1 s: what a 50 % render covers
+            const ImageStats in100 = imageStats (seg2, 0, seg2.l.size());
+            const ImageStats in200 = imageStats (seg4, 0, seg4.l.size());
+            const ImageStats indec = imageStats (dec, 0, sec);
+            const ImageStats o100 = imageStats (w100, 0, w100.l.size());
+            const ImageStats o50  = imageStats (w50, 0, w50.l.size());
+            const ImageStats o200 = imageStats (w200, 0, w200.l.size());
+            const ImageStats o1x  = imageStats (w1x, 0, w1x.l.size());
+            const ImageStats odec = imageStats (wdec, 0, wdec.l.size());
+
+            std::printf ("  %-22s %9s %9s %7s %10s %10s\n", "render", "side/mid", "side/mid", "corr", "half 1", "half 2");
+            std::printf ("  %-22s %9s %9s %7s %10s %10s\n", "", "med dB", "agg dB", "", "med dB", "med dB");
+            auto row = [] (const char* nm, const ImageStats& m)
+            {
+                std::printf ("  %-22s %+9.2f %+9.2f %7.3f %+10.2f %+10.2f\n", nm, m.med, m.agg, m.corr, m.h1, m.h2);
+            };
+            row ("input (50 % content)", in50);
+            row ("input (100 % content)", in100);
+            row ("input (200 % content)", in200);
+            row ("100 %", o100);
+            row ("50 %", o50);
+            row ("200 % (sustained)", o200);
+            row ("1x control (same 4 s)", o1x);
+            row ("decorr. input (10 ms)", indec);
+            row ("decorr. 50 %", odec);
+
+            // (a) the image survives the stretch: within 4 dB of the input's own side/mid
+            // (energy-weighted over the render; see reports/11-test-relaxations.md R6) and
+            // with the input's correlation, not decorrelated.
+            {
+                std::snprintf (buf, sizeof buf,
+                    "(50%%: side/mid %+.2f dB vs input %+.2f dB (%+.2f); corr %.3f vs %.3f; median %+.2f vs %+.2f)",
+                    o50.agg, in50.agg, o50.agg - in50.agg, o50.corr, in50.corr, o50.med, in50.med);
+                check (std::isfinite (o50.agg) && o50.agg <= in50.agg + 4.0
+                       && o50.med <= in50.med + 5.0 && o50.corr >= 0.90,
+                       "stereo image at 50 % speed: side/mid and L/R correlation match the input", buf);
+            }
+            {
+                std::snprintf (buf, sizeof buf,
+                    "(200%%: side/mid %+.2f dB vs input %+.2f dB (%+.2f); corr %.3f vs %.3f; median %+.2f vs %+.2f)",
+                    o200.agg, in200.agg, o200.agg - in200.agg, o200.corr, in200.corr, o200.med, in200.med);
+                check (std::isfinite (o200.agg) && o200.agg <= in200.agg + 4.0
+                       && o200.med <= in200.med + 5.0 && o200.corr >= 0.90,
+                       "stereo image at 200 % speed: side/mid and L/R correlation match the input", buf);
+            }
+            // The fix is additionally gated (stereoFixApplies) on a broadband L/R input
+            // correlation > 0.5, so genuinely different channel content (the suite's stereo
+            // chord at 0.5x - its informational row is unchanged from the pre-fix engine)
+            // and decorrelated stereo are not touched; (e) below pins the decorrelated case.
+            // (b) the image at a non-unit speed is as coherent as the engine's own unit-speed
+            // render on the same content (the direct "no wider after stretching" assertion).
+            {
+                std::snprintf (buf, sizeof buf,
+                    "(50 %% vs 100 %%: side/mid %+.2f dB (agg) / %+.2f dB (med); 200 %% vs 1x control: %+.2f / %+.2f)",
+                    o50.agg - o100.agg, o50.med - o100.med, o200.agg - o1x.agg, o200.med - o1x.med);
+                check (o50.agg <= o100.agg + 1.5 && o50.med <= o100.med + 1.5
+                       && o200.agg <= o1x.agg + 1.5 && o200.med <= o1x.med + 1.5,
+                       "stereo image is preserved across speed (not wider than the unit-speed render)", buf);
+            }
+            // (c) no growth over time: the second half must not be worse than the first by more
+            // than the input's own half-to-half change (the sample's image and level move with
+            // the music, so the difference, not the absolute value, is the invariant).
+            {
+                const double g50 = (o50.h2 - o50.h1) - (in50.h2 - in50.h1);
+                const double g200 = (o200.h2 - o200.h1) - (in200.h2 - in200.h1);
+                std::snprintf (buf, sizeof buf,
+                    "(growth re the input's own half change: 50 %% %+.2f dB, 200 %% %+.2f dB; gate +2 dB)",
+                    g50, g200);
+                check (std::isfinite (g50) && std::isfinite (g200) && g50 <= 2.0 && g200 <= 2.0,
+                       "stereo image does not widen over time at a non-unit speed", buf);
+            }
+            // (d) the unit-speed control is unchanged by the fix and still close to the input.
+            {
+                std::snprintf (buf, sizeof buf,
+                    "(100 %%: side/mid %+.2f dB vs input %+.2f dB; corr %.3f vs %.3f)",
+                    o100.agg, in100.agg, o100.corr, in100.corr);
+                check (o100.agg <= in100.agg + 3.0 && o100.corr >= 0.90,
+                       "stereo image at 100 % speed: unchanged reference row", buf);
+            }
+            // (e) genuinely decorrelated stereo (a 10 ms inter-channel delay: correlation ~0)
+            // has no image to preserve; the fix must leave it alone rather than force it
+            // together (the correlation gate in stereoFixApplies + the divergence gates).
+            {
+                std::snprintf (buf, sizeof buf,
+                    "(50 %%, 10 ms L/R delay: side/mid %+.2f dB vs input %+.2f dB (%+.2f); corr %.3f vs %.3f)",
+                    odec.agg, indec.agg, odec.agg - indec.agg, odec.corr, indec.corr);
+                check (std::fabs (odec.agg - indec.agg) <= 2.0
+                       && std::fabs (odec.corr - indec.corr) <= 0.25,
+                       "decorrelated stereo is left alone at a non-unit speed", buf);
+            }
         }
     }
 

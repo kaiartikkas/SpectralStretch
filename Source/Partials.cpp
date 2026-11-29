@@ -12,8 +12,16 @@
 //   6   envelopeLock()         Shaping.cpp (short-window energy lock)
 //   6b  appendClonePeaks()     Partials.cpp (task 03: clone ghost peaks, slot-budgeted)
 //   7   trackPartials()        Partials.cpp
+//   7b  coupleStereoFrequencies() Partials.cpp (task 16: common L/R frequency per matched pair)
 //   8   updateRotors()         Partials.cpp (phase lock, amplitude steps; release hook)
+//   8b  lockStereoImage()      Partials.cpp (task 16: measured L/R relative phase per pair)
 //   9   updateNoise()          Analysis.cpp
+//
+// (task 16) The pipeline runs in two passes over the channels so both channels' steps 1-9
+// complete before either channel's step 8: the peak list of each channel is staged in the
+// Channel between the passes, and step 7b couples matched L/R partial frequencies while step
+// 8b restores their measured relative phase. At speed 1 both are skipped and the two-pass
+// split is bit-identical to the old one.
 // ----------------------------------------------------------------------------
 
 #include "SpectralEngine.h"
@@ -24,7 +32,11 @@ namespace ss
 {
 
 // --------------------------------------------------- analysis + tracking
-void SpectralEngine::analyseAndPrepare (Channel& ch, double center, double nCenter, const Params& p)
+// Steps 1-7 for one channel. When `stage` is set, the resulting peak list is also staged in
+// `ch` so it survives the other channel's analysis (the pk* arrays are shared scratch); the
+// rotor update (step 8) and step 9 then run later, from the staging (see stereoFixApplies()).
+// At the default speed `stage` is false and this is the original single-pass step 1-7 code.
+void SpectralEngine::analyseFrame (Channel& ch, double center, const Params& p, bool stage)
 {
     loadFrameN (ch, center, N, window.data(), frame.data(), p.interpolation);
     fft.forward (frame.data(), re.data(), im.data());
@@ -51,8 +63,55 @@ void SpectralEngine::analyseAndPrepare (Channel& ch, double center, double nCent
     // cloneAmount == 0 returns np unchanged (no ghost spawn: the exact no-op path).
     np = appendClonePeaks (np, p);
     trackPartials (ch, np, p);
-    updateRotors (ch, np, p);
-    updateNoise (ch, np, center, nCenter, p);
+    ch.npPeaks = np;
+    if (stage)
+        stagePeaks (ch, np);
+}
+
+// (task 16) Keep the step-1..7 peak list of `ch` in the channel (staged), so the other
+// channel's analysis cannot overwrite it.
+void SpectralEngine::stagePeaks (Channel& ch, int np)
+{
+    ch.npPeaks = np;
+    // step 6's per-half-octave envelope-lock gains are shared scratch; keep this channel's.
+    for (int b = 0; b <= nEnv; ++b)
+        ch.stEnvGain[static_cast<size_t> (b)] = envGain[static_cast<size_t> (b)];
+    for (int j = 0; j < np; ++j)
+    {
+        const size_t sj = static_cast<size_t> (j);
+        ch.stFreq[sj] = pkFreq[sj];
+        ch.stAmp[sj]  = pkAmp[sj];
+        ch.stCr[sj]   = pkCr[sj];
+        ch.stCi[sj]   = pkCi[sj];
+        ch.stGate[sj] = pkGateTarget[sj];
+        ch.stBand[sj] = pkBand[sj];
+        ch.stSlot[sj] = pkSlot[sj];
+        ch.stBorn[sj] = pkBorn[sj];
+        ch.stGhost[sj] = pkGhost[sj];
+    }
+}
+
+// (task 16) Copy a staged peak list back into the shared scratch for updateRotors (step 8,
+// which is otherwise unchanged). A pure float/int copy, so at speed 1 the render is
+// bit-identical to the single-pass pipeline.
+void SpectralEngine::restorePeaks (Channel& ch)
+{
+    const int np = ch.npPeaks;
+    for (int b = 0; b <= nEnv; ++b)
+        envGain[static_cast<size_t> (b)] = ch.stEnvGain[static_cast<size_t> (b)];
+    for (int j = 0; j < np; ++j)
+    {
+        const size_t sj = static_cast<size_t> (j);
+        pkFreq[sj] = ch.stFreq[sj];
+        pkAmp[sj]  = ch.stAmp[sj];
+        pkCr[sj]   = ch.stCr[sj];
+        pkCi[sj]   = ch.stCi[sj];
+        pkGateTarget[sj] = ch.stGate[sj];
+        pkBand[sj] = ch.stBand[sj];
+        pkSlot[sj] = ch.stSlot[sj];
+        pkBorn[sj] = ch.stBorn[sj];
+        pkGhost[sj] = ch.stGhost[sj];
+    }
 }
 
 // Steps 1-3: local maxima above the built-in gate (~-90 dBFS), sidelobe rejection, keep the
@@ -402,6 +461,226 @@ void SpectralEngine::trackPartials (Channel& ch, int np, const Params& p)
         }
     }
     ch.loopCount = std::min (newLoop, kMaxPartials);
+}
+
+// (task 16) Does the stereo fix apply to this hop? Not at unit speed: the step-8 phase lock is
+// already active there, the image is preserved, and the default render must stay bit-identical
+// (no staging, no coupling). Not either when a feature deliberately diverges the channels:
+// refractor's seeded per-slot detune, clone-spread ghosts, phase decorrelation. Every other
+// control (pitch, formant, gate, blur, pluck, comb, limiter, tilt, release) acts identically
+// on both channels and keeps working with the fix.
+//
+// And only for a *shared-content* pair: an "image" is a small difference between two nearly
+// identical channels. If L and R carry genuinely different material (e.g. two different
+// chords hard-panned apart - the suite's stereo-chord probe) there is no image to preserve,
+// and pairing their peaks would couple unrelated partials (measured: it detuned adjacent
+// notes and cost that informational 0.5x render 3.9 dB of SNR). The short broadband input
+// correlation separates the two cleanly: a tiny image (a level difference or a sub-ms delay)
+// stays ~0.99, independent notes ~0, and even a 10 ms delayed copy of this break is -0.48
+// (the delay is longer than the material's correlation time) - i.e. already decorrelated
+// stereo, which the fix deliberately leaves alone.
+bool SpectralEngine::stereoFixApplies (const Params& p) const noexcept
+{
+    if (std::fabs (std::fabs (effSpeed) - 1.0) < 0.01) return false;
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wfloat-equal"
+    // Host-supplied "feature off" APVTS values (exactly 0.0): intentional float comparisons,
+    // same convention as updateRotors' needRatio / pluck guards.
+    const bool diverges = (p.refractor != 0.0f) || (p.phaseDecorrelation != 0.0f)
+                          || (p.cloneAmount > 0.0f && p.cloneSpread != 0.0f);
+#pragma GCC diagnostic pop
+    if (diverges) return false;
+    // A full 4096-sample verdict needs 2048 samples of history; on a shorter window the
+    // estimate is noisier (and the stereo-chord probe's short windows reach ~0.54), so the
+    // first ~45 ms of a render demand a much tighter 0.8 before switching the fix on.
+    const float corr = lrCorrelation();
+    return corr > (writeCount >= 2048 ? 0.5f : 0.8f);
+}
+
+// (task 16) Normalised broadband L/R correlation over the last 4096 input samples (the
+// history is already there; ~8 Mflop/s, i.e. ~0.1 % of one core). Identical channels give
+// exactly 1.0 (the same samples), so a mono input always passes. 4096 samples (~85 ms) is
+// long enough that two different note sets (the suite's stereo-chord probe, notes 20-43 Hz
+// apart) measure below ~0.1, while a tiny image of the drum break stays above 0.98; a 1024
+// window is too short (the chord's windows reach +-0.54).
+float SpectralEngine::lrCorrelation() const noexcept
+{
+    if (nCh < 2 || writeCount < 256) return 0.0f;   // no verdict from a tiny window
+    const int64_t avail = std::min<int64_t> (writeCount, 4096);
+    double lr = 0.0, ll = 0.0, rr = 0.0;
+    for (int64_t i = 1; i <= avail; ++i)
+    {
+        const size_t idx = static_cast<size_t> ((writeCount - i) & mask);
+        const double l = chan[0]->buf[idx];
+        const double r = chan[1]->buf[idx];
+        lr += l * r; ll += l * l; rr += r * r;
+    }
+    const double den = std::sqrt (ll * rr);
+    return den > 1.0e-30 ? static_cast<float> (lr / den) : 0.0f;
+}
+
+// Step 7b (task 16): stereo frequency coupling of matched L/R partials.
+//
+// The partial FREQUENCIES are a property of the source, not of a channel: a small input
+// stereo image (a level difference, a sub-ms inter-channel delay) lives in the per-partial
+// amplitude and measured phase, not in the frequency. While the step-8 phase lock is active
+// (speed == 1) each channel's rotor is pulled onto its own measured phase every hop, which
+// also absorbs that channel's sub-bin frequency-estimate error. The lock must be released
+// for any speed != 1 (the analysis phase advances at speed*f while the rotor has to advance
+// at f), and then each channel free-runs at its own estimate. The L/R estimates differ by a
+// fraction of a bin; that difference integrates over thousands of hops into a large relative
+// phase drift. Measured on tests/data/prog-amen-8a.wav at 50 % speed (bank 512, residual 0):
+// side/mid -23.6 -> -3.5 dB, L/R correlation 0.994 -> 0.385. A mono input (L == R, hence
+// BIT-identical estimates) cannot show it.
+//
+// The fix couples only the frequencies here: pair peaks across the two ascending lists with a
+// merge walk (tolerance ~1 bin / ~1 %) and give both the amplitude-weighted common frequency.
+// Amplitudes and measured phases are untouched. The phase lock is NOT re-enabled (it would
+// pitch-shift by the speed factor) and the phases are NOT averaged here (that would collapse
+// the image). Measured: this alone removes the continuous L/R rate drift but not the
+// per-birth phase resets that dominate the same material, which is what step 8b
+// (lockStereoImage) restores from the measured relative phase.
+//
+// Gated by stereoFixApplies() (speed ~1, a deliberate channel divergence, or a decorrelated
+// input skip the whole two-pass path: bit-identical defaults). Pitch/formant/gate/... act
+// identically on both channels, so they do not gate it. Reverse playback (|speed| != 1) is
+// coupled too - the frequency is still a property of the source, not of the playing direction.
+void SpectralEngine::coupleStereoFrequencies (Channel& a, Channel& b, [[maybe_unused]] const Params& p)
+{
+    // (task 16) Called only from renderSample's two-pass branch, i.e. after stereoFixApplies()
+    // has been checked once for this hop (the correlation there is the expensive part).
+    int i = 0, j = 0;
+    while (i < a.npPeaks && j < b.npPeaks)
+    {
+        const float fa = a.stFreq[static_cast<size_t> (i)];
+        const float fb = b.stFreq[static_cast<size_t> (j)];
+        const float tol = std::max (binHz, 0.01f * std::max (fa, fb));   // ~1 bin / ~1 %
+        if (std::fabs (fa - fb) <= tol)
+        {
+            // Identical estimates (a mono input) must stay bit-identical: skip the average
+            // (w*f + w*f)/(2w) is not guaranteed to reproduce f exactly in float.
+            if (fa < fb || fb < fa)
+            {
+                const float wa = a.stAmp[static_cast<size_t> (i)];
+                const float wb = b.stAmp[static_cast<size_t> (j)];
+                const float wsum = wa + wb;
+                const float fc = wsum > 0.0f ? (wa * fa + wb * fb) / wsum
+                                             : 0.5f * (fa + fb);
+                a.stFreq[static_cast<size_t> (i)] = fc;
+                b.stFreq[static_cast<size_t> (j)] = fc;
+            }
+            ++i; ++j;
+        }
+        else if (fa < fb) ++i;
+        else              ++j;
+    }
+}
+
+// Step 8b (task 16): stereo image lock - restore the measured L/R relative phase of matched
+// partial pairs on the free-running rotors.
+//
+// Measured root cause (the frequency coupling alone is not enough): at any speed != 1 the
+// step-8 phase lock is off, so each channel's rotor free-runs from its own measured phase at
+// birth. The two channels' peak trackers are independent, so a partial is (re)born at
+// different hops in L and R, and every birth re-seeds that channel's absolute phase from the
+// analysis frame while the rotor's own phase has advanced at a different rate (the analysis
+// phase advances at speed*f, the rotor at f). One hop of birth-timing difference therefore
+// injects an arbitrary relative phase step between the channels; on a dense drum loop that
+// happens several times per hop and the image fully decorrelates. Coupling the frequencies
+// removes the *continuous* relative-phase drift but not these per-birth resets, and the
+// measured side/mid barely moves (it stays ~-3.6 dB).
+//
+// What survives all of it is the *relative* phase measured in this hop: m_R/m_L is the
+// source's stereo image at the analysis instant. So enforce it once per hop, on the rotor
+// states that are about to be rendered:
+//     z_R = z_L * q,    q = normalize(m_R / m_L)
+// Only R's PHASE is touched; the amplitudes, the rotor rates (already common) and L's
+// absolute phase are untouched, so this is not a phase average and it cannot collapse the
+// image (a mono input gives q == 1 exactly and is skipped bit-identically). q is averaged
+// with a ~kImageSmearSeconds one-pole per R slot before use: the two channels' peak phase
+// estimates each carry sub-bin/neighbour-leakage noise, and imposing the raw per-hop value
+// would modulate the image with that noise (~3 dB of extra side). The state starts at the
+// first hop of each (re)born partial.
+//
+// Gated by stereoFixApplies() (unit speed: the step-8 lock already keeps the image and the
+// render is bit-identical; deliberate channel divergence; decorrelated input). Pitch/
+// formant/gate/... act identically on both channels and keep working (q still carries the
+// image).
+void SpectralEngine::lockStereoImage (Channel& ref, Channel& dst, const Params& p)
+{
+    // (task 16) Called only from renderSample's two-pass branch (stereoFixApplies() is checked
+    // there once per hop; the correlation is the expensive part).
+    const float smear = 1.0f - std::exp (-static_cast<float> (hop)
+                                        / (kImageSmearSeconds * static_cast<float> (fs)));
+    auto& zr = dst.bank.zr;
+    auto& zi = dst.bank.zi;
+    auto& lr = ref.bank.zr;
+    auto& li = ref.bank.zi;
+
+    int i = 0, j = 0;
+    while (i < ref.npPeaks && j < dst.npPeaks)
+    {
+        const float fa = ref.stFreq[static_cast<size_t> (i)];
+        const float fb = dst.stFreq[static_cast<size_t> (j)];
+        const float tol = std::max (binHz, 0.01f * std::max (fa, fb));   // ~1 bin / ~1 %
+        if (std::fabs (fa - fb) <= tol)
+        {
+            const int sa = ref.stSlot[static_cast<size_t> (i)];
+            const int sb = dst.stSlot[static_cast<size_t> (j)];
+            if (sa >= 0 && sb >= 0)
+            {
+                const float ar = ref.stCr[static_cast<size_t> (i)];
+                const float ai = ref.stCi[static_cast<size_t> (i)];
+                const float br = dst.stCr[static_cast<size_t> (j)];
+                const float bi = dst.stCi[static_cast<size_t> (j)];
+                // Identical measured phasors (mono input, L == R): the rotors are already
+                // identical. Skip so the mono path stays bit-identical (and no 1-ulp drift).
+                if (ar < br || br < ar || ai < bi || bi < ai)
+                {
+                    // q = normalize(m_R / m_L) = normalize(conj(m_L) * m_R)
+                    float qr = br * ar + bi * ai;
+                    float qi = bi * ar - br * ai;
+                    const float qn0 = std::sqrt (qr * qr + qi * qi);
+                    if (qn0 > 1.0e-20f)
+                    {
+                        const float inv0 = 1.0f / qn0;
+                        qr *= inv0; qi *= inv0;
+
+                        float& sr = dst.imgCr[static_cast<size_t> (sb)];
+                        float& si = dst.imgCi[static_cast<size_t> (sb)];
+                        uint8_t& ok = dst.imgOk[static_cast<size_t> (sb)];
+                        if (!ok || dst.stBorn[static_cast<size_t> (j)] != 0)
+                        {
+                            sr = qr; si = qi; ok = 1;
+                        }
+                        else
+                        {
+                            sr += smear * (qr - sr);
+                            si += smear * (qi - si);
+                        }
+                        const float qn = std::sqrt (sr * sr + si * si);
+                        if (qn > 1.0e-20f)
+                        {
+                            const float inv = 1.0f / qn;
+                            qr = sr * inv; qi = si * inv;
+                        }
+                        else
+                        {
+                            qr = 1.0f; qi = 0.0f;
+                        }
+
+                        const float zr0 = lr[static_cast<size_t> (sa)];
+                        const float zi0 = li[static_cast<size_t> (sa)];
+                        zr[static_cast<size_t> (sb)] = zr0 * qr - zi0 * qi;
+                        zi[static_cast<size_t> (sb)] = zr0 * qi + zi0 * qr;
+                    }
+                }
+            }
+            ++i; ++j;
+        }
+        else if (fa < fb) ++i;
+        else              ++j;
+    }
 }
 
 // Step 8: rotors / amplitude ramps for every kept peak.

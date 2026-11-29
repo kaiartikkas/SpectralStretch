@@ -144,6 +144,21 @@ void SpectralEngine::allocate (int fftSize)
         ch->envSlow.assign (static_cast<size_t> (nEnv + 1), 0.0f);
         ch->envBelow.assign (static_cast<size_t> (nEnv + 1), 0);         // (task 13)
         ch->gateGain.assign (kMaxPartials, 1.0f);   // (task 05b) open (no gate)
+        // (task 16) step-8 staging of the channel's step-1..7 peak list (M peaks max)
+        ch->npPeaks = 0;
+        ch->stFreq.assign (maxPk, 0.0f);
+        ch->stAmp.assign (maxPk, 0.0f);
+        ch->stCr.assign (maxPk, 0.0f);
+        ch->stCi.assign (maxPk, 0.0f);
+        ch->stGate.assign (maxPk, 1.0f);
+        ch->stEnvGain.assign (static_cast<size_t> (nEnv + 1), 1.0f);
+        ch->stBand.assign (maxPk, -1);
+        ch->stSlot.assign (maxPk, -1);
+        ch->stBorn.assign (maxPk, 0);
+        ch->stGhost.assign (maxPk, 0);
+        ch->imgCr.assign (kMaxPartials, 1.0f);
+        ch->imgCi.assign (kMaxPartials, 0.0f);
+        ch->imgOk.assign (kMaxPartials, 0);
         ch->noise.init (ringSize);
         // Phase-decorrelation stream: seeded from the engine seed AND the channel index so it is
         // deterministic per seed (same seed -> same jitter) yet independent per channel (L != R).
@@ -256,6 +271,7 @@ void SpectralEngine::resetSynth()
         std::fill (ch.envSlow.begin(), ch.envSlow.end(), 0.0f);
         std::fill (ch.envBelow.begin(), ch.envBelow.end(), 0);           // (task 13)
         std::fill (ch.gateGain.begin(), ch.gateGain.end(), 1.0f);   // (task 05b)
+        std::fill (ch.imgOk.begin(), ch.imgOk.end(), static_cast<uint8_t> (0));   // (task 16)
         ch.orderCount = 0;
         ch.noise.clear();
         ch.comp = 1.0f;
@@ -327,8 +343,40 @@ void SpectralEngine::renderSample (const Params& p, float* wetOut)
             combPhase = std::fmod (combPhase, kTwoPi);
         }
 
-        for (int c = 0; c < nCh; ++c)
-            analyseAndPrepare (*chan[static_cast<size_t> (c)], center, nCenter, p);
+        // (task 16) Default speed and unit-speed-like hops keep the original per-channel
+        // order (steps 1-7 -> 8 -> 9), so the default render is bit-identical and costs the
+        // same. Only a non-unit speed (and no deliberate channel divergence) takes the
+        // two-pass order below: both channels' analyses first (each peak list staged in its
+        // Channel, shared scratch), then the common-frequency coupling (step 7b), then each
+        // rotor update (step 8) and finally the relative-phase image lock (step 8b).
+        const bool stereoFix = (nCh == 2) && stereoFixApplies (p);
+        if (!stereoFix)
+        {
+            for (int c = 0; c < nCh; ++c)
+            {
+                auto& ch = *chan[static_cast<size_t> (c)];
+                analyseFrame (ch, center, p, false);
+                updateRotors (ch, ch.npPeaks, p);
+                updateNoise (ch, ch.npPeaks, center, nCenter, p);
+            }
+        }
+        else
+        {
+            for (int c = 0; c < nCh; ++c)
+            {
+                auto& ch = *chan[static_cast<size_t> (c)];
+                analyseFrame (ch, center, p, true);
+                updateNoise (ch, ch.npPeaks, center, nCenter, p);
+            }
+            coupleStereoFrequencies (*chan[0], *chan[1], p);
+            for (int c = 0; c < nCh; ++c)
+            {
+                auto& ch = *chan[static_cast<size_t> (c)];
+                restorePeaks (ch);
+                updateRotors (ch, ch.npPeaks, p);
+            }
+            lockStereoImage (*chan[0], *chan[1], p);
+        }
 
         hopCounter = 0;
     }
