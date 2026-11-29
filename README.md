@@ -63,7 +63,12 @@ Three things worth knowing before you touch anything:
   blend. Pull Mix down if you want the dry input mixed back in.
 - **Every feature is off or neutral at its default**, so the plugin starts transparent.
 - The displays are read-only: the waveform shows the last 30 seconds of input and the wet
-  signal, and the strip on the right is a scrolling spectrograph.
+  signal, and the strip on the right is a scrolling spectrograph. The waveform's **FOLLOW**
+  button zooms to a live 10 ms window centred on the analysis playhead (the input trace stays
+  visible even when the playhead is deep inside the 30 s history); **A/B WET** overlays the
+  resynthesised output on the input. The traces are drawn as solid filled bands with a 2 px
+  outline, and the full-buffer view scrolls one column at a time, so it stays legible and
+  steady.
 
 Building from source, running the tests and the project layout are covered in
 [DEVELOPING.md](DEVELOPING.md). Cross-platform builds, packaging and the CI setup are in

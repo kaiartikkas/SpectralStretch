@@ -22,12 +22,15 @@ constexpr double kWaveformFollowSeconds = 0.010;
 //     analysis playhead; the playhead stays centred and the waveform scrolls.
 //     The window is clamped at the buffer edges while the history is short.
 //
-// Drawing (task 24): an ANTIALIASED ENVELOPE, not 1-px sticks. The envelope is
-// sampled at every column boundary (sub-column interpolation between the
-// decimated buckets / high-resolution samples), then filled as a Path built
-// from trapezoiids between consecutive boundaries, so the top and bottom edges
-// are continuous curves. Four distinct colours, all opaque (no translucent
-// double stroke):
+// Drawing (task 24, extended by task 27): an ANTIALIASED ENVELOPE, not 1-px
+// sticks. The envelope is sampled at every column boundary (sub-column
+// interpolation between the decimated buckets / high-resolution samples), then
+// filled as a Path built from trapezoiids between consecutive boundaries, so
+// the top and bottom edges are continuous curves, and STROKED with a solid 2-px
+// outline in the same colour (task 27, bug 2: a 2-px minimum band plus the
+// outline make dense/Follow traces read as a solid band, not a hairline).
+// Four distinct colours, all opaque (no translucent double stroke — the
+// outline never introduces a fifth colour):
 //   dry A          UiTheme::accent (magenta)
 //   wet B          0xff38b8ff (blue)
 //   overlap A+B    overlapColour() (a fixed 50/50 mix, drawn where both bodies
@@ -37,9 +40,12 @@ constexpr double kWaveformFollowSeconds = 0.010;
 // The waveform is MONO (the processor pushes the mono mix of L/R).
 //
 // Data comes from SpectralStretchAudioProcessor::getWaveformSnapshot() (the
-// lock-free UI history ring; the engine is only read for the playhead). The
-// 20 Hz timer only repaints; paint() refreshes the snapshot, so the headless
-// GUI tests see the current state after driving processBlock().
+// lock-free UI history ring) plus a small read-only copy of the engine's real
+// 30 s history around the playhead (task 27, bug 1: the Follow window's input A
+// no longer comes from the newest-only hi-res ring, so it survives a
+// mid-history playhead). The 20 Hz timer only repaints; paint() refreshes the
+// snapshot, so the headless GUI tests see the current state after driving
+// processBlock().
 class UiWaveform : public juce::Component,
                    private juce::Timer
 {

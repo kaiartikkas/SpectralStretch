@@ -301,6 +301,17 @@ public:
     // (only the caller's view copy allocates). See EngineCore.cpp.
     void extendWithPlayhead (SpectrumView& v, int historyLength) const noexcept;
 
+    // (task 27) Read-only UI copy of the input history AROUND an absolute input
+    // position: `length` mono-mixed samples starting at `start` (0.5*(L+R), the
+    // same mix the waveform displays). Uses the existing const copyRange, so
+    // ring wrap-around, positions below 0 and positions past the newest input
+    // are already handled (zero-filled). This is what lets the 10 ms Follow
+    // window show A even when the analysis playhead is far behind the newest
+    // input (the UI's high-resolution ring only holds the newest ~4096
+    // samples). Pure read of existing members: no state writes, no non-const
+    // calls, no audio-path involvement (run_tests never calls it).
+    void copyHistoryAt (int64_t start, int length, std::vector<float>& monoOut) const noexcept;
+
     void setSeed (int newSeed, bool force = false);
     void setBankSize (int n) noexcept { bankSize = std::clamp (n, 2, kMaxPartials); }
     void setResidual (float r01) noexcept { residual = std::clamp (r01, 0.0f, 1.0f); }

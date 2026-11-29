@@ -691,6 +691,17 @@ ss::WaveSnapshot SpectralStretchAudioProcessor::getWaveformSnapshot() const
     snap.readPos = meta.readPos;
     snap.effSpeed = meta.effSpeed;
     snap.lagMax = meta.lagMax;
+
+    // (task 27, bug 1) The Follow window draws A from the engine's REAL 30 s
+    // history around the playhead, not from the newest-only hi-res ring: with
+    // the playhead mid-history (slow speed, locate, a full buffer) the ring
+    // has no sample at readPos and A vanished. engine.copyHistoryAt is a const
+    // pure read (copyRange) — no DSP state is written, so the golden audio is
+    // untouched. ~2048 floats at 20 Hz is negligible, and the engine lock is
+    // already held here.
+    const int64_t centre = (int64_t) std::llround (snap.readPos);
+    snap.followStart = centre - (int64_t) (ss::kWaveformFollowCopySamples / 2);
+    engine.copyHistoryAt (snap.followStart, ss::kWaveformFollowCopySamples, snap.followMono);
     return snap;
 }
 

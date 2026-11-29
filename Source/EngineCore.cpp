@@ -576,4 +576,35 @@ void SpectralEngine::extendWithPlayhead (SpectrumView& v, int historyLength) con
         v.historyLength = H;
 }
 
+// ---------------------------------------------------------- read-only UI
+// (task 27) Follow-window input copy: the same const copyRange read as
+// extendWithPlayhead, but anchored at an arbitrary absolute input position
+// instead of the newest sample. `monoOut` is the 0.5*(L+R) mix the waveform
+// draws (mono engines just take channel 0). Pure read: no engine state is
+// written and the audio path never calls it; positions outside the history are
+// zero-filled by copyRange (already the case at the buffer edges).
+void SpectralEngine::copyHistoryAt (int64_t start, int length, std::vector<float>& monoOut) const noexcept
+{
+    const int n = static_cast<int> (std::max (0, length));
+    monoOut.assign (static_cast<size_t> (n), 0.0f);
+    if (n == 0 || chan[0] == nullptr)
+        return;
+
+    std::vector<float> left (static_cast<size_t> (n));
+    copyRange (*chan[0], start, n, left.data());
+
+    if (nCh >= 2 && chan[1] != nullptr)
+    {
+        std::vector<float> right (static_cast<size_t> (n));
+        copyRange (*chan[1], start, n, right.data());
+        for (int i = 0; i < n; ++i)
+            monoOut[static_cast<size_t> (i)] =
+                0.5f * (left[static_cast<size_t> (i)] + right[static_cast<size_t> (i)]);
+    }
+    else
+    {
+        monoOut.swap (left);
+    }
+}
+
 } // namespace ss

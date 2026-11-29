@@ -15,7 +15,13 @@
 > buffer-relative time readout and a contrast-aware playhead, the wet sample is tagged with
 > `SpectralEngine::getReadPos()` (the drifting processor mirror is gone), and the
 > spectrograph keeps its history across resizes, is mono, resolves sub-row and follows
-> `renderFreq` (§4b, §9). No engine DSP line changed in task 24. The frozen specfreeze5
+> `renderFreq` (§4b, §9). No engine DSP line changed in task 24. **Task 27** is another
+> UI/display + read-only-engine-accessor task: the Follow window's input now comes from a
+> small read-only copy of the engine's real 30 s history around the playhead (so A no longer
+> vanishes at a mid-history playhead), the waveform gets a solid 2-px outline and a 2-px
+> minimum band, and full-buffer scrolling is quantised to a whole-column grid (no sub-pixel
+> "spasm"); `SpectralEngine::copyHistoryAt` is a const `copyRange` read, so the audio DSP and
+> the golden baseline are untouched (§4b, §9). The frozen specfreeze5
 > custom UI (`Source/Ui*.*`) remains reference only (Appendix §5). The engine sections below
 > are authoritative.
 >
@@ -104,10 +110,10 @@ are the test tools):
 | `UiGroupCard.{h,cpp}` | (task 21) one functional-group card | bordered panel + header strip (`<groupID>_header`), hero tick, children = that group's controls |
 | `UiEditor.{h,cpp}` | (task 18/19/20/21) the real editor | horizontal header + waveform + spectrograph + fixed `dial_zone` container; one bound control per APVTS parameter (`setComponentID(paramID)`), tooltips, readouts, paint |
 | `UiEditorLayout.cpp` | (task 21) dial-zone packing | 658x305 fixed zone from the 800x450 baseline; four card columns, content-sized cards, dials fixed at 96/72/60/48; displays absorb all extra window space |
-| `UiHistory.h` | (task 22) UI-only waveform history, lock-free | 4096-bucket min/max envelope over the engine's 30 s horizon + 4096-sample high-resolution recent rings; audio thread is the only writer, every value is a relaxed/acquire-release `std::atomic` (no audio-thread lock); `getSnapshot` copies for the message thread |
-| `UiWaveform.{h,cpp}`, `UiWaveformEnvelope.cpp` | (task 22, reworked 24) input history + playhead + A/B + Follow | whole used buffer mapped to width (no zoom), one fixed **10 ms** `followPlayhead` window, buffer-relative readout `t <pos> s / <30 s>`, `showWet` A/B overlay drawn as one antialiased envelope in four opaque colours (dry A / wet B / a real 50/50 mixed overlap / a white-or-black contrast playhead), faint ASCII `WARMING UP` until the 30 s history is full; repaints at 20 Hz, paint() refreshes the snapshot. `UiWaveformEnvelope.cpp` holds the sub-column envelope sampling, the dry/wet/overlap split and the filled envelope Paths |
+| `UiHistory.h` | (task 22; follow copy task 27) UI-only waveform history, lock-free | 4096-bucket min/max envelope over the engine's 30 s horizon + 4096-sample high-resolution recent rings; task 27 adds `followStart` / `followMono`, a ~2048-sample read-only copy of the engine's real history around the playhead (filled by `SpectralEngine::copyHistoryAt`) that the Follow window draws A from; audio thread is the only writer, every value is a relaxed/acquire-release `std::atomic` (no audio-thread lock); `getSnapshot` copies for the message thread |
+| `UiWaveform.{h,cpp}`, `UiWaveformEnvelope.cpp` | (task 22, reworked 24, 27) input history + playhead + A/B + Follow | whole used buffer mapped to width (no zoom), one fixed **10 ms** `followPlayhead` window, buffer-relative readout `t <pos> s / <30 s>`, `showWet` A/B overlay drawn as one antialiased envelope in four opaque colours (dry A / wet B / a real 50/50 mixed overlap / a white-or-black contrast playhead), a solid 2-px outline + 2-px minimum band (task 27), a quantised whole-column full-buffer scroll (task 27), faint ASCII `WARMING UP` until the 30 s history is full; repaints at 20 Hz, paint() refreshes the snapshot. `UiWaveformEnvelope.cpp` holds the sub-column envelope sampling, the dry/wet/overlap split and the filled/stroked envelope Paths |
 | `UiSpectrograph.{h,cpp}` | (task 22, reworked 24) colour spectrogram strip | rolling image trail, **1 column per 20 Hz tick, as wide as the plot, capped at `kTrailMax = 2208` px (110.4 s)**, history kept right-aligned across resizes (rows resampled); partials drawn with sub-row weighting from `PartialInfo::renderFreq`, mono per-row maximum over the channels, bilinear upsampled to the plot; display-only `displayTilt` control (+/- 3 dB/oct, range ±12, stable IDs `displayTilt`/`displayTiltDown`/`displayTiltUp`); never writes `spectralTilt` |
-| `gui_tests.cpp` | (task 18/19/20/21/22/24) headless GUI contract | editor/params/types/combo-sync/tooltips/hierarchy/arcs/hero style/units/displays/**groups + containment**/geometry/no-zoom/ASCII + **spectrograph colour + display-tilt pixels (audio param unchanged) + waveform warming/playhead/follow-centre/A-B blend** + **task 24 items 1–12** (FFT-change envelope/A+B, sub-column continuity, 10 ms window, clamped readout vs drawn playhead, contrast playhead, lag-0 A/B alignment + injected mis-tag, four colours, trail history across resizes + width cap, continuous partial line, mono image, `renderFreq` octave, vibrato trace correlation) + advisory PNG snapshots (incl. a 1120x640 overlay) |
+| `gui_tests.cpp` | (task 18/19/20/21/22/24/27) headless GUI contract | editor/params/types/combo-sync/tooltips/hierarchy/arcs/hero style/units/displays/**groups + containment**/geometry/no-zoom/ASCII + **spectrograph colour + display-tilt pixels (audio param unchanged) + waveform warming/playhead/follow-centre/A-B blend** + **task 24 items 1–12** (FFT-change envelope/A+B, sub-column continuity, 10 ms window, clamped readout vs drawn playhead, contrast playhead, lag-0 A/B alignment + injected mis-tag, four colours, trail history across resizes + width cap, continuous partial line, mono image, `renderFreq` octave, vibrato trace correlation) + **task 27 items 1–3** (mid-history Follow A from the engine copy + its amplitude at readPos, dense-Follow filled band / >= 2 px thickness, quantised monotone full-buffer scroll with zero translation residual) + advisory PNG snapshots (incl. a 1120x640 overlay and a mid-history Follow) |
 
 The fork now **has** the fresh `Ui*` files above. The frozen specfreeze5 UI
 (`UiTheme`, `UiControls`, `UiEditor`, `UiSpectrum`, `UiPlayhead`) remains reference only and
@@ -798,7 +804,11 @@ from four small UI modules and adds no engine code:
   sampled at every column boundary — sub-column interpolation between decimated buckets
   for the whole buffer, between high-resolution samples for Follow — and filled as a Path
   built from trapezoiids between consecutive boundaries, so the top/bottom edges are
-  continuous curves (`UiWaveformEnvelope.cpp`). **Four opaque colours, exactly:**
+  continuous curves (`UiWaveformEnvelope.cpp`). (task 27) Every band is at least **2 px**
+  tall and each region is also **stroked** with a solid 2-px outline in its own colour, so a
+  dense/high-frequency trace — in Follow the 10 ms window makes the envelope the waveform
+  itself, a near-vertical zig-zag whose per-column ribbon is sub-pixel wide — reads as a
+  solid, legible band instead of a hairline. **Four opaque colours, exactly:**
   dry **A** = `UiTheme::accent` (magenta), wet **B** = `0xff38b8ff` (blue), their true
   row-overlap **A+B** = `UiWaveform::overlapColour()`, a fixed 50/50 mix (a genuine third
   colour: where both bodies cover a row, the column is split into disjoint dry-only /
@@ -811,18 +821,37 @@ from four small UI modules and adds no engine code:
   plus `FULL BUFFER` / `FOLLOW 10 ms`. `followPlayhead` toggles one fixed **10 ms** window
   (`round(fs · 0.010)`, 480 samples at 48 kHz) centred on the playhead; the playhead stays
   centred and the waveform scrolls, with the window clamped at the buffer edges while the
-  history is short. The playhead is **white normally and black when it crosses a bright
+  history is short. (task 27) In Follow, **A is read from the engine's real 30 s history**
+  around the playhead (a read-only ~2048-sample mono copy, `SpectralEngine::copyHistoryAt`,
+  `WaveSnapshot::followStart/followMono`), not from the newest-only high-resolution ring —
+  otherwise a mid-history playhead (slow speed, locate, a full buffer: the user's
+  `FOLLOW 10 ms`, `t 9.05 s / 30.00 s`) had no A samples and the dry trace vanished. B is
+  generated at the playhead, so its tags are always around it and B keeps the ring path.
+  In FULL BUFFER the window is **quantised to a whole-column grid** anchored at the buffer
+  head (one column = `span / width` samples, the span is a few buckets short of the
+  decimated ring): consecutive 20 Hz frames are identical until a column boundary is
+  crossed and then translate by exactly one column, so the trace scrolls monotonically
+  instead of shifting by a sub-pixel amount and flipping bucket weights every frame (the
+  old visible "spasm"). The playhead is **white normally and black when it crosses a bright
   filled area**: `computeColumns` composites the drawn column's coverage-weighted
   perceived brightness (0..1) and flips at 0.28 — a quiet trace (~0.05) keeps a white
   playhead, a loud filled trace (~0.5) gets a black one. While the used history is shorter
   than the 30 s capacity the display maps the available buffer to the full width and draws
   a faint (alpha 0.35) ASCII `WARMING UP` caption in the header, never over the trace.
-* **Waveform history (task 22; wet tagging fixed by task 24).** Copying the full 30 s
-  history every UI frame is too heavy, so `UiHistory` keeps a decimated min/max envelope
-  (4096 buckets over the whole horizon, `bucketSize = ceil(lagMax/4096)`) plus a
-  4096-sample high-resolution recent ring used for the 10 ms Follow window. The input (A)
-  and the wet output (B) are both pushed from `processBlock` (the input before rendering,
-  the wet component after) without changing the audio output. **The wet sample is tagged
+* **Waveform history (task 22; wet tagging fixed by task 24; follow copy task 27).** Copying
+  the full 30 s history every UI frame is too heavy, so `UiHistory` keeps a decimated min/max
+  envelope (4096 buckets over the whole horizon, `bucketSize = ceil(lagMax/4096)`) plus a
+  4096-sample high-resolution recent ring. The input (A) and the wet output (B) are both
+  pushed from `processBlock` (the input before rendering, the wet component after) without
+  changing the audio output. (task 27) Follow's **A** additionally comes from
+  `SpectralEngine::copyHistoryAt(start, length, monoOut)` — a **const pure read** of the
+  engine's real circular history around `readPos` (the existing `copyRange`, so wrap-around
+  and the buffer edges are handled/zero-filled). The processor fills
+  `WaveSnapshot::followStart/followMono` (~2048 mono samples) while it already holds
+  `engineLock` for the playhead metadata. That fixes A vanishing at a mid-history playhead —
+  the hi-res ring only holds the newest ~4096 samples, so it had nothing at `readPos`. The
+  copy costs ~2 k floats at 20 Hz and touches no DSP state (`run_tests` never calls it; the
+  golden render is unchanged). **The wet sample is tagged
   with `SpectralEngine::getReadPos()` read immediately BEFORE `renderSample()`** — the
   analysis position that sample renders, which `resetSynth()` (also reached from
   `commitFftChange()`) re-syncs. There is deliberately **no processor-side playhead
@@ -883,10 +912,19 @@ mis-tag that must (and does) move the peak, the four defined opaque colours with
 translucent pixel plus the mono (pan-invariant) waveform mix, the trail history across
 wider/narrower/capped resizes, the continuous
 partial line and gap-free monotone pitch ramp, the mono image from a hard-right-only
-source, the `renderFreq` octave, and the vibrato trace correlation. It renders 800x450 /
+source, the `renderFreq` octave, and the vibrato trace correlation. Task 27 adds three more
+hard gates: Follow at speed 0.5 mid-history (12-16 s of 30) shows A from the engine copy AND
+B, with A's peak matching the input ramp at `readPos` (A only comes from the newest-only
+hi-res ring before the fix, so the gate fails when the copy is disabled); a dense 6 kHz
+Follow signal paints >= 20 % of the plot with every column >= 2 px thick (and a nearly flat
+50 Hz Follow trace is still >= 2 px); and 40 consecutive
+512-sample frames of a full-buffer AM tone best-shift by 0 or 1 column with a **zero**
+translation residual (the old continuous mapping left a 1.9e-4 residual on non-moving
+frames). It renders 800x450 /
 1120x640 / 1600x900 Images and writes advisory PNG snapshots to
 `build/gui-snapshots/editor_<w>x<h>.png` (plus `editor_1120x640_overlay.png`, an A+B
-overlay with the mixed colour and a tilted spectrograph); the files are deleted first so
+overlay with the mixed colour and a tilted spectrograph, and `editor_1120x640_follow_mid.png`,
+Follow at ~12 s of 30 with A and B both visible); the files are deleted first so
 repeated runs do not concatenate PNGs, and only the overlay's three colours are
 pixel-gated (the snapshots themselves stay advisory).
 
@@ -1902,6 +1940,40 @@ that size (~0.2–0.5 s @ 48 kHz for a 2–4 s signal), not ~20 s.
 
 ## 9. Known issues & parked work
 
+* **Fork task 27 (2026-11-29) — waveform Follow-A, legibility, scroll jitter (FIXED; no DSP
+  change).** Three DAW reports after task 24. (1) In `FOLLOW 10 ms` with the playhead at
+  `t 9.05 s / 30.00 s` only the wet (B) trace was visible; (2) the wet trace was a hairline
+  over dense material; (3) full-buffer scrolling "spasmed" instead of scrolling smoothly.
+  **Root causes.** (1) The Follow window centred on `readPos`, but BOTH A and B were read
+  from the UI's 4096-sample high-resolution rings. B is tagged at the playhead it
+  reconstructs, so its tags are always around `readPos`; A's tags are the newest INPUT
+  samples, so at a mid-history playhead A had no samples at all (measured pre-fix: A
+  **0/646** columns at 15.49 s of 30). (2) In Follow the 10 ms window makes the envelope the
+  waveform itself: a dense/high-frequency signal is a near-vertical zig-zag whose per-column
+  trapezoid is sub-pixel wide (a 6 kHz tone painted **0.5 %** of the plot, ~0.14 coverage per
+  row, and a flat band was only 1 px). (3) FULL BUFFER mapped `[written-used, written)`
+  continuously, so every 20 Hz frame moved the trace by a fraction of a pixel and flipped
+  the bucket-interpolation weights — a 1.9e-4 L1 residual even when the head had not
+  crossed a column.
+  **Fixes.** (1) `SpectralEngine::copyHistoryAt(start, length, monoOut)` (a const pure read
+  of the existing `copyRange`) + `WaveSnapshot::followStart/followMono`
+  (`ss::kWaveformFollowCopySamples = 2048`) filled by `getWaveformSnapshot()` under the
+  engine lock; `envelopeAt()` draws Follow's A from it (B keeps the tag path; the hi-res
+  ring remains the fallback at the buffer edges). (2) `bandToPixels` enforces a 2-px
+  minimum band and each split region is filled AND stroked with a 2-px pen in its own
+  contract colour, so steep/thin envelope ribbons become solid lines without a fifth colour.
+  (3) `computeColumns` quantises the full-buffer window to a whole-column grid anchored at
+  the head (`span = perColumn*width`, `start = head - span`, span capped a few buckets short
+  of the 4096-bucket ring so the oldest column cannot fall out between moves).
+  **Measured / gates** (`gui_tests`, 255 → **268 ok**): mid-history Follow A **646/646**
+  columns (B **325/646**), A peak **0.266** vs the input ramp **0.250** at `readPos`
+  (end-of-history 0.466 vs 0.450); dense 6 kHz Follow paints **24.8 %** of the plot with a
+  minimum column thickness of **19 px**, and a nearly flat 50 Hz Follow trace is still
+  **4 px** thick; 40 frames × 512 samples give **9** one-column moves, best shift always
+  0/1 and **0.00000000** residual after the shift (pre-fix 1.9e-4 / 5.7e-3 with every frame
+  moving). No engine DSP changed: the oracle stays 0 FAIL, the golden
+  `tests/reconstruction-baseline.txt` is byte-identical and the installed
+  `~/.vst3/SpectralStretch.vst3` payload equals the Release artefact.
 * **Fork task 24 (2026-11-29) — GUI waveform + spectrograph fixes (no engine change).**
   User report: the waveform disappears when FFT Size leaves Auto; it looks like a staircase;
   Follow's 1 ms window is too short; the time readout grows forever; the playhead has no

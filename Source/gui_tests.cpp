@@ -2394,6 +2394,320 @@ int main()
         paintToImage (*wave);
     }
 
+    //======================================================================
+    // 10. Task 27 — the three reported waveform bugs, each with a strict
+    //     data/pixel gate.
+    //       (1) Follow lost the input A when the playhead was mid-history;
+    //       (2) traces were a 1-px hairline on dense material;
+    //       (3) full-buffer scrolling spasmed (sub-pixel/bucket flip).
+    restoreDefaults();
+    editor->setSize (1120, 640);
+
+    //----------------------------------------------------------------------
+    // Bug 1: Follow + speed 0.5 + a full 30 s history => the playhead is at
+    // mid-history (the user's `FOLLOW 10 ms`, `t 9.05 s / 30.00 s`). A must
+    // come from the engine's real history around readPos, not the newest-only
+    // hi-res ring, and it must carry the input at readPos (a linear amplitude
+    // ramp identifies the position independently).
+    {
+        setWet (true);
+        setFollow (false);
+        setValue ("speed", 50.0f);                 // 0.5x: the playhead lags
+
+        constexpr float kRampA = 0.05f, kRampB = 0.45f;
+        constexpr double kRampSeconds = 31.0;
+        int64_t rampSamples = 0;
+        auto processRamp = [&] (double seconds)
+        {
+            const double twoPi = juce::MathConstants<double>::twoPi;
+            const double inc = twoPi * 220.0 / kTestSampleRate;
+            const int blocks = (int) ((seconds * kTestSampleRate) / (double) kTestBlock);
+            juce::AudioBuffer<float> buf (2, kTestBlock);
+            juce::MidiBuffer midi;
+            for (int b = 0; b < blocks; ++b)
+            {
+                for (int i = 0; i < kTestBlock; ++i)
+                {
+                    const double t = (double) (rampSamples + i) / kTestSampleRate;
+                    const float a = (float) (kRampA + (kRampB - kRampA)
+                                             * juce::jlimit (0.0, 1.0, t / kRampSeconds));
+                    const float s = a * (float) std::sin (phase + inc * (double) i);
+                    buf.setSample (0, i, s);
+                    buf.setSample (1, i, s);
+                }
+                phase = std::fmod (phase + inc * (double) kTestBlock, twoPi);
+                rampSamples += kTestBlock;
+                proc.processBlock (buf, midi);
+            }
+        };
+
+        auto expectedRamp = [&] (double absoluteSample)
+        {
+            const double t = absoluteSample / kTestSampleRate;
+            return (float) (kRampA + (kRampB - kRampA)
+                            * juce::jlimit (0.0, 1.0, t / kRampSeconds));
+        };
+
+        proc.prepareToPlay (kTestSampleRate, kTestBlock);
+        rampSamples = 0;
+        processRamp (31.0);
+        setFollow (true);
+        paintToImage (*wave);
+
+        const auto midSnap = proc.getWaveformSnapshot();
+        const auto plot = wave->getPlotBounds();
+        const int w = plot.getWidth();
+        const double midSeconds = midSnap.readPos / kTestSampleRate;
+
+        int aMid = 0, bMid = 0;
+        float aPeak = 0.0f;
+        for (int x = 0; x < w; ++x)
+        {
+            if (wave->columnHasA (x)) ++aMid;
+            if (wave->columnHasB (x)) ++bMid;
+            float lo = 0.0f, hi = 0.0f;
+            if (wave->getColumnEnvelope (x, false, lo, hi))
+                aPeak = juce::jmax (aPeak, juce::jmax (std::abs (lo), std::abs (hi)));
+        }
+        const float expectA = expectedRamp (midSnap.readPos);
+
+        check (midSeconds > 5.0 && midSeconds < 29.0,
+               "task27/1: at speed 0.5 with a full 30 s history the playhead is mid-history ("
+                   + juce::String (midSeconds, 2) + " s of 30)");
+        check ((int) midSnap.followMono.size() == ss::kWaveformFollowCopySamples
+                   && (double) midSnap.followStart <= midSnap.readPos
+                   && midSnap.readPos < (double) (midSnap.followStart
+                                                  + (int64_t) midSnap.followMono.size()),
+               "task27/1: the processor copies the engine history around readPos ("
+                   + juce::String ((int) midSnap.followMono.size()) + " samples from "
+                   + juce::String ((double) midSnap.followStart, 0) + ")");
+        check (aMid > (9 * w) / 10 && bMid > w / 3,
+               "task27/1: Follow at mid-history shows A (" + juce::String (aMid) + "/"
+                   + juce::String (w) + " columns) AND B (" + juce::String (bMid) + "/"
+                   + juce::String (w) + ")");
+        std::printf ("info : task27/1 mid-history playhead %.2f s, A %d/%d, B %d/%d, "
+                     "A peak %.3f (ramp at readPos %.3f)\n",
+                     midSeconds, aMid, w, bMid, w, (double) aPeak, (double) expectA);
+        check (std::abs (aPeak - expectA) <= 0.03f + 0.06f * expectA,
+               "task27/1: A is the engine input AT readPos (peak " + juce::String (aPeak, 3)
+                   + " vs the ramp value " + juce::String (expectA, 3) + ")");
+
+        // No regression at the 30 s end: speed 1 keeps the playhead at the head
+        // and A/B must still both be there.
+        setValue ("speed", 100.0f);
+        proc.prepareToPlay (kTestSampleRate, kTestBlock);
+        rampSamples = 0;
+        processRamp (31.0);
+        setFollow (true);
+        paintToImage (*wave);
+        const auto endSnap = proc.getWaveformSnapshot();
+        int aEnd = 0, bEnd = 0;
+        float aPeakEnd = 0.0f;
+        for (int x = 0; x < w; ++x)
+        {
+            if (wave->columnHasA (x)) ++aEnd;
+            if (wave->columnHasB (x)) ++bEnd;
+            float lo = 0.0f, hi = 0.0f;
+            if (wave->getColumnEnvelope (x, false, lo, hi))
+                aPeakEnd = juce::jmax (aPeakEnd, juce::jmax (std::abs (lo), std::abs (hi)));
+        }
+        const float expectEnd = expectedRamp (endSnap.readPos);
+        std::printf ("info : task27/1 end-of-history A %d/%d, B %d/%d, A peak %.3f (ramp %.3f)\n",
+                     aEnd, w, bEnd, w, (double) aPeakEnd, (double) expectEnd);
+        check (aEnd > (9 * w) / 10 && bEnd > w / 3,
+               "task27/1: at the 30 s end Follow still shows A (" + juce::String (aEnd) + "/"
+                   + juce::String (w) + ") and B (" + juce::String (bEnd) + "/"
+                   + juce::String (w) + ")");
+        check (std::abs (aPeakEnd - expectEnd) <= 0.03f + 0.06f * expectEnd,
+               "task27/1: at the 30 s end A still matches the input at readPos ("
+                   + juce::String (aPeakEnd, 3) + " vs " + juce::String (expectEnd, 3) + ")");
+    }
+
+    //----------------------------------------------------------------------
+    // Bug 2: dense Follow material must read as a filled band, and every
+    // column of the trace must be at least 2 px thick (the old 1-px minimum).
+    {
+        auto measureTrace = [&] (int& painted, int& minThickness, int& columns, int& minColumn)
+        {
+            const auto plot = wave->getPlotBounds();
+            const auto img = paintToImage (*wave);
+            const auto isTrace = [] (juce::Colour p)
+            {
+                return maxChannelDifference (p, UiWaveform::inputColour()) <= 40
+                    || maxChannelDifference (p, UiWaveform::wetColour()) <= 40
+                    || maxChannelDifference (p, UiWaveform::overlapColour()) <= 40;
+            };
+            painted = 0; minThickness = 1 << 30; columns = 0; minColumn = -1;
+            for (int x = 0; x < plot.getWidth(); ++x)
+            {
+                int n = 0;
+                for (int y = plot.getY(); y < plot.getBottom(); ++y)
+                {
+                    if (! isTrace (img.getPixelAt (plot.getX() + x, y)))
+                        continue;
+                    ++n;
+                    ++painted;
+                }
+                if (wave->columnHasA (x) || wave->columnHasB (x))
+                {
+                    ++columns;
+                    // The playhead is drawn OVER its column (white/black), so it
+                    // is not a trace pixel: exclude its own 3-px neighbourhood.
+                    if (std::abs ((plot.getX() + x) - wave->getPlayheadX()) <= 3)
+                        continue;
+                    if (n < minThickness)
+                    {
+                        minThickness = n;
+                        minColumn = x;
+                    }
+                }
+            }
+            return plot;
+        };
+
+        // (a) A dense 6 kHz source in the 10 ms Follow window.
+        restoreDefaults();
+        setWet (true);
+        setFollow (true);
+        proc.prepareToPlay (kTestSampleRate, kTestBlock);
+        processSine (6000.0, 0.40, 0.80, 0);       // 60 cycles inside the 10 ms window
+        paintToImage (*wave);
+        int painted = 0, minThickness = 0, columns = 0, minColumn = -1;
+        auto plot = measureTrace (painted, minThickness, columns, minColumn);
+        const float areaFrac = (float) painted
+                             / (float) juce::jmax (1, plot.getWidth() * plot.getHeight());
+        std::printf ("info : task27/2 dense Follow: %.1f %% of the plot painted, "
+                     "minimum column thickness %d px (column %d) over %d columns\n",
+                     100.0 * (double) areaFrac, minThickness, minColumn, columns);
+        check (columns > (3 * plot.getWidth()) / 4 && areaFrac > 0.20f,
+               "task27/2: a dense Follow signal paints a filled band ("
+                   + juce::String (100.0 * (double) areaFrac, 1) + " % of the plot, "
+                   + juce::String (columns) + " columns)");
+        check (minThickness >= 2,
+               "task27/2: every dense trace column is at least 2 px thick (minimum "
+                   + juce::String (minThickness) + " px)");
+
+        // (b) A low 50 Hz source: the 10 ms window is half a cycle, so the
+        // envelope hugs the raw waveform and most columns are nearly flat — the
+        // exact 1-px-hairline case (a sine at its peak has a flat top).
+        setWet (false);
+        proc.prepareToPlay (kTestSampleRate, kTestBlock);
+        processSine (50.0, 0.40, 0.80, 0);
+        paintToImage (*wave);
+        plot = measureTrace (painted, minThickness, columns, minColumn);
+        std::printf ("info : task27/2 low-freq Follow: minimum column thickness %d px "
+                     "(column %d) over %d columns\n", minThickness, minColumn, columns);
+        check (columns > (3 * plot.getWidth()) / 4 && minThickness >= 2,
+               "task27/2: even a nearly flat low-frequency Follow trace is at least "
+               "2 px thick (minimum " + juce::String (minThickness) + " px, "
+                   + juce::String (columns) + " columns)");
+    }
+
+    //----------------------------------------------------------------------
+    // Bug 3: full-buffer scrolling must be monotone and not oscillate. A
+    // steady non-stationary signal (the AM tone), one 512-sample block per
+    // frame: the quantised window means consecutive frames are identical until
+    // a column boundary is crossed, then they differ by exactly one column.
+    {
+        restoreDefaults();
+        editor->setSize (1120, 640);
+        setWet (false);
+        setFollow (false);
+        setValue ("speed", 100.0f);
+        proc.prepareToPlay (kTestSampleRate, kTestBlock);
+        processTone (110.0, 31.0, 0.30);
+        paintToImage (*wave);
+
+        const int w = juce::jmax (1, wave->getPlotBounds().getWidth());
+        auto shape = [&] (std::vector<float>& v)
+        {
+            v.assign ((size_t) w, 0.0f);
+            for (int x = 0; x < w; ++x)
+            {
+                float lo = 0.0f, hi = 0.0f;
+                if (wave->getColumnEnvelope (x, false, lo, hi))
+                    v[(size_t) x] = hi;             // the painted top edge amplitude
+            }
+        };
+
+        constexpr int kFrames = 40;
+        std::vector<std::vector<float>> shapes;
+        for (int f = 0; f < kFrames; ++f)
+        {
+            paintToImage (*wave);
+            std::vector<float> v;
+            shape (v);
+            shapes.push_back (std::move (v));
+            processTone (110.0, 0.011, 0.30);        // one 512-sample block
+        }
+
+        // Best integer column shift (0..3) and the L1 residual after it. The
+        // last 4 columns are excluded: the newest bucket can still grow.
+        auto shiftAndL1 = [&] (const std::vector<float>& prev,
+                               const std::vector<float>& cur,
+                               int& bestShift, double& rawL1, double& residual)
+        {
+            const int n = juce::jmin ((int) prev.size(), (int) cur.size());
+            rawL1 = 0.0;
+            int used = 0;
+            for (int x = 0; x + 4 < n; ++x)
+            {
+                rawL1 += (double) std::abs (cur[(size_t) x] - prev[(size_t) x]);
+                ++used;
+            }
+            rawL1 /= (double) juce::jmax (1, used);
+            bestShift = 0;
+            residual = 1.0e30;
+            for (int s = 0; s <= 3; ++s)
+            {
+                double l1 = 0.0;
+                int u = 0;
+                for (int x = 0; x + s + 4 < n; ++x)
+                {
+                    l1 += (double) std::abs (cur[(size_t) x] - prev[(size_t) (x + s)]);
+                    ++u;
+                }
+                l1 /= (double) juce::jmax (1, u);
+                if (l1 < residual - 1.0e-12)
+                {
+                    residual = l1;
+                    bestShift = s;
+                }
+            }
+        };
+
+        bool monotone = true, bounded = true;
+        int moves = 0;
+        double maxResidual = 0.0, maxRaw = 0.0;
+        for (size_t i = 1; i < shapes.size(); ++i)
+        {
+            int s = 0;
+            double raw = 0.0, res = 0.0;
+            shiftAndL1 (shapes[i - 1], shapes[i], s, raw, res);
+            maxResidual = juce::jmax (maxResidual, res);
+            maxRaw = juce::jmax (maxRaw, raw);
+            // The quantised window can only translate the trace LEFT by at most
+            // one column (never right, never more) between frames.
+            if (s > 1)
+                monotone = false;
+            if (s == 1)
+                ++moves;
+            if (res > 1.0e-4)
+                bounded = false;
+        }
+        std::printf ("info : task27/3 scroll: max L1 residual after the best integer shift %.3e, "
+                     "max raw L1 %.3e, %d one-column moves in %d frames\n",
+                     maxResidual, maxRaw, moves, kFrames);
+        check (monotone && moves >= 2,
+               "task27/3: the full-buffer window only ever advances (monotone, "
+                   + juce::String (moves) + " one-column moves in " + juce::String (kFrames)
+                   + " frames)");
+        check (bounded && maxResidual <= 1.0e-4,
+               "task27/3: between moves the trace is identical, and a move is a pure "
+               "one-column translation (max residual L1 "
+                   + juce::String (maxResidual, 8) + ")");
+    }
+
     // Restore the default display state for the user snapshots.
     setWet (false);
     setFollow (false);
@@ -2524,6 +2838,56 @@ int main()
         check (followWritten, "snapshot: wrote " + followFile.getFullPathName());
         if (followWritten)
             std::printf ("info : snapshot %s\n", followFile.getFullPathName().toRawUTF8());
+
+        // (task 27) Third extra snapshot: Follow with the playhead MID-HISTORY
+        // (speed 0.5 after a full 30 s of input, ~15-20 s of 30), the exact
+        // user scenario where the input A used to disappear: A comes from the
+        // engine history copy and B from its playhead tags, so BOTH are shown.
+        restoreDefaults();
+        setValue ("speed", 50.0f);
+        setWet (true);
+        setFollow (false);
+        proc.prepareToPlay (kTestSampleRate, kTestBlock);
+        processTone (110.0, 31.0, 0.30);
+        paintToImage (*spec);
+        refillSpectrograph (spec->getTrailWidth() + 2);   // audio drives the trail
+        setFollow (true);
+        paintToImage (*wave);
+        {
+            const auto fplot = wave->getPlotBounds();
+            const int centre = fplot.getX() + fplot.getWidth() / 2;
+            const int phCol = juce::jlimit (1, fplot.getWidth() - 1,
+                                            wave->getPlayheadX() - fplot.getX());
+            const int probe = juce::jmax (0, phCol - 40);
+            int aCols = 0, bCols = 0;
+            for (int x = 0; x < fplot.getWidth(); ++x)
+            {
+                aCols += wave->columnHasA (x) ? 1 : 0;
+                bCols += wave->columnHasB (x) ? 1 : 0;
+            }
+            const double posSeconds = wave->getPlayheadSeconds();
+            std::printf ("info : snapshot follow-mid at %.2f s of %.2f s, A %d, B %d columns\n",
+                         posSeconds, wave->getCapacitySeconds(), aCols, bCols);
+            check (posSeconds > 5.0 && posSeconds < 29.0
+                       && std::abs (wave->getPlayheadX() - centre) <= 1
+                       && wave->columnHasA (probe) && wave->columnHasB (probe)
+                       && aCols > (9 * fplot.getWidth()) / 10,
+                   "snapshot: the mid-history Follow snapshot is centred at "
+                       + juce::String (posSeconds, 2) + " s / "
+                       + juce::String (wave->getCapacitySeconds(), 2)
+                       + " s with A (" + juce::String (aCols) + ") and B ("
+                       + juce::String (bCols) + ") visible");
+        }
+        const auto midImg = renderToImage (*editor, 1120, 640);
+        const auto midFile = dir.getChildFile ("editor_1120x640_follow_mid.png");
+        midFile.deleteFile();
+        auto midStream = midFile.createOutputStream();
+        juce::PNGImageFormat midPng;
+        const bool midWritten = midStream != nullptr
+                             && midPng.writeImageToStream (midImg, *midStream);
+        check (midWritten, "snapshot: wrote " + midFile.getFullPathName());
+        if (midWritten)
+            std::printf ("info : snapshot %s\n", midFile.getFullPathName().toRawUTF8());
 
         // Back to the default display state.
         setValue ("mix", 100.0f);

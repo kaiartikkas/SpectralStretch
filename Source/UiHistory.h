@@ -8,12 +8,20 @@
 //
 //   * a DECIMATED min/max envelope over the whole 30 s horizon, in a small
 //     ring of ~4096 buckets (a few thousand columns), and
-//   * a HIGH-RESOLUTION recent ring of 4096 samples per signal, used only for
-//     the 10 ms Follow window.
+//   * a HIGH-RESOLUTION recent ring of 4096 samples per signal, used by the
+//     10 ms Follow window's wet trace (B, tagged at the playhead).
 //
-// The input (A) can be taken from either; the wet output (B) is not in the
-// engine at all, so `SpectralStretchAudioProcessor` feeds both signals here
-// from `processBlock` (the input before rendering, the wet output afterwards).
+// (task 27) A third, tiny source feeds the Follow window's input (A): a
+// read-only 2048-sample copy of the engine's REAL 30 s history around the
+// analysis playhead (`SpectralEngine::copyHistoryAt`), because the hi-res
+// ring only holds the newest samples and A vanished whenever the playhead was
+// far behind them. The wet (B) is generated at the playhead, so its tags are
+// always around it and B keeps using the hi-res ring.
+//
+// The input (A) comes from the decimated ring, the high-resolution ring or the
+// playhead copy above; the wet output (B) is not in the engine at all, so
+// `SpectralStretchAudioProcessor` feeds both signals here from `processBlock`
+// (the input before rendering, the wet output afterwards).
 // This is UI-only bookkeeping: it never changes the audio output and it does
 // not touch the engine sources.
 //
@@ -31,6 +39,11 @@
 
 namespace ss
 {
+// (task 27) Samples copied from the engine's real input history around the
+// analysis playhead for the 10 ms Follow window. 2048 covers a 10 ms window
+// (480 samples at 48 kHz, 1920 at 192 kHz) several times over.
+constexpr int kWaveformFollowCopySamples = 2048;
+
 struct WaveSnapshot
 {
     double sampleRate = 0.0;
@@ -52,6 +65,15 @@ struct WaveSnapshot
     // Recent high-resolution rings (index = absolute sample & (hiRes - 1)).
     std::vector<float> hiIn, hiWet;
     std::vector<int64_t> hiInTag, hiWetTag;
+
+    // (task 27) Engine history AROUND the analysis playhead, mono mix: the
+    // followMono[i] sample sits at absolute input position followStart + i.
+    // The hi-res rings only hold the NEWEST ~4096 samples, so at a mid-history
+    // playhead (slow speed, locate, a full 30 s buffer) they have no A at all;
+    // this copy is what the Follow window draws A from. Filled by the processor
+    // with SpectralEngine::copyHistoryAt (pure read) at 20 Hz.
+    int64_t followStart = 0;
+    std::vector<float> followMono;
 };
 
 class UiWaveHistory

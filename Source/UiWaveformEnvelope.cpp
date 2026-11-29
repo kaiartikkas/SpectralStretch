@@ -18,6 +18,15 @@ namespace
     // filled trace (>57 % of the plot covered) is far above it.
     constexpr float kHotBrightness = 0.28f;
 
+    // (task 27, bug 2) Legibility: the body is filled solid, every band is at
+    // least kMinBandPixels tall, and each filled region is also outlined with a
+    // kTraceRimPixels stroked pen in the same defined colour. A flat band is
+    // therefore >= 4 px painted; a steep/thin envelope ribbon (the Follow
+    // "hairline") gets a solid 2-px-wide line — with the exact A / B / A+B
+    // colours unchanged.
+    constexpr float kMinBandPixels = 2.0f;
+    constexpr float kTraceRimPixels = 2.0f;
+
     float clampSample (float v) { return juce::jlimit (-1.0f, 1.0f, v); }
 
     // One column boundary's dry/wet bands, in component y (top <= bottom).
@@ -118,6 +127,31 @@ UiWaveform::Envelope UiWaveform::envelopeAt (double pos, bool wet) const
     // Follow uses the high-resolution ring: interpolate between samples.
     if (followPlayhead)
     {
+        // (task 27, bug 1) A comes from the engine's REAL 30 s history around
+        // the playhead (a read-only ~2048-sample mono copy filled by the
+        // processor). The hi-res rings only hold the newest ~4096 samples, so
+        // at a mid-history playhead they had no A at all and the dry trace
+        // vanished (the user's FOLLOW 10 ms / t 9.05 s / 30.00 s screenshot).
+        // The wet (B) is generated AT the playhead, so its tags are always
+        // around it and B deliberately stays on the tag path.
+        if (! wet && ! snap.followMono.empty())
+        {
+            const double rel = pos - (double) snap.followStart;
+            if (rel >= 0.0 && rel <= (double) (snap.followMono.size() - 1))
+            {
+                const int64_t i0 = (int64_t) std::floor (rel);
+                const int64_t i1 = juce::jmin (i0 + 1, (int64_t) snap.followMono.size() - 1);
+                const float f = (float) (rel - (double) i0);
+                const float v0 = snap.followMono[(size_t) i0];
+                const float v1 = snap.followMono[(size_t) i1];
+                e.lo = e.hi = v0 + f * (v1 - v0);
+                e.has = true;
+                return e;
+            }
+            // Outside the copy (only possible at the buffer edges): fall back
+            // to the high-resolution ring below.
+        }
+
         const auto& data = wet ? snap.hiWet : snap.hiIn;
         const auto& tags = wet ? snap.hiWetTag : snap.hiInTag;
         if (data.empty() || tags.empty())
@@ -193,8 +227,12 @@ void UiWaveform::bandToPixels (const Envelope& env, float& top, float& bottom) c
     const float midY = (float) plotBounds.getCentreY();
     top = midY - clampSample (env.hi) * halfH;
     bottom = midY - clampSample (env.lo) * halfH;
-    if (bottom <= top)
-        bottom = top + 1.0f;
+    // (task 27, bug 2) Minimum stroke width: a flat/quiet band used to be a
+    // 1-px hairline; give every band at least 2 px so the drawn trace is
+    // always at least two rows thick (the solid outline in drawEnvelopes adds
+    // the rest).
+    if (bottom - top < kMinBandPixels)
+        bottom = top + kMinBandPixels;
 }
 
 void UiWaveform::storeColumn (int px, const Envelope& a, const Envelope& b)
@@ -245,8 +283,32 @@ void UiWaveform::computeColumns()
     }
     else if (usedSamples > 0)
     {
-        start = (double) (written - usedSamples);
-        span = (double) usedSamples;
+        // (task 27, bug 3) Full-buffer scrolling used to map [written - used,
+        // written) continuously, so every 20 Hz frame moved the whole trace by
+        // a fraction of a pixel and the bucket-interpolation weights flipped —
+        // the visible "spasm". Quantise the window to a whole-column grid
+        // anchored at the buffer head: one column is `perColumn = used / w`
+        // samples, the head advances in steps of one column, so consecutive
+        // frames are the SAME picture until a column boundary is crossed and
+        // then translate by exactly one column. Monotone, no sub-pixel wobble.
+        // The span is kept a few buckets short of the decimated ring (task 22's
+        // 4096 buckets): the head may sit up to one column behind `written`, and
+        // without the margin the oldest columns would fall out of the ring
+        // between moves (a tiny, but measurable, left-edge flicker).
+        const int64_t bucket = juce::jmax<int64_t> (1, snap.bucketSize);
+        const int64_t ringSpan = (int64_t) (ss::UiWaveHistory::kBuckets - 8) * bucket;
+        const int64_t maxSpan = juce::jmin<int64_t> (juce::jmax<int64_t> (1, usedSamples), ringSpan);
+        const int64_t perColumn = juce::jmax<int64_t> (1, maxSpan / (int64_t) juce::jmax (1, w));
+        const int64_t head = (written / perColumn) * perColumn;   // monotone in written
+        span = (double) (perColumn * (int64_t) w);
+        start = (double) head - span;
+        if (start < 0.0)
+        {
+            // Warming up (less than one full window): keep the whole available
+            // history mapped to the width, exactly as before.
+            start = 0.0;
+            span = (double) usedSamples;
+        }
     }
 
     // ---- envelope edges at every column BOUNDARY (sub-column interpolation).
@@ -358,6 +420,19 @@ void UiWaveform::drawEnvelopes (juce::Graphics& g) const
     if (w <= 0)
         return;
 
+    // (task 27, bug 2) Filled solid body + a solid outline with a minimum
+    // stroke width. Each region keeps its exact contract colour; the region is
+    // filled and then STROKED with the same colour and a 2-px pen. The stroke
+    // is what makes the trace legible where the envelope is geometrically thin:
+    // in Follow the window is only 10 ms, so a dense/high-frequency source is a
+    // near-vertical zig-zag whose per-column band is a sub-pixel-wide diagonal
+    // ribbon (the old "hairline" that painted ~14 % coverage per row). A 2-px
+    // stroke along the region boundary turns it into a solid >= 2-px line
+    // without changing any of the four defined colours.
+    constexpr float kOutlinePixels = kTraceRimPixels;
+    juce::Graphics::ScopedSaveState clip (g);
+    g.reduceClipRegion (plot);
+
     juce::Path pathA, pathB, pathMix;
     for (int px = 0; px < w; ++px)
     {
@@ -393,15 +468,21 @@ void UiWaveform::drawEnvelopes (juce::Graphics& g) const
         addRegion (pathMix, r0.mix, r1.mix, x0, x1);
     }
 
-    // Opaque fills: exactly four colours, each region painted once. B and the
-    // A+B mix are only drawn while the overlay is switched on.
+    const juce::PathStrokeType outline (kOutlinePixels, juce::PathStrokeType::mitered,
+                                        juce::PathStrokeType::butt);
+
+    // Opaque bodies, then the solid outlines in the same defined colours (the
+    // outlines never use any colour outside the A / B / A+B contract).
     g.setColour (inputColour());
     g.fillPath (pathA);
+    g.strokePath (pathA, outline);
     if (showWet)
     {
         g.setColour (wetColour());
         g.fillPath (pathB);
+        g.strokePath (pathB, outline);
         g.setColour (overlapColour());
         g.fillPath (pathMix);
+        g.strokePath (pathMix, outline);
     }
 }
