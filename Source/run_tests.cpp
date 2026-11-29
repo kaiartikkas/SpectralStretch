@@ -203,6 +203,47 @@ namespace
         });
     }
 
+    // Like renderNew but with an explicit channel count and seed (structural-invariant probes:
+    // true mono input, seed independence at defaults). Not part of the render pool.
+    double renderCustom (const Audio& in, const Settings& s, int nCh, int seed, Audio& wet)
+    {
+        ss::SpectralEngine e;
+        e.prepare (in.fs, nCh, s.fftSize);
+        e.setSeed (seed, true);
+        e.setBankSize (s.bank);
+        e.setResidual (s.residual);
+        ss::Params p;
+        p.speed = s.speed;
+        p.pitchSemis = s.pitch;
+        p.formantSemis = s.formant;
+        p.cloneAmount = s.cloneAmount;
+        p.cloneShift = s.cloneShift;
+        p.cloneSpread = s.cloneSpread;
+        p.refractor = s.refractor;
+        p.release = s.release;
+        p.floorGate = s.floorGate;
+        p.loudnessGate = s.loudnessGate;
+        p.spectralTilt = s.spectralTilt;
+        p.phaseDecorrelation = s.phaseDecorrelation;
+        p.sineLimiterThreshold = s.sineLimiter;
+        p.interpolation = s.interp;
+
+        const size_t lat = static_cast<size_t> (e.getLatencySamples());
+        const size_t n = in.l.size(), total = n + lat;
+        wet.fs = in.fs; wet.l.assign (n, 0.0f); wet.r.assign (n, 0.0f);
+        const auto t0 = std::chrono::steady_clock::now();
+        for (size_t i = 0; i < total; ++i)
+        {
+            const float frame[2] = { i < n ? in.l[i] : 0.0f, i < n ? in.r[i] : 0.0f };
+            e.writeFrame (frame);
+            if (i == 0) e.resetSynth();
+            float w[2] = { 0.0f, 0.0f };
+            e.renderSample (p, w);
+            if (i >= lat) { wet.l[i - lat] = softLimit (w[0]); wet.r[i - lat] = softLimit (w[1]); }
+        }
+        return std::chrono::duration<double> (std::chrono::steady_clock::now() - t0).count();
+    }
+
     double renderOld (const Audio& in, const Settings& s, Audio& wet)
     {
         return renderWith<ss_v4::ss::SpectralEngine> (in, s, wet, [] (ss_v4::ss::SpectralEngine& e, const Settings& s, float* w)
@@ -496,6 +537,53 @@ namespace
         return s;
     }
 
+    // ---- per-band error diagnostic -------------------------------------------------------
+    // Welch-style SNR in five bands (band-limited dry energy / band-limited wet-vs-dry error).
+    // Informational: it tells an agent WHICH part of the spectrum the model is missing.
+    struct BandSnr { double db[5] = { 0, 0, 0, 0, 0 }; };
+    BandSnr bandSnr (const Audio& dry, const Audio& wet, double fs)
+    {
+        BandSnr out;
+        const int order = 11, N = 1 << order, M = N / 2;
+        const double binHz = fs / N;
+        const double edges[6] = { 0.0, 300.0, 1000.0, 3000.0, 10000.0, fs * 0.5 };
+        int lo[5], hi[5];
+        for (int b = 0; b < 5; ++b)
+        {
+            lo[b] = std::max (1, static_cast<int> (std::ceil (edges[b] / binHz)));
+            hi[b] = std::min (M, static_cast<int> (std::floor (edges[b + 1] / binHz)));
+            if (hi[b] < lo[b]) hi[b] = lo[b];
+        }
+        ss::RealFFT fft; fft.init (order);
+        std::vector<float> win (static_cast<size_t> (N)), fr (static_cast<size_t> (N)),
+                           re (static_cast<size_t> (M + 1)), im (static_cast<size_t> (M + 1));
+        for (int i = 0; i < N; ++i)
+            win[static_cast<size_t> (i)] = 0.5f - 0.5f * static_cast<float> (std::cos (2.0 * kPi * i / (N - 1)));
+        double ed[5] = { 0, 0, 0, 0, 0 }, ee[5] = { 0, 0, 0, 0, 0 };
+        const size_t hop = static_cast<size_t> (N / 2);
+        for (size_t s = 0; s + static_cast<size_t> (N) <= dry.l.size(); s += hop)
+        {
+            for (int pass = 0; pass < 2; ++pass)
+            {
+                for (int i = 0; i < N; ++i)
+                {
+                    const size_t q = s + static_cast<size_t> (i);
+                    const double x = (pass == 0) ? dry.l[q] : static_cast<double> (wet.l[q]) - dry.l[q];
+                    fr[static_cast<size_t> (i)] = static_cast<float> (x) * win[static_cast<size_t> (i)];
+                }
+                fft.forward (fr.data(), re.data(), im.data());
+                double* acc = (pass == 0) ? ed : ee;
+                for (int b = 0; b < 5; ++b)
+                    for (int k = lo[b]; k <= hi[b]; ++k)
+                        acc[b] += static_cast<double> (re[static_cast<size_t> (k)]) * re[static_cast<size_t> (k)]
+                                + static_cast<double> (im[static_cast<size_t> (k)]) * im[static_cast<size_t> (k)];
+            }
+        }
+        for (int b = 0; b < 5; ++b)
+            out.db[b] = 10.0 * std::log10 ((ed[b] + 1e-30) / (ee[b] + 1e-30));
+        return out;
+    }
+
     // Render with the input history PRE-FILLED and the playhead walking backwards (speed < 0),
     // so reverse playback is actually exercised. The normal render loop feeds the input forward
     // while rendering, which clamps a negative playhead to the write head (it never reverses).
@@ -567,6 +655,27 @@ namespace
             for (size_t i = 0; i < t.a.l.size(); ++i) { x ^= x << 13; x ^= x >> 17; x ^= x << 5; t.a.l[i] = 0.2f * static_cast<float> (static_cast<int32_t> (x)) / 2147483648.0f; x ^= x << 13; x ^= x >> 17; x ^= x << 5; t.a.r[i] = 0.2f * static_cast<float> (static_cast<int32_t> (x)) / 2147483648.0f; }
             tests.push_back (std::move (t));
         }
+        // Content coverage: a true stereo chord (different L/R notes), and the
+        // frequency/level edges (30 Hz near the analyser's low cut, 12 kHz near Nyquist,
+        // -60 dBFS near the built-in gate, -1 dBFS just below the output soft limiter).
+        tests.push_back ({ "stereo chord (C/E/G | D/F/A)", makeSig (fs, seconds, [&] (size_t i, float& l, float& r)
+        {
+            const double t = static_cast<double> (i) / fs;
+            l = static_cast<float> (0.15 * std::sin (2 * kPi * 261.63 * t)
+                                  + 0.12 * std::sin (2 * kPi * 329.63 * t)
+                                  + 0.10 * std::sin (2 * kPi * 392.00 * t));
+            r = static_cast<float> (0.15 * std::sin (2 * kPi * 293.66 * t)
+                                  + 0.12 * std::sin (2 * kPi * 349.23 * t)
+                                  + 0.10 * std::sin (2 * kPi * 440.00 * t));
+        }) });
+        tests.push_back ({ "bass sine 30 Hz", makeSig (fs, seconds, [&] (size_t i, float& l, float& r)
+        { l = r = 0.7f * static_cast<float> (std::sin (2 * kPi * 30.0 * static_cast<double> (i) / fs)); }) });
+        tests.push_back ({ "treble sine 12 kHz", makeSig (fs, seconds, [&] (size_t i, float& l, float& r)
+        { l = r = 0.5f * static_cast<float> (std::sin (2 * kPi * 12000.0 * static_cast<double> (i) / fs)); }) });
+        tests.push_back ({ "quiet sine 440 Hz (-60 dBFS)", makeSig (fs, seconds, [&] (size_t i, float& l, float& r)
+        { l = r = 0.001f * static_cast<float> (std::sin (2 * kPi * 440.0 * static_cast<double> (i) / fs)); }) });
+        tests.push_back ({ "loud sine 440 Hz (-1 dBFS)", makeSig (fs, seconds, [&] (size_t i, float& l, float& r)
+        { l = r = 0.891f * static_cast<float> (std::sin (2 * kPi * 440.0 * static_cast<double> (i) / fs)); }) });
         return tests;
     }
 
@@ -668,6 +777,10 @@ int main (int argc, char** argv)
                 check (have && snr >= baseSnr - kBaselineTolDb && std::fabs (level) <= kDefaultLevelMaxDb,
                        tests[static_cast<size_t> (i)].name, detail);
             }
+            // diagnostic: where is the residual error? (band-limited SNR, informational)
+            const BandSnr bs = bandSnr (tests[static_cast<size_t> (i)].a, e.wet, fs);
+            std::printf ("      bands: <300 %.1f | 300-1k %.1f | 1k-3k %.1f | 3-10k %.1f | >10k %.1f dB\n",
+                         bs.db[0], bs.db[1], bs.db[2], bs.db[3], bs.db[4]);
         }
     }
     std::printf ("rule: wet-vs-dry at defaults must not regress below the golden baseline (tol -%.2f dB);\n"
@@ -676,13 +789,13 @@ int main (int argc, char** argv)
 
     // ---- 1b. FFT-size battery: absolute reconstruction at every supported size -------------
     // The rate -> N mapping is unit-tested separately (section 3); this checks the sizes
-    // themselves. (task 05b adds 16384/32768 to this list.) Two signals per size: a
-    // band-limited square (stability / level) and the 40-harmonic saw (broadband
-    // reconstruction). Same golden-baseline rule as section 1.
+    // themselves. (task 05b adds 16384/32768 to this list.) Three signals per size: a
+    // band-limited square (stability / level), the 40-harmonic saw (broadband) and the
+    // stereo chord (polyphony). Same golden-baseline rule as section 1.
     std::printf ("\n== 1b. FFT-size battery: absolute wet-vs-dry at each supported size ==\n");
     {
         const int fftSizes[] = { 1024, 2048, 4096, 8192 };   // keep in sync with PluginProcessor fftSizes[]
-        const int sigIdx[] = { 1, 3 };                       // square 220 Hz, saw 110 Hz
+        const int sigIdx[] = { 1, 3, 7 };                    // square 220 Hz, saw 110 Hz, stereo chord
         const size_t skip = static_cast<size_t> (fs * 0.3);
         std::vector<Job> jobs;
         for (int n : fftSizes)
@@ -723,14 +836,34 @@ int main (int argc, char** argv)
                            nm.c_str(), detail);
                 }
             }
-        if (writeBaselineMode)
+    }
+
+    // ---- 1c. multi-rate defaults (Auto) ---------------------------------------------------
+    // The plugin's default FFT choice is Auto (rate-based). The per-size battery above is at
+    // 48 kHz; this checks that ordinary rates stay sane with the Auto choice.
+    std::printf ("\n== 1c. multi-rate defaults (Auto) ==\n");
+    {
+        const double rates[] = { 44100.0, 96000.0, 192000.0 };
+        const int sigIdx[] = { 1, 3 };                 // square 220 Hz, saw 110 Hz
+        for (double r : rates)
         {
-            for (const auto& kv : baseline)
-                if (fresh.find (kv.first) == fresh.end()) fresh[kv.first] = kv.second;
-            if (writeBaseline (TEST_BASELINE_FILE, fresh))
-                std::printf ("  baseline written: %s\n", TEST_BASELINE_FILE);
-            else
-                std::printf ("  could not write baseline: %s\n", TEST_BASELINE_FILE);
+            std::vector<Test> mt = makeTests (r, 2.0);
+            Settings s; s.fftSize = 0;                 // Auto
+            for (int si : sigIdx)
+            {
+                // direct render (not the pool): these rate-local signals must not enter the
+                // global pointer-keyed cache (the vector dies at the end of the iteration).
+                Audio wet;
+                renderNew (mt[static_cast<size_t> (si)].a, s, wet);
+                double snr, level;
+                compare (mt[static_cast<size_t> (si)].a, wet, snr, level, static_cast<size_t> (r * 0.3));
+                char d[240];
+                std::snprintf (d, sizeof d, "(Auto N=%d, %s: SNR %.1f dB, level %+.2f dB)",
+                               ss::SpectralEngine::autoFFTSize (r), mt[static_cast<size_t> (si)].name, snr, level);
+                const std::string nm = "rate " + std::to_string (static_cast<int> (r)) + " Hz: "
+                                     + mt[static_cast<size_t> (si)].name;
+                check (allFinite (wet) && snr > 20.0 && std::fabs (level) < 1.5, nm.c_str(), d);
+            }
         }
     }
 
@@ -1343,6 +1476,227 @@ int main (int argc, char** argv)
         }
     }
 
+    // ---- 3d. structural invariants -------------------------------------------------------
+    // These test engine PROPERTIES, not one output number (the reverse test's spirit):
+    // time-invariance (hop-aligned), channel symmetry, gain linearity at a safe level,
+    // seed independence at defaults, and the true mono (nCh = 1) path.
+    std::printf ("\n== 3d. structural invariants ==\n");
+    {
+        const size_t skip = static_cast<size_t> (fs * 0.3);
+        auto snrVs = [&] (const Audio& ref, const Audio& test, size_t fromIdx)
+        {
+            double eD = 0.0, eE = 0.0;
+            for (size_t i = fromIdx; i < ref.l.size(); ++i)
+            {
+                const double a = ref.l[i], b = test.l[i];
+                eD += a * a; eE += (b - a) * (b - a);
+            }
+            return 10.0 * std::log10 ((eD + 1e-30) / (eE + 1e-30));
+        };
+
+        { // (1) hop-aligned time shift: input delayed by 8 hops -> wet delayed by the same 8 hops
+            const size_t D = 8 * 64;                       // 512 = 8 hops at N = 2048
+            const size_t n = static_cast<size_t> (fs * 2.0);
+            Audio sig; sig.fs = fs;
+            sig.l.assign (tests[3].a.l.begin(), tests[3].a.l.begin() + static_cast<long> (n));
+            sig.r = sig.l;
+            Audio base, delayed, din;
+            renderNew (sig, Settings (), base);
+            din.fs = fs; din.l.assign (n, 0.0f); din.r.assign (n, 0.0f);
+            for (size_t i = D; i < n; ++i) { din.l[i] = sig.l[i - D]; din.r[i] = sig.r[i - D]; }
+            renderNew (din, Settings (), delayed);
+            // compare delayed[i] with base[i-D]
+            double eD = 0.0, eE = 0.0;
+            for (size_t i = D + skip; i + 4096 < n; ++i)
+            {
+                const double a = base.l[i - D], b = delayed.l[i];
+                eD += a * a; eE += (b - a) * (b - a);
+            }
+            const double snr = 10.0 * std::log10 ((eD + 1e-30) / (eE + 1e-30));
+            char d[200];
+            std::snprintf (d, sizeof d, "(delay %zu samples = 8 hops; forward-vs-shifted SNR %.1f dB)", D, snr);
+            check (allFinite (delayed) && snr > 40.0,
+                   "hop-aligned time shift: delayed input produces the delayed wet", d);
+        }
+
+        { // (2) channel swap: swapping L/R input swaps L/R output (defaults are per-channel)
+            const size_t n = static_cast<size_t> (fs * 2.0);
+            Audio st; st.fs = fs; st.l.assign (n, 0.0f); st.r.assign (n, 0.0f);
+            for (size_t i = 0; i < n; ++i)
+            {
+                const double t = static_cast<double> (i) / fs;
+                st.l[i] = static_cast<float> (0.5 * std::sin (2 * kPi * 440.0 * t));
+                st.r[i] = static_cast<float> (0.5 * std::sin (2 * kPi * 660.0 * t));
+            }
+            Audio sw = st;
+            std::swap (sw.l, sw.r);
+            Audio base, swapped;
+            renderNew (st, Settings (), base);
+            renderNew (sw, Settings (), swapped);
+            Audio baseSwap; baseSwap.fs = fs; baseSwap.l = base.r; baseSwap.r = base.l;
+            double maxAbs, relDb; diffStats (baseSwap, swapped, maxAbs, relDb);
+            char d[180];
+            std::snprintf (d, sizeof d, "(max|L/R swap difference| %.3g)", maxAbs);
+            check (maxAbs <= 1.0e-6, "channel swap: L/R input swap swaps the output channels", d);
+        }
+
+        { // (3) gain linearity at a safe level (well above the gate, below the soft limiter)
+            const size_t n = static_cast<size_t> (fs * 2.0);
+            Audio x; x.fs = fs; x.l.assign (n, 0.0f); x.r.assign (n, 0.0f);
+            for (size_t i = 0; i < n; ++i)
+            {
+                const double t = static_cast<double> (i) / fs;
+                x.l[i] = static_cast<float> (0.1 * std::sin (2 * kPi * 440.0 * t));   // -20 dBFS
+                x.r[i] = x.l[i];
+            }
+            Audio xh = x;
+            for (size_t i = 0; i < n; ++i) { xh.l[i] *= 0.5f; xh.r[i] *= 0.5f; }   // -26 dBFS
+            Audio base, half;
+            renderNew (x, Settings (), base);
+            renderNew (xh, Settings (), half);
+            Audio expected = base;
+            for (size_t i = 0; i < n; ++i) { expected.l[i] *= 0.5f; expected.r[i] *= 0.5f; }
+            const double snr = snrVs (expected, half, skip);
+            char d[200];
+            std::snprintf (d, sizeof d, "(-20 dBFS vs -26 dBFS: 0.5x input should be 0.5x wet; SNR %.1f dB)", snr);
+            check (allFinite (half) && snr > 40.0, "gain linearity: halving the input halves the wet", d);
+        }
+
+        { // (4) seed independence at defaults: detune/phase streams are not read when their
+          // features are off, so the default render must not depend on the seed.
+            const size_t n = static_cast<size_t> (fs * 2.0);
+            Audio x; x.fs = fs; x.l.assign (n, 0.0f); x.r.assign (n, 0.0f);
+            for (size_t i = 0; i < n; ++i)
+            {
+                const double t = static_cast<double> (i) / fs;
+                x.l[i] = static_cast<float> (0.5 * std::sin (2 * kPi * 440.0 * t));
+                x.r[i] = x.l[i];
+            }
+            Audio s42, s123;
+            renderCustom (x, Settings (), 2, 42, s42);
+            renderCustom (x, Settings (), 2, 123, s123);
+            double maxAbs, relDb; diffStats (s42, s123, maxAbs, relDb);
+            char d[180];
+            std::snprintf (d, sizeof d, "(max|diff| seed 42 vs 123 at defaults: %.3g)", maxAbs);
+            check (maxAbs <= 1.0e-6, "seed independence at defaults (seed only affects seeded features)", d);
+        }
+
+        { // (5) true mono input (nCh = 1) must match the stereo path's left channel
+            const size_t n = static_cast<size_t> (fs * 2.0);
+            Audio x; x.fs = fs; x.l.assign (n, 0.0f); x.r.assign (n, 0.0f);
+            for (size_t i = 0; i < n; ++i)
+            {
+                const double t = static_cast<double> (i) / fs;
+                x.l[i] = static_cast<float> (0.5 * std::sin (2 * kPi * 440.0 * t));
+                x.r[i] = x.l[i];
+            }
+            Audio stereo, mono;
+            renderNew (x, Settings (), stereo);
+            renderCustom (x, Settings (), 1, 42, mono);
+            const double snr = snrVs (stereo, mono, skip);
+            char d[200];
+            std::snprintf (d, sizeof d, "(mono nCh=1 vs stereo L: SNR %.1f dB)", snr);
+            check (allFinite (mono) && snr > 60.0, "true mono input (nCh = 1) matches the stereo path", d);
+        }
+    }
+
+    // ---- 3e. reconstruction diagnostics (informational where noted) -----------------------
+    std::printf ("\n== 3e. reconstruction diagnostics ==\n");
+    {
+        const size_t skip = static_cast<size_t> (fs * 0.3);
+
+        { // (1) AM envelope tracking: a 4 Hz amplitude modulation must survive
+            const size_t n = static_cast<size_t> (fs * 2.0);
+            Audio am; am.fs = fs; am.l.assign (n, 0.0f); am.r.assign (n, 0.0f);
+            for (size_t i = 0; i < n; ++i)
+            {
+                const double t = static_cast<double> (i) / fs;
+                const double amp = 0.2 + 0.2 * (0.5 + 0.5 * std::cos (2 * kPi * 4.0 * t));
+                am.l[i] = static_cast<float> (amp * std::sin (2 * kPi * 440.0 * t));
+                am.r[i] = am.l[i];
+            }
+            Audio w; renderNew (am, Settings (), w);
+            const size_t H = static_cast<size_t> (fs * 0.01);   // 10 ms frames
+            std::vector<double> ed, ew;
+            for (size_t s = skip; s + H <= n; s += H)
+            {
+                double a = 0.0, b = 0.0;
+                for (size_t i = s; i < s + H; ++i) { a += am.l[i] * am.l[i]; b += w.l[i] * w.l[i]; }
+                ed.push_back (std::sqrt (a / H)); ew.push_back (std::sqrt (b / H));
+            }
+            double meanD = 0.0, meanW = 0.0;
+            for (size_t i = 0; i < ed.size(); ++i) { meanD += ed[i]; meanW += ew[i]; }
+            meanD /= static_cast<double> (ed.size()); meanW /= static_cast<double> (ew.size());
+            double cov = 0.0, vd = 0.0, vw = 0.0, maxDev = 0.0;
+            for (size_t i = 0; i < ed.size(); ++i)
+            {
+                const double dd = ed[i] - meanD, dw = ew[i] - meanW;
+                cov += dd * dw; vd += dd * dd; vw += dw * dw;
+                if (ed[i] > 1.0e-6)
+                    maxDev = std::max (maxDev, std::fabs (20.0 * std::log10 ((ew[i] + 1e-12) / (ed[i] + 1e-12))));
+            }
+            const double corr = cov / std::sqrt (vd * vw + 1e-30);
+            char d[200];
+            std::snprintf (d, sizeof d, "(4 Hz AM: max envelope deviation %.2f dB, correlation %.3f)", maxDev, corr);
+            check (allFinite (w) && maxDev < 3.0 && corr > 0.9,
+                   "AM envelope tracking: a 4 Hz amplitude contour survives", d);
+        }
+
+        { // (2) gap/echo: tone -> silence -> tone; the silence must stay quiet
+            const size_t n = static_cast<size_t> (fs * 3.0);
+            const size_t seg = static_cast<size_t> (fs * 0.5);
+            Audio g; g.fs = fs; g.l.assign (n, 0.0f); g.r.assign (n, 0.0f);
+            for (size_t i = 0; i < n; ++i)
+            {
+                const bool on = (i / seg) % 2 == 0;
+                if (on)
+                {
+                    const double t = static_cast<double> (i) / fs;
+                    g.l[i] = static_cast<float> (0.5 * std::sin (2 * kPi * 440.0 * t));
+                    g.r[i] = g.l[i];
+                }
+            }
+            Audio w; renderNew (g, Settings (), w);
+            double gapE = 0.0, toneE = 0.0;
+            size_t gN = 0, tN = 0;
+            for (int k = 0; k < 6; ++k)
+            {
+                const size_t a = static_cast<size_t> ((k * 0.5 + 0.15) * fs);
+                const size_t b = static_cast<size_t> ((k * 0.5 + 0.35) * fs);
+                double e = 0.0;
+                for (size_t i = a; i < b; ++i) e += w.l[i] * w.l[i];
+                if (k % 2 == 0) { toneE += e; tN += b - a; }
+                else            { gapE += e; gN += b - a; }
+            }
+            const double gapDb = 10.0 * std::log10 (gapE / static_cast<double> (gN) + 1e-30);
+            const double toneDbV = 10.0 * std::log10 (toneE / static_cast<double> (tN) + 1e-30);
+            const double gapShow = std::max (gapDb, -180.0);   // "silent" floor for readability
+            char d[200];
+            std::snprintf (d, sizeof d, "(gap RMS %.1f dB vs tone RMS %.1f dB: %.1f dB down)",
+                           gapShow, toneDbV, toneDbV - gapShow);
+            check (allFinite (w) && gapDb < toneDbV - 30.0,
+                   "gap/echo: a gated tone leaves a quiet gap (no pre-/post-echo)", d);
+        }
+
+        { // (3) spurious/IMD cleanliness on a fresh two-tone default render (440 + 3 kHz).
+          // NOTE: re-render here rather than reuse section 3's `base` reference - later
+          // runJobs() calls append to g_entries and may reallocate it.
+            Audio twoBase; renderNew (two, Settings (), twoBase);
+            const double t440 = toneDb (twoBase, 440.0, from, to);
+            const double t3k  = toneDb (twoBase, 3000.0, from, to);
+            const double loud = std::max (t440, t3k);
+            const double imd1 = toneDb (twoBase, 2560.0, from, to);   // |f2 - f1|
+            const double imd2 = toneDb (twoBase, 2120.0, from, to);   // |2f1 - f2|
+            const double imd3 = toneDb (twoBase, 5560.0, from, to);   // |2f2 - f1|
+            char d[240];
+            std::snprintf (d, sizeof d,
+                           "(IMD: 2560 %.1f, 2120 %.1f, 5560 %.1f dBFS | tones 440 %.1f, 3k %.1f dBFS)",
+                           imd1, imd2, imd3, t440, t3k);
+            check (imd1 < loud - 50.0 && imd2 < loud - 50.0 && imd3 < loud - 50.0,
+                   "two-tone cleanliness: no significant intermodulation products", d);
+        }
+    }
+
     // ---- 4. phase decorrelation (task 04) -------------------------------------------------
     // Per-hop phase jitter: a phase-only, energy-preserving "cloud". Acceptance:
     //   (a) deterministic for a given seed (two consecutive renders -> bit-identical wet),
@@ -1778,7 +2132,9 @@ int main (int argc, char** argv)
             struct BenchCfg { int bank; float res; };
             // order matters: 512 r0/r1, 64 r0/r1, 32 r0/r1, then the higher residual-0 banks
             // (128, 256) used for the CPU/SNR crossover table.
-            const BenchCfg cfgs7[] = { {512,0}, {512,1}, {64,0}, {64,1}, {32,0}, {32,1}, {128,0}, {256,0} };
+            const BenchCfg cfgs7[] = { {512,0}, {512,1}, {64,0}, {64,1}, {32,0}, {32,1}, {128,0}, {256,0},
+                                       // grid tail (appended so the existing check indices stay valid)
+                                       {512,0.5f}, {256,0.5f}, {128,0.5f}, {64,0.5f}, {32,0.5f}, {256,1}, {128,1} };
             const int n7 = static_cast<int> (sizeof (cfgs7) / sizeof (cfgs7[0]));
 
             std::vector<Job> jobs7;
@@ -1790,7 +2146,7 @@ int main (int argc, char** argv)
             }
             runJobs (jobs7);
 
-            double snr7[8], lev7[8], cpu7[8];
+            double snr7[15], lev7[15], cpu7[15];
             for (int i = 0; i < n7; ++i)
             {
                 RenderEntry& e = g_entries[jobs7[static_cast<size_t> (i)].slot];
@@ -1801,6 +2157,35 @@ int main (int argc, char** argv)
             for (int i = 0; i < n7; ++i)
                 std::printf ("  %-5d %-9d %9.1f %+10.2f %8.1f\n", cfgs7[i].bank,
                              static_cast<int> (cfgs7[i].res * 100.0f + 0.5f), snr7[i], lev7[i], cpu7[i]);
+
+            // (10) real-material defaults floor: the bank 512 / residual 0 render is in the
+            // golden baseline, so real music has an absolute regression gate too.
+            {
+                const std::string key = "sample/512/0";
+                fresh[key] = { snr7[0], lev7[0], true };
+                char b[260];
+                if (writeBaselineMode)
+                {
+                    std::snprintf (b, sizeof b, "(SNR %.2f dB, level %+.2f dB) [baseline written]", snr7[0], lev7[0]);
+                    check (std::isfinite (snr7[0]), "sample defaults: bank 512 residual 0", b);
+                }
+                else
+                {
+                    const auto it = baseline.find (key);
+                    const bool have = it != baseline.end() && it->second.ok;
+                    const double baseSnr = have ? it->second.snr : -300.0;
+                    std::snprintf (b, sizeof b,
+                        "(SNR %.2f dB, baseline %.2f, tol -%.2f | level %+.2f dB)%s",
+                        snr7[0], baseSnr, kBaselineTolDb, lev7[0],
+                        have ? "" : " [NO BASELINE ENTRY: run SST_WRITE_BASELINE=1]");
+                    check (have && snr7[0] >= baseSnr - kBaselineTolDb && std::fabs (lev7[0]) <= kDefaultLevelMaxDb,
+                           "sample defaults: bank 512 residual 0 is not below the golden baseline", b);
+                }
+                // per-band diagnostic on the same real-material default render
+                const BandSnr bs = bandSnr (seg, g_entries[jobs7[0].slot].wet, seg.fs);
+                std::printf ("  (bands, bank 512 r0): <300 %.1f | 300-1k %.1f | 1k-3k %.1f | 3-10k %.1f | >10k %.1f dB\n",
+                             bs.db[0], bs.db[1], bs.db[2], bs.db[3], bs.db[4]);
+            }
 
             { // bank 512: never worse than residual 0 (the user's "worse at 512" report)
                 std::snprintf (buf, sizeof buf, "(bank 512: residual 0 %.1f dB -> residual 1 %.1f dB, %+.1f dB)",
@@ -1832,7 +2217,38 @@ int main (int argc, char** argv)
                 check (snr7[5] >= snr7[ref] - 0.01 && cpu7[5] < 0.85 * cpu7[ref],
                        "CPU/SNR crossover: low bank + residual matches a higher bank at < 85% of its CPU", buf);
             }
+            // (13) informational bank/residual grid: the SNR/CPU tradeoff map for real music
+            {
+                const int banks[5] = { 32, 64, 128, 256, 512 };
+                const float resis[3] = { 0.0f, 0.5f, 1.0f };
+                std::printf ("  grid (SNR dB / CPU %%):\n  %-6s %-18s %-18s %-18s\n",
+                             "bank", "residual 0", "residual 50%", "residual 100%");
+                for (int bi = 0; bi < 5; ++bi)
+                {
+                    std::printf ("  %-6d", banks[bi]);
+                    for (int ri = 0; ri < 3; ++ri)
+                    {
+                        int idx = -1;
+                        for (int k = 0; k < n7; ++k)
+                            if (cfgs7[k].bank == banks[bi] && std::fabs (cfgs7[k].res - resis[ri]) < 1.0e-6f)
+                            { idx = k; break; }
+                        if (idx >= 0) std::printf (" %6.1f / %5.1f%%  ", snr7[idx], cpu7[idx]);
+                        else          std::printf (" %-18s", "-");
+                    }
+                    std::printf ("\n");
+                }
+            }
         }
+    }
+
+    if (writeBaselineMode)
+    {
+        for (const auto& kv : baseline)
+            if (fresh.find (kv.first) == fresh.end()) fresh[kv.first] = kv.second;
+        if (writeBaseline (TEST_BASELINE_FILE, fresh))
+            std::printf ("\nbaseline written: %s\n", TEST_BASELINE_FILE);
+        else
+            std::printf ("\ncould not write baseline: %s\n", TEST_BASELINE_FILE);
     }
 
     std::printf ("\n%s (%d failure%s, %d known issue%s - see plan.md)\n", g_fail == 0 ? "ALL TESTS PASSED" : "TESTS FAILED", g_fail, g_fail == 1 ? "" : "s", g_known, g_known == 1 ? "" : "s");
