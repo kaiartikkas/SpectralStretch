@@ -285,3 +285,17 @@ are documented in [architecture.md](architecture.md).
 SpectralStretch is a niche spectral effect, not a universal time-stretcher: it is happiest
 on tonal, harmonic and textural material, and it will always sound like itself on dense
 polyphonic mixes. That character is the point.
+
+---
+
+## License
+
+SpectralStretch is free software: you can redistribute it and/or modify it under the terms of
+the **GNU Affero General Public License** as published by the Free Software Foundation,
+**version 3**.
+
+It is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY; without even
+the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the full
+[GNU Affero General Public License v3](LICENSE) for details.
+
+Copyright (C) 2026 kaiartikkas.

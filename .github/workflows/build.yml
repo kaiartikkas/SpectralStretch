@@ -83,7 +83,7 @@ jobs:
       - name: Configure
         shell: pwsh
         run: >
-          cmake -S . -B build -G "Visual Studio 17 2022" -A x64
+          cmake -S . -B build -A x64
           ${{ env.SST_CMAKE_OPTIONS }}
 
       - name: Build
@@ -105,7 +105,7 @@ jobs:
 
   macos:
     name: macOS universal (arm64 + x86_64)
-    runs-on: macos-14
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
 
