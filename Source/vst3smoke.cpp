@@ -1,30 +1,21 @@
 /*
-  vst3smoke — host-side VST3 smoke test (task 20) + default-UI phase (task 00).
+  vst3smoke — host-side VST3 smoke test (task 20) + real-editor phase (task 18).
 
-  Loads the freshly built SpectralStretch6.vst3 in-process the way a DAW host
+  Loads the freshly built SpectralStretch.vst3 in-process the way a DAW host
   does (VST3PluginFormat -> createInstanceFromDescription), prepares it,
-  round-trips a parameter, renders ~1 s of audio, and runs the editor-
-  creation sequence a host executes at startup:
+  round-trips a parameter, renders ~1 s of audio, and checks the editor
+  contract a host executes at startup:
 
-      instance->hasEditor()
-        -> VST3PluginInstance::tryCreatingView()
-        -> plugin-side IPluginViewCreator::createView("editor")
+      instance->hasEditor()          -> true (the plugin offers a real editor)
+      processor.createEditor()       -> a live SpectralStretchEditor
+      setSize / paint into an Image  -> non-blank (headless, no ComponentPeer)
 
-  This fork ships NO custom UI (task 00): the processor's createEditor()
-  returns nullptr and hasEditor() returns false, so the plugin-side
-  createView() path refuses to make a view (checked before constructing
-  anything) and the host is left with "no editor" — exactly the situation
-  Bitwig handles by showing its own default parameter editor. The last
-  phase below asserts that contract directly and, as the meaningful
-  headless-safe invariant for the standalone-side fallback, builds and
-  sizes JUCE's default parameter-list editor (GenericAudioProcessorEditor,
-  the same class the Standalone wrapper falls back to when hasEditor()
-  is false).
-
+  The fork's fresh UI (Source/Ui*.{h,cpp}) is the real editor; the old
+  "no custom UI / GenericAudioProcessorEditor fallback" phase is gone.
   Nothing here creates a ComponentPeer, so it runs headless (no X display).
 
-  Exit code 0 = the built bundle is host-loadable, renders, and reports no
-  editor cleanly. Usage:  vst3smoke <path-to-SpectralStretch6.vst3>
+  Exit code 0 = the built bundle is host-loadable, renders, and exposes a
+  working editor. Usage:  vst3smoke <path-to-SpectralStretch.vst3>
 */
 
 #include <juce_audio_utils/juce_audio_utils.h>
@@ -63,18 +54,40 @@ namespace
         }
         return peak;
     }
+
+    int paintedPixels (juce::Component& c, int w, int h)
+    {
+        c.setSize (w, h);
+        juce::Image img (juce::Image::ARGB, w, h, true);
+        const juce::Colour sentinel (0xffff00ff);   // magenta: "never painted"
+        {
+            juce::Graphics g (img);
+            g.fillAll (sentinel);
+            c.paintEntireComponent (g, true);
+        }
+
+        const juce::Colour bg (0xff1b1b1e);
+        int count = 0;
+        for (int y = 0; y < h; y += 3)
+            for (int x = 0; x < w; x += 3)
+            {
+                const auto p = img.getPixelAt (x, y);
+                if (p != sentinel && p != bg)
+                    ++count;
+            }
+        return count;
+    }
 }
 
 int main (int argc, char** argv)
 {
     if (argc < 2)
     {
-        std::fprintf (stderr, "usage: vst3smoke <path-to-SpectralStretch6.vst3>\n");
+        std::fprintf (stderr, "usage: vst3smoke <path-to-SpectralStretch.vst3>\n");
         return 2;
     }
 
-    // Main thread becomes the message thread before any Components are built
-    // (the default editor's parameter widgets use a Timer).
+    // Main thread becomes the message thread before any Components are built.
     (void) juce::MessageManager::getInstance();
 
     const juce::String bundlePath (argv[1]);
@@ -167,64 +180,37 @@ int main (int argc, char** argv)
            "output level sane (signal present; default mix is 100%)");
 
     //======================================================================
-    // 4. The editor-creation path — the call sequence a host runs at
-    //    startup. The fork ships no custom editor (task 00): the
-    //    plugin-side createView() checks hasEditor() FIRST and returns
-    //    nullptr without constructing anything, so the host-side
-    //    tryCreatingView() sees "no editor" and the host (Bitwig) shows
-    //    its own default parameter UI. That is the invariant we assert:
-    //    no view is offered, and the path runs clean.
+    // 4. The host-side editor contract: the plugin reports a real editor,
+    //    so a host opens it instead of falling back to its own parameter
+    //    UI. (The view construction itself is exercised in-process below,
+    //    which avoids depending on this host wrapper's view plumbing.)
     {
         const juce::MessageManagerLock mmLock;
-        check (instance->hasEditor() == false,
-               "no custom editor offered (host shows its own default UI)");
+        check (instance->hasEditor() == true,
+               "plugin offers a real editor (hasEditor() == true)");
     }
 
     //======================================================================
-    // 5. (task 00) the default-UI contract, directly. The processor (this
-    //    binary compiles the plugin's own sources, see CMakeLists) must
-    //    report "no editor" and createEditor() must return nullptr —
-    //    consistent, so AudioProcessor::createEditorIfNeeded's jassert
-    //    holds. Then build the very editor the standalone wrapper falls
-    //    back to (Standalone/juce_StandaloneFilterWindow.h:
-    //    `hasEditor() ? createEditorIfNeeded()
-    //                  : new GenericAudioProcessorEditor (proc)`), and
-    //    verify it is non-null with non-zero bounds and one widget per
-    //    parameter. Nothing here creates a ComponentPeer, so it runs
-    //    headless.
+    // 5. The real editor: create it directly from the processor (the same
+    //    code path the plugin's createView() uses), size it at the default
+    //    1280x720, and paint it into an Image. Nothing here creates a
+    //    ComponentPeer, so it runs headless.
     {
         const juce::MessageManagerLock mmLock;
         SpectralStretchAudioProcessor proc;
 
-        check (proc.hasEditor() == false,
-               "processor reports no custom editor (hasEditor() == false)");
-        check (proc.createEditor() == nullptr,
-               "createEditor() returns nullptr (consistent with hasEditor())");
-
-        const int numParams = proc.getParameters().size();
-        check (numParams > 0,
-               "processor exposes its parameter list");
-        auto defaultEditor = std::make_unique<juce::GenericAudioProcessorEditor> (proc);
-
-        defaultEditor->setSize (420, 600);
-        check (defaultEditor->getWidth() > 0 && defaultEditor->getHeight() > 0,
-               "default editor takes a non-zero size");
-
-        // This JUCE 8.0.4's GenericAudioProcessorEditor is a TreeView-based
-        // parameter list: one child (the TreeView) whose root item holds one
-        // entry per automatable parameter.
-        check (defaultEditor->getNumChildComponents() == 1,
-               "default editor has a single parameter-list view");
-        if (auto* view = dynamic_cast<juce::TreeView*> (defaultEditor->getChildComponent (0)))
+        check (proc.hasEditor() == true,
+               "processor reports a custom editor (hasEditor() == true)");
+        auto editor = std::unique_ptr<juce::AudioProcessorEditor> (proc.createEditor());
+        check (editor != nullptr, "createEditor() returns a real editor");
+        if (editor != nullptr)
         {
-            auto* const root = view->getRootItem();
-            check (root != nullptr
-                          && root->getNumSubItems() == numParams,
-                   "default editor lists one entry per parameter");
-        }
-        else
-        {
-            check (false, "default editor's child is the parameter TreeView");
+            editor->setSize (1280, 720);
+            check (editor->isResizable(), "editor is resizable");
+            check (editor->getWidth() == 1280 && editor->getHeight() == 720,
+                   "editor takes the default 1280x720 size");
+            check (paintedPixels (*editor, 1280, 720) > 100,
+                   "editor paints non-blank at 1280x720 (headless)");
         }
 
         // (task 05b) parameter contract: the old floor/loudness gates are gone, the new

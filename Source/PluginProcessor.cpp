@@ -1,6 +1,9 @@
 #include "PluginProcessor.h"
+#include "UiEditor.h"
 
-const char* SpectralStretchAudioProcessor::version = "6.0.0";
+#include <algorithm>
+
+const char* SpectralStretchAudioProcessor::version = "7.0.0";
 const juce::StringArray SpectralStretchAudioProcessor::bankSizeChoices { "2", "4", "8", "16", "32", "64", "128", "256", "512" };
 
 namespace
@@ -17,6 +20,10 @@ namespace
 
     constexpr double kSmoothSeconds = 0.02;
     constexpr double kEnableFadeSeconds = 0.015;
+    // The engine's playback look-back horizon (SpectralEngine::prepare's
+    // maxZoneSeconds default). The waveform shows the WHOLE used history
+    // up to this horizon - no zoom window.
+    constexpr double kEngineMaxZoneSeconds = 30.0;
 
     // (task 05b) FFT-size choice table. Auto (index 4) maps to 0 == "Auto" and keeps the old
     // saved-state index, so appending 16384/32768 does not change what an old state selects.
@@ -170,7 +177,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout SpectralStretchAudioProcesso
         juce::AudioParameterFloatAttributes().withLabel ("%")));
     params.push_back (std::make_unique<juce::AudioParameterChoice> (
         juce::ParameterID { "pluckCurve", 1 }, "Pluck Curve",
-        juce::StringArray { "Plucked (bright → dull)", "Bloom (highs ring)" }, 0));
+        juce::StringArray { "Plucked (bright to dull)", "Bloom (highs ring)" }, 0));
 
     // (task 05b) Spectral gate (SpectralSuite-style): replaces the old floor + loudness
     // gates. Cutoff 0 = OFF (exact no-op; the reference's 0.6 is deliberately not used so the
@@ -255,7 +262,7 @@ void SpectralStretchAudioProcessor::prepareToPlay (double sampleRate, int)
     const int fftSize = fftSizeForIndex (fftIndex);   // 0 == "Auto"
     {
         juce::ScopedLock lock (engineLock);
-        engine.prepare (sampleRate, preparedChannels, fftSize, 30.0);
+        engine.prepare (sampleRate, preparedChannels, fftSize, kEngineMaxZoneSeconds);
     }
     appliedFftIndex = juce::jlimit (0, kFftChoiceCount - 1, fftIndex);
     setLatencySamples (engine.getLatencySamples());
@@ -515,22 +522,28 @@ ss::SpectrumView SpectralStretchAudioProcessor::getEngineSpectrumView() const
     // (EngineCore.cpp) — this only adds the lock, never a write.
     juce::ScopedLock lock (engineLock);
     ss::SpectrumView v = engine.takeSpectrumView();
-    // Task 18 (spec §4): the playhead fields + the last 2.0 s of the input
-    // history (the §4 default display window) via the engine's existing
-    // const copyRange — a pure read, no new state.
-    const int historyLength = v.sampleRate > 0.0 ? (int) (2.0 * v.sampleRate) : 0;
-    engine.extendWithPlayhead (v, historyLength);
+
+    // Task 18 (spec §4): the playhead fields + the WHOLE used input history
+    // (up to the engine's 30 s look-back horizon) via the engine's existing
+    // const copyRange. The first call (length 0) returns writeCount/lagMax
+    // without copying; the waveform then gets the entire recorded buffer,
+    // so it needs no zoom/scroll state. A pure read, no new engine state.
+    engine.extendWithPlayhead (v, 0);
+    int64_t used = v.writeCount;
+    if (v.lagMax > 0.0)
+        used = std::min (used, (int64_t) v.lagMax);
+    if (used < 0)
+        used = 0;
+    engine.extendWithPlayhead (v, (int) used);
     return v;
 }
 
 //==============================================================================
 juce::AudioProcessorEditor* SpectralStretchAudioProcessor::createEditor()
 {
-    // No custom UI in the fork (task 00): nullptr -> the host-side holder
-    // (Bitwig, or the JUCE Standalone wrapper's GenericAudioProcessorEditor
-    // fallback) provides the default editor. Must stay consistent with
-    // hasEditor() (AudioProcessor::createEditorIfNeeded asserts this).
-    return nullptr;
+    // The real, fresh editor (task 18). No ComponentPeer is needed here:
+    // the headless GUI tests and vst3smoke create/size/paint it directly.
+    return new SpectralStretchEditor (*this);
 }
 
 void SpectralStretchAudioProcessor::getStateInformation (juce::MemoryBlock& destData)

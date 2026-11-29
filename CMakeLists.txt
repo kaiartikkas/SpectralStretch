@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(SpectralStretch6 VERSION 6.0.0)
+project(SpectralStretch VERSION 7.0.0)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -29,11 +29,12 @@ FetchContent_Declare(
 )
 FetchContent_MakeAvailable(JUCE)
 
-# NOTE: PLUGIN_CODE and PRODUCT_NAME differ from the old SineResynth build AND
-# from the frozen specfreeze5 (SpSt), so all plugins can be installed and
-# loaded side by side (task 00).
-juce_add_plugin(SpectralStretch6
+# NOTE: PLUGIN_CODE and PRODUCT_NAME are unique, so SpectralStretch (SpS7)
+# can be installed and loaded side by side with the frozen SpectralStretch5
+# (SpSt) and the engine-only SpectralStretch6 (SpS6).
+juce_add_plugin(SpectralStretch
     COMPANY_NAME "CustomAudio"
+    VERSION 7.0.0
     IS_SYNTH FALSE
     NEEDS_MIDI_INPUT FALSE
     NEEDS_MIDI_OUTPUT FALSE
@@ -41,15 +42,13 @@ juce_add_plugin(SpectralStretch6
     EDITOR_WANTS_KEYBOARD_FOCUS FALSE
     COPY_PLUGIN_AFTER_BUILD TRUE
     PLUGIN_MANUFACTURER_CODE Cust
-    PLUGIN_CODE SpS6
+    PLUGIN_CODE SpS7
     FORMATS VST3 Standalone
-    PRODUCT_NAME "SpectralStretch6")
+    PRODUCT_NAME "SpectralStretch")
 
-# The fork ships no custom UI (task 00): the editor is JUCE's default —
-# the processor's createEditor() returns nullptr, so hosts fall back to
-# their own default parameter editor (Bitwig) / JUCE's
-# GenericAudioProcessorEditor (Standalone wrapper).
-target_sources(SpectralStretch6
+# The fresh SpectralStretch UI (task 18): a real horizontal editor built
+# from Source/Ui*.{h,cpp}. The processor's createEditor() returns it.
+target_sources(SpectralStretch
     PRIVATE
         Source/PluginProcessor.h
         Source/PluginProcessor.cpp
@@ -61,15 +60,23 @@ target_sources(SpectralStretch6
         Source/Analysis.cpp
         Source/Partials.cpp
         Source/Shaping.cpp
-        Source/Leakage.cpp)
+        Source/Leakage.cpp
+        Source/UiLookAndFeel.h
+        Source/UiLookAndFeel.cpp
+        Source/UiWaveform.h
+        Source/UiWaveform.cpp
+        Source/UiSpectrograph.h
+        Source/UiSpectrograph.cpp
+        Source/UiEditor.h
+        Source/UiEditor.cpp)
 
-target_compile_definitions(SpectralStretch6
+target_compile_definitions(SpectralStretch
     PUBLIC
         JUCE_WEB_BROWSER=0
         JUCE_USE_CURL=0
         JUCE_VST3_CAN_REPLACE_VST2=0)
 
-target_link_libraries(SpectralStretch6
+target_link_libraries(SpectralStretch
     PRIVATE
         juce::juce_audio_utils
     PUBLIC
@@ -91,18 +98,18 @@ option(SPECTRALSTRETCH_AVX2 "Compile the DSP with AVX2/FMA" ON)
 # regeneration is needed and the change is provably audio-neutral. On MSVC /fp:precise (the
 # default) is the equivalent; /O2 is added above.
 if(NOT MSVC)
-    target_compile_options(SpectralStretch6 PRIVATE -ffp-contract=off)
+    target_compile_options(SpectralStretch PRIVATE -ffp-contract=off)
 endif()
 if(SPECTRALSTRETCH_AVX2 AND CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64|amd64")
     if(MSVC)
         # (task 10) /O2 next to /arch:AVX2: MSVC's multi-config generators do not pick up
         # the Release default above, and the DSP must not ship unoptimised. Debug keeps /Od.
-        target_compile_options(SpectralStretch6 PRIVATE /arch:AVX2 $<$<NOT:$<CONFIG:Debug>>:/O2>)
+        target_compile_options(SpectralStretch PRIVATE /arch:AVX2 $<$<NOT:$<CONFIG:Debug>>:/O2>)
         if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang")   # clang-cl
-            target_compile_options(SpectralStretch6 PRIVATE -mfma)
+            target_compile_options(SpectralStretch PRIVATE -mfma)
         endif()
     else()
-        target_compile_options(SpectralStretch6 PRIVATE -mavx2 -mfma)
+        target_compile_options(SpectralStretch PRIVATE -mavx2 -mfma)
     endif()
 endif()
 
@@ -112,23 +119,23 @@ option(SPECTRALSTRETCH_BUILD_TESTS "Build the offline test tool" OFF)
 if(SPECTRALSTRETCH_BUILD_TESTS)
     # run_tests.cpp compares the engine against tests/SpectralEngineOLD.h (the frozen v4 engine)
     find_package(Threads REQUIRED)
-    add_executable(SpectralStretch6Tests
+    add_executable(SpectralStretchTests
         Source/run_tests.cpp
         Source/EngineCore.cpp
         Source/Analysis.cpp
         Source/Partials.cpp
         Source/Shaping.cpp
         Source/Leakage.cpp)
-    target_link_libraries(SpectralStretch6Tests
+    target_link_libraries(SpectralStretchTests
         PRIVATE
             Threads::Threads)
     # (task 05a) the real-material benchmark (tests/data/prog-amen-8a.wav) finds its data here;
     # the absolute reconstruction baseline is the small golden file tests/reconstruction-baseline.txt
-    target_compile_definitions(SpectralStretch6Tests PRIVATE
+    target_compile_definitions(SpectralStretchTests PRIVATE
         TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/data"
         TEST_BASELINE_FILE="${CMAKE_CURRENT_SOURCE_DIR}/tests/reconstruction-baseline.txt")
     enable_testing()
-    add_test(NAME engine_tests COMMAND SpectralStretch6Tests)
+    add_test(NAME engine_tests COMMAND SpectralStretchTests)
 
     # vst3smoke (task 20): host-side in-process load of the built VST3 bundle —
     # discover, instantiate, parameter round-trip, render 1 s, and run the
@@ -136,12 +143,9 @@ if(SPECTRALSTRETCH_BUILD_TESTS)
     # processor::createEditor()). Headless-safe: it never creates a
     # ComponentPeer. Needs the plugin target.
     #
-    # (task 00) the fork ships no custom UI: the processor's createEditor()
-    # returns nullptr, so the smoke test asserts that instead — the plugin
-    # reports "no editor" to the host (host falls back to its own default
-    # UI), and JUCE's own default parameter-list editor
-    # (GenericAudioProcessorEditor, the standalone wrapper's fallback) is
-    # built and sized directly as the meaningful headless-safe invariant.
+    # (task 18) the plugin now ships the fresh SpectralStretch UI: the smoke
+    # test asserts hasEditor() == true and creates/sizes/paints the real
+    # editor into an Image.
     add_executable(vst3smoke
         Source/vst3smoke.cpp
         Source/PluginProcessor.h
@@ -154,14 +158,22 @@ if(SPECTRALSTRETCH_BUILD_TESTS)
         Source/Analysis.cpp
         Source/Partials.cpp
         Source/Shaping.cpp
-        Source/Leakage.cpp)
+        Source/Leakage.cpp
+        Source/UiLookAndFeel.h
+        Source/UiLookAndFeel.cpp
+        Source/UiWaveform.h
+        Source/UiWaveform.cpp
+        Source/UiSpectrograph.h
+        Source/UiSpectrograph.cpp
+        Source/UiEditor.h
+        Source/UiEditor.cpp)
     target_compile_definitions(vst3smoke
         PRIVATE
             JUCE_WEB_BROWSER=0
             JUCE_USE_CURL=0
             JUCE_PLUGINHOST_VST3=1
             JUCE_VST3_CAN_REPLACE_VST2=0
-            JucePlugin_Name="SpectralStretch6")
+            JucePlugin_Name="SpectralStretch")
     target_link_libraries(vst3smoke
         PRIVATE
             juce::juce_audio_utils
@@ -169,24 +181,71 @@ if(SPECTRALSTRETCH_BUILD_TESTS)
             juce::juce_recommended_config_flags
             juce::juce_recommended_lto_flags
             juce::juce_recommended_warning_flags)
-    add_dependencies(vst3smoke SpectralStretch6_VST3)
-    # (task 10) JUCE puts the bundle under SpectralStretch6_artefacts/<config>/ once a build
-    # type is set (the old, no-build-type build wrote it straight into SpectralStretch6_artefacts/),
+    add_dependencies(vst3smoke SpectralStretch_VST3)
+    # (task 10) JUCE puts the bundle under SpectralStretch_artefacts/<config>/ once a build
+    # type is set (the old, no-build-type build wrote it straight into SpectralStretch_artefacts/),
     # so the smoke test must point at the config subdirectory - otherwise it would load a
     # stale bundle from a previous configure.
     add_test(NAME vst3smoke
-             COMMAND vst3smoke "${CMAKE_BINARY_DIR}/SpectralStretch6_artefacts/$<CONFIG>/VST3/SpectralStretch6.vst3"
+             COMMAND vst3smoke "${CMAKE_BINARY_DIR}/SpectralStretch_artefacts/$<CONFIG>/VST3/SpectralStretch.vst3"
                             "${CMAKE_BINARY_DIR}")
+
+    # gui_tests (task 18): the headless GUI contract. In-process, no
+    # ComponentPeer: editor contract, every APVTS parameter bound, control
+    # types (rotary dials / combos / toggle), combo selection sync for all
+    # values, geometry (narrow right spectrograph, >=56 px square knobs,
+    # in-bounds children), no zoom controls, ASCII-only visible text, and
+    # advisory PNG snapshots at 960x540 / 1280x720 / 1600x900.
+    add_executable(gui_tests
+        Source/gui_tests.cpp
+        Source/PluginProcessor.h
+        Source/PluginProcessor.cpp
+        Source/SpectralEngine.h
+        Source/SpectralMath.h
+        Source/SineLimiterBands.h
+        Source/PartialBank.h
+        Source/EngineCore.cpp
+        Source/Analysis.cpp
+        Source/Partials.cpp
+        Source/Shaping.cpp
+        Source/Leakage.cpp
+        Source/UiLookAndFeel.h
+        Source/UiLookAndFeel.cpp
+        Source/UiWaveform.h
+        Source/UiWaveform.cpp
+        Source/UiSpectrograph.h
+        Source/UiSpectrograph.cpp
+        Source/UiEditor.h
+        Source/UiEditor.cpp)
+    target_compile_definitions(gui_tests
+        PRIVATE
+            JUCE_WEB_BROWSER=0
+            JUCE_USE_CURL=0
+            JUCE_VST3_CAN_REPLACE_VST2=0
+            JucePlugin_Name="SpectralStretch"
+            GUI_SNAPSHOT_DIR="${CMAKE_BINARY_DIR}/gui-snapshots")
+    target_link_libraries(gui_tests
+        PRIVATE
+            juce::juce_audio_utils
+        PUBLIC
+            juce::juce_recommended_config_flags
+            juce::juce_recommended_lto_flags
+            juce::juce_recommended_warning_flags)
+    add_test(NAME gui_tests COMMAND gui_tests)
+
     if(SPECTRALSTRETCH_AVX2 AND CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64|amd64")
         if(MSVC)
-            target_compile_options(SpectralStretch6Tests PRIVATE /arch:AVX2 $<$<NOT:$<CONFIG:Debug>>:/O2>)
+            target_compile_options(SpectralStretchTests PRIVATE /arch:AVX2 $<$<NOT:$<CONFIG:Debug>>:/O2>)
             target_compile_options(vst3smoke PRIVATE /arch:AVX2 $<$<NOT:$<CONFIG:Debug>>:/O2>)
+            target_compile_options(gui_tests PRIVATE /arch:AVX2 $<$<NOT:$<CONFIG:Debug>>:/O2>)
         else()
-            target_compile_options(SpectralStretch6Tests PRIVATE -mavx2 -mfma)
+            target_compile_options(SpectralStretchTests PRIVATE -mavx2 -mfma)
             target_compile_options(vst3smoke PRIVATE -mavx2 -mfma)
+            target_compile_options(gui_tests PRIVATE -mavx2 -mfma)
             # (task 10) same IEEE-rounding guarantee as the plugin target above
-            target_compile_options(SpectralStretch6Tests PRIVATE -ffp-contract=off)
+            target_compile_options(SpectralStretchTests PRIVATE -ffp-contract=off)
             target_compile_options(vst3smoke PRIVATE -ffp-contract=off)
+            target_compile_options(gui_tests PRIVATE -ffp-contract=off)
         endif()
     endif()
 endif()

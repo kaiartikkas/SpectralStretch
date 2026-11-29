@@ -1,13 +1,16 @@
-# SpectralStretch6 — build the VST3 from scratch
+# SpectralStretch — build the VST3 from scratch
 
-SpectralStretch6 is the active fork of the SpectralStretch engine: a real-time
-sine-partial + residual time-stretcher/resynthesiser with a default JUCE UI (no custom
-editor). The DSP lives in `Source/`; `architecture.md` is the engine reference, and
-`tests/reconstruction-baseline.txt` holds the golden wet-vs-dry floors.
+SpectralStretch is the active GUI fork of the SpectralStretch engine: a real-time
+sine-partial + residual time-stretcher/resynthesiser with a fresh horizontal editor
+(`Source/Ui*.{h,cpp}`). The DSP lives in `Source/`; `architecture.md` is the engine
+reference, and `tests/reconstruction-baseline.txt` holds the golden wet-vs-dry floors.
+Plugin identity: product `SpectralStretch`, manufacturer `Cust`, plugin code `SpS7`,
+version 7.0.0 — so it coexists with `SpectralStretch5` (`SpSt`, frozen prototype) and
+`SpectralStretch6` (`SpS6`, engine-only reference).
 
 This README covers a clean Linux build. The plugin builds as **VST3** and **Standalone**;
 it is developed/tested on Linux and the AVX2 paths are x86-64 only (a portable scalar build
-exists, see [Options](#options)).
+exists, see [Options](#5-options)).
 
 ---
 
@@ -28,7 +31,7 @@ sudo pacman -S --needed base-devel cmake git alsa-lib libx11 libxcomposite libxc
 **Ubuntu / Debian**
 ```bash
 sudo apt update
-sudo apt install build-essential cmake git pkg-config libasound2-dev libx11-dev \
+sudo apt install build-essential cmake git libasound2-dev libx11-dev \
   libxcomposite-dev libxcursor-dev libxext-dev libxinerama-dev libxrandr-dev \
   libxrender-dev libfreetype6-dev libfontconfig1-dev
 ```
@@ -44,7 +47,7 @@ sudo dnf install gcc-c++ cmake git pkg-config alsa-lib-devel libX11-devel \
 
 ## 2. Clean build (VST3 + Standalone + tests)
 
-From the `specfreeze6/` directory:
+From the `SpectralStretch/` directory:
 
 ```bash
 # start from scratch (safe: only removes the build tree)
@@ -53,22 +56,27 @@ rm -rf build
 # configure; Release (-O3) is the default in CMakeLists.txt
 cmake -S . -B build -DSPECTRALSTRETCH_BUILD_TESTS=ON
 
-# build everything (VST3, Standalone, test binary, vst3smoke)
+# build everything (VST3, Standalone, engine battery, vst3smoke, gui_tests)
 cmake --build build -j"$(nproc)"
 ```
 
 The first configure clones JUCE 8.0.4 into `build/_deps/juce-src` (a few minutes). Later
-builds reuse it.
+builds reuse it. Without network access, point at an existing checkout:
+
+```bash
+cmake -S . -B build -DSPECTRALSTRETCH_BUILD_TESTS=ON \
+  -DFETCHCONTENT_SOURCE_DIR_JUCE=/path/to/juce-src
+```
 
 If you only want the plugin (skip the offline tests):
 
 ```bash
 cmake -S . -B build
-cmake --build build --target SpectralStretch6_All -j"$(nproc)"
+cmake --build build --target SpectralStretch_All -j"$(nproc)"
 ```
 
-> `SpectralStretch6` on its own is only the shared-code static library. The plugin targets are
-> **`SpectralStretch6_VST3`**, **`SpectralStretch6_Standalone`**, or **`SpectralStretch6_All`**.
+> `SpectralStretch` on its own is only the shared-code static library. The plugin targets are
+> **`SpectralStretch_VST3`**, **`SpectralStretch_Standalone`**, or **`SpectralStretch_All`**.
 
 ---
 
@@ -76,34 +84,36 @@ cmake --build build --target SpectralStretch6_All -j"$(nproc)"
 
 | Artefact | Path |
 |---|---|
-| VST3 bundle | `build/SpectralStretch6_artefacts/Release/VST3/SpectralStretch6.vst3` |
-| Standalone app | `build/SpectralStretch6_artefacts/Release/Standalone/SpectralStretch6` |
-| Test binary | `build/SpectralStretch6Tests` |
+| VST3 bundle | `build/SpectralStretch_artefacts/Release/VST3/SpectralStretch.vst3` |
+| Standalone app | `build/SpectralStretch_artefacts/Release/Standalone/SpectralStretch` |
+| Engine battery | `build/SpectralStretchTests` |
+| GUI contract test | `build/gui_tests` |
+| GUI snapshots (advisory) | `build/gui-snapshots/editor_<w>x<h>.png` |
 
 `COPY_PLUGIN_AFTER_BUILD` is enabled in `CMakeLists.txt`, so building the VST3 also copies
 the bundle to:
 
 ```
-~/.vst3/SpectralStretch6.vst3
+~/.vst3/SpectralStretch.vst3
 ```
 
 A VST3 bundle is a **directory**, not a zip. Verify the installed binary matches the fresh
 artefact:
 
 ```bash
-md5sum ~/.vst3/SpectralStretch6.vst3/Contents/x86_64-linux/SpectralStretch6.so \
-       build/SpectralStretch6_artefacts/Release/VST3/SpectralStretch6.vst3/Contents/x86_64-linux/SpectralStretch6.so
+md5sum ~/.vst3/SpectralStretch.vst3/Contents/x86_64-linux/SpectralStretch.so \
+       build/SpectralStretch_artefacts/Release/VST3/SpectralStretch.vst3/Contents/x86_64-linux/SpectralStretch.so
 ```
 
 If the automatic copy did not run (e.g. `~/.vst3` not writable), copy it manually:
 
 ```bash
 mkdir -p ~/.vst3
-cp -r build/SpectralStretch6_artefacts/Release/VST3/SpectralStretch6.vst3 ~/.vst3/
+cp -r build/SpectralStretch_artefacts/Release/VST3/SpectralStretch.vst3 ~/.vst3/
 ```
 
 Then rescan plugins in your host. The standalone app can be launched directly for a quick
-check (it opens JUCE's generic parameter editor).
+check (the fresh SpectralStretch editor opens).
 
 ---
 
@@ -113,13 +123,20 @@ check (it opens JUCE's generic parameter editor).
 ctest --test-dir build --output-on-failure
 ```
 
-Expected: **2/2**
+Expected: **3/3**
 
 1. `engine_tests` — the engine battery: absolute wet-vs-dry reconstruction against
    `tests/reconstruction-baseline.txt`, per-FFT-size rows, multi-rate, structural invariants,
    feature checks, and the real-material benchmark `tests/data/prog-amen-8a.wav`.
 2. `vst3smoke` — a headless in-process VST3 host: discovers, instantiates, round-trips
-   parameters, renders 1 s, and exercises the editor-creation path.
+   parameters, renders 1 s, checks `hasEditor() == true`, and creates/sizes/paints the real
+   editor into an Image.
+3. `gui_tests` — the headless GUI contract: editor size/resizability, one bound control per
+   APVTS parameter, control types (rotary dials and combos), combo selection sync for every
+   choice value (including bank 512 and FFT 32768), the horizontal geometry (narrow right
+   spectrograph, large square knobs, in-bounds children), no zoom controls, ASCII-only
+   visible text, and non-blank renders at 960x540 / 1280x720 / 1600x900. The PNG snapshots
+   in `build/gui-snapshots/` are advisory artefacts.
 
 The battery prints `PASS` / `FAIL` / `KNOWN-ISSUE` lines; only `FAIL` fails the run.
 
@@ -130,7 +147,7 @@ The battery prints `PASS` / `FAIL` / `KNOWN-ISSUE` lines; only `FAIL` fails the 
 | CMake option | Default | Meaning |
 |---|---|---|
 | `CMAKE_BUILD_TYPE` | `Release` (set by `CMakeLists.txt`) | `Release` = `-O3 -DNDEBUG`. Keep it for a usable plugin. |
-| `SPECTRALSTRETCH_BUILD_TESTS` | `OFF` | Build `SpectralStretch6Tests` + `vst3smoke` and register ctest. |
+| `SPECTRALSTRETCH_BUILD_TESTS` | `OFF` | Build `SpectralStretchTests`, `vst3smoke`, `gui_tests` and register ctest. |
 | `SPECTRALSTRETCH_AVX2` | `ON` | AVX2/FMA DSP path. Set `OFF` for a portable build (slower; no AVX2 CPU requirement). |
 
 Examples:
@@ -138,7 +155,7 @@ Examples:
 ```bash
 # portable / older CPU
 cmake -S . -B build -DSPECTRALSTRETCH_AVX2=OFF
-cmake --build build --target SpectralStretch6_All -j"$(nproc)"
+cmake --build build --target SpectralStretch_All -j"$(nproc)"
 
 # debug build (not bit-identical to Release; for debugging only)
 cmake -S . -B build-debug -DCMAKE_BUILD_TYPE=Debug -DSPECTRALSTRETCH_BUILD_TESTS=ON
@@ -172,7 +189,7 @@ host (or its plugin host process) before replacing the `.so`.
 - **Missing `alsa/asoundlib.h`, `X11/...`, `ft2build.h`** — install the dev packages listed
   in [Requirements](#1-requirements) for your distro.
 - **Plugin does not appear in the host** — confirm
-  `~/.vst3/SpectralStretch6.vst3/Contents/x86_64-linux/SpectralStretch6.so` exists, then
+  `~/.vst3/SpectralStretch.vst3/Contents/x86_64-linux/SpectralStretch.so` exists, then
   rescan. Some hosts cache plugin lists; restart the host after a rebuild.
 - **Illegal instruction on an old CPU** — rebuild with `-DSPECTRALSTRETCH_AVX2=OFF`.
 
@@ -188,8 +205,13 @@ host (or its plugin host process) before replacing the `.so`.
 | `Source/Partials.cpp` | peak tracking, rotors, phase lock (steps 1–3, 7, 8) |
 | `Source/Leakage.cpp` | leakage-corrected peak re-estimation (step 4 pass 1b) |
 | `Source/Shaping.cpp` | limiter, gate, tilt, envelope lock, blur (steps 4–6) |
-| `Source/PluginProcessor.{h,cpp}` | JUCE processor, parameter layout |
+| `Source/PluginProcessor.{h,cpp}` | JUCE processor, parameter layout, real editor factory |
+| `Source/UiLookAndFeel.{h,cpp}` | dark flat theme, large circular rotary knobs |
+| `Source/UiEditor.{h,cpp}` | horizontal editor, 7-column bound-control grid |
+| `Source/UiWaveform.{h,cpp}` | whole-buffer input history display (no zoom) |
+| `Source/UiSpectrograph.{h,cpp}` | narrow right spectrograph strip (task 19 placeholder) |
 | `Source/run_tests.cpp` | the offline oracle / WAV renderer |
-| `Source/vst3smoke.cpp` | headless VST3 host harness |
+| `Source/vst3smoke.cpp` | headless VST3 host harness (real editor) |
+| `Source/gui_tests.cpp` | headless GUI contract + advisory snapshots |
 | `tests/reconstruction-baseline.txt` | committed golden wet-vs-dry floors |
 | `architecture.md` | engine reference, pipeline walkthrough, known issues |

@@ -16,15 +16,14 @@ public:
     void releaseResources() override;
 
     bool isBusesLayoutSupported (const BusesLayout& layouts) const override;
-
+    using juce::AudioProcessor::processBlock;
     void processBlock (juce::AudioBuffer<float>&, juce::MidiBuffer&) override;
 
-    // The fork (task 00) ships no custom UI: no editor is created, so the
-    // host falls back to its own default parameter editor (Bitwig) and the
-    // JUCE Standalone wrapper falls back to GenericAudioProcessorEditor.
-    // (This JUCE 8.0.4 checkout makes both methods pure virtual.)
+    // The fresh SpectralStretch UI (task 18) is a real editor: the host
+    // creates it and the plugin reports hasEditor() == true. The editor
+    // is built from Source/Ui*.{h,cpp}; the engine is untouched.
     juce::AudioProcessorEditor* createEditor() override;
-    bool hasEditor() const override { return false; }
+    bool hasEditor() const override { return true; }
 
     const juce::String getName() const override { return JucePlugin_Name; }
 
