@@ -173,6 +173,18 @@ public:
     // envelope lock attenuates it. A per-hop source null (unresolved close partials) is a
     // one-hop event; pre-/post-echo and a mis-resolved distribution last several hops.
     static constexpr int    kEnvPersistHops = 2;
+    // (task 13 run 3) Jacobi iterations of the step-4 joint leakage correction. One step
+    // removes a close neighbour's first-order lobe bias; the second step re-estimates against
+    // the residuals of the first, worth ~2 dB on the close-tone chord. The second iteration
+    // re-estimates only the resolvable few-sinusoid clusters (kLeakageMaxCluster); a densely
+    // filled spectrum keeps the first step, where the second adds cost but no accuracy
+    // (measured: white noise / prog-amen unchanged within 0.01 dB).
+    static constexpr int    kLeakageIters = 2;
+    static constexpr int    kLeakageMaxCluster = 4;   // largest active-peak cluster that takes the 2nd step
+    // (task 13 run 3) A frame with more active partials than this is a dense field, not a
+    // resolved few-line superposition; the second step is a noise-fitting step there (measured:
+    // no score change on noise / hard-edged square while paying the cost), so it is skipped.
+    static constexpr int    kLeakageMaxActive = 64;
     static constexpr float  kReleaseMaxSecs = 1.5f;   // release = 1 -> this exponential decay time constant
     // (task 08) Bloom curve: the per-rank release multiplier reaches its maximum at this
     // rank (all higher partials get `1 + kPluckBloomGain·amount`), capped at 4 at amount 1.
@@ -424,6 +436,14 @@ private:
     // 3 measurement bins (3 per peak), and the corrected peak parameters (Jacobi output).
     std::vector<float> pkModRe, pkModIm, pkOwnRe, pkOwnIm;
     std::vector<float> pk2Freq, pk2Amp, pk2Cr, pk2Ci;
+    // (task 13 run 3) ascending indices of the peaks whose 3 measurement bins can receive a
+    // neighbour's (or an image's) leakage; only those are modelled and re-estimated.
+    std::vector<int> pkActive;
+    std::vector<uint8_t> pkActiveFlag;
+    // (task 13 run 3) the second-step sets: the peaks re-estimated (the small resolvable
+    // clusters) and the wider build set that can reach their measurement bins.
+    std::vector<int> pkRefine, pkBuild2;
+    std::vector<uint8_t> pkTightFlag;
     // (task 05a) pre-gate measured partial amplitudes (the residual's model).
     std::vector<float> pkAmpMeas;
     // (task 12) the measured model envelope (pkFreq, pkAmpMeas of the non-ghost peaks),

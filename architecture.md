@@ -83,7 +83,7 @@ are the test tools):
 | `Analysis.cpp` | Short-window + measured-residual analysis | `prepareShortAnalysis`, `prepareNoise` (fine bands, residual frame, exact complex Hann kernel), `hannKernelLut`, `shortBandPower`, `estimateNoiseShape` (view), `subtractSinusoid` (05a), `updateNoise` (step 9) |
 | `Partials.cpp` | Per-hop orchestrator, peak picking, cloning, tracking, rotor/amplitude updates | `analyseAndPrepare` (orchestrator), `pickPeaks` (steps 1–3), `appendClonePeaks` (6b), `trackPartials` (7), `updateRotors` (8) |
 | `Shaping.cpp` | The v5 artistic stages + sub-bin calibration | `buildCalibration` (task 07; task 10: 30 warm-bracketed bisection steps, ~20 ms at N=32768), `refinePeaks` (4, sub-bin + **formant envelope warp** + **harmonic blur** + sine limiter + tilt; task 13: calls `leakageCorrect` (pass 1b) after pass 1), `applySpectralGate` (5, task 05b: gate target + compensation), `envelopeLock` (6) |
-| `Leakage.cpp` | (task 13) step-4 pass 1b: joint leakage-corrected re-estimation | `buildLongKernel` (exact periodic-Hann transform of the LONG window, `Ŵ = W/(N/2)`), `leakageCorrect` (subtract the other peaks' lobes + all images from each peak's 3 bins, re-estimate, one Jacobi step) |
+| `Leakage.cpp` | (task 13) step-4 pass 1b: joint leakage-corrected re-estimation | `buildLongKernel` (exact periodic-Hann transform of the LONG window, `Ŵ = W/(N/2)`), `leakageCorrect` (subtract the other peaks' lobes + all images from each peak's 3 bins, re-estimate; one Jacobi step, plus a second step on the small resolvable clusters only) |
 | `run_tests.cpp` | Offline test tool + WAV renderer (no JUCE) | `renderNew` / `renderOld` (v4 is CLI-only), `renderCustom` (mono/seed probes), `runJobs` (render pool), `compare`, `diffStats`, `toneDb` / `tonePhase`, `bandSnr`, `qualityEquiv`, `compareHarmonics`, `renderPrefilledReverse`, `loadBaseline` / `writeBaseline`, `check` / `checkKnown`, sections 1, 1b, 1c, 2, 3, 3b, 3c, 3d, 3e, 4, 5, 6, 7 |
 | `vst3smoke.cpp` | Headless in-process VST3 host harness (the second ctest test) | VST3 discovery → instantiate → `prepareToPlay` → 1 s render → `hasEditor()` / `createEditor()` contract → `GenericAudioProcessorEditor` (TreeView) default-UI check |
 | `PluginProcessor.cpp/.h` | JUCE APW glue | APVTS params + 20 ms smoothing (15 ms for `enabled`), `prepareToPlay`, `getStateInformation` / `setStateInformation`, `timerCallback` (FFT-size swap: builds off-lock, commits under `engineLock`; task 10), `processBlock` (mix/gain/enable, holds `engineLock` for the block), `createEditor()` → `nullptr` |
@@ -99,7 +99,7 @@ canonical — reproduced here:
 |---|---|---|---|
 | 1–3 | `pickPeaks` | `Partials.cpp` | local maxima above the gate → window-sidelobe rejection → keep the strongest `bankSize` |
 | 4 | `refinePeaks` | `Shaping.cpp` | refine freq/amp/phase (parabolic, window-centre phase); **formant envelope warp + harmonic blur + sine limiter + spectral tilt live here** |
-| 4 (pass 1b) | `leakageCorrect` | `Leakage.cpp` | (task 13) joint re-estimation: subtract the other peaks' exact Hann lobes (+ negative-frequency images) from each peak's 3 measurement bins, then re-estimate; one Jacobi step |
+| 4 (pass 1b) | `leakageCorrect` | `Leakage.cpp` | (task 13) joint re-estimation: subtract the other peaks' exact Hann lobes (+ negative-frequency images) from each peak's 3 measurement bins, then re-estimate; one Jacobi step, plus a second step on the small (≤4-peak) resolvable clusters of a sparse (≤64-active) frame |
 | 5 | `applySpectralGate` | `Shaping.cpp` | (task 05b) spectral-gate per-peak target (`cutoff`/`balance` law) + output energy compensation `ch.comp` |
 | 6 | `envelopeLock` | `Shaping.cpp` | short-window band-energy lock (attack boost / echo cut) → per-band `envGain` |
 | 6b | `appendClonePeaks` | `Partials.cpp` | (task 03) one ghost per live peak at `cloneShift`, merged ascending; runs after step 6, before step 7 |
@@ -161,11 +161,30 @@ latency `M + hop` = 1088):
     order-independent, deterministic and L/R symmetric). Guards: a correction below 0.1 % of the
     measurement (a well-separated peak) is an exact no-op, and a peak whose corrected profile
     is **flat** (`den ≥ −1e−6`) is not a resolvable isolated sinusoid (an impulse frame's
-    exactly flat windowed-impulse spectrum) so it keeps its pass-1 estimate. No new control and
-    no default change: this is an estimator fix inside step 4, and it runs before the formant
-    warp/blur/tilt/limiter so all shaping sees the corrected measurement. Golden rows (task 13
-    run 2): stereo chord 32.62 → 39.88 dB (and the N=2048 chord row), bass 30 Hz 23.82 → 29.07,
-    N=1024 saw 20.39 → 20.53, N=1024 chord 9.04 → 9.08; total process CPU +8.9 %.
+    exactly flat windowed-impulse spectrum) so it keeps its pass-1 estimate.
+    **(task 13 run 3) Sparsity + the second step.** The exact kernel is zero for `|d| ≥ 4`
+    bins and a peak's three measurement bins lie within 1.5 bins of its frequency, so a
+    neighbour more than 5.5 bins away cannot reach them. Only the **active** peaks (a neighbour
+    within 5.5 bins, or a low bin that receives a folded image) are modelled and re-estimated;
+    the active set is closed under "within 5.5 bins", so dropping the rest writes exactly zero
+    into an active peak's bins — **bit-identical**, and it removes the whole sweep for
+    well-separated tonal signals (a single tone, the band-limited square, the bass rows). A
+    **second** Jacobi step is then taken only on the frames where the first step's second-order
+    residual is still a real line bias: the frame must be **sparse** (≤ 64 active peaks) and the
+    peak must belong to a **small resolvable cluster** (a run of consecutive gaps < 5.5 bins
+    with ≤ 4 active peaks), at ≥ 3 bins from DC (below that, a partial's negative-frequency
+    image lies inside its own measurement bins and the positive-lobe model is not valid there;
+    measured: the second step cost 1.9 dB on the 0.5× 30 Hz row). The second step rebuilds the
+    model only over the peaks that can reach the cluster's bins and re-estimates the cluster.
+    Larger / denser frames keep the one step: there the extra step is a noise-fitting step with
+    no measurable gain (white noise and `prog-amen-8a` change within 0.01 dB) and costs the
+    whole sweep again.
+    No new control and no default change: this is an estimator fix inside step 4, and it runs
+    before the formant warp/blur/tilt/limiter so all shaping sees the corrected measurement.
+    Golden rows (task 13 runs 2+3): stereo chord 32.62 → **42.14 dB** (and the N=2048 chord
+    row), bass 30 Hz 23.82 → 29.07, N=1024 saw 20.39 → 20.53, N=1024 chord 9.08 → 9.09.
+    Total process CPU after run 3 is **slightly below** the run-2 state (+8.2 % cumulative,
+    not +8.9 %).
     **Formant = amplitude-envelope warp (task 02b; not a frequency shift).** For
     `formantSemis != 0`, every partial keeps its measured frequency (the pitch/note is
     unchanged) but takes its amplitude from the envelope sampled at `f_j/r`,
@@ -1215,14 +1234,16 @@ The suite's own "% of one core" column (16-way render pool) for the same signals
 row went **38.4 % → 6.2 %**. The live-slots-only bank render (task 10, P1-2) is worth ~25 % of
 the single-tone render on its own (1.6 % → 1.2 %); the rest is the -O3 build.
 
-**(task 13, run 2) step-4 pass-1b cost.** The joint leakage correction is O(np) per hop (a
-7-kernel-bin model sweep + 3 fastLog per peak) and only runs where a neighbour's lobe actually
-reaches a peak bin (>0.1 % of the measurement). Measured on the same harness: full-suite total
-process CPU 22.37 → 24.36 s (**+8.9 %**), wall 5.98 → 6.54 s (+9.4 %); §2 per-signal worst case
-is the 512-peak **white noise** render, 5.2 → 7.3 % of one core (+40 % relative on that
-signal), naive square 3.0 → 4.0 %, and every tonal row +0.1-0.2 points (single tones 1.0-1.2 %,
-chord 1.5 → 1.4 %). The second Jacobi step that would add ~2 dB on the chord costs ~+17 %
-total CPU, so it is parked.
+**(task 13, run 2/3) step-4 pass-1b cost.** The joint leakage correction is O(np) per hop (a
+7-kernel-bin model sweep + 3 fastLog per peak). Run 3 prunes it to the **active** peaks
+(bit-identical: a peak with no neighbour within 5.5 bins cannot be biased) and runs the second
+step only on the small resolvable clusters of a sparse frame. Measured on the same harness:
+full-suite total process CPU 22.34 (pre-task) → 24.33 (run 2) → **24.13 s (run 3)**, i.e. the
+run-2 +8.9 % becomes **+8.0 % cumulative**, and the run-3 patch itself is a **~0.8 % reduction**
+vs the run-2 state. §2 per-signal worst case is still the 512-peak **white noise** render
+(5.2 → 7.4 % of one core); the chord is 1.5 → 1.3 %, single tones 1.0-1.1 %. The second step
+is ~+0.4 s of total CPU when enabled unconditionally; the sparse-frame gate removes that
+without changing any audio score.
 
 ## 8. Test harness reference (`run_tests.cpp`)
 
@@ -1496,10 +1517,42 @@ that size (~0.2–0.5 s @ 48 kHz for a 2–4 s signal), not ~20 s.
   `specfreeze5` clean at `e1d0a3d`, installed VST3 `.so` `32637efd…` == the Release artefact.
   **No test relaxed.** Remaining limitations: two harmonics closer than ~2 bins in one 42.6 ms
   frame are still one merged peak (the N=1024 chord stays at 9.1 dB — that is a resolution
-  limit, not bias); a **second** Jacobi step was measured to add ~2 dB on the chord
-  (39.9 → 42.2) but doubles this step's cost (+~17 % total CPU) so it is budget-parked; and
-  the correction is skipped for flat corrected profiles, which is what leaves the clicks row
-  unchanged rather than improved.
+  limit, not bias); and the correction is skipped for flat corrected profiles, which is what
+  leaves the clicks row unchanged rather than improved.
+
+* **Fork task 13, run 3 (2026-11-29) — sparsity + a second step on the small clusters
+  (default reconstruction up, CPU down vs run 2).** Run 2's joint re-estimation still cost
+  a full sweep on every peak and left a second-order residual on the close chord. Two changes
+  in `leakageCorrect` (`Leakage.cpp`):
+  * **Active-set sparsity (bit-identical).** The exact kernel is zero for `|d| ≥ 4` bins and a
+    peak's three bins lie within 1.5 bins of its own frequency, so a neighbour more than
+    **5.5 bins** away cannot reach them. Only peaks with such a neighbour (plus the low bins
+    that receive the folded images) are modelled / re-estimated; the set is closed under the
+    relation, so the result is bit-identical and the whole sweep is skipped for well-separated
+    tonal frames.
+  * **Second Jacobi step, gated.** The frame must be **sparse (≤ 64 active peaks)** and the
+    peak must sit in a **small resolvable cluster** (a run of consecutive gaps < 5.5 bins with
+    ≤ 4 active peaks) at **≥ 3 bins from DC** (below that its image is inside its own
+    measurement bins). The step rebuilds the model only over the peaks that can reach the
+    cluster's bins and re-estimates the cluster. Dense frames keep the one step (measured: no
+    score change on white noise / `prog-amen-8a`, while the second step costs ~+0.4 s total
+    CPU when enabled unconditionally); the near-DC exclusion is needed because the extra step
+    cost **1.9 dB** on the informational 0.5× 30 Hz row.
+  Also fixed: the corrected-parameter scratch is seeded from pass 1 for **every** peak, so a
+  later iteration's model can read any peak's current parameters (before, an inactive peak
+  held a stale value and a wide model could be corrupted).
+  **Verified (§1/§1b, defaults, 48 kHz):** raised rows only — `defaults/7` stereo chord
+  **39.88 → 42.14**, `fft/2048/7` 39.88 → 42.14 (and `fft/1024/7` 9.08 → 9.09, within
+  tolerance, left at its old floor); every other row identical to run 2 (saw 46.23/50.78/37.89,
+  4096/8192/16384/32768 chords, bass 30 Hz 29.07, naive square 28.96, noise 7.10, clicks 12.73,
+  sample 8.99, multi-rate rows). The informational §3b 0.5× chord also improves (−1.6 → +4.2 dB)
+  and the 0.5× 30 Hz row returns to its run-2 value. Chord per-band unchanged (<300 47.2,
+  300-1k 49.0). Oracle **122 PASS / 0 FAIL / 0 KNOWN-ISSUE**, ctest **2/2 (6.6 s)**, §3d green
+  (time shift 337.5 dB, channel swap 0, gain 320.1 dB, seed 0, mono 340.1 dB). **CPU:** total
+  process CPU **24.33 (run 2) → 24.13 s (run 3)**, i.e. **+8.0 % cumulative** vs the pre-task
+  22.34 s (the run-3 patch is a ~0.8 % reduction); wall 6.53 → 6.50 s. `specfreeze5` clean at
+  `e1d0a3d`. **No test relaxed.** Remaining limitation: the N=1024 chord stays at ~9.1 dB (two
+  harmonics under ~2 bins are one merged peak — a resolution limit, not bias).
 
 * **Fork task 10 (2026-11-29) — performance: -O3 build, split re-prepare, live-slots render.**
   The DSP shipped compiled at **-O0** (no `CMAKE_BUILD_TYPE`): the same source at -O3 is

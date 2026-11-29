@@ -97,6 +97,11 @@ void SpectralEngine::allocate (int fftSize)
     pk2Amp.assign (maxPk, 0.0f);
     pk2Cr.assign (maxPk, 0.0f);
     pk2Ci.assign (maxPk, 0.0f);
+    pkActive.assign (maxPk, 0);
+    pkActiveFlag.assign (maxPk, 0);
+    pkRefine.assign (maxPk, 0);
+    pkBuild2.assign (maxPk, 0);
+    pkTightFlag.assign (maxPk, 0);
 
     buildCalibration();      // step-4 sub-bin tables (task 07) — N-dependent, one-shot; task 10:
                              // 30 warm-bracketed bisection steps, ~20 ms at N = 32768 (was
