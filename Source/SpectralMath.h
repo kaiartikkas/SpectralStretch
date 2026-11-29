@@ -22,6 +22,12 @@ namespace ss
 constexpr float kPi    = 3.14159265358979323846f;
 constexpr float kTwoPi = 6.28318530717958647692f;
 
+// (task 25) Double-precision pi for the exact Hann/leakage kernels. M_PI is not part of
+// standard C++ and MSVC only exposes it with _USE_MATH_DEFINES; this constant has the
+// identical value (0x400921FB54442D18) so the kernels and every render are unchanged.
+// The engine and the test tool use it instead of M_PI.
+constexpr double kPiDouble = 3.14159265358979323846;
+
 // ============================================================================
 // Small math helpers
 // ============================================================================

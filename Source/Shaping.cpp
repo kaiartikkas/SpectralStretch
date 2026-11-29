@@ -61,8 +61,8 @@ namespace
     {
         HannS s;
         if (std::fabs (x) < 1.0e-12) { s.mag = N; s.ph = 0.0; return s; }   // S(0) = N
-        s.mag = std::sin (M_PI * x) / std::sin (M_PI * x / N);
-        s.ph = M_PI * x * (N - 1.0) / N;
+        s.mag = std::sin (kPiDouble * x) / std::sin (kPiDouble * x / N);
+        s.ph = kPiDouble * x * (N - 1.0) / N;
         return s;
     }
 
@@ -219,10 +219,12 @@ void SpectralEngine::refinePeaks (const float* P, const float* R, const float* I
     // The == 0.0f test is intentional: formantSemis is a host-supplied APVTS value where
     // exactly 0.0 means "warp off / no-op"; the warp is then skipped entirely and
     // A = pkAmpRaw[j], which is bit-identical to the default render.
+#if defined(__GNUC__)
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wfloat-equal"
     const bool warp = (p.formantSemis != 0.0f);
 #pragma GCC diagnostic pop
+#endif
     const float r = warp ? std::exp2 (p.formantSemis * (1.0f / 12.0f)) : 1.0f;
 
     // (task 12) The formant warp must be ENERGY-NEUTRAL (change the balance, not the
@@ -298,10 +300,12 @@ void SpectralEngine::refinePeaks (const float* P, const float* R, const float* I
     const float* baseAmp = warp ? pkAmp.data() : pkAmpRaw.data();
     // The == 0.0f test is intentional: blurAmount is a host-supplied APVTS value where
     // exactly 0.0 means "blur off / no-op"; the pass is then skipped entirely.
+#if defined(__GNUC__)
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wfloat-equal"
     const bool blur = (p.blurAmount != 0.0f);
 #pragma GCC diagnostic pop
+#endif
     if (blur)
     {
         const float amount  = std::clamp (p.blurAmount, 0.0f, 1.0f);
@@ -314,10 +318,12 @@ void SpectralEngine::refinePeaks (const float* P, const float* R, const float* I
         // The == 0.0f test is intentional: blurTension is a host-supplied APVTS value where
         // exactly 0.0 means "symmetric"; the original symmetric kernel then runs verbatim,
         // keeping blurTension == 0 bit-identical to the task-07 render.
+#if defined(__GNUC__)
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wfloat-equal"
         const bool asymmetric = (tension != 0.0f);
 #pragma GCC diagnostic pop
+#endif
 
         if (! asymmetric)
         {
@@ -427,11 +433,13 @@ void SpectralEngine::refinePeaks (const float* P, const float* R, const float* I
         // default, and |tilt·log2(f/1 kHz)| spans up to ~29, i.e. far outside
         // fastExpSmall's |arg| <= 0.7 domain (it would need a range reduction for an
         // unmotivated audio change in a non-default path). See architecture.md §9.
+#if defined(__GNUC__)
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wfloat-equal"
         if (p.spectralTilt != 0.0f)
             A *= std::pow (freq * 0.001f, p.spectralTilt);
 #pragma GCC diagnostic pop
+#endif
 
         // Post-tilt, pre-limiter energy: the step-5 compensation's reference (see
         // the ePart accumulation below).

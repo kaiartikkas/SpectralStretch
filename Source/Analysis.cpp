@@ -256,11 +256,13 @@ void SpectralEngine::updateNoise (Channel& ch, int np, double center, double nCe
     // render is bit-identical (and residual=0 never gets here). Refractor is a per-slot
     // seeded detune: it has no global ratio to apply to a broadband layer (the slot detunes
     // average to zero), so the layer is unchanged by it.
+#if defined(__GNUC__)
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wfloat-equal"
     const bool pitchOn = (p.pitchSemis != 0.0f);
     const bool formantOn = (p.formantSemis != 0.0f);
 #pragma GCC diagnostic pop
+#endif
     if (pitchOn)
     {
         const float r = std::exp2 (p.pitchSemis * (1.0f / 12.0f));
@@ -533,8 +535,8 @@ void SpectralEngine::prepareNoise()
         auto S = [dn] (double xx, double& sr, double& si)
         {
             const double mag = (std::fabs (xx) < 1.0e-9) ? dn
-                             : std::sin (M_PI * xx) / std::sin (M_PI * xx / dn);
-            const double ph = M_PI * xx * (dn - 1.0) / dn;
+                             : std::sin (kPiDouble * xx) / std::sin (kPiDouble * xx / dn);
+            const double ph = kPiDouble * xx * (dn - 1.0) / dn;
             sr = mag * std::cos (ph);
             si = mag * std::sin (ph);
         };

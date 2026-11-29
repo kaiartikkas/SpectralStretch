@@ -32,6 +32,11 @@ FetchContent_MakeAvailable(JUCE)
 # NOTE: PLUGIN_CODE and PRODUCT_NAME are unique, so SpectralStretch (SpS7)
 # can be installed and loaded side by side with the frozen SpectralStretch5
 # (SpSt) and the engine-only SpectralStretch6 (SpS6).
+#
+# (task 25) Keep the post-build copy configurable: CI packages from the artefacts
+# tree only and must not write into the runner's home directory.
+option(SPECTRALSTRETCH_COPY_PLUGIN_AFTER_BUILD
+       "Copy the built VST3/Standalone into the user plugin folder after each build" ON)
 juce_add_plugin(SpectralStretch
     COMPANY_NAME "CustomAudio"
     VERSION 7.0.0
@@ -40,7 +45,7 @@ juce_add_plugin(SpectralStretch
     NEEDS_MIDI_OUTPUT FALSE
     IS_MIDI_EFFECT FALSE
     EDITOR_WANTS_KEYBOARD_FOCUS FALSE
-    COPY_PLUGIN_AFTER_BUILD TRUE
+    COPY_PLUGIN_AFTER_BUILD ${SPECTRALSTRETCH_COPY_PLUGIN_AFTER_BUILD}
     PLUGIN_MANUFACTURER_CODE Cust
     PLUGIN_CODE SpS7
     FORMATS VST3 Standalone
@@ -95,29 +100,61 @@ target_link_libraries(SpectralStretch
 # then falls back to plain C++ automatically.
 option(SPECTRALSTRETCH_AVX2 "Compile the DSP with AVX2/FMA" ON)
 
+# (task 25) Architecture flags, shared by the plugin and every test target. MSVC gets
+# /arch:AVX2 (which defines __AVX2__, so the SIMD bank compiles) plus /O2 outside Debug.
+#
+# Apple universal (task 25): a universal build on an Apple-Silicon runner reports
+# CMAKE_SYSTEM_PROCESSOR=arm64, so a processor test alone would disable AVX2 for BOTH
+# slices. The Intel slice is detected from CMAKE_OSX_ARCHITECTURES and gets
+# -Xarch_x86_64 -mavx2 -Xarch_x86_64 -mfma: AppleClang applies those options to the
+# x86_64 slice only, where they define __AVX2__/__FMA__, while the arm64 slice keeps the
+# engine's existing scalar fallback (there is no NEON path). No lipo step is needed.
+set(SST_AVX2_ARCH FALSE)
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64|amd64")
+    set(SST_AVX2_ARCH TRUE)
+endif()
+if(APPLE AND CMAKE_OSX_ARCHITECTURES)
+    list(FIND CMAKE_OSX_ARCHITECTURES "x86_64" _sst_x86_slice)
+    if(NOT _sst_x86_slice EQUAL -1)
+        set(SST_AVX2_ARCH TRUE)
+    endif()
+endif()
+
+set(SST_DSP_ARCH_FLAGS "")
+if(SPECTRALSTRETCH_AVX2 AND SST_AVX2_ARCH)
+    if(MSVC)
+        # (task 10) /O2 next to /arch:AVX2: MSVC's multi-config generators do not pick up
+        # the Release default above, and the DSP must not ship unoptimised. Debug keeps /Od.
+        list(APPEND SST_DSP_ARCH_FLAGS /arch:AVX2 $<$<NOT:$<CONFIG:Debug>>:/O2>)
+        if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang")   # clang-cl
+            list(APPEND SST_DSP_ARCH_FLAGS -mfma)
+        endif()
+    elseif(APPLE AND CMAKE_OSX_ARCHITECTURES)
+        # Universal build: Intel slice only. (A plain Intel Mac build also accepts this.)
+        list(APPEND SST_DSP_ARCH_FLAGS -Xarch_x86_64 -mavx2 -Xarch_x86_64 -mfma)
+    else()
+        list(APPEND SST_DSP_ARCH_FLAGS -mavx2 -mfma)
+    endif()
+endif()
+
 # (task 10) Keep scalar FP rounding identical to the unoptimised build: GCC/Clang default to
 # -ffp-contract=fast at -O2/-O3, which fuses scalar a*b+c into a differently-rounded FMA
 # (the SIMD bank keeps its explicit _mm256_fmadd_ps intrinsics either way). Without this the
 # -O3 build moved three §1/§1b golden rows by up to 0.7 dB (clicks -0.67, quiet sine -0.32,
 # FFT 8192 square -0.36) even though the algorithm is unchanged; with it, -O3 reproduces the
 # -O0 renders BIT-FOR-BIT (the suite's §1/§1b lines are identical), so no baseline
-# regeneration is needed and the change is provably audio-neutral. On MSVC /fp:precise (the
-# default) is the equivalent; /O2 is added above.
-if(NOT MSVC)
-    target_compile_options(SpectralStretch PRIVATE -ffp-contract=off)
+# regeneration is needed and the change is provably audio-neutral.
+#
+# (task 25) This is applied to EVERY DSP target, with or without AVX2: before task 25 the
+# test targets only got it inside the AVX2 branch, so an AVX2-off test build silently
+# contracted differently. MSVC gets an explicit /fp:precise; /fp:fast is never added.
+if(MSVC)
+    set(SST_IEEE_FP_FLAGS /fp:precise)
+else()
+    set(SST_IEEE_FP_FLAGS -ffp-contract=off)
 endif()
-if(SPECTRALSTRETCH_AVX2 AND CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64|amd64")
-    if(MSVC)
-        # (task 10) /O2 next to /arch:AVX2: MSVC's multi-config generators do not pick up
-        # the Release default above, and the DSP must not ship unoptimised. Debug keeps /Od.
-        target_compile_options(SpectralStretch PRIVATE /arch:AVX2 $<$<NOT:$<CONFIG:Debug>>:/O2>)
-        if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang")   # clang-cl
-            target_compile_options(SpectralStretch PRIVATE -mfma)
-        endif()
-    else()
-        target_compile_options(SpectralStretch PRIVATE -mavx2 -mfma)
-    endif()
-endif()
+
+target_compile_options(SpectralStretch PRIVATE ${SST_DSP_ARCH_FLAGS} ${SST_IEEE_FP_FLAGS})
 
 # Optional offline test tool (synthetic test suite + WAV rendering, no plugin host needed):
 #   cmake -B build -DSPECTRALSTRETCH_BUILD_TESTS=ON
@@ -251,19 +288,11 @@ if(SPECTRALSTRETCH_BUILD_TESTS)
             juce::juce_recommended_warning_flags)
     add_test(NAME gui_tests COMMAND gui_tests)
 
-    if(SPECTRALSTRETCH_AVX2 AND CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64|amd64")
-        if(MSVC)
-            target_compile_options(SpectralStretchTests PRIVATE /arch:AVX2 $<$<NOT:$<CONFIG:Debug>>:/O2>)
-            target_compile_options(vst3smoke PRIVATE /arch:AVX2 $<$<NOT:$<CONFIG:Debug>>:/O2>)
-            target_compile_options(gui_tests PRIVATE /arch:AVX2 $<$<NOT:$<CONFIG:Debug>>:/O2>)
-        else()
-            target_compile_options(SpectralStretchTests PRIVATE -mavx2 -mfma)
-            target_compile_options(vst3smoke PRIVATE -mavx2 -mfma)
-            target_compile_options(gui_tests PRIVATE -mavx2 -mfma)
-            # (task 10) same IEEE-rounding guarantee as the plugin target above
-            target_compile_options(SpectralStretchTests PRIVATE -ffp-contract=off)
-            target_compile_options(vst3smoke PRIVATE -ffp-contract=off)
-            target_compile_options(gui_tests PRIVATE -ffp-contract=off)
-        endif()
-    endif()
+    # (task 25) Same architecture + IEEE-FP flags as the plugin target, on every platform
+    # (AVX2 on/off, MSVC/GCC/Clang, Apple universal). These are the exact flags the plugin
+    # uses, so the tests measure the shipped engine.
+    foreach(_sst_test_target SpectralStretchTests vst3smoke gui_tests)
+        target_compile_options(${_sst_test_target} PRIVATE
+            ${SST_DSP_ARCH_FLAGS} ${SST_IEEE_FP_FLAGS})
+    endforeach()
 endif()

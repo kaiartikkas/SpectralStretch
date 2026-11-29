@@ -28,8 +28,35 @@
 
 #include <cmath>
 
+#if defined(_MSC_VER)
+ #include <intrin.h>   // (task 25) _BitScanForward for the portable countTrailingZeros()
+#endif
+
 namespace ss
 {
+
+namespace
+{
+    // (task 25) Index of the lowest set bit of a non-zero 32-bit mask. The AVX2 peak scan
+    // walks its 8-bin candidate mask from the bottom up so the candidate list stays in
+    // ascending bin order; __builtin_ctz does not exist on MSVC. _BitScanForward returns
+    // the identical index, and the scalar fallback is a plain shift loop. Callers only pass
+    // non-zero masks (while (mask != 0u)), so the undefined input never occurs.
+    inline int countTrailingZeros (unsigned mask) noexcept
+    {
+#if defined(_MSC_VER)
+        unsigned long index = 0;
+        _BitScanForward (&index, mask);
+        return static_cast<int> (index);
+#elif defined(__GNUC__) || defined(__clang__)
+        return __builtin_ctz (mask);
+#else
+        int n = 0;
+        while ((mask & 1u) == 0u) { mask >>= 1; ++n; }
+        return n;
+#endif
+    }
+} // namespace
 
 // --------------------------------------------------- analysis + tracking
 // Steps 1-7 for one channel. When `stage` is set, the resulting peak list is also staged in
@@ -146,7 +173,7 @@ int SpectralEngine::pickPeaks()
         unsigned mask = static_cast<unsigned> (_mm256_movemask_ps (ok));
         while (mask != 0u)
         {
-            const int b = __builtin_ctz (mask);
+            const int b = countTrailingZeros (mask);
             const int kk = k + b;
             candBin[static_cast<size_t> (nc)] = kk;
             candMag[static_cast<size_t> (nc)] = std::sqrt (P[kk]);
@@ -482,6 +509,7 @@ void SpectralEngine::trackPartials (Channel& ch, int np, const Params& p)
 bool SpectralEngine::stereoFixApplies (const Params& p) const noexcept
 {
     if (std::fabs (std::fabs (effSpeed) - 1.0) < 0.01) return false;
+#if defined(__GNUC__)
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wfloat-equal"
     // Host-supplied "feature off" APVTS values (exactly 0.0): intentional float comparisons,
@@ -489,6 +517,7 @@ bool SpectralEngine::stereoFixApplies (const Params& p) const noexcept
     const bool diverges = (p.refractor != 0.0f) || (p.phaseDecorrelation != 0.0f)
                           || (p.cloneAmount > 0.0f && p.cloneSpread != 0.0f);
 #pragma GCC diagnostic pop
+#endif
     if (diverges) return false;
     // A full 4096-sample verdict needs 2048 samples of history; on a shorter window the
     // estimate is noisier (and the stereo-chord probe's short windows reach ~0.54), so the
@@ -709,6 +738,7 @@ void SpectralEngine::updateRotors (Channel& ch, int np, const Params& p)
     // The != 0.0f tests are intentional: pitchSemis/refractor are host-supplied APVTS
     // values where exactly 0.0 means "feature off / no-op" — not float-math results.
     const bool cloneOn = p.cloneAmount > 0.0f;   // (task 03)
+#if defined(__GNUC__)
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wfloat-equal"
     const bool needRatio = (p.pitchSemis != 0.0f) || (p.refractor != 0.0f)
@@ -716,6 +746,7 @@ void SpectralEngine::updateRotors (Channel& ch, int np, const Params& p)
     // (task 08) Pluck: host-supplied APVTS value where exactly 0.0 means "feature off".
     const bool pluckOn = (p.pluckAmount != 0.0f);
 #pragma GCC diagnostic pop
+#endif
     const float invFs = static_cast<float> (1.0 / fs);
     const float invHop = 1.0f / static_cast<float> (hop);
     const float maxC = 0.49f;   // cycles/sample

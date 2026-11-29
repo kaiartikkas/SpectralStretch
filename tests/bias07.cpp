@@ -1,7 +1,7 @@
 // Numerically verify: log-magnitude parabolic-peak bias for a 220 Hz tone in the
 // engine's 2048-point Hann window (fs 48 kHz -> bin 9.3864). Replicates the exact
 // estimator from Shaping.cpp refinePeaks: pb = 0.5(l0-l2)/(l0-2l1+l2) on log power.
-#include <cmath>
+#include "../Source/SpectralMath.h"   // (task 25) portable ss::kPiDouble (MSVC has no M_PI)
 #include <cstdio>
 
 int main()
@@ -10,7 +10,7 @@ int main()
     const double binHz = (double) fs / N;
     const double f0 = 220.0;
     double hann[2048];
-    for (int n = 0; n < N; ++n) hann[n] = 0.5 * (1.0 - cos (2 * M_PI * n / N));
+    for (int n = 0; n < N; ++n) hann[n] = 0.5 * (1.0 - cos (2 * ss::kPiDouble * n / N));
 
     const double f0s[] = { 220.0, 440.0, 110.0, 220.5 };
     for (double f0 : f0s)
@@ -27,8 +27,8 @@ int main()
                 double re = 0, im = 0;
                 for (int n = 0; n < N; ++n)
                 {
-                    const double s = sin (2 * M_PI * f0 * (n + n0) / fs);
-                    const double ph = 2 * M_PI * k * n / N;
+                    const double s = sin (2 * ss::kPiDouble * f0 * (n + n0) / fs);
+                    const double ph = 2 * ss::kPiDouble * k * n / N;
                     re += hann[n] * s * cos (ph);
                     im += hann[n] * s * sin (ph);
                 }

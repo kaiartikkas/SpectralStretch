@@ -2564,17 +2564,41 @@ that size (~0.2–0.5 s @ 48 kHz for a 2–4 s signal), not ~20 s.
 cd SpectralStretch
 cmake -S . -B build -DSPECTRALSTRETCH_BUILD_TESTS=ON  # one-time configure (JUCE via FetchContent; tests default OFF)
 cmake --build build --target SpectralStretchTests -j  # offline engine + tests (no JUCE)
-ctest --test-dir build --output-on-failure             # 3 tests: engine_tests (138 PASS, 0 FAIL, 0 KNOWN-ISSUE) + vst3smoke (host load, 1 s render, real-editor contract) + gui_tests (headless GUI contract)
+ctest --test-dir build --output-on-failure             # 3 tests: engine_tests (140 PASS, 0 FAIL, 0 KNOWN-ISSUE) + vst3smoke (host load, 1 s render, real-editor contract) + gui_tests (headless GUI contract)
 cmake --build build --target SpectralStretch_All -j   # JUCE plugin (VST3 + Standalone) and install to ~/.vst3
 ```
 
 * **(task 10) Build flags.** The project now defaults `CMAKE_BUILD_TYPE` to **Release** when
   the caller does not set one, i.e. `-O3 -DNDEBUG` for the plugin, the test binary and
   `vst3smoke` (verified in `build/CMakeFiles/*/flags.make`); the DSP targets add
-  **`-ffp-contract=off`** (see §9). MSVC gets `/O2` next to `/arch:AVX2` (non-Debug configs).
-  Before task 10 there was no build type at all and everything compiled at -O0. Configure an
-  explicit build type if you want a debug build (`-DCMAKE_BUILD_TYPE=Debug`), and expect the
-  Debug build's suite CPU column to be ~6-11× higher (§7b).
+  **`-ffp-contract=off`** (see §9). MSVC gets `/O2` next to `/arch:AVX2` (non-Debug configs)
+  and an explicit `/fp:precise`; `/fp:fast` is never added. Configure an explicit build type
+  if you want a debug build (`-DCMAKE_BUILD_TYPE=Debug`), and expect the Debug build's suite
+  CPU column to be ~6-11× higher (§7b).
+* **(task 25) Cross-platform builds, CI and packaging.** The engine is now MSVC- and
+  AppleClang-clean: the exact double-precision π is `ss::kPiDouble` in `SpectralMath.h`
+  (MSVC does not define `M_PI`), the AVX2 peak scan uses `ss::countTrailingZeros()`
+  (`_BitScanForward` on MSVC, `__builtin_ctz` on GCC/Clang), and every
+  `#pragma GCC diagnostic` block is wrapped in `#if defined(__GNUC__)`. The SIMD arithmetic
+  and the per-hop pipeline are untouched; on Linux the golden baseline and the raw WAV
+  renders are byte-identical to the pre-task-25 build.
+  CMake now applies one shared architecture-flag set to the plugin and all three test
+  targets. MSVC uses `/arch:AVX2` + `/O2` (non-Debug); GCC/Clang use `-mavx2 -mfma`;
+  an **Apple universal** build (whose `CMAKE_SYSTEM_PROCESSOR` is `arm64` even on an Intel
+  slice) detects `x86_64` in `CMAKE_OSX_ARCHITECTURES` and passes
+  `-Xarch_x86_64 -mavx2 -Xarch_x86_64 -mfma`, so only the Intel slice defines
+  `__AVX2__`/`__FMA__` and the arm64 slice keeps the scalar fallback (no `lipo` step).
+  `-ffp-contract=off` applies to every GCC/Clang DSP target even with
+  `-DSPECTRALSTRETCH_AVX2=OFF`; the scalar build passes the same golden floors.
+  `SPECTRALSTRETCH_COPY_PLUGIN_AFTER_BUILD` (default `ON`) controls the post-build copy;
+  CI sets it `OFF` and packages from `SpectralStretch_artefacts/`. `CMakePresets.json`,
+  `BUILDING.md`, `.github/workflows/build.yml` and `packaging/{linux,windows,macos}/`
+  define the local and CI builds: GitHub Actions builds Linux (GCC + Ninja), Windows
+  (MSVC x64) and macOS (universal) with ctest as a hard gate, packages **unsigned**
+  artifacts/installers, and on a `v*` tag publishes them as a GitHub Release. No code
+  signing or notarization is performed. The fork's engine also diverges from `specfreeze6`
+  since task 23 (pitch-LFO zero-crossing fix, `renderFreq`/playhead), so the engine
+  reference is no longer byte-identical to this tree.
 * JUCE writes the plugin bundle to `build/SpectralStretch_artefacts/<config>/VST3/...` once
   a build type is set (`Release/` here); the `vst3smoke` test points at `$<CONFIG>` so it
   always loads the bundle it just built. Compare the installed plugin with
@@ -2588,7 +2612,7 @@ cmake --build build --target SpectralStretch_All -j   # JUCE plugin (VST3 + Stan
   `vst3smoke <path-to-SpectralStretch.vst3>` loads a VST3 bundle the way a host does —
   instantiate, render ~1 s, and assert the real-editor (`hasEditor() == true`) contract —
   the standing "ran in a host" regression test (see §9, task 20).
-* Plugin artefacts (copied after build): `build/SpectralStretch_artefacts/VST3/SpectralStretch.vst3`
+* Plugin artefacts (copied after build): `build/SpectralStretch_artefacts/Release/VST3/SpectralStretch.vst3`
   and `build/SpectralStretch_artefacts/Release/Standalone/SpectralStretch`.
 * AVX2/FMA are on by default on x86-64 (`SPECTRALSTRETCH_AVX2`); the engine has a scalar
   fallback in `PartialBank::render` if you build without them.

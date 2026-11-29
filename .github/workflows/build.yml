@@ -1,0 +1,161 @@
+name: Build
+
+# (task 25) Linux / Windows / macOS universal builds, tests as a hard gate, and an
+# unsigned tag release (v*) so https://github.com/kaiartikkas/SpectralStretch/releases
+# is a working "Download here" target. No code signing or notarization is performed and
+# no signing secrets are used; the produced installers are unsigned (see BUILDING.md).
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write   # needed only by the tag-triggered release job (GITHUB_TOKEN)
+
+env:
+  JUCE_VERSION: "8.0.4"
+  SST_VERSION: "7.0.0"
+  # CI packages from the artefacts tree only; never write into the runner's home.
+  SST_CMAKE_OPTIONS: "-DSPECTRALSTRETCH_BUILD_TESTS=ON -DSPECTRALSTRETCH_COPY_PLUGIN_AFTER_BUILD=OFF"
+
+jobs:
+  linux:
+    name: Linux x86-64
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake ninja-build \
+            libasound2-dev libfreetype6-dev libfontconfig1-dev \
+            libx11-dev libxcomposite-dev libxcursor-dev libxext-dev \
+            libxinerama-dev libxrandr-dev libxrender-dev \
+            libglu1-mesa-dev mesa-common-dev
+
+      - name: Cache JUCE
+        uses: actions/cache@v4
+        with:
+          path: build/_deps
+          key: juce-${{ env.JUCE_VERSION }}-${{ runner.os }}-v1
+          restore-keys: juce-${{ env.JUCE_VERSION }}-${{ runner.os }}-
+
+      - name: Configure
+        run: >
+          cmake -S . -B build -G Ninja
+          -DCMAKE_BUILD_TYPE=Release
+          ${{ env.SST_CMAKE_OPTIONS }}
+
+      - name: Build
+        run: cmake --build build --parallel
+
+      - name: Test
+        run: ctest --test-dir build --output-on-failure
+
+      - name: Package
+        run: bash packaging/linux/package.sh build dist "$SST_VERSION"
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: SpectralStretch-linux-x86_64
+          path: dist/*
+          if-no-files-found: error
+
+  windows:
+    name: Windows x64 (MSVC)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Cache JUCE
+        uses: actions/cache@v4
+        with:
+          path: build/_deps
+          key: juce-${{ env.JUCE_VERSION }}-${{ runner.os }}-v1
+          restore-keys: juce-${{ env.JUCE_VERSION }}-${{ runner.os }}-
+
+      - name: Configure
+        shell: pwsh
+        run: >
+          cmake -S . -B build -G "Visual Studio 17 2022" -A x64
+          ${{ env.SST_CMAKE_OPTIONS }}
+
+      - name: Build
+        run: cmake --build build --config Release --parallel
+
+      - name: Test
+        run: ctest --test-dir build -C Release --output-on-failure
+
+      - name: Package (zip + unsigned Inno Setup installer)
+        shell: pwsh
+        run: ./packaging/windows/package.ps1 -BuildDir build -Config Release -OutDir dist -Version $env:SST_VERSION
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: SpectralStretch-windows-x64
+          path: dist/*
+          if-no-files-found: error
+
+  macos:
+    name: macOS universal (arm64 + x86_64)
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Cache JUCE
+        uses: actions/cache@v4
+        with:
+          path: build/_deps
+          key: juce-${{ env.JUCE_VERSION }}-${{ runner.os }}-v1
+          restore-keys: juce-${{ env.JUCE_VERSION }}-${{ runner.os }}-
+
+      - name: Configure
+        run: >
+          cmake -S . -B build
+          -DCMAKE_BUILD_TYPE=Release
+          -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64"
+          ${{ env.SST_CMAKE_OPTIONS }}
+
+      - name: Build
+        run: cmake --build build --parallel
+
+      - name: Test
+        run: ctest --test-dir build --output-on-failure
+
+      - name: Package (unsigned universal .pkg)
+        run: bash packaging/macos/package.sh build dist "$SST_VERSION"
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: SpectralStretch-macos-universal
+          path: dist/*
+          if-no-files-found: error
+
+  # Tag-triggered release: all three platforms must have built and tested first.
+  # Unsigned artifacts; the README's "Download here" link points at this page.
+  release:
+    name: GitHub Release (unsigned)
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [linux, windows, macos]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: Create/update GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: artifacts/*
+          generate_release_notes: true
+          fail_on_unmatched_files: true

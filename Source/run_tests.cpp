@@ -2064,13 +2064,13 @@ int main (int argc, char** argv)
         // Pre-fix:  wet 220 Hz dev -2.81 dB, 110 Hz only 49 dB under, phase jitter 1.784 rad
         //           + sweep -0.361 rad (the 0.307 Hz beat vs the dry).
         // Post-fix: wet 220 Hz dev +0.00 dB, 110 Hz -132 dB under, jitter 0.000 rad, sweep +0.000 rad.
-        const double deg5 = 5.0 * M_PI / 180.0;   // 5 degrees, in radians
+        const double deg5 = 5.0 * ss::kPiDouble / 180.0;   // 5 degrees, in radians
         char d7[360];
         std::snprintf (d7, sizeof d7,
             "(0.5x stationary 220 Hz: wet 220 Hz %+.2f dB re dry (dev %+.2f), 110 Hz %+.1f dB (%+.1f under 220) | "
             "phase vs dry: first %+.3f rad, sweep %+.3f rad (%+.2f deg), jitter %.3f rad | "
             "raw SNR off/lin/cub %.1f/%.1f/%.1f dB | 1.0x %.1f dB; see tasks/07-fractional-speed-snr.md)",
-            wet220, wet220 - d220, wet110, wet110 - wet220, off5a, swp5, swp5 * 180.0 / M_PI, jit5,
+            wet220, wet220 - d220, wet110, wet110 - wet220, off5a, swp5, swp5 * 180.0 / ss::kPiDouble, jit5,
             snrO, snrL, snrC, snr1);
         check (allFinite (wCub.wet)
                && std::fabs (wet220 - d220) < 1.0    // (i)   correct pitch + level

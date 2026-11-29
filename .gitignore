@@ -1,4 +1,6 @@
 build/
+build-scalar/
+dist/
 Source/run_tests
 SpectralStretch5Tests
 *.o

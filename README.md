@@ -8,9 +8,13 @@ Plugin identity: product `SpectralStretch`, manufacturer `Cust`, plugin code `Sp
 version 7.0.0 — so it coexists with `SpectralStretch5` (`SpSt`, frozen prototype) and
 `SpectralStretch6` (`SpS6`, engine-only reference).
 
-This README covers a clean Linux build. The plugin builds as **VST3** and **Standalone**;
-it is developed/tested on Linux and the AVX2 paths are x86-64 only (a portable scalar build
-exists, see [Options](#5-options)).
+This README covers a clean Linux build. **Windows and macOS universal builds, the CI
+matrix and unsigned downloads are documented in [BUILDING.md](BUILDING.md).** The plugin
+builds as **VST3** and **Standalone** on Linux, Windows (MSVC x64) and macOS
+(universal arm64 + x86_64); AVX2/FMA is an x86-64 fast path and a portable scalar build
+also exists (see [Options](#5-options)). Tagged releases attach **unsigned** Windows and
+macOS installers (Gatekeeper/SmartScreen warning: see
+[BUILDING.md](BUILDING.md#5-unsigned-artifacts-gatekeeper--smartscreen)).
 
 ---
 
@@ -171,6 +175,7 @@ The battery prints `PASS` / `FAIL` / `KNOWN-ISSUE` lines; only `FAIL` fails the 
 | `CMAKE_BUILD_TYPE` | `Release` (set by `CMakeLists.txt`) | `Release` = `-O3 -DNDEBUG`. Keep it for a usable plugin. |
 | `SPECTRALSTRETCH_BUILD_TESTS` | `OFF` | Build `SpectralStretchTests`, `vst3smoke`, `gui_tests` and register ctest. |
 | `SPECTRALSTRETCH_AVX2` | `ON` | AVX2/FMA DSP path. Set `OFF` for a portable build (slower; no AVX2 CPU requirement). |
+| `SPECTRALSTRETCH_COPY_PLUGIN_AFTER_BUILD` | `ON` | Copy the built VST3/Standalone into the user plugin folder. Set `OFF` for CI/packaging from the artefacts tree. |
 
 Examples:
 

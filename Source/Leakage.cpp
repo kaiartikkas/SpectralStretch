@@ -54,8 +54,8 @@ void SpectralEngine::buildLongKernel()
     auto S = [dn] (double xx, double& sr, double& si)
     {
         const double mag = (std::fabs (xx) < 1.0e-9) ? dn
-                         : std::sin (M_PI * xx) / std::sin (M_PI * xx / dn);
-        const double ph = M_PI * xx * (dn - 1.0) / dn;
+                         : std::sin (kPiDouble * xx) / std::sin (kPiDouble * xx / dn);
+        const double ph = kPiDouble * xx * (dn - 1.0) / dn;
         sr = mag * std::cos (ph);
         si = mag * std::sin (ph);
     };

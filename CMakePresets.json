@@ -1,0 +1,88 @@
+{
+  "version": 3,
+  "cmakeMinimumRequired": { "major": 3, "minor": 22, "patch": 0 },
+  "configurePresets": [
+    {
+      "name": "linux-release",
+      "displayName": "Linux x86-64 Release (VST3 + Standalone + tests)",
+      "description": "Local Linux build. AVX2/FMA on; the post-build plugin copy is on.",
+      "condition": { "type": "equals", "lhs": "${hostSystemName}", "rhs": "Linux" },
+      "binaryDir": "${sourceDir}/build",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "SPECTRALSTRETCH_BUILD_TESTS": "ON",
+        "SPECTRALSTRETCH_AVX2": "ON",
+        "SPECTRALSTRETCH_COPY_PLUGIN_AFTER_BUILD": "ON"
+      }
+    },
+    {
+      "name": "linux-release-scalar",
+      "displayName": "Linux x86-64 Release, portable scalar DSP (no AVX2)",
+      "description": "Same as linux-release with the AVX2/FMA path off; used to verify the scalar fallback against the golden floors.",
+      "condition": { "type": "equals", "lhs": "${hostSystemName}", "rhs": "Linux" },
+      "binaryDir": "${sourceDir}/build-scalar",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "SPECTRALSTRETCH_BUILD_TESTS": "ON",
+        "SPECTRALSTRETCH_AVX2": "OFF",
+        "SPECTRALSTRETCH_COPY_PLUGIN_AFTER_BUILD": "OFF"
+      }
+    },
+    {
+      "name": "windows-release",
+      "displayName": "Windows x64 Release (MSVC, VST3 + Standalone + tests)",
+      "condition": { "type": "equals", "lhs": "${hostSystemName}", "rhs": "Windows" },
+      "generator": "Visual Studio 17 2022",
+      "architecture": "x64",
+      "binaryDir": "${sourceDir}/build",
+      "cacheVariables": {
+        "SPECTRALSTRETCH_BUILD_TESTS": "ON",
+        "SPECTRALSTRETCH_AVX2": "ON",
+        "SPECTRALSTRETCH_COPY_PLUGIN_AFTER_BUILD": "ON"
+      }
+    },
+    {
+      "name": "macos-universal-release",
+      "displayName": "macOS universal Release (arm64 + x86_64)",
+      "description": "Universal VST3 + Standalone + tests. The Intel slice gets AVX2/FMA via -Xarch_x86_64; the arm64 slice uses the scalar fallback.",
+      "condition": { "type": "equals", "lhs": "${hostSystemName}", "rhs": "Darwin" },
+      "binaryDir": "${sourceDir}/build",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "CMAKE_OSX_ARCHITECTURES": "arm64;x86_64",
+        "SPECTRALSTRETCH_BUILD_TESTS": "ON",
+        "SPECTRALSTRETCH_AVX2": "ON",
+        "SPECTRALSTRETCH_COPY_PLUGIN_AFTER_BUILD": "ON"
+      }
+    }
+  ],
+  "buildPresets": [
+    { "name": "linux-release", "configurePreset": "linux-release" },
+    { "name": "linux-release-scalar", "configurePreset": "linux-release-scalar" },
+    { "name": "windows-release", "configurePreset": "windows-release", "configuration": "Release" },
+    { "name": "macos-universal-release", "configurePreset": "macos-universal-release" }
+  ],
+  "testPresets": [
+    {
+      "name": "linux-release",
+      "configurePreset": "linux-release",
+      "output": { "outputOnFailure": true }
+    },
+    {
+      "name": "linux-release-scalar",
+      "configurePreset": "linux-release-scalar",
+      "output": { "outputOnFailure": true }
+    },
+    {
+      "name": "windows-release",
+      "configurePreset": "windows-release",
+      "configuration": "Release",
+      "output": { "outputOnFailure": true }
+    },
+    {
+      "name": "macos-universal-release",
+      "configurePreset": "macos-universal-release",
+      "output": { "outputOnFailure": true }
+    }
+  ]
+}
