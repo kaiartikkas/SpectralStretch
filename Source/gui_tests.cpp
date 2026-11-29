@@ -36,6 +36,10 @@
        a deliberate +250 ms mis-tag), the four opaque colours, trail history
        across resizes + the width cap, the continuous partial line / pitch
        ramp, the mono image, renderFreq's octave, and the vibrato trace
+   15. task 30 host transport follow: a mock AudioPlayHead gates the
+       freeRunning default (false), start/locate snap to latest, the pause
+       fade to silence, restart, freeRunning=true ignoring the events, and
+       the null-playhead free-run
 
   Exit code 0 = all hard gates pass. The PNGs are written to
   build/gui-snapshots/ for the user, never compared pixel-by-pixel (only the
@@ -153,6 +157,28 @@ namespace
             }
         return count;
     }
+
+    // (task 30) Minimal mock transport for the processor's getPlayHead() path.
+    class MockPlayHead : public juce::AudioPlayHead
+    {
+    public:
+        juce::Optional<PositionInfo> getPosition() const override
+        {
+            PositionInfo info;
+            info.setIsPlaying (isPlaying);
+            info.setBpm (120.0);
+            if (hasTime)
+            {
+                info.setTimeInSamples (timeInSamples);
+                info.setPpqPosition ((double) timeInSamples / 24000.0);   // 48 kHz, 120 bpm
+            }
+            return info;
+        }
+
+        bool isPlaying = false;
+        bool hasTime = true;
+        int64_t timeInSamples = 0;
+    };
 }
 
 int main()
@@ -695,7 +721,7 @@ int main()
                                           "sineLimiterThreshold" } },
         { "group_engine",   "ENGINE",   { "bankSize", "fftSize", "interpolationMode",
                                           "seed" } },
-        { "group_output",   "OUTPUT",   { "enabled", "mix", "gain" } },
+        { "group_output",   "OUTPUT",   { "enabled", "mix", "gain", "freeRunning" } },
     };
 
     int headersOkCount = 0;
@@ -3622,6 +3648,189 @@ int main()
                 down->onClick();
         restoreDefaults();
         editor->setSize (1120, 640);
+    }
+
+    //======================================================================
+    // 11. Task 30 — host transport follow. A mock AudioPlayHead (installed with
+    //     AudioProcessor::setPlayHead()) drives start/locate/pause. freeRunning
+    //     defaults to false; true keeps today's free-run; a null playhead (and
+    //     any host without position info) also keeps today's free-run.
+    {
+        auto* freeRunParam = dynamic_cast<juce::AudioParameterBool*> (
+            proc.apvts.getParameter ("freeRunning"));
+        check (freeRunParam != nullptr && ! freeRunParam->get(),
+               "task30: 'freeRunning' is a bool parameter, default false");
+        if (auto* toggle = dynamic_cast<juce::ToggleButton*> (findControl ("freeRunning")))
+        {
+
+            check (toggle->getButtonText() == "FREE RUN",
+                   "task30: OUTPUT has the FREE RUN toggle");
+            check (toggle->getTooltip().containsIgnoreCase ("host transport"),
+                   "task30: FREE RUN tooltip mentions the host transport");
+        }
+        else
+        {
+            check (false, "task30: 'freeRunning' control is a ToggleButton");
+        }
+
+        restoreDefaults();
+        MockPlayHead mock;
+        mock.isPlaying = false;
+        mock.timeInSamples = 0;
+        proc.setPlayHead (&mock);
+
+        juce::MidiBuffer midi;
+        juce::AudioBuffer<float> transportBuf (2, kTestBlock);
+        double transportPhase = 0.0;
+        const double twoPi = juce::MathConstants<double>::twoPi;
+
+        // Render `blocks` of a 220 Hz tone; returns the LAST block's peak (the
+        // pause-fade gate wants the settled level, not the fade-in/out peak).
+        auto render = [&] (int blocks, bool advanceHost) -> double
+        {
+            double lastPeak = 0.0;
+            const double inc = twoPi * 220.0 / kTestSampleRate;
+            for (int b = 0; b < blocks; ++b)
+            {
+                for (int i = 0; i < kTestBlock; ++i)
+                {
+                    const float s = (float) std::sin (transportPhase);
+                    transportBuf.setSample (0, i, s);
+                    transportBuf.setSample (1, i, s);
+                    transportPhase += inc;
+                }
+                transportPhase = std::fmod (transportPhase, twoPi);
+
+                proc.processBlock (transportBuf, midi);
+
+                lastPeak = 0.0;
+                for (int c = 0; c < 2; ++c)
+                    for (int i = 0; i < kTestBlock; ++i)
+                        lastPeak = std::max (lastPeak,
+                                             (double) std::fabs (transportBuf.getSample (c, i)));
+
+                if (advanceHost && mock.isPlaying)
+                    mock.timeInSamples += kTestBlock;
+            }
+            return lastPeak;
+        };
+        auto snap = [&] () { return proc.getWaveformSnapshot(); };
+        auto readPos = [&] () { return (int64_t) std::llround (snap().readPos); };
+        auto latest = [&] () -> int64_t
+        {
+            const auto s = snap();
+            return s.writeCount - 1
+                 - (int64_t) proc.getEngineLatencySamples();
+        };
+
+        //------------------------------------------------------------------
+        // (a) No playhead: today's free-run. 50 % speed makes the lag visible:
+        //     the playhead must NOT snap to the latest input, and the wet path
+        //     must not fade.
+        setValue ("speed", 100.0f);
+        setValue ("freeRunning", 0.0f);
+        proc.setPlayHead (nullptr);
+        proc.prepareToPlay (kTestSampleRate, kTestBlock);
+        setValue ("speed", 50.0f);
+        const double nullPeak = render ((int) (1.0 * kTestSampleRate / kTestBlock), false);
+        const int64_t nullLag = latest() - readPos();
+        std::printf ("info : task30 null-playhead lag %lld samples, last peak %.4f\n",
+                     (long long) nullLag, nullPeak);
+        check (nullPeak > 0.05,
+               "task30: no playhead -> wet present (no fade)");
+        check (nullLag > 10000,
+               "task30: no playhead -> playhead free-runs (lag "
+                   + juce::String ((int) nullLag) + " samples)");
+
+        //------------------------------------------------------------------
+        // (b) Start snaps to latest; pause/stop fades the wet to silence
+        //     within ~150 ms; the next start snaps again and fades back in.
+        setValue ("speed", 100.0f);
+        proc.setPlayHead (&mock);
+        mock.isPlaying = false;
+        mock.timeInSamples = 0;
+        proc.prepareToPlay (kTestSampleRate, kTestBlock);
+        const double prePlayPeak = render (30, false);   // stopped default context
+        check (prePlayPeak > 0.05,
+               "task30: a transport that never played does not fade (free-run)");
+
+        mock.isPlaying = true;
+        mock.timeInSamples += kTestBlock;
+        render (1, true);
+        const int64_t startDrift = std::abs ((long long) (readPos() - latest()));
+        std::printf ("info : task30 start drift %lld samples (write %lld, lat %d)\n",
+                     (long long) startDrift, (long long) snap().writeCount,
+                     proc.getEngineLatencySamples());
+        check (startDrift <= 1,
+               "task30: start snaps readPos to writeCount-1-latency (drift "
+                   + juce::String ((int) startDrift) + ")");
+        const double restartPeak = render (40, true);    // ~0.43 s of playback
+        check (restartPeak > 0.05,
+               "task30: wet is restored after the start fade-in");
+        check (std::abs ((long long) (snap().readPos
+                                      - (double) (snap().writeCount - 1
+                                                  - proc.getEngineLatencySamples()))) <= 1.0,
+               "task30: the UI wet history playhead is realigned after the snap");
+
+        mock.isPlaying = false;                          // pause/stop
+        const double pausedPeak = render (15, false);    // ~160 ms
+        std::printf ("info : task30 paused last-block peak %.8f\n", pausedPeak);
+        check (pausedPeak < 1.0e-5,
+               "task30: pause fades the wet to silence within ~150 ms");
+
+        // The dry path must be untouched: at Mix 50 % a paused transport leaves
+        // exactly the latency-aligned dry input (a unit sine -> 0.5 peak).
+        setValue ("mix", 50.0f);
+        const double dryOnlyPeak = render (15, false);
+        std::printf ("info : task30 paused dry-only peak %.4f (Mix 50 %%)\n", dryOnlyPeak);
+        check (dryOnlyPeak > 0.45 && dryOnlyPeak < 0.55,
+               "task30: pause fades only the wet path (dry stays at the 50 % mix)");
+        setValue ("mix", 100.0f);
+
+        //------------------------------------------------------------------
+        // (c) Locate while playing: a host-time jump beyond the block advance
+        //     snaps the playhead to latest. 50 % speed first builds a lag.
+        mock.isPlaying = true;
+        mock.timeInSamples += kTestBlock;
+        render (1, true);
+        setValue ("speed", 50.0f);
+        render (60, true);                               // ~0.64 s at 50 %
+        const int64_t lagBeforeLocate = latest() - readPos();
+        mock.timeInSamples += (int64_t) (5.0 * kTestSampleRate);   // forward locate
+        render (1, true);
+        const int64_t lagAfterLocate = latest() - readPos();
+        std::printf ("info : task30 locate lag %lld -> %lld samples\n",
+                     (long long) lagBeforeLocate, (long long) lagAfterLocate);
+        check (lagBeforeLocate > 5000,
+               "task30: the 50 % playhead lagged before the locate");
+        check (lagAfterLocate <= (int64_t) kTestBlock,
+               "task30: locate snaps the playhead to the latest input (lag "
+                   + juce::String ((int) lagAfterLocate) + ")");
+
+        //------------------------------------------------------------------
+        // (d) freeRunning = true: the pause and locate events are ignored.
+        setValue ("freeRunning", 1.0f);
+        mock.isPlaying = false;                          // pause must be ignored
+        const double freePeak = render (15, false);
+        check (freePeak > 0.05,
+               "task30: freeRunning ignores pause (wet stays up)");
+
+        const int64_t beforeIgnored = readPos();         // ~0.5x advance expected
+        mock.isPlaying = true;
+        mock.timeInSamples += (int64_t) (10.0 * kTestSampleRate);
+        render (1, true);
+        const int64_t ignoredAdvance = readPos() - beforeIgnored;
+        std::printf ("info : task30 free-running advance after locate %lld samples\n",
+                     (long long) ignoredAdvance);
+        check (ignoredAdvance > kTestBlock / 4 && ignoredAdvance < 3 * kTestBlock / 4,
+               "task30: freeRunning ignores locate (playhead keeps its 0.5x advance)");
+
+        // Back to the host-free default state for the rest of the harness.
+        setValue ("freeRunning", 0.0f);
+        setValue ("speed", 100.0f);
+        proc.setPlayHead (nullptr);
+        restoreDefaults();
+        proc.prepareToPlay (kTestSampleRate, kTestBlock);
     }
 
     std::printf (failures == 0 ? "gui_tests: PASS\n" : "gui_tests: FAIL\n");

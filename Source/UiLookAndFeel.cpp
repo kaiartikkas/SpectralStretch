@@ -167,7 +167,7 @@ void UiLookAndFeel::drawToggleButton (juce::Graphics& g, juce::ToggleButton& but
         g.setColour (UiTheme::text);
         g.setFont (juce::Font (juce::FontOptions (11.0f)));
         g.drawText (button.getButtonText(),
-                    r.withTrimmedLeft (boxSize + 6.0f).reduced (2.0f, 0.0f),
+                    r.withTrimmedLeft (boxSize + 4.0f).reduced (2.0f, 0.0f),
                     juce::Justification::centredLeft, true);
     }
 }

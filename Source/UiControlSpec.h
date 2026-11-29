@@ -47,6 +47,7 @@ namespace UiControlSpec
         if (id == "interpolationMode")   return "Interp";
         if (id == "seed")                return "Seed";
         if (id == "enabled")             return "Enabled";
+        if (id == "freeRunning")         return "FREE RUN";
         if (id == "mix")                 return "Mix";
         if (id == "gain")                return "Gain";
         return id;

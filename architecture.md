@@ -104,7 +104,7 @@ are the test tools):
 | `Leakage.cpp` | (task 13) step-4 pass 1b: joint leakage-corrected re-estimation | `buildLongKernel` (exact periodic-Hann transform of the LONG window, `Ŵ = W/(N/2)`), `leakageCorrect` (subtract the other peaks' lobes + all images from each peak's 3 bins, re-estimate; one Jacobi step, plus a second step on the small resolvable clusters only) |
 | `run_tests.cpp` | Offline test tool + WAV renderer (no JUCE) | `renderNew` / `renderOld` (v4 is CLI-only), `renderCustom` (mono/seed probes), `runJobs` (render pool), `compare`, `diffStats`, `toneDb` / `tonePhase`, `bandSnr`, `qualityEquiv`, `compareHarmonics`, `renderPrefilledReverse`, `loadBaseline` / `writeBaseline`, `check` / `checkKnown`, sections 1, 1b, 1c, 2, 3, 3b, 3c, 3d, 3e, 4, 5, 6, 7 |
 | `vst3smoke.cpp` | Headless in-process VST3 host harness (the second ctest test) | VST3 discovery → instantiate → `prepareToPlay` → 1 s render → `hasEditor() == true` → real editor create/size/paint → parameter contract |
-| `PluginProcessor.cpp/.h` | JUCE APVTS glue | APVTS params + 20 ms smoothing (15 ms for `enabled`), `prepareToPlay`, `getStateInformation` / `setStateInformation`, `timerCallback` (FFT-size swap: builds off-lock, commits under `engineLock`; task 10), `processBlock` (mix/gain/enable, holds `engineLock` for the block), `createEditor()` → `SpectralStretchEditor` |
+| `PluginProcessor.cpp/.h` | JUCE APVTS glue | APVTS params + 20 ms smoothing (15 ms for `enabled`), `prepareToPlay`, `getStateInformation` / `setStateInformation`, `timerCallback` (FFT-size swap: builds off-lock, commits under `engineLock`; task 10), `processBlock` (mix/gain/enable, holds `engineLock` for the block), `createEditor()` → `SpectralStretchEditor`; **(task 30)** host transport follow (`freeRunning` param, `getPlayHead()` start/locate/pause detection, `resetSynth()` snap, 50 ms wet-gate fade) |
 | `UiControlSpec.h` | (task 20/21) UI display metadata | header-only four-hero fixed-zone hierarchy, group-relative short labels, arc floors and Seed's `noArc`; parameter IDs/ranges untouched |
 | `UiLookAndFeel.{h,cpp}` | (task 18/19/20/21) fresh theme | dark flat palette, circular `drawRotarySlider` with a per-slider accent, sharp combo/toggle drawing; normal accent **magenta**, small dials **white**, heroes **white disc + black marker + magenta arc** (no ring), arcs from the meaningful `arcFrom` floor (`noArc` for Seed); per-combo font height for the minimum-size cards |
 | `UiGroupCard.{h,cpp}` | (task 21) one functional-group card | bordered panel + header strip (`<groupID>_header`), hero tick, children = that group's controls |
@@ -113,7 +113,7 @@ are the test tools):
 | `UiHistory.h` | (task 22; follow copy task 27) UI-only waveform history, lock-free | 4096-bucket min/max envelope over the engine's 30 s horizon + 4096-sample high-resolution recent rings; task 27 adds `followStart` / `followMono`, a ~2048-sample read-only copy of the engine's real history around the playhead (filled by `SpectralEngine::copyHistoryAt`) that the Follow window draws A from; audio thread is the only writer, every value is a relaxed/acquire-release `std::atomic` (no audio-thread lock); `getSnapshot` copies for the message thread |
 | `UiWaveform.{h,cpp}`, `UiWaveformEnvelope.cpp` | (task 22, reworked 24, 27) input history + playhead + A/B + Follow | whole used buffer mapped to width (no zoom), one fixed **10 ms** `followPlayhead` window, buffer-relative readout `t <pos> s / <30 s>`, `showWet` A/B overlay drawn as one antialiased envelope in four opaque colours (dry A / wet B / a real 50/50 mixed overlap / a white-or-black contrast playhead), a solid 2-px outline + 2-px minimum band (task 27), a quantised whole-column full-buffer scroll (task 27), faint ASCII `WARMING UP` until the 30 s history is full; repaints at 20 Hz, paint() refreshes the snapshot. `UiWaveformEnvelope.cpp` holds the sub-column envelope sampling, the dry/wet/overlap split and the filled/stroked envelope Paths |
 | `UiSpectrograph.{h,cpp}` | (task 22, reworked 24 and 28) colour spectrogram strip | rolling trail with **per-column display data** (frequency + pre-tilt level) so display changes re-render the stored history; **scroll speed 1x-4x (default 2x)** pushes that many columns per 20 Hz tick; width resizes copy columns 1:1 (nearest) and height resizes re-render from the data (no bilinear blur); **absolute-bandwidth band** (fat lows, thin highs); tick-to-tick vertical interpolation (continuous vibrato); level map **black -90 dB / magenta -45 dB / white 0 dB**; display-only `displayTilt` (±12 dB/oct), `displayBias` (±24 st) and `displaySpeed` (1x-4x) controls; never writes an audio parameter |
-| `gui_tests.cpp` | (task 18/19/20/21/22/24/27/28) headless GUI contract | editor/params/types/combo-sync/tooltips/hierarchy/arcs/hero style/units/displays/**groups + containment**/geometry/no-zoom/ASCII + **spectrograph colour + display-tilt pixels (audio param unchanged) + waveform warming/playhead/follow-centre/A-B blend** + **task 24 items 1–12** (FFT-change envelope/A+B, sub-column continuity, 10 ms window, clamped readout vs drawn playhead, contrast playhead, lag-0 A/B alignment + injected mis-tag, four colours, trail history across resizes + width cap, continuous partial line, mono image, `renderFreq` octave, vibrato trace correlation) + **task 27 items 1–3** (mid-history Follow A from the engine copy + its amplitude at readPos, dense-Follow filled band / >= 2 px thickness, quantised monotone full-buffer scroll with zero translation residual) + **task 28 items 1–3c, 4–6** (crisp resize marker + data re-render, scroll speed 1x-4x/default 2x/no audio write, fixed markers under tilt + bias moving content and markers, history preserved on tilt/bias/speed, frequency-scaled band thickness, gap-free vibrato, 0 dB white / -45 dB magenta / floor black level map) + advisory PNG snapshots (incl. a 1120x640 overlay, mid-history Follow, vibrato, 0 dB tone and frequency bias) |
+| `gui_tests.cpp` | (task 18/19/20/21/22/24/27/28/30) headless GUI contract | editor/params/types/combo-sync/tooltips/hierarchy/arcs/hero style/units/displays/**groups + containment**/geometry/no-zoom/ASCII + **spectrograph colour + display-tilt pixels (audio param unchanged) + waveform warming/playhead/follow-centre/A-B blend** + **task 24 items 1–12** (FFT-change envelope/A+B, sub-column continuity, 10 ms window, clamped readout vs drawn playhead, contrast playhead, lag-0 A/B alignment + injected mis-tag, four colours, trail history across resizes + width cap, continuous partial line, mono image, `renderFreq` octave, vibrato trace correlation) + **task 27 items 1–3** (mid-history Follow A from the engine copy + its amplitude at readPos, dense-Follow filled band / >= 2 px thickness, quantised monotone full-buffer scroll with zero translation residual) + **task 28 items 1–3c, 4–6** (crisp resize marker + data re-render, scroll speed 1x-4x/default 2x/no audio write, fixed markers under tilt + bias moving content and markers, history preserved on tilt/bias/speed, frequency-scaled band thickness, gap-free vibrato, 0 dB white / -45 dB magenta / floor black level map) + **task 30 transport follow** (mock `AudioPlayHead`: default false, start/locate snap, pause fade, restart, FREE RUN ignores events, null playhead free-runs) + advisory PNG snapshots (incl. a 1120x640 overlay, mid-history Follow, vibrato, 0 dB tone and frequency bias) |
 
 The fork now **has** the fresh `Ui*` files above. The frozen specfreeze5 UI
 (`UiTheme`, `UiControls`, `UiEditor`, `UiSpectrum`, `UiPlayhead`) remains reference only and
@@ -699,6 +699,7 @@ asserts the expected behaviour.
 | `blurWidth` (Int 1…8; inert while `blurAmount == 0`) | 2 | same hook: Gaussian σ = `blurWidth · f_j` (frequency-proportional), support ±3σ | §3 task-07 blur block (Width 2 saw; Width 8 two-tone) |
 | `blurTension` (−1…+1; inert while `blurAmount == 0`) | 0.0 (symmetric; original kernel, bit-identical) | same hook: asymmetric width `σ_up = σ·(1 + 0.9·T)`, `σ_down = σ·(1 − 0.9·T)` (task 17; support ±3σ on each side), tension-0 guard keeps the task-07 symmetric kernel | §3 task-17 saw: T+1 vs T−1 upper 2–10 kHz **+6.53 dB** (from +2.39), levels ±0.00 dB; 4-partial centroid T+1/T−1 **1.77×**; §7 sample centroid **2.07×** and 16k−63 Hz **+14.09 dB** (from ~3.2), levels within 0.21 dB; extremes level within 0.4 dB |
 | `sineLimiterThreshold` (linear amp; dB also sets depth `d = -T_dB/96`) | 1.0 (off; ≥ 1 or ≤ 0 = off) | `refinePeaks` step 4 via `softLimit` (`Shaping.cpp` / `SpectralMath.h`) + depth blend + **per-third-octave makeup** (`SineLimiterBands.h`, tasks 15/29) + uniform retained reduction `kLimiterRetainDb·d`; comp exemption in step 5 | §3 "0 dB: exact no-op (bit-identical)"; task-29 cluster: "spread reduction 5.07/6.68/11.89 dB, band total -0.75/-1.44/-3.00 dB at -24/-46/-96"; loud sine "dry -1.00 -> -1.75/-2.44/-4.00 dB"; two-tone "levels = retained depth, no cross-band tilt"; §7 sample: octave envelope within 0.22/0.37 dB of the expected uniform offset at -40/-96 dB, tilt delta 0.09/0.20 dB/dec |
+| `freeRunning` (bool, plugin-only; task 30) | **false** = follow the host transport: start/locate snaps the engine playhead to `writeCount-1-latency`, pause/stop fades only the wet path to silence over 50 ms; **true** = ignore the transport and keep the old continuous free-run (defaults are the transport-follow path, but a missing playhead is also free-run) | `processBlock` (`PluginProcessor.cpp`): `getPlayHead()->getPosition()` + start/locate detection; `engine.resetSynth()` for the snap; `wetGateSmoothed` ramp on the wet mix only | `gui_tests` §11 (task 30) mock `AudioPlayHead`: start/locate snap within a sample, pause fade to < 1e-5 within ~150 ms, restart restores, `freeRunning=true` ignores events, default false, null playhead free-runs; the engine oracle stays host-free |
 | `interpolation` (`enum Interp`) | `cubic` (= v4 behaviour) | `loadFrameN` (`EngineCore.cpp`); also `shortBandPower` (`Analysis.cpp`) | §3 "linear… runs", "stepped runs / differs / == at 100%" |
 | engine `setBankSize` | 512 (`kMaxPartials`) | `pickPeaks` step 3 + `trackPartials` slot limit | §6 slot budget (bank 6); §7 sample benchmark (banks 32/64/128/256/512) |
 | engine `setResidual` | 0.0 (exact no-op: early return, bit-identical default) | `updateNoise` step 9 (measured residual, amplitude `√residual`; task 12: follows pitch/formant with an energy match; task 05b: gated per bin) + `applySpectralGate` (1−residual) compensation | §3 "spectral gate with residual 50%"; §7 sample benchmark (512 never worse, 32 +7.5 dB, CPU/SNR crossover) + task-12 transform checks |
@@ -769,8 +770,10 @@ from four small UI modules and adds no engine code:
   `setComponentID(paramID)` on it. Continuous parameters (including **Phase
   Decorrelation**, **Residual** and **Release**) are `Slider`s with a rotary style and no
   text box; Bank Size / FFT Size / Interpolation / Pluck Curve are `ComboBox`es populated
-  from the choice parameter and bound with `ComboBoxAttachment`; `enabled` is a
-  `ToggleButton` with `ButtonAttachment` (inside OUTPUT, not the header).
+  from the choice parameter and bound with `ComboBoxAttachment`; `enabled` and
+  `freeRunning` (task 30) are `ToggleButton`s with `ButtonAttachment`, placed inside
+  OUTPUT (not the header); a toggle carries its own button text, so it has no separate
+  name label.
 * **Fixed dial zone and groups (task 21).** All knobs stay circular and **never grow with
   the window**: the fixed diameters are **96 / 72 / 60 / 48 px** (hero / large / medium /
   small; small = hero / 2 exactly) at every size, which is the 800x450 set. The four
@@ -798,7 +801,7 @@ from four small UI modules and adds no engine code:
   for context: COMB shows `Sweep / Notches / Rate`, BLUR `Amount / Width / Tension`,
   SPECTRAL `Cutoff / Balance / Tilt / Limiter`, TONAL `Formant / Refractor / Release /
   Pluck / Curve`, CLONE `Amount / Shift / Spread`, TEXTURE `Residual / Phase Decorr`,
-  ENGINE `Bank / FFT / Interp / Seed`, OUTPUT `Enabled / Mix / Gain`; the tooltips keep the
+  ENGINE `Bank / FFT / Interp / Seed`, OUTPUT `Enabled / Mix / Gain / Free Run`; the tooltips keep the
   full parameter names. The combos keep their full choice strings (`Plucked 1/h`,
   `Bloom linear`, `Off (stepped)`, …).
 * **Units and tooltips (task 19).** The value line uses the parameter's own
@@ -975,6 +978,50 @@ the files are deleted first so
 repeated runs do not concatenate PNGs, and only the overlay's three colours, the 0 dB
 white columns and the bias marker movement are pixel-gated (the other snapshots stay
 advisory).
+
+## 4c. Host transport follow (task 30, `PluginProcessor.cpp`)
+
+The engine's playhead has always been self-driving: `readPos` advances through the 30 s
+input history by `speed` every sample, regardless of the DAW transport. In a host that
+means a loop/start/locate leaves the wet signal mid-history, and a stopped transport keeps
+resynthesising the history. Task 30 adds a processor-only transport layer; **the direct
+engine API and the offline oracle are unchanged** (no transport types inside
+`SpectralEngine`, and `run_tests` never installs a playhead).
+
+* **Parameter.** `freeRunning` is an `AudioParameterBool` (default **false**) cached as
+  `freeRunningParam`; the editor shows it as the **FREE RUN** `ToggleButton` in OUTPUT
+  (bound with `ButtonAttachment`, tooltip "Ignore the host transport and free-run through
+  the input history (default off).").
+* **Detection (per block, before the sample loop).** `getPlayHead()->getPosition()` gives
+  `isPlaying` and (via `getTimeInSamples()`, with a PPQ × 60/BPM × sample-rate fallback)
+  the host sample position. A *start* is `isPlaying` false → true; a *locate* is a host
+  position jump of more than one block beyond `lastHostSamples + numSamples` while playing.
+  `getPlayHead() == nullptr`, no position, or `freeRunning == true` all take the
+  **free-running** path: no snap, no fade, and the engine advances exactly as before (this
+  is why the headless tests and hosts without transport do not change). A transport that
+  has **never reported playing** since `prepare` is treated the same way: a host that only
+  exposes a stopped default context (the VST3 wrapper's default when the hosting harness
+  supplies no transport) must not fade a wet signal that was never started.
+* **Start/locate snap.** A snap clears `synthRunning`, so the first synth sample of the
+  block calls `engine.resetSynth()` right after `writeFrame()` — the existing narrow reset
+  that re-syncs `readPos = writeCount-1-latency` and clears the stale partial/noise state
+  (no new engine API and no O(history) work). The UI wet tags are read from
+  `engine.getReadPos()`, so the waveform's B history realigns with the snap automatically.
+* **Pause/stop fade.** A `juce::SmoothedValue<float, Linear>` (`wetGateSmoothed`, 50 ms)
+  targets 0 while the host is paused/stopped **after it has reported playing** and 1
+  otherwise; a snap restarts it from 0 so a start/locate fades the wet back in. The ramp
+  multiplies **only the wet contribution** of the dry/wet mix (`wetSample * wetGate`), so
+  the latency-aligned dry path is untouched and the default free-run render is
+  bit-identical (`getNextValue()` returns exactly `1.0f`, and `x * 1.0f` is exact).
+  Leaving the paused state for the free-running path (null playhead, or FREE RUN switched
+  on) ramps the gate back to 1.
+* **Gated in `gui_tests` §11** with a mock `AudioPlayHead` installed through
+  `AudioProcessor::setPlayHead()`: default false; start/locate snap `getReadPos()` to
+  `writeCount-1-latency` within a sample (and the UI snapshot realigns); pause fades the
+  output to < 1e-5 within ~150 ms (at Mix 50 % the last block is exactly the dry 0.5
+  peak, so only the wet path is gated); restart snaps and restores; `freeRunning = true`
+  ignores pause/locate (the playhead keeps its 0.5× advance); a null playhead keeps today's
+  free-run (visible 50 % lag, wet unfaded).
 
 ## 5. Appendix — frozen specfreeze5 UI reference (not part of this fork)
 
@@ -1519,6 +1566,12 @@ plugin (VST3 + Standalone) builds clean.
   only held by the message thread for the **commit** of an FFT-size change
   (`commitFftChange`, ~0.65 ms); the expensive build (`buildFftChange`, ~22 ms) runs
   **without** the lock, so it cannot block `processBlock` (see §7).
+* **(task 30) Transport state is audio-thread-only.** `getPlayHead()`/`getPosition()` are
+  read once per block inside `processBlock`; `transportWasPlaying`, `transportHasPlayed`,
+  `transportLastSamples`, `transportHasPosition` and `wetGateSmoothed` are touched nowhere
+  else (no locks). The `freeRunning` value is the usual atomic APVTS raw value, and the
+  message thread only reads the const engine snapshot (which the transport layer never
+  changes).
 
 ## 7. Multi-rate & mid-playback changes
 

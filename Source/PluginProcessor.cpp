@@ -21,6 +21,9 @@ namespace
 
     constexpr double kSmoothSeconds = 0.02;
     constexpr double kEnableFadeSeconds = 0.015;
+    // (task 30) Transport pause/stop: the wet path fades to silence over this
+    // long; a start/locate snaps first and fades back in over the same time.
+    constexpr double kTransportFadeSeconds = 0.05;
     // The engine's playback look-back horizon (SpectralEngine::prepare's
     // maxZoneSeconds default). The waveform shows the WHOLE used history
     // up to this horizon - no zoom window.
@@ -138,6 +141,7 @@ SpectralStretchAudioProcessor::SpectralStretchAudioProcessor()
     spectralTiltParam = apvts.getRawParameterValue ("spectralTilt");
     phaseDecorrelationParam  = apvts.getRawParameterValue ("phaseDecorrelation");
     sineLimiterThresholdParam = apvts.getRawParameterValue ("sineLimiterThreshold");
+    freeRunningParam = apvts.getRawParameterValue ("freeRunning");
 }
 
 juce::AudioProcessorValueTreeState::ParameterLayout SpectralStretchAudioProcessor::createParameterLayout()
@@ -336,6 +340,13 @@ juce::AudioProcessorValueTreeState::ParameterLayout SpectralStretchAudioProcesso
         juce::AudioParameterFloatAttributes().withLabel ("dB")
             .withStringFromValueFunction ([] (float v, int) { return limiterText (v); })));
 
+    // (task 30) Host transport follow. Default false: start/locate snaps the
+    // playhead to the latest input and pause/stop fades the wet path to silence.
+    // true = the old escape hatch: ignore the host transport entirely and keep
+    // free-running through the input history.
+    params.push_back (std::make_unique<juce::AudioParameterBool> (
+        juce::ParameterID { "freeRunning", 1 }, "Free Running", false));
+
     return { params.begin(), params.end() };
 }
 
@@ -370,6 +381,7 @@ juce::String SpectralStretchAudioProcessor::getParameterTooltip (const juce::Str
     if (parameterID == "fftSize")                return "Analysis FFT size (Auto follows the sample rate).";
     if (parameterID == "interpolationMode")      return "Frame interpolation mode.";
     if (parameterID == "seed")                   return "Determinism seed for clone spread and decorrelation.";
+    if (parameterID == "freeRunning")            return "Ignore the host transport and free-run through the input history (default off).";
     if (parameterID == "mix")                    return "Dry/wet mix (%).";
     if (parameterID == "gain")                   return "Output gain in dB.";
     return {};
@@ -418,6 +430,12 @@ void SpectralStretchAudioProcessor::prepareToPlay (double sampleRate, int)
     spectralTiltSmoothed.reset (sampleRate, kSmoothSeconds);
     phaseDecorrelationSmoothed.reset (sampleRate, kSmoothSeconds);
     sineLimiterThresholdSmoothed.reset (sampleRate, kSmoothSeconds);
+    wetGateSmoothed.reset (sampleRate, kTransportFadeSeconds);
+    wetGateSmoothed.setCurrentAndTargetValue (1.0f);   // free-run / no transport
+    transportWasPlaying = false;
+    transportHasPlayed = false;
+    transportHasPosition = false;
+    transportLastSamples = 0;
 
     speedSmoothed.setCurrentAndTargetValue (speedParam->load() * 0.01f);
     pitchSmoothed.setCurrentAndTargetValue (pitchParam->load());
@@ -526,6 +544,84 @@ void SpectralStretchAudioProcessor::processBlock (juce::AudioBuffer<float>& buff
     phaseDecorrelationSmoothed.setTargetValue (phaseDecorrelationParam->load() * 0.01f);
     sineLimiterThresholdSmoothed.setTargetValue (juce::Decibels::decibelsToGain (sineLimiterThresholdParam->load()));
 
+    // ---- (task 30) host transport follow ---------------------------------
+    // freeRunning == true, a null playhead, or position info without a valid
+    // time mean "free-run": exactly today's behaviour (no snap, no fade). A
+    // start (isPlaying false -> true) or a locate (a host-time jump beyond the
+    // block advance) re-syncs the engine to the latest input; pause/stop fades
+    // only the wet path (the latency-aligned dry path is untouched).
+    bool hostTransport = false;
+    bool hostPlaying = false;
+    bool snapToLatest = false;
+
+    if (freeRunningParam->load() <= 0.5f)
+    {
+        if (auto* hostHead = getPlayHead())
+        {
+            if (const auto info = hostHead->getPosition())
+            {
+                hostTransport = true;
+                hostPlaying = info->getIsPlaying();
+
+                auto hostSamples = info->getTimeInSamples();
+                if (! hostSamples.hasValue())
+                {
+                    // Fall back to musical time (some hosts omit sample time).
+                    const auto ppq = info->getPpqPosition();
+                    const auto bpm = info->getBpm();
+                    if (ppq.hasValue() && bpm.hasValue() && *bpm > 0.0)
+                        hostSamples = (int64_t) std::llround (*ppq * 60.0 / *bpm * getSampleRate());
+                }
+
+                if (hostPlaying)
+                {
+                    transportHasPlayed = true;
+                    if (! transportWasPlaying)
+                    {
+                        snapToLatest = true;                        // start
+                    }
+                    else if (hostSamples.hasValue() && transportHasPosition)
+                    {
+                        const int64_t drift = *hostSamples
+                                            - (transportLastSamples + (int64_t) numSamples);
+                        if (drift > (int64_t) numSamples || drift < -(int64_t) numSamples)
+                            snapToLatest = true;                    // locate
+                    }
+                }
+
+                if (hostSamples.hasValue())
+                {
+                    transportLastSamples = *hostSamples;
+                    transportHasPosition = true;
+                }
+                else
+                {
+                    transportHasPosition = false;
+                }
+                transportWasPlaying = hostPlaying;
+            }
+        }
+    }
+
+    if (! hostTransport)
+    {
+        transportWasPlaying = false;
+        transportHasPlayed = false;
+        transportHasPosition = false;
+    }
+
+    if (snapToLatest)
+        synthRunning = false;   // the first synth sample re-syncs readPos + clears state
+
+    // A start/locate restarts the wet fade from 0; pause/stop ramps it to 0. A
+    // transport that has never reported playing (a host with no transport, or
+    // a stopped default context such as the VST3 wrapper's) keeps free-running:
+    // there is no wet signal that a "pause" could be silencing.
+    if (snapToLatest)
+        wetGateSmoothed.setCurrentAndTargetValue (0.0f);
+    wetGateSmoothed.setTargetValue (hostTransport && transportHasPlayed && ! hostPlaying
+                                        ? 0.0f : 1.0f);
+
     // The engine is shared with the message thread (mid-playback FFT-size changes), so the
     // whole render block runs under the engine lock; it is released at function exit.
     juce::ScopedLock lock (engineLock);
@@ -562,6 +658,7 @@ void SpectralStretchAudioProcessor::processBlock (juce::AudioBuffer<float>& buff
         const float mix     = mixSmoothed.getNextValue();
         const float enableG = enableSmoothed.getNextValue();
         const float gain    = gainSmoothed.getNextValue();
+        const float wetGate = wetGateSmoothed.getNextValue();
 
         const bool mixSilent = mixSmoothed.getTargetValue() <= 0.0f && mix <= 1.0e-5f;
         const bool synthOn = (isEnabled || enableG > 0.0f) && ! mixSilent;
@@ -615,7 +712,7 @@ void SpectralStretchAudioProcessor::processBlock (juce::AudioBuffer<float>& buff
             // the input position the playhead reconstructs (so it overlays A
             // in the same input-time axis). UI only.
             const float wetMono = numCh > 1 ? 0.5f * (wet[0] + wet[1]) : wet[0];
-            uiHistory.pushWet (softLimit (wetMono) * gain * (mix * enableG), wetTag);
+            uiHistory.pushWet (softLimit (wetMono) * gain * (mix * enableG) * wetGate, wetTag);
         }
         else
         {
@@ -627,8 +724,11 @@ void SpectralStretchAudioProcessor::processBlock (juce::AudioBuffer<float>& buff
         for (int c = 0; c < numCh; ++c)
         {
             // Dry signal is delayed by the plugin latency so wet and dry stay time-aligned.
+            // (task 30) wetGate silences only the wet path on transport pause/stop
+            // (exactly 1.0f when free-running, so the default render is bit-identical).
             const float dry = engine.delayedDry (c);
-            data[c][n] = dry * (1.0f - m) + softLimit (wet[c]) * gain * m;
+            const float wetSample = softLimit (wet[c]) * gain * m;
+            data[c][n] = dry * (1.0f - m) + wetSample * wetGate;
         }
     }
 }

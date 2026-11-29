@@ -30,7 +30,7 @@ class SpectralStretchAudioProcessor;
 //   BLUR     Blur (hero), Blur Width, Blur Tension
 //   SPECTRAL Cutoff (hero), Weak/Strong, Spectral Tilt, Sine Limiter
 //   ENGINE   Bank Size, FFT Size, Interpolation, Seed
-//   OUTPUT   Enabled, Mix, Gain
+//   OUTPUT   Enabled, Mix, Gain, Free Run
 //
 // The cards are stacked in columns (left -> right):
 //   [MOTION, TEXTURE, COMB] [TONAL, CLONE] [BLUR, OUTPUT] [SPECTRAL, ENGINE]

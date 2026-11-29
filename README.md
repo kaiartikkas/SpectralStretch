@@ -222,6 +222,7 @@ Limiter (-10 dB) gives a dense, saturated spectral tone that still holds its pit
 | **Enabled** | Master switch for the engine. When off, the plugin fades the wet signal out and passes the (latency-aligned) dry input. | On / Off | On |
 | **Mix** | Dry/wet. 0 % is the input, 100 % is the full resynthesis. | 0 ... 100 % | 100 % |
 | **Gain** | Output trim. | -24 ... +24 dB | 0 dB |
+| **FREE RUN** | Ignore the host transport and free-run through the input history (default off). With it off, starting playback or locating snaps the wet playhead to the latest input, and once playback has started, pausing/stopping fades the wet to silence (the dry path is unchanged); with it on the engine keeps running exactly as it did before transport follow existed. | Off / On | Off |
 
 The editor resizes; at the minimum size (800 x 450) it keeps the same cards and control
 order, just smaller:
@@ -237,7 +238,9 @@ resynthesiser**:
 
 - **Input history.** The last 30 seconds of each channel are kept in a circular buffer. The
   playhead can move through that history at any rate, so stretching, freezing and reversing
-  are all just playhead arithmetic.
+  are all just playhead arithmetic. The host transport snaps the playhead to the latest
+  input on start/locate and fades the wet path out while the host is paused or stopped
+  (FREE RUN in OUTPUT turns that off and keeps the old continuous free-run).
 - **Analysis.** Per channel, a Hann-windowed STFT of 1024 to 32768 points (hop = N/32,
   Auto picks 2048 at 44.1/48 kHz and doubles with the sample rate). Peaks are picked per
   frame, corrected for the window's leakage, and then *tracked* from hop to hop: each live

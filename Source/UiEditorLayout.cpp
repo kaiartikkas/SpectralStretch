@@ -72,7 +72,7 @@ namespace
         { "group_blur", "BLUR",
           { { "blurAmount", "blurWidth" }, { "blurTension" } } },
         { "group_output", "OUTPUT",
-          { { "enabled", "mix" }, { "gain" } } },
+          { { "enabled", "mix" }, { "gain", "freeRunning" } } },
 
         { "group_spectral", "SPECTRAL",
           { { "cutoff", "balance" }, { "spectralTilt", "sineLimiterThreshold" } } },
@@ -213,8 +213,8 @@ int SpectralStretchEditor::cellWidthFor (const Cell& cell) const
         return compactNames ? 72 : 88;
     }
 
-    if (dynamic_cast<juce::ToggleButton*> (cell.control) != nullptr)
-        return juce::jmax (64, textWidth (font, "Enabled") + 28);
+    if (auto* toggle = dynamic_cast<juce::ToggleButton*> (cell.control))
+        return juce::jmax (72, textWidth (font, toggle->getButtonText()) + 32);
 
     int width = knobSizeFor (cell.tier);
     if (cell.name != nullptr)

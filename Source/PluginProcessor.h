@@ -118,6 +118,7 @@ private:
     std::atomic<float>* spectralTiltParam = nullptr;
     std::atomic<float>* phaseDecorrelationParam = nullptr;
     std::atomic<float>* sineLimiterThresholdParam = nullptr;
+    std::atomic<float>* freeRunningParam = nullptr;   // (task 30) ignore host transport
 
     ss::SpectralEngine engine;
     int preparedChannels = 2;
@@ -130,6 +131,16 @@ private:
     // commitFftChange() and after the far-clamp reset).
     ss::UiWaveHistory uiHistory;
     std::atomic<int64_t> wetTagOffset { 0 };   // (task 24) test seam, default 0
+
+    // (task 30) Host transport follow (freeRunning == false). State is only
+    // touched on the audio thread (processBlock). A missing playhead / missing
+    // position — or a transport that has never reported playing — means
+    // "free-run", exactly today's behaviour.
+    bool transportWasPlaying = false;   // isPlaying seen on the previous transport block
+    bool transportHasPlayed = false;    // the host has reported playing since prepare/off
+    bool transportHasPosition = false;  // lastHostSamples is valid
+    int64_t transportLastSamples = 0;   // last host time in samples
+    juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> wetGateSmoothed;
 
     // FFT-size changes are applied on the message thread (Timer), never on the audio thread.
     void timerCallback() override;

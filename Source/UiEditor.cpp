@@ -54,10 +54,11 @@ SpectralStretchEditor::Cell SpectralStretchEditor::buildControl (const juce::Str
 
     const auto tooltip = SpectralStretchAudioProcessor::getParameterTooltip (paramID);
 
-    if (paramID != "enabled")
+    if (paramID != "enabled"
+        && dynamic_cast<juce::AudioParameterBool*> (param) == nullptr)
     {
-        // Name label above the control (the Enabled toggle carries its own
-        // text instead).
+        // Name label above the control. Toggles (enabled, freeRunning) carry
+        // their own button text instead, so they get no separate name label.
         cell.name = nameLabels.add (new juce::Label());
         cell.name->setText (UiControlSpec::shortName (paramID), juce::dontSendNotification);
         cell.name->setFont (juce::Font (juce::FontOptions (11.0f)));
