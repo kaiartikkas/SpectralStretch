@@ -686,7 +686,9 @@ namespace
         if (!ok) ++g_fail;
     }
     // A check for a behaviour that is a known, documented engine limitation: reported, but does not fail the suite.
-    void checkKnown (bool ok, const char* what, const char* detail = "")
+    // (task 11 promoted the suite's only user of this — reverse symmetry on clicks — to a real
+    // check; the helper stays for the next documented limitation, so it is currently unused here.)
+    [[maybe_unused]] void checkKnown (bool ok, const char* what, const char* detail = "")
     {
         std::printf ("  [%s] %s %s\n", ok ? "PASS" : "KNOWN-ISSUE", what, detail);
         if (!ok) ++g_known;
@@ -1421,20 +1423,23 @@ int main (int argc, char** argv)
 
     // ---- 3c. reverse-playback symmetry --------------------------------------------------
     // Running the input backwards (speed -100 %) and reversing the output should reproduce
-    // the forward render up to a constant delay. This is a structural symmetry property: the
-    // engine's partial tracking is causal (attack/release behaviour is not time-symmetric)
-    // and the phase lock is deliberately released at speed != 1, so exact symmetry is not
-    // promised. It is a checkKnown: a failure is a documented limitation, not a ctest failure.
+    // the forward render up to a constant delay. This is a structural symmetry property.
+    // (task 11) The engine now mirrors the rotor's rotation direction and re-phases its
+    // analysis grid for negative speed (see updateRotors / renderSample), so the reverse
+    // render reconstructs the same waveform as a function of the input content: the square
+    // tone matches almost exactly (~114 dB) and the impulses focus into their true spike
+    // (~17 dB - the remaining error is the amplitude ramp, which is one hop "early" in the
+    // backward direction because its endpoint needs the next frame's target; documented in
+    // architecture.md §9). Both are real `check`s now; the clicks floor is 12 dB (measured
+    // 17.0 dB at N = 2048), well above the old -0.1 dB.
     // NOTE: the normal render loop feeds the input forward while rendering, which clamps a
     // negative playhead to the write head (so "speed -100 %" never actually reverses there).
     // renderPrefilledReverse() pre-fills the history first, so the playhead really walks back.
     std::printf ("\n== 3c. reverse-playback symmetry (1.0x vs -100%% with the output reversed) ==\n");
     {
-        struct RevProbe { const char* name; const Audio* in; bool known; };
-        // The causal tracker is not time-symmetric on impulses (attack/release differ), so
-        // clicks are a documented KNOWN-ISSUE; a periodic tonal signal does pass.
-        const RevProbe probes[] = { { "clicks (4 per second)", &tests[5].a, true },
-                                    { "square 220 Hz (band-limited)", &tests[1].a, false } };
+        struct RevProbe { const char* name; const Audio* in; double floorDb; };
+        const RevProbe probes[] = { { "clicks (4 per second)", &tests[5].a, 12.0 },
+                                    { "square 220 Hz (band-limited)", &tests[1].a, 15.0 } };
         for (const auto& pr : probes)
         {
             Audio fwd, rev;
@@ -1471,8 +1476,7 @@ int main (int argc, char** argv)
             std::snprintf (revBuf, sizeof revBuf,
                            "(best lag %zu samples, forward-vs-reversed SNR %.1f dB)", bestD, best);
             const std::string nm = std::string ("reverse symmetry: ") + pr.name;
-            if (pr.known) checkKnown (best > 15.0, nm.c_str(), revBuf);
-            else          check      (best > 15.0, nm.c_str(), revBuf);
+            check (best > pr.floorDb, nm.c_str(), revBuf);
         }
     }
 

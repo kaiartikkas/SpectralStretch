@@ -56,10 +56,10 @@ prints `max|diff vs v4|` for a manual A/B; ctest does not.
 (exit code of the `engine_tests` test). `KNOWN-ISSUE` lines (`checkKnown`) are documented,
 task-owned engine limitations: they print but never fail the suite, and the owning brief must
 promote them to real `check`s (passing) when the limitation is resolved. Observed state
-(oracle v2, 2026-11-28): **93 PASS, 0 FAIL, 1 KNOWN-ISSUE, ~26 s (ctest 2/2)** — the
-KNOWN-ISSUE is the reverse-playback asymmetry on impulse material (§3c/§9). Task 07's
-fractional-speed finding was a real (v4-inherited) sub-bin bias and is now **fixed** and
-pinned phase-invariantly (§3b/§8).
+(oracle v2.1 + task 11): **94 PASS, 0 FAIL, 0 KNOWN-ISSUE, ~26 s (ctest 2/2)** — task 11
+fixed the reverse-playback asymmetry on impulse material (§3c/§9) and promoted the suite's
+last `checkKnown` to a real `check`. Task 07's fractional-speed finding was a real
+(v4-inherited) sub-bin bias and is now **fixed** and pinned phase-invariantly (§3b/§8).
 
 ## 2. Module map
 
@@ -94,7 +94,7 @@ canonical — reproduced here:
 | 6 | `envelopeLock` | `Shaping.cpp` | short-window band-energy lock (attack boost / echo cut) → per-band `envGain` |
 | 6b | `appendClonePeaks` | `Partials.cpp` | (task 03) one ghost per live peak at `cloneShift`, merged ascending; runs after step 6, before step 7 |
 | 7 | `trackPartials` | `Partials.cpp` | match peaks to tracked slots, births, frequency-sorted order, dying-slot fades |
-| 8 | `updateRotors` | `Partials.cpp` | phase lock, amplitude steps (release hook); **phase decorrelation lives here** |
+| 8 | `updateRotors` | `Partials.cpp` | phase lock, amplitude steps (release hook); **phase decorrelation and (task 11) the reverse-playback rotor mirror live here** |
 | 9 | `updateNoise` | `Analysis.cpp` | measured residual: input short frame − partial model (exact complex Hann kernel) → iFFT → Hann overlap-add into the ring |
 
 All steps (1–9 plus 6b) run from `analyseAndPrepare` (`Partials.cpp`) once per hop, in
@@ -232,9 +232,11 @@ latency `M + hop` = 1088):
      exact old operand.
      The hop's rotation step is the nominal rate corrected by a fraction of the
      phase error vs the measured phase: `delta = lockW·e/hop`. **`lockW = lockS·lockP·lockR`
-     fades this correction out** — `lockS` reaches 0 at |speed − 1| ≥ 0.01 (at non-1.0
+     fades this correction out** — `lockS` reaches 0 at ||speed| − 1| ≥ 0.01 (at non-1.0
      speeds the analysis centres advance faster/slower than 1 output sample, so a
-     hard phase lock would fight the stretch), `lockP` at |pitch| ≥ 0.02 st
+     hard phase lock would fight the stretch; **(task 11)** the criterion is on the
+     *magnitude*, so a −1.0 reverse render keeps the lock — see the mirror below), `lockP`
+     at |pitch| ≥ 0.02 st
      (task 02b: the fade is on the **pitch offset only**. Formant is the step-4 envelope
      warp and moves no rotor frequency, so it must not release the hard phase lock; at
      formant 0 this term is bit-identical to the old |pitch| fade), `lockR` at
@@ -270,6 +272,23 @@ latency `M + hop` = 1088):
      click spike) lose level ≈ `1 − (sin j / j)²` against a phase-uniform cloud; at
      j = 0.8 rad that is ≈ −0.95 dB, inside the ~1 dB energy budget. The `> 0` guard keeps
      the default bit-identical.
+   * **Reverse playback (task 11).** For `effSpeed < 0` the rotor is **mirrored**: the
+     per-sample (`sw`) and per-hop (`sp`) rotation steps are conjugated, so the rotor turns
+     at −f and the measured phase (which advances at −f when the playhead walks backwards)
+     becomes trackable: `lockS` is now based on `||effSpeed| − 1|`, so a −100 % render keeps
+     the hard lock instead of dropping it. `pkCr/pkCi` keep the *forward* (measured)
+     convention — the rotor must reproduce the same content-referenced waveform, not its
+     conjugate, because the output is later time-reversed by the listener/test. The analysis
+     centre is additionally re-phased onto the forward frame grid in `renderSample`
+     (`EngineCore.cpp`, `effSpeed < 0` only): the backward hop grid is anchored to the end of
+     the history, so without it the two directions would analyse frames no forward render
+     ever used (for a flat, impulse spectrum that means a different chaotic subset of bins per
+     frame). Positive/zero speed is untouched — the default render is bit-identical
+     (baseline file unchanged). Result (§3c): a tonal signal matches the forward render to
+     ~114 dB, impulses go from −0.1 dB to ~17 dB (their true spike is restored: the reverse
+     render used to lose ~6.9 dB of the click energy). Remaining asymmetry: the amplitude
+     ramp's endpoint needs the *next* frame's target, so in the backward direction the
+     envelope leads by one hop (§9).
 8. **Step 9, measured residual layer** (`updateNoise`, `Analysis.cpp`; task 05a rework) —
    active only for `residual > 0` (engine setter, not `Params`). It carries the **measured**
    residual, not random-phase noise:
@@ -319,7 +338,7 @@ asserts the expected behaviour.
 
 | Control | Default (= no-op) | Implemented in | Pinned in |
 |---|---|---|---|
-| `speed` | 1.0 | `advancePlayhead` + analysis centre (`EngineCore.cpp`) | §3 interpolation + 50% harmonic-envelope checks; §3b 0.5× stationary tone; §3c reverse (−100%) symmetry |
+| `speed` | 1.0 | `advancePlayhead` + analysis centre + forward-grid re-phase (`EngineCore.cpp`), rotor mirror (`Partials.cpp`) | §3 interpolation + 50% harmonic-envelope checks; §3b 0.5× stationary tone; §3c reverse (−100%) symmetry (task 11: real checks, ~17 dB clicks / ~114 dB tone) |
 | `pitchSemis` | 0.0 | `updateRotors` `fEff` (step 8, `Partials.cpp`) | §3 "pitch +12 st moves 440 → 880 Hz"; §5 pitch −12 + formant +12 cancellation test |
 | `formantSemis` (±12 st, step 0.01; **amplitude-envelope warp**, *not* a frequency shift: partial frequencies (pitch) stay at their measured values and the amplitude envelope is sampled at `f/2^(formantSemis/12)`; pitch and formant are independent and do not cancel; complementary to `spectralTilt`, which is a *slope*, and to `refractor`, a per-slot random detune) | 0.0 (exact no-op: warp skipped) | `refinePeaks` envelope warp (step 4, `Shaping.cpp`); **not** in `updateRotors` `fEff`/`lockP`/`needRatio` | §5 formant block (no-op bit-identity, fundamental unchanged + bump moves an octave, pitch −12 + formant +12 does not cancel, ±12 RMS, determinism) |
 | `cloneAmount` (Clone %, 0…1) | 0.0 (exact no-op: no ghost spawn) | `appendClonePeaks` step 6b (`Partials.cpp`) | §6 (no-op bit-identity, 50 %/+12 st clone level + original kept, saw originals, slot budget) |
@@ -962,10 +981,11 @@ Two modes: the synthetic suite (no args) and a CLI WAV renderer.
 * **3c. reverse-playback symmetry** — the input is pre-filled and the playhead walks
   backwards (`renderPrefilledReverse`, because the normal feed-forward loop clamps a negative
   playhead to the write head and never actually reverses), the output is reversed again, and
-  the best constant-lag SNR vs the forward render is reported. A periodic tonal signal passes
-  (square 220 Hz: ~21.5 dB at the best lag); impulse material does not (clicks: ~−0.1 dB,
-  **KNOWN-ISSUE**) because partial tracking is causal (attack ramp vs exponential release,
-  phase re-seeded on birth). See §9.
+  the best constant-lag SNR vs the forward render is reported. **(task 11)** the rotor is
+  mirrored and the frame grid re-phased for negative speed, so both signals are real `check`s:
+  square 220 Hz **~114 dB** (was ~21.5) and clicks **~17 dB at best lag 2177** (was −0.1 dB,
+  floor 12 dB; the click's true spike and ~0.1 dB of its energy are restored). Remaining
+  asymmetry: the one-hop amplitude-ramp lead (§9).
 * **3d. structural invariants** — engine *properties*, not one output number:
   (1) **hop-aligned time shift** — an input delayed by 8 hops (512 samples at N=2048)
   produces the delayed wet (measured bit-identical, ~300 dB); (2) **channel swap** — swapping
@@ -1037,9 +1057,10 @@ envelope). `skip` (0.3 s in the suite, 0.4 s in some checks) excludes engine set
 **`check` vs `checkKnown`.** Both print `[PASS]`/`[FAIL]` or `[PASS]`/`[KNOWN-ISSUE]` plus a
 detail string. `check` failure increments `g_fail` → non-zero exit → ctest FAIL. `checkKnown`
 increments `g_known` only → always green. Ownership model: a KNOWN-ISSUE line belongs to the
-brief that must fix it (that brief promotes it to a real `check` and makes it pass). The
-suite currently has **one** `checkKnown` — the reverse-playback asymmetry on impulse
-material (§3c/§9) — so a green run is **0 FAIL, 1 KNOWN-ISSUE**. Task 07's fractional-speed
+brief that must fix it (that brief promotes it to a real `check` and makes it pass). After
+task 11 the suite has **no** `checkKnown` left (the reverse-playback asymmetry was the last)
+— a green run is **0 FAIL, 0 KNOWN-ISSUE** — but the helper stays for the next documented
+limitation. Task 07's fractional-speed
 `checkKnown` was promoted to the real phase-invariant + drift-free `check` in 3b once the
 sub-bin bias was fixed.
 
@@ -1070,12 +1091,38 @@ that size (~0.2–0.5 s @ 48 kHz for a 2–4 s signal), not ~20 s.
   move up. v4 is kept for the CLI WAV A/B only. Bit-exact `== 0` / `<= 1e-6` *quality
   identity* pins were replaced by quality-equivalence checks; determinism/symmetry invariants
   (same settings/seed, L==R at zero spread) remain bit-exact.
-* **Reverse-playback asymmetry on impulse material (KNOWN-ISSUE, 2026-11-28).** Running the
-  input backwards and reversing the output reproduces the forward render for periodic/tonal
-  material (square 220 Hz: ~21.5 dB best-lag SNR, gated as a real check in §3c) but not for
-  impulses (clicks: ~−0.1 dB). Cause: partial tracking is causal — attacks ramp within the
-  hop while decays follow the release curve, births re-seed phase, and the phase lock is
-  released at speed ≠ 1. Documented as `checkKnown`; not a regression, not scheduled.
+* **Reverse-playback symmetry on impulse material (FIXED, task 11, 2026-11-29; was a
+  `checkKnown` since 2026-11-28).** Running the input backwards and reversing the output
+  reproduces the forward render up to one constant delay. Tonal material always matched
+  (square 220 Hz ~21.5 dB); impulses did not (clicks ~−0.1 dB, and the reverse render lost
+  ~6.9 dB of each click's energy).
+  **Root cause (measured):** two independent mirrors were missing. (1) With the playhead
+  walking backwards the measured phase advances at −f per sample while the default rotor turns
+  at +f, so the phase error grows by ~2·2πf·hop per hop; the engine's only guard was to drop
+  the hard lock (`lockS`) at any |speed − 1| ≥ 0.01, which left 512 free-running rotors whose
+  relative phases are right but whose common click time is frozen at the birth hop — the
+  energies add incoherently and the impulse smears (peak 0.148 vs 0.754). (2) The backward hop
+  grid is anchored to the *end* of the history, so its frame centres land on a different
+  content phase than the forward grid (off by `n mod hop`); the two directions then analyse
+  different frames, which for a flat (impulse) spectrum means a different, chaotic subset of
+  bins every hop.
+  **Fix:** `updateRotors` conjugates the per-sample/per-hop rotation when `effSpeed < 0`
+  (measured `pkCr/pkCi` stay in the forward convention) and `lockS` tracks `||effSpeed| − 1|`,
+  so the −100 % render is phase-locked; `renderSample` (`EngineCore.cpp`) shifts the analysis
+  centre back onto the forward frame grid for `effSpeed < 0` (constant shift derived from the
+  centre's integer phase → no hop-rate jitter). `speed >= 0` is untouched: the default render
+  and `tests/reconstruction-baseline.txt` are bit-identical.
+  **Verified (§3c, N = 2048, 48 kHz, 4 s):** clicks **−0.1 → 17.0 dB** at best lag 2177,
+  square **21.5 → 114.3 dB**; both are real `check`s (clicks floor 12 dB). The result is
+  independent of the input length: the grid shift makes the reverse render use the same
+  analysis frames as the forward one for any `n`.
+  **Remaining (documented, not scheduled):** the amplitude ramp reaches its target at the hop
+  end, so its endpoint *is* the current frame's measurement — but in the backward direction
+  the carried `ampStart` comes from the frame one hop *later* in content, so the envelope
+  leads by one hop and the impulse's sidelobes (not the spike) still differ by ~17 dB. An
+  exact mirror would need the next frame's target (a one-hop content lookahead, i.e. a second
+  FFT per hop in reverse). The residual layer is likewise not mirrored (it is a measured OLA
+  layer; see task 12's follow-the-transforms scope) — irrelevant at the default `residual 0`.
 * **Fork task 05a (FIXED) — Noise/residual layer degraded reconstruction (BUG retired).**
   User report: the residual "isn't actually implemented very well… on bank size 512 it
   actually makes the reconstruction a lot worse" (dense stereo break). **Root cause
@@ -1290,8 +1337,8 @@ that size (~0.2–0.5 s @ 48 kHz for a 2–4 s signal), not ~20 s.
   `Partials.cpp::updateRotors` (`pitchSemis`/`refractor`/`cloneSpread` `needRatio` guard).
   They pick the exact no-op code path; **do not "fix" them** (AGENTS.md). Each site keeps
   its scoped `-Wfloat-equal` pragma.
-* **Test-suite timing:** ctest is ~26 s on this machine (engine battery 93 PASS /
-  0 FAIL / 1 KNOWN-ISSUE, ~15.4 s; `vst3smoke` ~0.5 s).
+* **Test-suite timing:** ctest is ~26 s on this machine (engine battery 94 PASS /
+  0 FAIL / 0 KNOWN-ISSUE, ~15.4 s; `vst3smoke` ~0.5 s).
 
 ## 10. Build & run quick reference
 
@@ -1299,7 +1346,7 @@ that size (~0.2–0.5 s @ 48 kHz for a 2–4 s signal), not ~20 s.
 cd specfreeze6
 cmake -B build -DSPECTRALSTRETCH_BUILD_TESTS=ON        # one-time configure (JUCE via FetchContent; tests default OFF)
 cmake --build build --target SpectralStretch6Tests -j  # offline engine + tests (no JUCE)
-ctest --test-dir build --output-on-failure             # ~26 s; two tests: engine_tests (93 PASS, 0 FAIL, 1 KNOWN-ISSUE) + vst3smoke (host load, 1 s render, default-UI contract)
+ctest --test-dir build --output-on-failure             # ~26 s; two tests: engine_tests (94 PASS, 0 FAIL, 0 KNOWN-ISSUE) + vst3smoke (host load, 1 s render, default-UI contract)
 cmake --build build --target SpectralStretch6 -j       # JUCE plugin (VST3 + Standalone)
 ```
 

@@ -395,7 +395,17 @@ void SpectralEngine::updateRotors (Channel& ch, int np, const Params& p)
     float* amp = bank.amp.data();
     float* step = bank.step.data();
 
-    const float lockS = std::clamp (1.0f - static_cast<float> (std::fabs (effSpeed - 1.0)) / 0.01f, 0.0f, 1.0f);
+    // (task 11) Reverse playback is the time-mirror of forward playback, so the rotor is
+    // mirrored as well. Walking the playhead backwards traverses every analysis frame in
+    // decreasing time, so the measured phase advances at -f while the default (+f) rotor
+    // advances at +f: the error grows by ~2*2*pi*f*hop per hop, which is why the phase lock
+    // used to be released for ANY speed != 1. Instead, at negative speed the rotor's
+    // per-sample / per-hop rotation is conjugated (-f) and the lock is kept whenever
+    // |effSpeed| == 1: the partials then reconstruct the same waveform, as a function of the
+    // input content, as the forward render - which is exactly what the time-reversed output
+    // has to be. Measured (section 3c): clicks now focus into their true impulse.
+    const bool rev = effSpeed < 0.0;
+    const float lockS = std::clamp (1.0f - static_cast<float> (std::fabs (std::fabs (effSpeed) - 1.0)) / 0.01f, 0.0f, 1.0f);
     // (task 02b) lockP fades with the PITCH offset only. Formant is an amplitude-envelope
     // warp (step 4, Shaping.cpp) and leaves every partial frequency at its measured value,
     // so it must not release the hard phase lock (that would fight the reconstruction).
@@ -452,6 +462,12 @@ void SpectralEngine::updateRotors (Channel& ch, int np, const Params& p)
         const float frac = static_cast<float> (cyc - std::floor (cyc));
         float sp, cp;
         fastSinCos (kTwoPi * frac, sp, cp);
+
+        // (task 11) Reverse playback: conjugate the rotor rotation (-f) so the measured
+        // phase (which advances at -f when the playhead walks backwards) is trackable and the
+        // phase lock above stays engaged. cr/ci keep the measured (forward) convention: the
+        // rotor must reproduce the same content-referenced waveform, not its conjugate.
+        if (rev) { sw = -sw; sp = -sp; }
 
         const float cr = pkCr[static_cast<size_t> (j)];
         const float ci = pkCi[static_cast<size_t> (j)];

@@ -207,6 +207,30 @@ void SpectralEngine::renderSample (const Params& p, float* wetOut)
 
         // sines: analysis centred on the playhead position at the END of this hop
         double center = readPos + static_cast<double> (hop - 1) * effSpeed;
+        // (task 11) Reverse playback: use the SAME analysis frames as forward playback.
+        // The forward frame grid is anchored to the input's sample 0 (frames at content
+        // k*hop + hop - 1); the backward traversal's hop grid is anchored to the end of the
+        // history instead, so its centres land on a different phase (off by n mod hop) and
+        // the two directions would analyse frames no forward render ever used - which, for
+        // impulse material, means a different (chaotic) subset of a flat spectrum per frame
+        // and a smeared transient. Shift the centre back onto the forward grid. The shift is
+        // constant for a constant speed (it is derived from the centre's integer phase, the
+        // fractional part is preserved), so it cannot introduce hop-rate jitter; the
+        // remaining constant offset is a pure delay, which the reverse comparison in
+        // section 3c of run_tests.cpp absorbs with its best-lag search. effSpeed >= 0
+        // (every default/forward render) is untouched.
+        if (effSpeed < 0.0)
+        {
+            const double g = static_cast<double> (hop);
+            double ip;
+            const double fp = std::modf (center, &ip);
+            double phase = std::fmod (ip, g);
+            if (phase < 0.0) phase += g;
+            double delta = (g - 1.0) - phase;
+            if (delta > 0.5 * g)  delta -= g;
+            if (delta < -0.5 * g) delta += g;
+            center = ip + fp + delta;
+        }
         center = std::min (center, static_cast<double> (latest - M - 1));
 
         // residual: its overlap-add frame starts at the CURRENT output sample, so it is
