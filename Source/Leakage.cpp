@@ -295,7 +295,7 @@ void SpectralEngine::leakageCorrect (int np)
                 pi[b] = I[mb[b]] - ci;
                 if (b == 1) subMag = std::sqrt (cr * cr + ci * ci);
             }
-            const float measMag = std::sqrt (R[k] * R[k] + I[k] * I[k]);
+            const float measMag = pkMag[sj];   // == |X[k]| (pickPeaks stored sqrt(P[k]) for this bin)
 
             // The correction is a no-op far below the model's own accuracy (0.1% of the peak
             // bin): a well-separated peak whose neighbours' lobes do not even reach it keeps

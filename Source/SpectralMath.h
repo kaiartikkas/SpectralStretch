@@ -12,6 +12,10 @@
 #include <cstring>
 #include <vector>
 
+#if defined(__AVX2__)
+ #include <immintrin.h>
+#endif
+
 namespace ss
 {
 
@@ -183,7 +187,10 @@ public:
 
         butterflies();
 
-        for (int k = 0; k <= M; ++k)
+        // Split post-process. The k = 0 / k = M edges read the folded mirror (index 0);
+        // every other k reads the mirror at M - k, so the bulk can run 8-wide with a
+        // reversed load (per-bin arithmetic is unchanged, hence bit-identical).
+        auto postBin = [&] (int k)
         {
             const int kk = (k == M) ? 0 : k;
             const int mk = (k == 0 || k == M) ? 0 : M - k;
@@ -201,7 +208,40 @@ public:
 
             re[k] = Er + (wr * Or - wi * Oi);
             im[k] = Ei + (wr * Oi + wi * Or);
+        };
+
+#if defined(__AVX2__)
+        postBin (0);
+        const __m256 halfV = _mm256_set1_ps (0.5f);
+        const __m256 negHalfV = _mm256_set1_ps (-0.5f);
+        const __m256 zeroV = _mm256_setzero_ps();
+        const __m256i mirrorRev = _mm256_setr_epi32 (7, 6, 5, 4, 3, 2, 1, 0);
+        int k = 1;
+        for (; k + 7 < M; k += 8)
+        {
+            const __m256 zrk = _mm256_loadu_ps (Zr + k);
+            const __m256 zik = _mm256_loadu_ps (Zi + k);
+            const __m256 zrm = _mm256_permutevar8x32_ps (_mm256_loadu_ps (Zr + (M - k - 7)), mirrorRev);
+            const __m256 zim = _mm256_permutevar8x32_ps (_mm256_loadu_ps (Zi + (M - k - 7)), mirrorRev);
+
+            const __m256 Er = _mm256_mul_ps (halfV, _mm256_add_ps (zrk, zrm));
+            const __m256 Ei = _mm256_mul_ps (halfV, _mm256_sub_ps (zik, zim));
+            const __m256 Or = _mm256_mul_ps (halfV, _mm256_add_ps (zik, zim));
+            const __m256 Oi = _mm256_mul_ps (negHalfV, _mm256_sub_ps (zrk, zrm));
+
+            const __m256 wr = _mm256_loadu_ps (postC.data() + k);
+            const __m256 wi = _mm256_sub_ps (zeroV, _mm256_loadu_ps (postS.data() + k));
+
+            _mm256_storeu_ps (re + k,
+                              _mm256_add_ps (Er, _mm256_sub_ps (_mm256_mul_ps (wr, Or), _mm256_mul_ps (wi, Oi))));
+            _mm256_storeu_ps (im + k,
+                              _mm256_add_ps (Ei, _mm256_add_ps (_mm256_mul_ps (wr, Oi), _mm256_mul_ps (wi, Or))));
         }
+        for (; k < M; ++k) postBin (k);
+        postBin (M);
+#else
+        for (int k = 0; k <= M; ++k) postBin (k);
+#endif
     }
 
     // re/im: N/2 + 1 entries (Hermitian half spectrum). out: N real samples.
@@ -255,21 +295,56 @@ private:
             const float* wr = twr.data() + off;
             const float* wi = twi.data() + off;
 
-            for (int i = 0; i < M; i += size)
+            int i = 0;
+#if defined(__AVX2__)
+            // 8 butterflies at a time across the (independent) j index. Each lane runs the
+            // same two multiplies / add-sub as the scalar form, so the result is identical;
+            // half is a power of two, hence no scalar tail once half >= 8.
+            if (half >= 8)
             {
-                float* ar = Zr + i;
-                float* ai = Zi + i;
-                float* br = ar + half;
-                float* bi = ai + half;
-
-                for (int j = 0; j < half; ++j)
+                for (; i < M; i += size)
                 {
-                    const float tr = br[j] * wr[j] - bi[j] * wi[j];
-                    const float ti = br[j] * wi[j] + bi[j] * wr[j];
-                    br[j] = ar[j] - tr;
-                    bi[j] = ai[j] - ti;
-                    ar[j] += tr;
-                    ai[j] += ti;
+                    float* ar = Zr + i;
+                    float* ai = Zi + i;
+                    float* br = ar + half;
+                    float* bi = ai + half;
+
+                    for (int j = 0; j < half; j += 8)
+                    {
+                        const __m256 brv = _mm256_loadu_ps (br + j);
+                        const __m256 biv = _mm256_loadu_ps (bi + j);
+                        const __m256 wrv = _mm256_loadu_ps (wr + j);
+                        const __m256 wiv = _mm256_loadu_ps (wi + j);
+                        const __m256 tr = _mm256_sub_ps (_mm256_mul_ps (brv, wrv), _mm256_mul_ps (biv, wiv));
+                        const __m256 ti = _mm256_add_ps (_mm256_mul_ps (brv, wiv), _mm256_mul_ps (biv, wrv));
+                        const __m256 arv = _mm256_loadu_ps (ar + j);
+                        const __m256 aiv = _mm256_loadu_ps (ai + j);
+                        _mm256_storeu_ps (br + j, _mm256_sub_ps (arv, tr));
+                        _mm256_storeu_ps (bi + j, _mm256_sub_ps (aiv, ti));
+                        _mm256_storeu_ps (ar + j, _mm256_add_ps (arv, tr));
+                        _mm256_storeu_ps (ai + j, _mm256_add_ps (aiv, ti));
+                    }
+                }
+            }
+            else
+#endif
+            {
+                for (; i < M; i += size)
+                {
+                    float* ar = Zr + i;
+                    float* ai = Zi + i;
+                    float* br = ar + half;
+                    float* bi = ai + half;
+
+                    for (int j = 0; j < half; ++j)
+                    {
+                        const float tr = br[j] * wr[j] - bi[j] * wi[j];
+                        const float ti = br[j] * wi[j] + bi[j] * wr[j];
+                        br[j] = ar[j] - tr;
+                        bi[j] = ai[j] - ti;
+                        ar[j] += tr;
+                        ai[j] += ti;
+                    }
                 }
             }
             off += static_cast<size_t> (half);

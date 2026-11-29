@@ -77,7 +77,7 @@ are the test tools):
 | File | Role | Key functions |
 |---|---|---|
 | `SpectralEngine.h` | API surface, `Params` struct, per-channel `Channel` state, tuning constants | `prepare` / `reprepare`, `buildFftChange` / `commitFftChange` (task 10: split mid-playback FFT change), `renderSample`, `setSeed` / `setBankSize` / `setResidual`, `autoFFTSize`, `writeFrame` / `delayedDry`, `resetSynth`, `SpectrumView` / `takeSpectrumView()` (task 17, const pure-read UI snapshot) / `extendWithPlayhead()` (task 18, const pure-read playhead/buffer snapshot extension) |
-| `SpectralMath.h` | Fast math + real FFT (stable, rarely touched) | `fastSinCos`, `fastAtan2`, `fastLog`, `fastExpSmall` (task 07 blur kernel), `softLimit` (sine limiter), `RealFFT` (radix-2 + split, `forward`/`inverse`) |
+| `SpectralMath.h` | Fast math + real FFT (stable, rarely touched) | `fastSinCos`, `fastAtan2`, `fastLog`, `fastExpSmall` (task 07 blur kernel), `softLimit` (sine limiter), `RealFFT` (radix-2 + split, `forward`/`inverse`; task 14: AVX2 butterflies + 8-wide split post-process, bit-identical) |
 | `PartialBank.h` | Per-channel synthesis voices | `PartialBank::render` (AVX2/FMA or scalar; renders `loopCount` slots — task 10 makes that the live/fading prefix, not `bankSize`), `NoiseLayer` (residual overlap-add ring, `pop`) |
 | `EngineCore.cpp` | Setup, reset, per-sample render, playhead, frame loading | `allocate`, `prepare`, `reprepare` (= build + commit), `buildFftChange` / `commitFftChange` (task 10), `autoFFTSize`, `resetSynth`, `renderSample`, `advancePlayhead`, `copyRange`, `loadFrameN` |
 | `Analysis.cpp` | Short-window + measured-residual analysis | `prepareShortAnalysis`, `prepareNoise` (fine bands, residual frame, exact complex Hann kernel), `hannKernelLut`, `shortBandPower`, `estimateNoiseShape` (view), `subtractSinusoid` (05a), `updateNoise` (step 9) |
@@ -1244,6 +1244,45 @@ vs the run-2 state. §2 per-signal worst case is still the 512-peak **white nois
 (5.2 → 7.4 % of one core); the chord is 1.5 → 1.3 %, single tones 1.0-1.1 %. The second step
 is ~+0.4 s of total CPU when enabled unconditionally; the sparse-frame gate removes that
 without changing any audio score.
+
+**(task 14, run 1) SIMD FFT (the cross-material win).** A profile of the default renders
+showed the analysis is hop-bound, not sample-bound: at 48 kHz / N = 2048 the 1024-point
+complex `RealFFT::forward` inside `analyseAndPrepare` was **39 % of a saw render, 49 % of the
+chord, ~9 % of white noise** (split: butterflies 2.70 µs, split post-process 0.98 µs,
+bit-reversal load 0.40 µs per call). The butterflies and the split post-process are now AVX2
+(8 butterflies / 8 bins at a time; the post-process reads the `M-k` mirror through a reversed
+load) with a scalar fallback when `__AVX2__` is undefined. **Each SIMD lane executes exactly
+the scalar operation sequence (no FMA, `-ffp-contract=off`), so the spectrum is bit-identical**
+— verified over orders 8-15 against the previous header, and end-to-end by an md5-identical
+default WAV render of `tests/data/prog-amen-8a.wav` (residual 0 and 1). No golden line moved,
+so no baseline regeneration.
+
+Measured on this machine (pinned, 4 s audio, 512-sample blocks = 375 blocks, process CPU via
+`getrusage`, peak threads 1; "before" = `d38557f`):
+
+| signal | before | after | block wall | real-time |
+|---|---|---|---|---|
+| sine 440 | 1.08 % | **0.86 %** | 115.4 → 92.3 µs | ×92.5 → ×115.6 |
+| saw 40 h | 1.63 % | **1.44 %** | 173.5 → 153.2 µs | ×61.5 → ×69.6 |
+| stereo chord | 1.31 % | **1.11 %** | 139.6 → 118.2 µs | ×76.4 → ×90.3 |
+| clicks | 1.78 % | **1.59 %** | 190.3 → 169.5 µs | ×56.1 → ×62.9 |
+| naive square 110 | 3.84 % | **3.62 %** | 410.0 → 386.6 µs | ×26.0 → ×27.6 |
+| white noise (512 peaks) | 7.40 % | **7.20 %** | 788.9 → 768.3 µs | ×13.5 → ×13.9 |
+
+Full suite (unpinned, 3 runs): total process CPU **24.10 → 22.30 s (-7.4 %)**, wall
+**6.50 → 6.21 s**. Suite §2 (unpinned) sine 1.1 → 0.9 %, square 220 1.7 → 1.3 %, saw
+1.7 → 1.5 %, chord 1.3 → 1.1 %, clicks 1.8 → 1.6 %, noise 7.4 → 7.2 %, §7 bank-512
+residual-0 6.5 → 6.3 %. Per-call FFT: 4.01 → 2.90 µs (N=2048), 16.8 → 11.8 µs (8192),
+147 → 126 µs (32768). `prepare`/`reprepare` do not use the forward FFT (the calibration
+table is double-precision `std::sin/cos`), so they are unchanged (21.4-22.8 ms at 32768,
+run-to-run noise).
+
+The remaining dense-spectrum cost is `leakageCorrect` (31 % of the white-noise render:
+build 56 %, re-estimation 39 %; the chord and saw pay < 5 %). Its 7 kernel lobes per peak sit
+at ~11 cycles each, near the scalar throughput bound, and a fully unrolled 7-lobe interior
+variant measured **no gain** (7.18 → 7.18-7.19 % of one core), so the next run's candidates
+are a gather-based 7-lobe build and a vectorised `updateRotors` (2 `fastSinCos` + `atan2` per
+peak per hop, ~19 % of the noise render).
 
 ## 8. Test harness reference (`run_tests.cpp`)
 
