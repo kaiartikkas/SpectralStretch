@@ -7,7 +7,7 @@
 // The per-hop pipeline (steps 1..9) is one method per step:
 //   1-3 pickPeaks()            Partials.cpp
 //   4   refinePeaks()          Shaping.cpp (sine limiter, spectral tilt live here)
-//   5   applyLoudnessGate()    Shaping.cpp (loudness gate, energy compensation)
+//   5   applySpectralGate()    Shaping.cpp (spectral gate target + energy compensation)
 //   6   envelopeLock()         Shaping.cpp (short-window energy lock)
 //   6b  appendClonePeaks()     Partials.cpp (task 03: clone ghost peaks, slot-budgeted)
 //   7   trackPartials()        Partials.cpp
@@ -34,15 +34,15 @@ void SpectralEngine::analyseAndPrepare (Channel& ch, double center, double nCent
     for (int k = 0; k <= M; ++k)
         P[k] = R[k] * R[k] + I[k] * I[k];
 
-    int np = pickPeaks (p);
+    int np = pickPeaks();
     float ePart = 0.0f;
     refinePeaks (P, R, I, np, p, ePart);
     // (task 05a) the residual layer's model uses the measured, unshaped and pre-gate
-    // amplitudes; copy them before the loudness gate can zero them. residual == 0 is the
-    // default and skips the copy entirely (the layer's exact-no-op path).
+    // amplitudes; copy them before the spectral gate reduces the shaped ones. residual == 0
+    // is the default and skips the copy entirely (the layer's exact-no-op path).
     if (residual > 0.0f)
         for (int j = 0; j < np; ++j) pkAmpMeas[static_cast<size_t> (j)] = pkAmpRaw[static_cast<size_t> (j)];
-    applyLoudnessGate (ch, P, np, ePart, p);
+    applySpectralGate (ch, P, np, ePart, p);
     envelopeLock (ch, center, np, p);
     // (task 03) step 6b: insert the clone ("ghost") peaks. Deliberately AFTER step 6 so the
     // envelope lock (and the originals' amplitude targets, which come from it) see only the
@@ -54,53 +54,26 @@ void SpectralEngine::analyseAndPrepare (Channel& ch, double center, double nCent
     updateNoise (ch, np, center, nCenter, p);
 }
 
-// Steps 1-3: local maxima above the gate, sidelobe rejection, keep the strongest `bankSize`.
-// (task 05a) The user floor gate removes quiet partials from the BANK; the residual layer
-// must not re-add them, so the local maxima it removes (within 20 dB below the gate - deeper
-// ones are inaudible and belong to the residual) are recorded for updateNoise to subtract
-// from the measured residual. floorPeakCount is reset every hop here.
-int SpectralEngine::pickPeaks (const Params& p)
+// Steps 1-3: local maxima above the built-in gate (~-90 dBFS), sidelobe rejection, keep the
+// strongest `bankSize`.
+// (task 05b) Sub-threshold peaks are NOT dropped any more: the old user floor gate removed
+// quiet peaks from the bank (so they vanished rather than faded). The built-in ~-90 dBFS gate
+// stays as the noise floor limit; everything above it is tracked and shaped by the spectral
+// gate in step 5/8.
+int SpectralEngine::pickPeaks()
 {
     const float* P = m2.data();
 
     // ---- 1. local maxima above the gate
     int nc = 0;
-    // user floor gate in dB of sinusoid amplitude; it can only raise the built-in (~ -90 dBFS) gate
-    float gateM2Eff = gateM2;
-    bool floorOn = false;
-    float floorRecordM2 = 0.0f;
-    if (p.floorGate > -90.0f)
-    {
-        const float gm = std::pow (10.0f, p.floorGate / 20.0f) * static_cast<float> (N) * 0.25f;
-        gateM2Eff = std::max (gateM2, gm * gm);
-        floorOn = gateM2Eff > gateM2;
-        floorRecordM2 = 0.01f * gateM2Eff;   // within 20 dB below the user gate
-    }
-    floorPeakCount = 0;
     for (int k = kLo; k <= kHi; ++k)
     {
         const float v = P[k];
         if (v > P[k - 1] && v >= P[k + 1] && v > gateM2)
         {
-            if (v > gateM2Eff)
-            {
-                candBin[static_cast<size_t> (nc)] = k;
-                candMag[static_cast<size_t> (nc)] = std::sqrt (v);
-                ++nc;
-            }
-            else if (floorOn && v > floorRecordM2 && floorPeakCount < kMaxFloorPeaks)
-            {
-                // floor-gated partial: measured freq / amp / phase for the residual model
-                const int i = floorPeakCount++;
-                const float mag = std::sqrt (v);
-                const float inv = 1.0f / (mag + 1.0e-30f);
-                floorPeakFreq[static_cast<size_t> (i)] = static_cast<float> (k) * binHz;
-                floorPeakAmp[static_cast<size_t> (i)] = mag * (4.0f / static_cast<float> (N));
-                float cr = re[static_cast<size_t> (k)] * inv, ci = im[static_cast<size_t> (k)] * inv;
-                if (k & 1) { cr = -cr; ci = -ci; }
-                floorPeakCr[static_cast<size_t> (i)] = cr;
-                floorPeakCi[static_cast<size_t> (i)] = ci;
-            }
+            candBin[static_cast<size_t> (nc)] = k;
+            candMag[static_cast<size_t> (nc)] = std::sqrt (v);
+            ++nc;
         }
     }
 
@@ -222,7 +195,7 @@ int SpectralEngine::appendClonePeaks (int np, const Params& p)
     auto emitOriginal = [&] (int j) {
         const size_t si = static_cast<size_t> (j), di = static_cast<size_t> (w++);
         mergePeaks[di] = MergePeak { pkFreq[si], pkAmp[si], pkCr[si], pkCi[si],
-                                     pkAmpMeas[si], pkBin[si], pkBand[si], 0 };
+                                     pkAmpMeas[si], pkGateTarget[si], pkBin[si], pkBand[si], 0 };
     };
     auto emitGhost = [&] (int j) {
         const size_t si = static_cast<size_t> (j), di = static_cast<size_t> (w++);
@@ -230,8 +203,10 @@ int SpectralEngine::appendClonePeaks (int np, const Params& p)
         const int bin = std::clamp (static_cast<int> (std::lround (f / binHz)), 0, M);
         // Ghost inherits the SOURCE's band: the clone follows its original's short-time
         // envelope (its own shifted band has no measured source energy of its own).
+        // (task 05b) It also inherits the source's spectral-gate target, so a gated partial's
+        // clone is gated with it instead of staying at full level.
         mergePeaks[di] = MergePeak { f, pkAmp[si] * amount, pkCr[si], pkCi[si],
-                                     0.0f, bin, pkBand[si], 1 };
+                                     0.0f, pkGateTarget[si], bin, pkBand[si], 1 };
     };
     while (a < np && b < ncand)
     {
@@ -254,6 +229,7 @@ int SpectralEngine::appendClonePeaks (int np, const Params& p)
         pkBand[si] = m.band;
         pkGhost[si] = m.ghost;
         pkAmpMeas[si] = m.ampMeas;
+        pkGateTarget[si] = m.gate;
     }
     return w;
 }
@@ -423,6 +399,13 @@ void SpectralEngine::updateRotors (Channel& ch, int np, const Params& p)
     const float invFs = static_cast<float> (1.0 / fs);
     const float invHop = 1.0f / static_cast<float> (hop);
     const float maxC = 0.49f;   // cycles/sample
+    // (task 05b) Spectral-gate gain: one-pole towards the frame's strong/weak target with a
+    // fixed time constant (kGateSmearSeconds), so a crossing fades over ~the analysis window
+    // instead of stepping in one hop. cutoff == 0 is the exact no-op path (no read, no write).
+    const bool gateOn = p.cutoff > 0.0f;
+    const float gateSmooth = gateOn
+        ? 1.0f - std::exp (-static_cast<float> (hop) / (kGateSmearSeconds * static_cast<float> (fs)))
+        : 0.0f;
 
     for (int j = 0; j < np; ++j)
     {
@@ -509,7 +492,21 @@ void SpectralEngine::updateRotors (Channel& ch, int np, const Params& p)
         bank.ri[static_cast<size_t> (s)] = ri;
 
         const int eb = pkBand[static_cast<size_t> (j)];
-        const float target = pkAmp[static_cast<size_t> (j)] * ch.comp * (eb >= 0 ? envGain[static_cast<size_t> (eb)] : 1.0f);
+        // (task 05b) Spectral-gate gain for this slot: one-pole towards this frame's
+        // strong/weak target. A birth starts at its own target (attacks are not faded in);
+        // a tracked partial's gain is smeared over kGateSmearSeconds (a gated tone leaves a
+        // window-related tail instead of a one-hop step). The gate multiplies the amplitude
+        // target only: comp/envelope-lock see the pre-gate pkAmpRaw, so it is not re-boosted.
+        float gateG = 1.0f;
+        if (gateOn)
+        {
+            const float gt = pkGateTarget[static_cast<size_t> (j)];
+            float& gg = ch.gateGain[static_cast<size_t> (s)];
+            gg = born ? gt : gg + gateSmooth * (gt - gg);
+            gateG = gg;
+        }
+        const float target = pkAmp[static_cast<size_t> (j)] * ch.comp
+                             * (eb >= 0 ? envGain[static_cast<size_t> (eb)] : 1.0f) * gateG;
 
         // Amplitude ramp. Attacks always reach the target within the hop (a linear ramp, as in v4).
         // Decays (target < current) follow an exponential release when release > 0, so a hard-gated

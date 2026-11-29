@@ -186,10 +186,10 @@ void SpectralEngine::subtractSinusoid (int n, float freq, float amp, float cr, f
 //
 // The model amplitudes are the measured, PRE-gate values (pkAmpMeas), not the shaped ones:
 // the residual is "what the analysis model does not capture", so the artistic controls
-// (floor/loudness gate, tilt, sine limiter, formant, envelope lock, comp) stay as deltas on
-// top of a fully reconstructed signal instead of being undone by the layer. Floor-gated
-// peaks are subtracted explicitly (pickPeaks records them) so the floor gate still gates;
-// the loudness gate is covered by pkAmpMeas being copied before it. Clone ghosts are NOT
+// (spectral gate, tilt, sine limiter, formant, envelope lock, comp) stay as deltas on
+// top of a fully reconstructed signal instead of being undone by the layer. The spectral
+// gate's own reduction is applied to the layer too, per bin (step 9's gate block below), so
+// the layer cannot re-add the content the sine gate removes. Clone ghosts are NOT
 // subtracted (they are not in the input; the layer must not cancel them).
 //
 // `residual` blends the layer (0 = exact no-op, the early return below; 1 = full measured
@@ -238,12 +238,6 @@ void SpectralEngine::updateNoise (Channel& ch, int np, double center, double nCe
                           pkCr[static_cast<size_t> (j)], pkCi[static_cast<size_t> (j)], advSamples,
                           nsRe.data(), nsIm.data());
     }
-    // ---- floor-gated peaks: removed from the bank, so they must not return via the layer
-    for (int i = 0; i < floorPeakCount; ++i)
-        subtractSinusoid (nsN, floorPeakFreq[static_cast<size_t> (i)], floorPeakAmp[static_cast<size_t> (i)],
-                          floorPeakCr[static_cast<size_t> (i)], floorPeakCi[static_cast<size_t> (i)], advSamples,
-                          nsRe.data(), nsIm.data());
-
     // ---- (task 12) the residual follows pitch / formant -------------------
     // The measured residual is synthesised in the ANALYSIS domain, while pitch/formant act
     // on the rotors (step 8) / the step-4 envelope warp. Left unshifted, the layer would be
@@ -372,6 +366,40 @@ void SpectralEngine::updateNoise (Channel& ch, int np, double center, double nCe
                 nsRe[static_cast<size_t> (k)] *= g;
                 nsIm[static_cast<size_t> (k)] *= g;
             }
+        }
+    }
+
+    // ---- (task 05b) the same spectral gate on the residual / noise layer ---------------
+    // The reference gates EVERY bin, the noise floor included, with the same strong/weak/
+    // middle law. The measured residual's bins are gated by their own magnitude, converted to
+    // the engine's sinusoid-amplitude units (a Hann-windowed sine of amplitude A has
+    // |X| = A·nsN/4 at its peak bin). This makes the layer follow the sine gate: it closes
+    // the noise floor when the gate is on and cannot re-add the gated content. The residual
+    // OLA (hop = N/32 over an nsN frame) already averages the per-bin decision over the
+    // window, so the layer is smeared by construction. Applied AFTER the step-12 transform /
+    // energy match (which would otherwise undo it); cutoff == 0 skips it (exact no-op).
+    if (p.cutoff > 0.0f)
+    {
+        const float c = std::clamp (p.cutoff, 0.0f, 1.0f);
+        const float b = std::clamp (p.balance, 0.0f, 1.0f);
+        const float c2 = c * c, c4 = c2 * c2;
+        const float gateHigh = c4 * c4 * c2;             // cutoff^10
+        const float gateLow = c * 0.6f;
+        const float strong = b * b * b;                  // balance^3
+        const float w1 = 1.0f - b, w2 = w1 * w1;
+        const float weak = w2 * w2;                      // (1 - balance)^4
+        const float ampScale = 4.0f / static_cast<float> (nsN);
+        const int m = nsN / 2;
+        for (int k = 1; k < m; ++k)
+        {
+            const float rr = nsRe[static_cast<size_t> (k)], ri = nsIm[static_cast<size_t> (k)];
+            const float a = std::sqrt (rr * rr + ri * ri) * ampScale;
+            float g;
+            if (a >= gateHigh)      g = strong;
+            else if (a < gateLow)   g = weak;
+            else                    g = 0.0f;
+            nsRe[static_cast<size_t> (k)] = rr * g;
+            nsIm[static_cast<size_t> (k)] = ri * g;
         }
     }
 

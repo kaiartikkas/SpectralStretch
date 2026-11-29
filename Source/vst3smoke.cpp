@@ -226,6 +226,38 @@ int main (int argc, char** argv)
         {
             check (false, "default editor's child is the parameter TreeView");
         }
+
+        // (task 05b) parameter contract: the old floor/loudness gates are gone, the new
+        // cutoff/balance pair is present with the documented defaults, and 16384/32768 are
+        // selectable FFT sizes (Auto stays at index 4 so old saved states keep their meaning).
+        auto findParam = [&] (const juce::String& id) -> juce::RangedAudioParameter*
+        {
+            for (auto* p : proc.getParameters())
+                if (auto* rp = dynamic_cast<juce::RangedAudioParameter*> (p))
+                    if (rp->getParameterID() == id)
+                        return rp;
+            return nullptr;
+        };
+        auto* cut = dynamic_cast<juce::AudioParameterFloat*> (findParam ("cutoff"));
+        auto* bal = dynamic_cast<juce::AudioParameterFloat*> (findParam ("balance"));
+        auto* fft = dynamic_cast<juce::AudioParameterChoice*> (findParam ("fftSize"));
+        check (findParam ("floorGate") == nullptr && findParam ("loudnessGate") == nullptr,
+               "old floor/loudness gate parameters removed");
+        check (cut != nullptr && std::fabs (cut->get() - 0.0f) < 1.0e-6f,
+               "cutoff present, default 0 (off / exact no-op)");
+        check (bal != nullptr && std::fabs (bal->get() - 0.5f) < 1.0e-6f,
+               "balance present, default 0.5");
+        if (fft != nullptr)
+        {
+            check (fft->choices.contains ("16384") && fft->choices.contains ("32768"),
+                   "FFT size choices include 16384 and 32768");
+            check (fft->choices[4] == "Auto" && fft->getIndex() == 4,
+                   "Auto is still the default FFT choice (index 4)");
+        }
+        else
+        {
+            check (false, "fftSize is an AudioParameterChoice");
+        }
     }
 
     std::printf (failures == 0 ? "vst3smoke: PASS\n" : "vst3smoke: FAIL\n");

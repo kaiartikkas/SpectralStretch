@@ -19,9 +19,11 @@ namespace ss
 // and the seed untouched, so it can be re-run to change the FFT size mid-playback.
 void SpectralEngine::allocate (int fftSize)
 {
-    // fftSize is snapped to a power of two in [256, 8192]
+    // fftSize is snapped to a power of two in [256, 32768]. 32768 is the reference
+    // SpectralSuite's maximum stable size (its interactor reduces the overlap to 2 and marks
+    // anything above as unstable); Auto still caps at 8192 to keep the window ~42.6 ms.
     int order = 8;
-    while (order < 13 && (1 << order) < fftSize) ++order;
+    while (order < 15 && (1 << order) < fftSize) ++order;
     N = 1 << order;
     M = N / 2;
 
@@ -80,13 +82,10 @@ void SpectralEngine::allocate (int fftSize)
     pkGhost.assign (maxPk, 0);        // (task 03) 0 = measured partial, 1 = clone
     cloneSrc.assign (maxPk, 0);       // (task 03) slot-budget candidate scratch
     mergePeaks.assign (maxPk, MergePeak {});   // (task 03) ascending merge buffer
-    // (task 05a) residual model: measured pre-gate amplitudes + the floor-gated peaks
+    // (task 05a) residual model: measured pre-gate amplitudes
     pkAmpMeas.assign (maxPk, 0.0f);
-    floorPeakFreq.assign (kMaxFloorPeaks, 0.0f);
-    floorPeakAmp.assign (kMaxFloorPeaks, 0.0f);
-    floorPeakCr.assign (kMaxFloorPeaks, 1.0f);
-    floorPeakCi.assign (kMaxFloorPeaks, 0.0f);
-    floorPeakCount = 0;
+    // (task 05b) spectral-gate target gain per peak (step 5 -> step 8)
+    pkGateTarget.assign (maxPk, 1.0f);
 
     buildCalibration();      // step-4 sub-bin tables (task 07) — N-dependent, ~30 ms one-shot
 
@@ -107,6 +106,7 @@ void SpectralEngine::allocate (int fftSize)
         ch->newOrder.assign (kMaxPartials, 0);
         ch->bandRms.assign (bandLoBin.size() + 8, 0.0f);
         ch->envSlow.assign (static_cast<size_t> (nEnv + 1), 0.0f);
+        ch->gateGain.assign (kMaxPartials, 1.0f);   // (task 05b) open (no gate)
         ch->noise.init (ringSize);
         // Phase-decorrelation stream: seeded from the engine seed AND the channel index so it is
         // deterministic per seed (same seed -> same jitter) yet independent per channel (L != R).
@@ -161,6 +161,8 @@ int SpectralEngine::autoFFTSize (double sampleRate)
     const double fsr = sampleRate > 0.0 ? sampleRate : 48000.0;
     const double target = kWindowSeconds * fsr;   // keep the analysis window ~constant in time
     int order = 8;                                // 256
+    // Auto keeps the 42.6 ms window, so it caps at 8192; 16384/32768 remain selectable
+    // explicitly (task 05b: the reference's maximum stable size is 32768).
     while (order < 13 && (1 << order) < target) ++order;   // cap at 8192
     return 1 << order;
 }
@@ -177,6 +179,7 @@ void SpectralEngine::resetSynth()
         std::fill (ch.trkFreq.begin(), ch.trkFreq.end(), 0.0f);
         std::fill (ch.bandRms.begin(), ch.bandRms.end(), 0.0f);
         std::fill (ch.envSlow.begin(), ch.envSlow.end(), 0.0f);
+        std::fill (ch.gateGain.begin(), ch.gateGain.end(), 1.0f);   // (task 05b)
         ch.orderCount = 0;
         ch.noise.clear();
         ch.comp = 1.0f;

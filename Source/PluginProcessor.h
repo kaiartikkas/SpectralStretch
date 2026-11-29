@@ -85,8 +85,8 @@ private:
     std::atomic<float>* fftSizeParam     = nullptr;
     std::atomic<float>* interpolationModeParam = nullptr;
     std::atomic<float>* releaseParam     = nullptr;
-    std::atomic<float>* floorGateParam   = nullptr;
-    std::atomic<float>* loudnessGateParam = nullptr;
+    std::atomic<float>* cutoffParam      = nullptr;   // (task 05b) spectral gate
+    std::atomic<float>* balanceParam     = nullptr;   // (task 05b) weak/strong crossfade
     std::atomic<float>* spectralTiltParam = nullptr;
     std::atomic<float>* phaseDecorrelationParam = nullptr;
     std::atomic<float>* sineLimiterThresholdParam = nullptr;
@@ -114,8 +114,8 @@ private:
     juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> enableSmoothed;
     juce::SmoothedValue<float, juce::ValueSmoothingTypes::Multiplicative> gainSmoothed;
     juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> releaseSmoothed;
-    juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> floorGateSmoothed;
-    juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> loudnessGateSmoothed;
+    juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> cutoffSmoothed;
+    juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> balanceSmoothed;
     juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> spectralTiltSmoothed;
     juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> phaseDecorrelationSmoothed;
     juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> sineLimiterThresholdSmoothed;

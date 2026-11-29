@@ -17,6 +17,16 @@ namespace
 
     constexpr double kSmoothSeconds = 0.02;
     constexpr double kEnableFadeSeconds = 0.015;
+
+    // (task 05b) FFT-size choice table. Auto (index 4) maps to 0 == "Auto" and keeps the old
+    // saved-state index, so appending 16384/32768 does not change what an old state selects.
+    constexpr int kFftSizes[] = { 1024, 2048, 4096, 8192, 0, 16384, 32768 };
+    constexpr int kFftChoiceCount = static_cast<int> (sizeof (kFftSizes) / sizeof (kFftSizes[0]));
+
+    inline int fftSizeForIndex (int index)
+    {
+        return (index >= 0 && index < kFftChoiceCount) ? kFftSizes[index] : 0;
+    }
 }
 
 //==============================================================================
@@ -42,8 +52,8 @@ SpectralStretchAudioProcessor::SpectralStretchAudioProcessor()
     fftSizeParam     = apvts.getRawParameterValue ("fftSize");
     interpolationModeParam   = apvts.getRawParameterValue ("interpolationMode");
     releaseParam     = apvts.getRawParameterValue ("release");
-    floorGateParam   = apvts.getRawParameterValue ("floorGate");
-    loudnessGateParam = apvts.getRawParameterValue ("loudnessGate");
+    cutoffParam      = apvts.getRawParameterValue ("cutoff");
+    balanceParam     = apvts.getRawParameterValue ("balance");
     spectralTiltParam = apvts.getRawParameterValue ("spectralTilt");
     phaseDecorrelationParam  = apvts.getRawParameterValue ("phaseDecorrelation");
     sineLimiterThresholdParam = apvts.getRawParameterValue ("sineLimiterThreshold");
@@ -123,11 +133,12 @@ juce::AudioProcessorValueTreeState::ParameterLayout SpectralStretchAudioProcesso
         juce::NormalisableRange<float> (0.0f, 100.0f, 0.1f), 0.0f,
         juce::AudioParameterFloatAttributes().withLabel ("%")));
 
-    // "Auto" (v4's rate-based sizing) sits at the end so saved states with indices 0-3
-    // (1024/2048/4096/8192) keep meaning the same fixed sizes. Auto is the new default.
+    // (task 05b) 16384/32768 added (32768 = the reference's maximum stable size). Auto stays
+    // at index 4 so old saved states keep their meaning: 0-3 = 1024..8192, 4 = Auto,
+    // 5 = 16384, 6 = 32768.
     params.push_back (std::make_unique<juce::AudioParameterChoice> (
         juce::ParameterID { "fftSize", 1 }, "FFT Size",
-        juce::StringArray { "1024", "2048", "4096", "8192", "Auto" }, 4));
+        juce::StringArray { "1024", "2048", "4096", "8192", "Auto", "16384", "32768" }, 4));
 
     // Choices ordered so saved states from the old bool parameter keep their meaning:
     // old 0.0 -> Linear, old 1.0 -> Cubic. "Off (stepped)" is new, at index 2. Default = Cubic.
@@ -140,15 +151,26 @@ juce::AudioProcessorValueTreeState::ParameterLayout SpectralStretchAudioProcesso
         juce::NormalisableRange<float> (0.0f, 1.0f, 0.01f), 0.0f,
         juce::AudioParameterFloatAttributes().withLabel ("")));
 
+    // (task 05b) Spectral gate (SpectralSuite-style): replaces the old floor + loudness
+    // gates. Cutoff 0 = OFF (exact no-op; the reference's 0.6 is deliberately not used so the
+    // fork's default is transparent). Displayed in dB, skew 2 like the reference slider.
+    // The gate law (applied as a smeared per-partial gain, never as a peak removal):
+    //   amplitude >= cutoff^10 -> * balance^3 ; amplitude < 0.6*cutoff -> * (1-balance)^4 ;
+    //   the narrow zone in between -> 0 (only reachable near cutoff 1).
+    {
+        juce::NormalisableRange<float> cutoffRange (0.0f, 1.0f, 0.0f, 2.0f, true);   // skew 2
+        params.push_back (std::make_unique<juce::AudioParameterFloat> (
+            juce::ParameterID { "cutoff", 1 }, "Cutoff",
+            cutoffRange, 0.0f,
+            juce::AudioParameterFloatAttributes().withLabel ("dB")
+                .withStringFromValueFunction ([] (float v, int) {
+                    return juce::Decibels::toString (juce::Decibels::gainToDecibels (v), 1, -100.0f, false);
+                })));
+    }
     params.push_back (std::make_unique<juce::AudioParameterFloat> (
-        juce::ParameterID { "floorGate", 1 }, "Floor Gate (dB)",
-        juce::NormalisableRange<float> (-120.0f, 0.0f, 0.1f), -120.0f,
-        juce::AudioParameterFloatAttributes().withLabel ("dB")));
-
-    params.push_back (std::make_unique<juce::AudioParameterFloat> (
-        juce::ParameterID { "loudnessGate", 1 }, "Loudness Gate (dB)",
-        juce::NormalisableRange<float> (-120.0f, 0.0f, 0.1f), 0.0f,
-        juce::AudioParameterFloatAttributes().withLabel ("dB")));
+        juce::ParameterID { "balance", 1 }, "Weak/Strong Balance",
+        juce::NormalisableRange<float> (0.0f, 1.0f, 0.0f), 0.5f,
+        juce::AudioParameterFloatAttributes().withLabel ("")));
 
     params.push_back (std::make_unique<juce::AudioParameterFloat> (
         juce::ParameterID { "spectralTilt", 1 }, "Spectral Tilt",
@@ -178,14 +200,12 @@ void SpectralStretchAudioProcessor::prepareToPlay (double sampleRate, int)
     preparedChannels = juce::jlimit (1, 2, getTotalNumInputChannels());
 
     const int fftIndex = static_cast<int> (fftSizeParam->load() + 0.5f);
-    const bool isAuto = fftIndex >= 4;
-    static constexpr int fftSizes[] = { 1024, 2048, 4096, 8192 };
-    const int fftSize = isAuto ? 0 : fftSizes[juce::jlimit (0, 3, fftIndex)];   // 0 == "Auto"
+    const int fftSize = fftSizeForIndex (fftIndex);   // 0 == "Auto"
     {
         juce::ScopedLock lock (engineLock);
         engine.prepare (sampleRate, preparedChannels, fftSize, 30.0);
     }
-    appliedFftIndex = isAuto ? 4 : juce::jlimit (0, 3, fftIndex);
+    appliedFftIndex = juce::jlimit (0, kFftChoiceCount - 1, fftIndex);
     setLatencySamples (engine.getLatencySamples());
     prepared = true;
     startTimer (50);   // message-thread watch for mid-playback FFT-size changes
@@ -203,8 +223,8 @@ void SpectralStretchAudioProcessor::prepareToPlay (double sampleRate, int)
     enableSmoothed.reset (sampleRate, kEnableFadeSeconds);
     gainSmoothed.reset (sampleRate, kSmoothSeconds);
     releaseSmoothed.reset (sampleRate, kSmoothSeconds);
-    floorGateSmoothed.reset (sampleRate, kSmoothSeconds);
-    loudnessGateSmoothed.reset (sampleRate, kSmoothSeconds);
+    cutoffSmoothed.reset (sampleRate, kSmoothSeconds);
+    balanceSmoothed.reset (sampleRate, kSmoothSeconds);
     spectralTiltSmoothed.reset (sampleRate, kSmoothSeconds);
     phaseDecorrelationSmoothed.reset (sampleRate, kSmoothSeconds);
     sineLimiterThresholdSmoothed.reset (sampleRate, kSmoothSeconds);
@@ -220,8 +240,8 @@ void SpectralStretchAudioProcessor::prepareToPlay (double sampleRate, int)
     enableSmoothed.setCurrentAndTargetValue (isEnabled ? 1.0f : 0.0f);
     gainSmoothed.setCurrentAndTargetValue (juce::Decibels::decibelsToGain (gainParam->load()));
     releaseSmoothed.setCurrentAndTargetValue (releaseParam->load());
-    floorGateSmoothed.setCurrentAndTargetValue (floorGateParam->load());
-    loudnessGateSmoothed.setCurrentAndTargetValue (loudnessGateParam->load());
+    cutoffSmoothed.setCurrentAndTargetValue (cutoffParam->load());
+    balanceSmoothed.setCurrentAndTargetValue (balanceParam->load());
     spectralTiltSmoothed.setCurrentAndTargetValue (spectralTiltParam->load());
     phaseDecorrelationSmoothed.setCurrentAndTargetValue (phaseDecorrelationParam->load() * 0.01f);
     sineLimiterThresholdSmoothed.setCurrentAndTargetValue (juce::Decibels::decibelsToGain (sineLimiterThresholdParam->load()));
@@ -244,11 +264,10 @@ void SpectralStretchAudioProcessor::timerCallback()
         return;
 
     const int index = static_cast<int> (fftSizeParam->load() + 0.5f);
-    if (index < 0 || index > 4 || index == appliedFftIndex)
+    if (index < 0 || index >= kFftChoiceCount || index == appliedFftIndex)
         return;
 
-    static constexpr int fftSizes[] = { 1024, 2048, 4096, 8192 };
-    const int fftSize = (index >= 4) ? 0 : fftSizes[index];   // 0 == "Auto"
+    const int fftSize = fftSizeForIndex (index);   // 0 == "Auto"
     {
         juce::ScopedLock lock (engineLock);
         engine.reprepare (fftSize);
@@ -290,8 +309,8 @@ void SpectralStretchAudioProcessor::processBlock (juce::AudioBuffer<float>& buff
     enableSmoothed.setTargetValue (isEnabled ? 1.0f : 0.0f);
     gainSmoothed.setTargetValue (juce::Decibels::decibelsToGain (gainParam->load()));
     releaseSmoothed.setTargetValue (releaseParam->load());
-    floorGateSmoothed.setTargetValue (floorGateParam->load());
-    loudnessGateSmoothed.setTargetValue (loudnessGateParam->load());
+    cutoffSmoothed.setTargetValue (cutoffParam->load());
+    balanceSmoothed.setTargetValue (balanceParam->load());
     spectralTiltSmoothed.setTargetValue (spectralTiltParam->load());
     phaseDecorrelationSmoothed.setTargetValue (phaseDecorrelationParam->load() * 0.01f);
     sineLimiterThresholdSmoothed.setTargetValue (juce::Decibels::decibelsToGain (sineLimiterThresholdParam->load()));
@@ -348,8 +367,8 @@ void SpectralStretchAudioProcessor::processBlock (juce::AudioBuffer<float>& buff
             p.cloneSpread = cloneSpd;
             p.refractor = refr;
             p.release = releaseSmoothed.getNextValue();
-            p.floorGate = floorGateSmoothed.getNextValue();
-            p.loudnessGate = loudnessGateSmoothed.getNextValue();
+            p.cutoff = cutoffSmoothed.getNextValue();
+            p.balance = balanceSmoothed.getNextValue();
             p.spectralTilt = spectralTiltSmoothed.getNextValue();
             p.phaseDecorrelation = phaseDecorrelationSmoothed.getNextValue();
             p.sineLimiterThreshold = sineLimiterThresholdSmoothed.getNextValue();

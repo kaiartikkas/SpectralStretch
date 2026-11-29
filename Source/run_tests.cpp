@@ -146,7 +146,7 @@ namespace
     {
         int   bank = 512, fftSize = 2048;
         float residual = 0.0f, speed = 1.0f, pitch = 0.0f, formant = 0.0f, refractor = 0.0f;
-        float release = 0.0f, floorGate = -120.0f, loudnessGate = 0.0f, spectralTilt = 0.0f;
+        float release = 0.0f, cutoff = 0.0f, balance = 0.5f, spectralTilt = 0.0f;
         float phaseDecorrelation = 0.0f, sineLimiter = 1.0f;   // linear amplitude, 1.0 = off
         float cloneAmount = 0.0f, cloneShift = 12.0f, cloneSpread = 0.15f;   // (task 03) 0 = off
         ss::Interp interp = ss::Interp::cubic;                 // default = v4 behaviour
@@ -193,8 +193,8 @@ namespace
             p.cloneSpread = s.cloneSpread;
             p.refractor = s.refractor;
             p.release = s.release;
-            p.floorGate = s.floorGate;
-            p.loudnessGate = s.loudnessGate;
+            p.cutoff = s.cutoff;
+            p.balance = s.balance;
             p.spectralTilt = s.spectralTilt;
             p.phaseDecorrelation = s.phaseDecorrelation;
             p.sineLimiterThreshold = s.sineLimiter;
@@ -221,8 +221,8 @@ namespace
         p.cloneSpread = s.cloneSpread;
         p.refractor = s.refractor;
         p.release = s.release;
-        p.floorGate = s.floorGate;
-        p.loudnessGate = s.loudnessGate;
+        p.cutoff = s.cutoff;
+        p.balance = s.balance;
         p.spectralTilt = s.spectralTilt;
         p.phaseDecorrelation = s.phaseDecorrelation;
         p.sineLimiterThreshold = s.sineLimiter;
@@ -273,11 +273,11 @@ namespace
             if (s.bank != o.s.bank) return s.bank < o.s.bank;
             if (s.fftSize != o.s.fftSize) return s.fftSize < o.s.fftSize;
             // field by field (Settings is a plain struct but may contain padding, so no memcmp)
-            const float f[14] = { s.residual, s.speed, s.pitch, s.formant, s.refractor, s.release, s.floorGate,
-                                 s.loudnessGate, s.spectralTilt, s.phaseDecorrelation, s.sineLimiter,
+            const float f[14] = { s.residual, s.speed, s.pitch, s.formant, s.refractor, s.release, s.cutoff,
+                                 s.balance, s.spectralTilt, s.phaseDecorrelation, s.sineLimiter,
                                  s.cloneAmount, s.cloneShift, s.cloneSpread };
-            const float g[14] = { o.s.residual, o.s.speed, o.s.pitch, o.s.formant, o.s.refractor, o.s.release, o.s.floorGate,
-                                 o.s.loudnessGate, o.s.spectralTilt, o.s.phaseDecorrelation, o.s.sineLimiter,
+            const float g[14] = { o.s.residual, o.s.speed, o.s.pitch, o.s.formant, o.s.refractor, o.s.release, o.s.cutoff,
+                                 o.s.balance, o.s.spectralTilt, o.s.phaseDecorrelation, o.s.sineLimiter,
                                  o.s.cloneAmount, o.s.cloneShift, o.s.cloneSpread };
             for (int i = 0; i < 14; ++i) if (f[i] != g[i]) return f[i] < g[i];
             return static_cast<int> (s.interp) < static_cast<int> (o.s.interp);
@@ -634,8 +634,8 @@ namespace
         p.cloneSpread = s.cloneSpread;
         p.refractor = s.refractor;
         p.release = s.release;
-        p.floorGate = s.floorGate;
-        p.loudnessGate = s.loudnessGate;
+        p.cutoff = s.cutoff;
+        p.balance = s.balance;
         p.spectralTilt = s.spectralTilt;
         p.phaseDecorrelation = s.phaseDecorrelation;
         p.sineLimiterThreshold = s.sineLimiter;
@@ -818,12 +818,12 @@ int main (int argc, char** argv)
 
     // ---- 1b. FFT-size battery: absolute reconstruction at every supported size -------------
     // The rate -> N mapping is unit-tested separately (section 3); this checks the sizes
-    // themselves. (task 05b adds 16384/32768 to this list.) Three signals per size: a
+    // themselves, including task 05b's 16384/32768. Three signals per size: a
     // band-limited square (stability / level), the 40-harmonic saw (broadband) and the
     // stereo chord (polyphony). Same golden-baseline rule as section 1.
     std::printf ("\n== 1b. FFT-size battery: absolute wet-vs-dry at each supported size ==\n");
     {
-        const int fftSizes[] = { 1024, 2048, 4096, 8192 };   // keep in sync with PluginProcessor fftSizes[]
+        const int fftSizes[] = { 1024, 2048, 4096, 8192, 16384, 32768 };   // keep in sync with PluginProcessor's kFftSizes[]
         const int sigIdx[] = { 1, 3, 7 };                    // square 220 Hz, saw 110 Hz, stereo chord
         const size_t skip = static_cast<size_t> (fs * 0.3);
         std::vector<Job> jobs;
@@ -917,19 +917,44 @@ int main (int argc, char** argv)
 
     // ---- 3. new controls -----------------------------------------------------------------
     std::printf ("\n== 3. artistic controls: sanity checks ==\n");
-    // two steady tones: loud 440 Hz (-6 dBFS) and a quiet 3 kHz (-46 dBFS)
+    // two steady tones: loud 440 Hz (-6 dBFS) and a quiet 3 kHz (-46 dBFS). cutoff 0.7 puts
+    // gate_high between them (0.7^10 = 0.028) so the 440 is "strong" and the 3 kHz "weak".
     const Audio two = makeSig (fs, 3.0, [&] (size_t i, float& l, float& r)
     {
         const double t = static_cast<double> (i) / fs;
         l = r = static_cast<float> (0.5 * std::sin (2 * kPi * 440.0 * t) + 0.005 * std::sin (2 * kPi * 3000.0 * t));
     });
-    // 440 Hz with slow amplitude modulation for the partial-release check: it crosses the
-    // loudness-gate threshold, so a gated peak decays (release) instead of vanishing
-    const Audio burst = makeSig (fs, 1.0, [&] (size_t i, float& l, float& r)
+    // (task 05b) middle-zone probe: at cutoff 1 gate_high = 1 and gate_low = 0.6, so the
+    // 0.8-amplitude 440 falls in the muted middle zone and the 0.4-amplitude 3 kHz is weak.
+    const Audio midGate = makeSig (fs, 3.0, [&] (size_t i, float& l, float& r)
     {
         const double t = static_cast<double> (i) / fs;
-        const double amp = 0.1 + 0.4 * (0.5 + 0.5 * std::cos (2 * kPi * 4.0 * t));
-        l = r = static_cast<float> (amp * std::sin (2 * kPi * 440.0 * t));
+        l = r = static_cast<float> (0.8 * std::sin (2 * kPi * 440.0 * t) + 0.4 * std::sin (2 * kPi * 3000.0 * t));
+    });
+    // partial-release probe: a 440 Hz tone decays smoothly (exponentially) from -6 dBFS to
+    // -54 dBFS over 0.4..0.7 s. release 0 makes the bank follow the target within one hop;
+    // release 0.5 (tau 0.75 s) leaves a long exponential tail. No gate is involved
+    // (cutoff 0). A smooth decay keeps ONE tracked peak (a hard step excites a second peak
+    // and churns slots, which would mask the release).
+    const Audio stepDown = makeSig (fs, 1.2, [&] (size_t i, float& l, float& r)
+    {
+        const double t = static_cast<double> (i) / fs;
+        double a = 0.5;
+        if (t > 0.4)
+        {
+            const double u = std::min ((t - 0.4) / 0.3, 1.0);
+            a = 0.5 * std::pow (0.004, u);
+        }
+        l = r = static_cast<float> (a * std::sin (2 * kPi * 440.0 * t));
+    });
+    // (task 05b) smear probe: a 2 kHz tone steps from 0.5 (strong at cutoff 0.7) to 0.02
+    // (weak) at 0.6 s. The analysis window (42.6 ms at N=2048, 683 ms at N=32768) and the
+    // one-pole gate gain spread the gate crossing over many hops.
+    const Audio decayGate = makeSig (fs, 2.0, [&] (size_t i, float& l, float& r)
+    {
+        const double t = static_cast<double> (i) / fs;
+        const double a = t < 0.6 ? 0.5 : 0.02;
+        l = r = static_cast<float> (a * std::sin (2 * kPi * 2000.0 * t));
     });
     const size_t from = static_cast<size_t> (fs * 1.5), to = static_cast<size_t> (fs * 2.9);
     char buf[160];
@@ -951,30 +976,33 @@ int main (int argc, char** argv)
     { Settings sc; sc.speed = 0.5f; addJob (tests[1].a, sc); }
     { Settings sl; sl.interp = ss::Interp::linear; sl.speed = 0.5f; addJob (tests[1].a, sl); }
     { Settings s100; s100.interp = ss::Interp::off; addJob (tests[1].a, s100); }
-    { Settings s; s.floorGate = -30.0f; addJob (two, s); }
-    for (float thr : { -15.0f, -30.0f, -45.0f }) { Settings s; s.floorGate = thr; addJob (two, s); }
-    { Settings s; s.loudnessGate = -20.0f; addJob (two, s); }
-    for (float thr : { -15.0f, -30.0f, -45.0f }) { Settings s; s.loudnessGate = thr; addJob (two, s); }
-    { Settings s; s.floorGate = -30.0f; s.loudnessGate = -20.0f; addJob (two, s); }
-    { Settings s; s.floorGate = -30.0f; s.residual = 0.5f; addJob (two, s); }
-    { Settings s; s.loudnessGate = -20.0f; s.residual = 0.5f; addJob (two, s); }
+    // (task 05b) spectral gate: law, middle zone, no-op, residual, smear, extreme settings.
+    { Settings s; s.cutoff = 0.7f; s.balance = 0.6f; addJob (two, s); }        // law A
+    { Settings s; s.cutoff = 0.7f; s.balance = 0.4f; addJob (two, s); }        // law B
+    addJob (midGate, Settings ());                                             // middle-zone reference
+    { Settings s; s.cutoff = 1.0f; s.balance = 0.5f; addJob (midGate, s); }    // middle zone + weak side
+    { Settings s; s.cutoff = 0.0f; s.balance = 0.0f; addJob (two, s); }        // balance inert (off)
+    { Settings s; s.cutoff = 0.0f; s.balance = 1.0f; addJob (two, s); }        // balance inert (off)
+    { Settings s; s.residual = 0.5f; addJob (two, s); }                        // residual reference
+    { Settings s; s.cutoff = 0.7f; s.balance = 0.6f; s.residual = 0.5f; addJob (two, s); }
+    { Settings s0; s0.release = 0.0f; addJob (stepDown, s0); }                  // release reference
+    { Settings s5; s5.release = 0.5f; addJob (stepDown, s5); }                  // longer exponential tail
     { Settings s; s.sineLimiter = std::pow (10.0f, -24.0f / 20.0f); addJob (two, s); }
     { Settings s; s.sineLimiter = std::pow (10.0f, -96.0f / 20.0f); addJob (two, s); }    // deepest (task 01b)
     { Settings s; s.spectralTilt = -1.0f; addJob (two, s); }
     { Settings s; s.spectralTilt = -2.0f; addJob (two, s); }
     { Settings s; s.spectralTilt = 1.0f; addJob (two, s); }
-    { Settings s0; s0.loudnessGate = -12.0f; s0.release = 0.0f; addJob (burst, s0); }
-    { Settings s5; s5.loudnessGate = -12.0f; s5.release = 0.5f; addJob (burst, s5); }
-    { const float fg[7] = { -30.0f, -15.0f, -45.0f, 0.0f, 0.0f, 0.0f, -30.0f };
-      const float lg[7] = {   0.0f,   0.0f,   0.0f, -20.0f, -15.0f, -45.0f, -20.0f };
-      for (int i = 0; i < 7; ++i) { Settings s; s.floorGate = fg[i]; s.loudnessGate = lg[i]; addJob (two, s); } }
-    { Settings s; s.floorGate = -30.0f; addJob (two, s); }
-    { Settings s; s.floorGate = -60.0f; s.loudnessGate = -6.0f; s.spectralTilt = 0.7f;
+    { Settings s; s.cutoff = 0.85f; s.balance = 1.0f; s.spectralTilt = 0.7f;
       s.sineLimiter = std::pow (10.0f, -96.0f / 20.0f);   // deepest (task 01b gate)
       s.interp = ss::Interp::linear; s.residual = 0.5f; s.release = 0.5f; s.phaseDecorrelation = 0.5f;
       s.cloneAmount = 1.0f; s.cloneShift = -24.0f; s.cloneSpread = 1.0f;   // (task 03) cloning extreme
       s.formant = 12.0f;                                                    // (task 02b) envelope-warp extreme
       for (auto& t : tests) addJob (t.a, s); }
+    // (task 05b) smooth/smeared decay at the default size and at the new 32768 maximum
+    { Settings r; r.fftSize = 2048; addJob (decayGate, r); }
+    { Settings g; g.fftSize = 2048; g.cutoff = 0.7f; g.balance = 0.7f; addJob (decayGate, g); }
+    { Settings r; r.fftSize = 32768; addJob (decayGate, r); }
+    { Settings g; g.fftSize = 32768; g.cutoff = 0.7f; g.balance = 0.7f; addJob (decayGate, g); }
     // phase-invariant fractional-speed probe + the pitch/refractor absolute checks
     // (consumed at the end of section 3)
     { Settings s; s.speed = 0.5f; addJob (tests[3].a, s); }    // 40-harmonic saw @ 50%
@@ -1128,73 +1156,100 @@ int main (int argc, char** argv)
             check (q1 && q2, "stepped and linear are quality-equivalent to cubic at 100% speed / 0 st", buf);
         }
     }
-    // The two tones sit ~40 dB apart (440 Hz ~ -6 dBFS, 3 kHz ~ -46 dBFS), so a gate
-    // threshold anywhere in the -15..-45 dB band sits cleanly between them: the floor gate
-    // must drop only the quiet tone, the loudness gate only the loud one. These checks pin
-    // each control to its exact expected value (not merely "it moved").
+    // The two tones sit ~40 dB apart (440 Hz ~ -6 dBFS, 3 kHz ~ -46 dBFS), and cutoff 0.7
+    // puts gate_high = 0.7^10 = 0.028 between them: the 440 is "strong", the 3 kHz "weak".
+    // These checks pin the gate LAW to its exact expected gains (not merely "it moved"):
+    //     strong = balance^3,  weak = (1-balance)^4
+    // and pin the middle zone at cutoff 1 (gate_high = 1 > gate_low = 0.6).
     auto tone  = [&] (const Audio& w, double f) { return toneDb (w, f, from, to); };
     auto bal   = [&] (const Audio& w) { return tone (w, 3000.0) - tone (w, 440.0); };
     const double baseBal   = base3k - base440;                    // ~ -40 dB
     const double tiltShift = 20.0 * std::log10 (440.0 / 3000.0);  // ~ -16.7 dB per unit of tilt
     const size_t skipSet   = static_cast<size_t> (fs * 0.3);      // settle-skip for wet-vs-dry level
+    double snrD, levD; compare (two, base, snrD, levD, skipSet);
+    (void) snrD;
+    const double levDefaults = levD;
 
-    // ---- floor gate: silence partials below a dB threshold (low-magnitude killer) ------
-    { // -30 dB: quiet 3 kHz drops by > 20 dB; loud 440 Hz stays within 1.5 dB of base
+    const double gateHighDb = 20.0 * std::log10 (std::pow (0.7, 10.0));   // -30.98 dB
+    const double dStrong06  = 3.0 * 20.0 * std::log10 (0.6);              // -13.31 dB
+    const double dWeak06    = 4.0 * 20.0 * std::log10 (0.4);              // -31.83 dB
+    const double dStrong04  = 3.0 * 20.0 * std::log10 (0.4);              // -23.88 dB
+    const double dWeak04    = 4.0 * 20.0 * std::log10 (0.6);              // -17.75 dB
+    const double dWeak05    = 4.0 * 20.0 * std::log10 (0.5);              // -24.08 dB
+
+    // ---- gate law (task 05b) ------------------------------------------------------------
+    { // cutoff 0.7, balance 0.6: 440 Hz strong -> -13.31 dB, 3 kHz weak -> -31.83 dB
         Audio& w = res ().wet;
         const double a = tone (w, 440.0), b = tone (w, 3000.0);
-        std::snprintf (buf, sizeof buf, "(440 Hz %.2f dB [base %.1f], 3 kHz %.1f dB [base %.1f])", a, base440, b, base3k);
-        check (allFinite (w) && b < base3k - 20.0 && std::fabs (a - base440) < 1.5,
-               "floor gate -30 dB: quiet < base-20 dB, loud within 1.5 dB of base", buf);
-    }
-    { // full range: the loud partial survives every threshold; the quiet one is dropped as the gate rises
-        bool ok = true;
-        for (float thr : { -15.0f, -30.0f, -45.0f })
-        {
-            Audio& w = res ().wet;
-            const double a = tone (w, 440.0), b = tone (w, 3000.0);
-            const double qfloor = (thr <= -30.0f) ? base3k - 20.0 : base3k - 6.0;
-            std::snprintf (buf, sizeof buf, "(%.0f dB: 440 Hz %.1f, 3 kHz %.1f)", thr, a, b);
-            if (!(allFinite (w) && std::fabs (a - base440) < 3.0 && b < qfloor)) ok = false;
-        }
-        check (ok, "floor gate -15/-30/-45 dB: loud survives, quiet dropped", buf);
-    }
-    // ---- loudness gate: peak killer (silences partials ABOVE a dB threshold) ------------
-    { // -20 dB: loud 440 Hz drops by > 30 dB; quiet 3 kHz survives within 1.5 dB of base
-        Audio& w = res ().wet;
-        const double a = tone (w, 440.0), b = tone (w, 3000.0);
-        std::snprintf (buf, sizeof buf, "(440 Hz %.1f dB [base %.1f], 3 kHz %.2f dB [base %.1f])", a, base440, b, base3k);
-        check (allFinite (w) && a < base440 - 30.0 && std::fabs (b - base3k) < 1.5,
-               "loudness gate -20 dB: loud < base-30 dB, quiet within 1.5 dB of base", buf);
-    }
-    { // full range: the loud partial is silenced at every threshold; the quiet one survives
-        bool ok = true;
-        for (float thr : { -15.0f, -30.0f, -45.0f })
-        {
-            Audio& w = res ().wet;
-            const double a = tone (w, 440.0), b = tone (w, 3000.0);
-            std::snprintf (buf, sizeof buf, "(%.0f dB: 440 Hz %.1f, 3 kHz %.1f)", thr, a, b);
-            if (!(allFinite (w) && a < base440 - 30.0 && std::fabs (b - base3k) < 4.0)) ok = false;
-        }
-        check (ok, "loudness gate -15/-30/-45 dB: loud silenced, quiet survives", buf);
-    }
-    { // both gates at once: floor drops the quiet, loudness kills the loud -> near silence
-        Audio& w = res ().wet;
-        const double a = tone (w, 440.0), b = tone (w, 3000.0);
-        std::snprintf (buf, sizeof buf, "(440 Hz %.1f dB, 3 kHz %.1f dB)", a, b);
-        check (allFinite (w) && a < base440 - 30.0 && b < base3k - 20.0,
-               "both gates at once: loud AND quiet partials removed", buf);
-    }
-    { // gates with the noise residual active (50%): the gating behaviour is preserved
-        Audio& wf = res ().wet;
-        Audio& wl = res ().wet;
-        const double aF = tone (wf, 440.0), bF = tone (wf, 3000.0);
-        const double aL = tone (wl, 440.0), bL = tone (wl, 3000.0);
+        const double dA = a - base440, dB = b - base3k;
+        double snrX, levX; compare (two, w, snrX, levX, skipSet);
         std::snprintf (buf, sizeof buf,
-            "(resid50 floor-30: 440 %.1f, 3k %.1f | resid50 loud-20: 440 %.1f, 3k %.1f)", aF, bF, aL, bL);
-        check (allFinite (wf) && allFinite (wl)
-                 && bF < base3k - 20.0 && std::fabs (aF - base440) < 3.0
-                 && aL < base440 - 30.0 && std::fabs (bL - base3k) < 4.0,
-               "gates still gate correctly with residual 50%", buf);
+            "(440 Hz %+.2f dB [expected %+.2f], 3 kHz %+.2f dB [expected %+.2f], level %+.2f dB; gate_high %.2f dB)",
+            dA, dStrong06, dB, dWeak06, levX, gateHighDb);
+        check (allFinite (w) && std::fabs (dA - dStrong06) < 1.0 && std::fabs (dB - dWeak06) < 2.0
+                 && levX <= levDefaults + 1.0,
+               "spectral gate cutoff 0.7 / balance 0.6: strong * balance^3, weak * (1-balance)^4, never adds energy", buf);
+    }
+    { // balance 0.4 flips the crossfade: strong -> -23.88 dB, weak -> -17.75 dB (weak louder)
+        Audio& w = res ().wet;
+        const double a = tone (w, 440.0), b = tone (w, 3000.0);
+        const double dA = a - base440, dB = b - base3k;
+        double snrX, levX; compare (two, w, snrX, levX, skipSet);
+        std::snprintf (buf, sizeof buf,
+            "(440 Hz %+.2f dB [expected %+.2f], 3 kHz %+.2f dB [expected %+.2f], level %+.2f dB)",
+            dA, dStrong04, dB, dWeak04, levX);
+        check (allFinite (w) && std::fabs (dA - dStrong04) < 1.0 && std::fabs (dB - dWeak04) < 2.0
+                 && dB > dA,
+               "spectral gate balance 0.4: weak side louder than strong side (crossfade works)", buf);
+    }
+    { // middle zone at cutoff 1 (gate_high = 1 > gate_low = 0.6): 0.8 -> muted, 0.4 -> weak
+        Audio& wRef = res ().wet;
+        const double aRef = tone (wRef, 440.0), bRef = tone (wRef, 3000.0);
+        Audio& w = res ().wet;
+        const double a = tone (w, 440.0), b = tone (w, 3000.0);
+        std::snprintf (buf, sizeof buf,
+            "(0.8-amp 440: %+.1f dB [middle -> muted], 0.4-amp 3 kHz: %+.2f dB [expected %+.2f])",
+            a - aRef, b - bRef, dWeak05);
+        check (allFinite (w) && (a - aRef) < -50.0 && std::fabs ((b - bRef) - dWeak05) < 2.0,
+               "spectral gate cutoff 1.0: the middle zone [0.6, 1) is muted, weak side scaled by (1-balance)^4", buf);
+    }
+    { // cutoff 0 is an exact no-op and balance is inert while the gate is off
+        Audio& w0 = res ().wet;
+        Audio& w1 = res ().wet;
+        double m0, r0, m1, r1;
+        diffStats (w0, base, m0, r0);
+        diffStats (w1, base, m1, r1);
+        std::snprintf (buf, sizeof buf, "(cutoff 0: balance 0 vs default max|diff| %.3g; balance 1 vs default max|diff| %.3g)",
+                       m0, m1);
+        check (m0 == 0.0 && m1 == 0.0,
+               "spectral gate cutoff 0: exact no-op and balance inert (bit-identical to the default render)", buf);
+    }
+    { // with the residual layer at 50% the gate still gates: the layer is gated per bin too
+        Audio& wRef = res ().wet;
+        const double aRef = tone (wRef, 440.0), bRef = tone (wRef, 3000.0);
+        Audio& w = res ().wet;
+        const double a = tone (w, 440.0), b = tone (w, 3000.0);
+        std::snprintf (buf, sizeof buf,
+            "(residual 50%%: 440 Hz %+.2f dB [expected %+.2f], 3 kHz %+.2f dB)", a - aRef, dStrong06, b - bRef);
+        check (allFinite (w) && std::fabs ((a - aRef) - dStrong06) < 2.0 && (b - bRef) < -20.0,
+               "spectral gate with residual 50%: sines and the noise layer are both gated", buf);
+    }
+    { // partial release (task 05b test update: the old loudness gate is gone, so exercise the
+      // release on a plain amplitude step). A 440 Hz tone steps from -6 dBFS to -54 dBFS at
+      // 0.5 s. release 0 reaches the new target within one hop; release 0.5 (tau = 0.75 s)
+      // leaves a long exponential tail: 60-100 ms after the step it is still near its
+      // pre-step level, while release 0 has already dropped to the target.
+        Audio& w0 = res ().wet;
+        Audio& w5 = res ().wet;
+        const size_t wa = static_cast<size_t> (fs * 0.80), wb = static_cast<size_t> (fs * 0.85);
+        const size_t pa = static_cast<size_t> (fs * 0.35), pb = static_cast<size_t> (fs * 0.39);
+        const double l0 = toneDb (w0, 440.0, wa, wb);
+        const double l5 = toneDb (w5, 440.0, wa, wb);
+        const double pre = toneDb (w5, 440.0, pa, pb);
+        std::snprintf (buf, sizeof buf,
+            "(440 Hz 0.8-0.85 s: release 0 %.1f dB, release 0.5 %+.1f dB [pre-decay %+.1f])", l0, l5, pre);
+        check (allFinite (w0) && allFinite (w5) && l5 > l0 + 20.0 && l5 > pre - 6.0,
+               "partial release: a stepped-down tone leaves a longer exponential tail (release 0.5 vs 0)", buf);
     }
     { // limiter -24 dB (task 01b): makeup restores the total level while the spectral balance
       // distorts. Assert: total wet RMS within 1.5 dB of the no-limiter wet RMS, AND the
@@ -1241,44 +1296,8 @@ int main (int argc, char** argv)
         std::snprintf (buf, sizeof buf, "(3k-440 balance %+.1f dB, was %+.1f)", b2 - a2, base3k - base440);
         check (allFinite (w3) && (b2 - a2) > (base3k - base440) + 6.0, "spectral tilt +1 brightens", buf);
     }
-    { // partial release: a hard-gated tone decays exponentially instead of the v4 linear one-hop fade.
-      // 440 Hz with slow amplitude modulation crosses the loudness-gate threshold (-12 dB):
-      // above it the partial is hard-killed (still tracked, target 0) and the bank amplitude
-      // decays. With release = 0 it fades linearly to zero within one hop, so ~80 ms into a
-      // gated peak the tail is gone; with release = 0.5 (tau = 0.75 s) the same tail is still
-      // clearly audible. (The tail starts at the gate-crossing level, by construction.)
-        const size_t peak = static_cast<size_t> (fs * 0.25), win = static_cast<size_t> (fs * 0.015);
-        Audio& w0 = res ().wet;
-        Audio& w5 = res ().wet;
-        const double l0 = toneDb (w0, 440.0, peak - win, peak + win);
-        const double l5 = toneDb (w5, 440.0, peak - win, peak + win);
-        std::snprintf (buf, sizeof buf, "(440 Hz in a gated peak: release 0 %.1f dB, release 0.5 %+.1f dB)", l0, l5);
-        check (allFinite (w0) && allFinite (w5) && l0 < -60.0 && l5 > -20.0 && l5 > l0 + 20.0,
-               "partial release: gated tone leaves a longer exponential tail (release 0.5 clearly above the release 0 fade)", buf);
-    }
-    { // energy preservation: a gate must not add energy the source lacks, and the floor gate
-      // (which only removes inaudible content) must keep the output level within ~1 dB of defaults.
-        double snrD, levD; compare (two, base, snrD, levD, skipSet);
-        const double levDefaults = levD;
-        const float cfgFG[7] = { -30.0f, -15.0f, -45.0f, 0.0f, 0.0f, 0.0f, -30.0f };
-        const float cfgLG[7] = {   0.0f,   0.0f,   0.0f, -20.0f, -15.0f, -45.0f, -20.0f };
-        bool neverAdd = true;
-        for (int i = 0; i < 7; ++i)
-        {
-            Audio& w = res ().wet;
-            double snrX, levX; compare (two, w, snrX, levX, skipSet);
-            std::snprintf (buf, sizeof buf, "(floor %+.0f dB, loud %+.0f dB: level %+.2f dB, defaults %+.2f)",
-                           cfgFG[i], cfgLG[i], levX, levDefaults);
-            if (!(allFinite (w) && levX <= levDefaults + 1.0)) neverAdd = false;
-        }
-        check (neverAdd, "gates never add energy: level with a gate <= defaults level + 1 dB", buf);
-        Audio& wf = res ().wet;
-        double snrF, levF; compare (two, wf, snrF, levF, skipSet);
-        std::snprintf (buf, sizeof buf, "(floor -30 dB level %+.2f dB vs defaults %+.2f dB)", levF, levDefaults);
-        check (std::fabs (levF - levDefaults) < 1.0, "floor gate -30 dB: level preserved within 1 dB of defaults", buf);
-    }
     { // everything on at once, plus stress signals: must stay finite
-      // (settings already submitted to the pool above: floor -60 / loud -6 / tilt +0.7 /
+      // (settings already submitted to the pool above: cutoff 0.85 / balance 1 / tilt +0.7 /
       //  limiter -96 dB (deepest, task 01b) / linear / residual 50% / release 0.5 /
       //  decorrelation 50% / clone 100% at -24 st with 100% spread (task 03)
       //  / formant +12 (task 02b envelope-warp extreme))
@@ -1286,8 +1305,128 @@ int main (int argc, char** argv)
         for (auto& t : tests) { Audio& w = res ().wet; ok = ok && allFinite (w); }
         check (ok, "all controls extreme at once: output finite on every test signal (incl. cloning, formant)", "");
     }
-    { // fractional-speed broadband, phase-invariant (the saw probe added above).
-      // At speed != 1 the phase lock is intentionally released, so sample-aligned SNR is a
+    // ---- (task 05b) smooth / smeared gate: the core fix --------------------------------
+    // A 2 kHz tone steps 0.5 -> 0.02 at 0.6 s (strong -> weak at cutoff 0.7 / balance 0.7).
+    // Per hop, the gated render's RMS relative to the ungated render is the gate gain. The old
+    // gates switched that gain in ONE hop (measured on the same kind of decaying tone:
+    // floorGate -30 dB = -253.8 dB/hop, loudnessGate -20 dB = +263.1 dB/hop one-hop switches);
+    // the new gate is smeared by the analysis window plus the kGateSmearSeconds one-pole, so
+    // the same crossing takes many hops and no single hop moves the gain by > 6 dB.
+    {
+        auto smear = [&] (const Audio& ref, const Audio& wet, int fftN,
+                          double& maxStep, double& transMs, int& transHops, double& endGain)
+        {
+            const int hop = std::max (16, fftN / 32);
+            const size_t skip = static_cast<size_t> (ref.fs * 0.2);
+            std::vector<double> r, w;
+            for (size_t s = skip; s + static_cast<size_t> (hop) <= ref.l.size(); s += static_cast<size_t> (hop))
+            {
+                double er = 0.0, ew = 0.0;
+                for (int i = 0; i < hop; ++i)
+                {
+                    const float a = ref.l[s + static_cast<size_t> (i)], b = wet.l[s + static_cast<size_t> (i)];
+                    er += static_cast<double> (a) * a;
+                    ew += static_cast<double> (b) * b;
+                }
+                r.push_back (10.0 * std::log10 (er / hop + 1e-30));
+                w.push_back (10.0 * std::log10 (ew / hop + 1e-30));
+            }
+            double peak = -1e30;
+            for (double x : r) peak = std::max (peak, x);
+            maxStep = 0.0;
+            int first12 = -1, first30 = -1;
+            for (size_t i = 0; i + 1 < r.size(); ++i)
+            {
+                if (r[i] < peak - 40.0 || r[i + 1] < peak - 40.0) continue;   // skip the noise floor
+                const double g0 = w[i] - r[i], g1 = w[i + 1] - r[i + 1];
+                maxStep = std::max (maxStep, std::fabs (g1 - g0));
+                if (first12 < 0 && g0 < -12.0) first12 = static_cast<int> (i);
+                if (first12 >= 0 && first30 < 0 && g0 < -30.0) first30 = static_cast<int> (i);
+            }
+            transHops = (first12 >= 0 && first30 > first12) ? first30 - first12 : -1;
+            transMs = 1000.0 * transHops * hop / ref.fs;
+            // settled end gain, measured in [1.0, 1.4] s (after the crossing, before the
+            // playhead's end-of-buffer freeze)
+            const size_t ea = static_cast<size_t> (ref.fs * 1.3), eb = static_cast<size_t> (ref.fs * 1.6);
+            double acc = 0.0; int n = 0;
+            for (size_t s = ea; s + static_cast<size_t> (hop) <= eb && s + static_cast<size_t> (hop) <= ref.l.size();
+                 s += static_cast<size_t> (hop))
+            {
+                double er = 0.0, ew = 0.0;
+                for (int i = 0; i < hop; ++i)
+                {
+                    const float a = ref.l[s + static_cast<size_t> (i)], b = wet.l[s + static_cast<size_t> (i)];
+                    er += static_cast<double> (a) * a;
+                    ew += static_cast<double> (b) * b;
+                }
+                acc += 10.0 * std::log10 (ew + 1e-30) - 10.0 * std::log10 (er + 1e-30);
+                ++n;
+            }
+            endGain = n > 0 ? acc / n : -300.0;
+        };
+
+        const double weakDb = 4.0 * 20.0 * std::log10 (0.3);   // balance 0.7: -41.83 dB
+        Audio& d2r = res ().wet;
+        Audio& d2g = res ().wet;
+        double m2, t2, e2; int h2;
+        smear (d2r, d2g, 2048, m2, t2, h2, e2);
+        std::snprintf (buf, sizeof buf,
+            "(N=2048: max %.2f dB/hop; -12->-30 dB in %.0f ms / %d hops; end gain %+.2f dB [law %+.2f])",
+            m2, t2, h2, e2, weakDb);
+        check (allFinite (d2g) && m2 < 6.0 && h2 >= 20 && std::fabs (e2 - weakDb) < 2.0,
+               "spectral gate decay at N=2048 is smeared, not a one-hop step (old gates: ~254/263 dB/hop)", buf);
+
+        Audio& d32r = res ().wet;
+        Audio& d32g = res ().wet;
+        double m32, t32, e32; int h32;
+        smear (d32r, d32g, 32768, m32, t32, h32, e32);
+        std::snprintf (buf, sizeof buf,
+            "(N=32768: max %.2f dB/hop; -12->-30 dB in %.0f ms / %d hops; end gain %+.2f dB [law %+.2f])",
+            m32, t32, h32, e32, weakDb);
+        check (allFinite (d32g) && m32 < 6.0 && h32 >= 5 && std::fabs (e32 - weakDb) < 2.0,
+               "spectral gate decay at N=32768 is smeared (no step > 6 dB/hop) and settles on the weak scale", buf);
+    }
+    { // (task 05b) FFT 32768: selectable and stable, with the one-off prepare/reprepare cost
+      // measured (task 10 will optimise it; the default sizes are unchanged).
+        const auto t0 = std::chrono::steady_clock::now();
+        ss::SpectralEngine e;
+        e.prepare (fs, 2, 32768);
+        const double prepMs = 1000.0 * std::chrono::duration<double> (std::chrono::steady_clock::now() - t0).count();
+        std::snprintf (buf, sizeof buf, "(N=%d, hop=%d, latency %d samples = %.0f ms; prepare %.1f ms)",
+                       e.getFFTSize(), e.getHopSize(), e.getLatencySamples(),
+                       1000.0 * e.getLatencySamples() / fs, prepMs);
+        check (e.getFFTSize() == 32768 && e.getHopSize() == 1024 && e.getLatencySamples() == 17408
+                 && prepMs < 3000.0,
+               "FFT 32768 prepares at the expected grid (N=32768, hop 1024, latency 17408)", buf);
+
+        ss::SpectralEngine e2;
+        e2.prepare (fs, 2, 2048);
+        const auto t1 = std::chrono::steady_clock::now();
+        e2.reprepare (32768);   // mid-playback switch (message-thread path in the plugin)
+        const double repMs = 1000.0 * std::chrono::duration<double> (std::chrono::steady_clock::now() - t1).count();
+        // render 1.2 s of a 440 Hz tone through the re-prepared engine: finite and audible
+        const size_t n = static_cast<size_t> (fs * 1.2);
+        Audio toneIn; toneIn.fs = fs; toneIn.l.assign (n, 0.0f); toneIn.r = toneIn.l;
+        for (size_t i = 0; i < n; ++i)
+            toneIn.l[i] = toneIn.r[i] = 0.5f * static_cast<float> (std::sin (2 * kPi * 440.0 * static_cast<double> (i) / fs));
+        const size_t lat = static_cast<size_t> (e2.getLatencySamples());
+        Audio w; w.fs = fs; w.l.assign (n, 0.0f); w.r.assign (n, 0.0f);
+        const ss::Params pp;
+        for (size_t i = 0; i < n + lat; ++i)
+        {
+            const float fr[2] = { i < n ? toneIn.l[i] : 0.0f, i < n ? toneIn.r[i] : 0.0f };
+            e2.writeFrame (fr);
+            float out[2];
+            e2.renderSample (pp, out);
+            if (i >= lat) { w.l[i - lat] = out[0]; w.r[i - lat] = out[1]; }
+        }
+        double snr, lev; compare (toneIn, w, snr, lev, static_cast<size_t> (fs * 0.6));
+        std::snprintf (buf, sizeof buf, "(reprepare 2048->32768 %.1f ms; 440 Hz render SNR %.1f dB, level %+.2f dB)",
+                       repMs, snr, lev);
+        check (e2.getFFTSize() == 32768 && allFinite (w) && snr > 20.0,
+               "reprepare() to FFT 32768 mid-playback renders a finite, correct tone", buf);
+    }
+    { // fractional-speed broadband, phase-invariant (the saw probe added above).      // At speed != 1 the phase lock is intentionally released, so sample-aligned SNR is a
       // metric artifact. The saw's job is timbre: its 40-harmonic envelope must survive. This
       // replaces the old "compare against cubic/v4" proxy with an absolute, phase-invariant
       // statement about the target itself.

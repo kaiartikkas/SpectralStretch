@@ -4,7 +4,7 @@
 // (Split out of the former single-header engine; behaviour unchanged.)
 //
 //   refinePeaks()         step 4: refine freq/amp/phase, sine limiter, spectral tilt
-//   applyLoudnessGate()   step 5: loudness gate ("peak killer"), energy compensation
+//   applySpectralGate()   step 5: spectral gate target (SpectralSuite law) + energy comp
 //   envelopeLock()        step 6: short-window band-energy lock (attack boost / echo cut)
 //
 // Every stage is an exact identity at its default parameter value, so the
@@ -222,23 +222,23 @@ void SpectralEngine::refinePeaks (const float* P, const float* R, const float* I
             A *= std::pow (freq * 0.001f, p.spectralTilt);
 #pragma GCC diagnostic pop
 
-        // Post-tilt, pre-limiter energy: the loudness-gate compensation's reference (see
+        // Post-tilt, pre-limiter energy: the step-5 compensation's reference (see
         // the ePart accumulation below).
         const float A_preLimit = A;
 
-        // Sine Limiter (level cap, after the tilt, before loudness compensation)
+        // Sine Limiter (level cap, after the tilt, before the step-5 compensation)
         A = softLimit (A, p.sineLimiterThreshold);
 
         pkAmp[static_cast<size_t> (j)] = A;
 
         // The compensation reference energy is the POST-TILT, PRE-LIMITER partial energy
-        // (A_preLimit), not the shaped A above. This keeps the step-5 loudness-gate
-        // compensation from re-boosting the limiter's intentional reduction (task 01) while
+        // (A_preLimit), not the shaped A above. This keeps the step-5 compensation
+        // from re-boosting the limiter's intentional reduction (task 01) while
         // leaving the tilt's normalisation exactly as before: with the limiter off,
         // A_preLimit == the old shaped A, so every default and tilt render is bit-identical
         // to before, and only the limiter's own reduction is now exempt from the re-boost.
-        // (The loudness gate's own compensation is unaffected: when it is on,
-        // applyLoudnessGate recomputes ePart from the gated partials below.)
+        // (task 05b) The spectral gate is also exempt: it multiplies the amplitude target in
+        // step 8 and never touches ePart, so the compensation cannot undo the gated reduction.
         ePart += 0.5f * A_preLimit * A_preLimit;
         ePost += 0.5f * A * A;
     }
@@ -257,24 +257,50 @@ void SpectralEngine::refinePeaks (const float* P, const float* R, const float* I
     }
 }
 
-// Step 5: loudness gate ("peak killer") + energy-matching compensation, smoothed over hops.
-void SpectralEngine::applyLoudnessGate (Channel& ch, const float* P, int np, float& ePart, const Params& p)
+// Step 5: spectral gate target + energy-matching compensation, smoothed over hops.
+//
+// The gate law is the SpectralSuite reference's, reproduced exactly in the engine's
+// sinusoid-amplitude units (the reference normalises a full-scale sine to magnitude 0.5;
+// comparing the amplitude directly makes our thresholds 6 dB lower, documented in
+// architecture.md):
+//     gate_high    = cutoff^10
+//     gate_low     = cutoff * 0.6
+//     strong_scale = balance^3
+//     weak_scale   = (1 - balance)^4
+//     amplitude >= gate_high -> gain = strong_scale
+//     amplitude <  gate_low  -> gain = weak_scale
+//     otherwise              -> gain = 0            (middle zone: only reachable near cutoff 1)
+// cutoff == 0 is the exact-no-op path: nothing is evaluated and every gain stays 1 (the raw
+// formula would give gate_high = 0 and still multiply everything by balance^3).
+//
+// This step only records the per-peak TARGET (pkGateTarget). Step 8 (updateRotors) applies it
+// through a per-slot one-pole (kGateSmearSeconds), so the hard per-frame decision is averaged
+// over ~the analysis window: a partial crossing the cut-off fades with a tail instead of
+// dying in one hop. The gate deliberately does not modify pkAmp/pkAmpRaw/ePart: the
+// compensation below and the envelope lock keep referencing the pre-gate amplitude, so the
+// reduction is audible and is not re-normalised.
+void SpectralEngine::applySpectralGate (Channel& ch, const float* P, int np, float ePart, const Params& p)
 {
-    // Loudness gate ("peak killer"): partials louder than the threshold are silenced.
-    // 0 dB or above = off. Compensation below then accounts for the killed peaks.
-    if (p.loudnessGate < 0.0f)
+    if (p.cutoff > 0.0f)
     {
-        const float loudnessThreshold = std::pow (10.0f, p.loudnessGate / 20.0f);
-        ePart = 0.0f;
+        const float c = std::clamp (p.cutoff, 0.0f, 1.0f);
+        const float b = std::clamp (p.balance, 0.0f, 1.0f);
+        const float c2 = c * c, c4 = c2 * c2;
+        const float gateHigh = c4 * c4 * c2;             // cutoff^10
+        const float gateLow = c * 0.6f;
+        const float strong = b * b * b;                  // balance^3
+        const float w1 = 1.0f - b, w2 = w1 * w1;
+        const float weak = w2 * w2;                      // (1 - balance)^4
         for (int j = 0; j < np; ++j)
         {
-            float& a = pkAmp[static_cast<size_t> (j)];
-            if (a > loudnessThreshold)
-            {
-                a = 0.0f;
-                pkAmpRaw[static_cast<size_t> (j)] = 0.0f;   // gated out: contribute nothing to the lock's wet energy either
-            }
-            ePart += 0.5f * a * a;
+            // Decision on the measured, pre-gate amplitude (what the reference gates: the
+            // magnitude spectrum). The formant warp/tilt/limiter shape pkAmp, not this.
+            const float a = pkAmpRaw[static_cast<size_t> (j)];
+            float g;
+            if (a >= gateHigh)      g = strong;
+            else if (a < gateLow)   g = weak;
+            else                    g = 0.0f;
+            pkGateTarget[static_cast<size_t> (j)] = g;
         }
     }
 
@@ -300,13 +326,12 @@ void SpectralEngine::applyLoudnessGate (Channel& ch, const float* P, int np, flo
 // energy. Attenuates pre-/post-echo; boosts only on a detected attack.
 //
 // The lock's "wet" energy is computed from the UNSHAPED partial amplitudes (pkAmpRaw:
-// before the Sine Limiter + Spectral Tilt, but after the loudness gate) scaled by the actual
+// before the Sine Limiter + Spectral Tilt, and before the spectral gate) scaled by the actual
 // output compensation ch.comp; the resulting per-band gain is then applied to the SHAPED
 // partials (in updateRotors). The lock therefore compares the reconstructed signal minus the
-// intentional artistic gain against the source: limiter/tilt pass through untouched, while
-// the loudness gate's energy compensation is still normalised per band. At the default
-// settings unshaped == shaped, so the computed gain is unchanged from before and the default
-// reconstruction is bit-identical.
+// intentional artistic gain against the source: limiter/tilt/gate pass through untouched.
+// At the default settings unshaped == shaped, so the computed gain is unchanged from before
+// and the default reconstruction is bit-identical.
 void SpectralEngine::envelopeLock (Channel& ch, double center, int np, const Params& p)
 {
     shortBandPower (ch, center, envPsrc.data(), p.interpolation);

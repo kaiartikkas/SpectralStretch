@@ -19,7 +19,7 @@
 //   EngineCore.cpp   setup, reset, per-sample render, playhead, frame loading
 //   Analysis.cpp     short-window/noise analysis setup, noise layer update
 //   Partials.cpp     peak picking, partial tracking, rotor/amplitude updates
-//   Shaping.cpp      v5 artistic stages: limiter, gates, tilt, envelope lock
+//   Shaping.cpp      v5 artistic stages: limiter, spectral gate, tilt, envelope lock
 // ----------------------------------------------------------------------------
 
 #include "SpectralMath.h"
@@ -35,9 +35,9 @@ namespace ss
 
 // All per-sample parameters in one struct. speed/pitch/refractor are v4 controls;
 // every artistic control is an exact identity at its default:
-//   formantSemis (0), release (0), floorGate dB (<= -90 = built-in gate only),
-//   loudnessGate dB (>= 0 = off), spectralTilt (0 = flat),
-//   phaseDecorrelation (0), sineLimiterThreshold linear amplitude (>= 1 or <= 0 = off),
+//   formantSemis (0), release (0), cutoff (0 = spectral gate off),
+//   spectralTilt (0 = flat), phaseDecorrelation (0),
+//   sineLimiterThreshold linear amplitude (>= 1 or <= 0 = off),
 //   interpolation (cubic = v4 behaviour).
 // Interpolation of the analysis frames: off = stepped (no interpolation, granular sound),
 // linear, cubic (default, v4 behaviour).
@@ -92,8 +92,17 @@ struct Params
     float formantSemis = 0.0f;   // (task 02b) amplitude-envelope warp in st; 0 = exact no-op (no frequency change)
     float refractor = 0.0f;
     float release = 0.0f;
-    float floorGate = -120.0f;
-    float loudnessGate = 0.0f;
+    // (task 05b) Spectral gate (SpectralSuite-style). cutoff 0 = OFF and an exact no-op (the
+    // gain law is not evaluated at all; the raw formula would give gate_high = 0 and still
+    // multiply everything by balance^3). For cutoff > 0 the gate is a per-partial gain:
+    //     gate_high = cutoff^10, gate_low = cutoff * 0.6
+    //     amplitude >= gate_high -> * balance^3      (strong side)
+    //     amplitude <  gate_low  -> * (1-balance)^4  (weak side)
+    //     otherwise              -> * 0              (middle zone; only reachable near cutoff 1)
+    // It is applied as a SMEARED gain (one-pole over kGateSmearSeconds), never as a peak
+    // removal, so gated content fades over ~the analysis window instead of dying in one hop.
+    float cutoff = 0.0f;       // 0..1 linear amplitude, 0 = off; displayed in dB
+    float balance = 0.5f;      // 0..1 weak/strong crossfade (inert while cutoff == 0)
     float spectralTilt = 0.0f;
     float phaseDecorrelation = 0.0f;
     float sineLimiterThreshold = 1.0f;
@@ -123,6 +132,13 @@ public:
     static constexpr float  kEnvMinDb      = -40.0f;  // max attenuation (pre-/post-echo removal)
     static constexpr float  kEnvRiseDb     = 2.0f;    // rise above recent average that counts as an attack
     static constexpr float  kReleaseMaxSecs = 1.5f;   // release = 1 -> this exponential decay time constant
+    // (task 05b) Spectral-gate smear time constant. The per-partial gate gain follows its
+    // hard strong/weak decision with a one-pole of this time constant, so the decision is
+    // averaged over ~2 analysis windows (kWindowSeconds) instead of stepping in one hop.
+    // 0.08 s keeps the one-pole's own per-hop gain change below ~1 dB even at N = 32768
+    // (hop 21.3 ms), and
+    // the 20 dB part of a strong->weak fade takes ~0.2 s (a tail, not a click).
+    static constexpr float  kGateSmearSeconds = 0.08f;
     // Phase decorrelation: per-hop jitter half-width (radians) at depth 1. Coherent structures
     // (a click spike, a tone's in-band energy) lose level ~(1 - (sin j / j)^2), so j is capped
     // where that stays inside the ~1 dB energy budget: j = 0.8 rad -> -0.95 dB at full depth.
@@ -216,6 +232,10 @@ private:
         bool compInit = false;
         std::vector<float> bandRms;     // smoothed noise-floor shape (fine bands)
         std::vector<float> envSlow;     // slow average of the short-window band energy
+        // (task 05b) Spectral-gate gain per slot, one-pole-smoothed over hops (1 = open).
+        // Kept per SLOT so a tracked partial's gate decision is averaged over time; a birth
+        // starts at its own frame's target (no fade-in on a new peak).
+        std::vector<float> gateGain;
     };
 
     // EngineCore.cpp
@@ -226,7 +246,7 @@ private:
 
     // Partials.cpp
     void analyseAndPrepare (Channel& ch, double center, double nCenter, const Params& p);
-    int  pickPeaks (const Params& p);
+    int  pickPeaks();
     // (task 03) step 6b: append one ghost peak per (budgeted) live peak, at cloneShift.
     int  appendClonePeaks (int np, const Params& p);
     void trackPartials (Channel& ch, int np, const Params& p);
@@ -235,7 +255,7 @@ private:
     // Shaping.cpp
     void refinePeaks (const float* P, const float* R, const float* I, int np, const Params& p, float& ePart);
     void buildCalibration();   // step 4: inverts the biased 3-bin sub-bin fit (task 07); called from allocate()
-    void applyLoudnessGate (Channel& ch, const float* P, int np, float& ePart, const Params& p);
+    void applySpectralGate (Channel& ch, const float* P, int np, float ePart, const Params& p);
     void envelopeLock (Channel& ch, double center, int np, const Params& p);
 
     // Analysis.cpp
@@ -287,7 +307,7 @@ private:
     // (a free-running clone; step 8 disables its phase lock), 0 = a measured live partial.
     // cloneSrc is the candidate-source scratch for the slot budget; mergePeaks is the
     // ascending-frequency merge buffer (originals + ghosts) copied back into the pk* arrays.
-    struct MergePeak { float freq, amp, cr, ci, ampMeas; int bin, band; uint8_t ghost; };
+    struct MergePeak { float freq, amp, cr, ci, ampMeas, gate; int bin, band; uint8_t ghost; };
     std::vector<uint8_t> pkGhost;
     std::vector<int> cloneSrc;
     std::vector<MergePeak> mergePeaks;
@@ -316,15 +336,13 @@ private:
     // (task 12) scratch for the frequency-scaled residual spectrum (pitch/formant follow)
     std::vector<float> nsTmpRe, nsTmpIm;
     std::vector<float> kernRe, kernIm;   // exact discrete Hann transform (residual model)
-    // (task 05a) pre-gate measured partial amplitudes (the residual's model), and the
-    // floor-gated peaks (recorded by pickPeaks) that the residual must not re-add.
+    // (task 05a) pre-gate measured partial amplitudes (the residual's model).
     std::vector<float> pkAmpMeas;
     // (task 12) the measured model envelope (pkFreq, pkAmpMeas of the non-ghost peaks),
     // compacted per hop for the residual's formant follow.
     std::vector<float> envFreq, envAmp;
-    static constexpr int kMaxFloorPeaks = 32;
-    std::vector<float> floorPeakFreq, floorPeakAmp, floorPeakCr, floorPeakCi;
-    int floorPeakCount = 0;
+    // (task 05b) per-peak spectral-gate target gain (step 5), consumed by updateRotors (step 8).
+    std::vector<float> pkGateTarget;
 
     std::unique_ptr<Channel> chan[kMaxChannels];
 };

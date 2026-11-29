@@ -74,7 +74,7 @@ are the test tools):
 | `EngineCore.cpp` | Setup, reset, per-sample render, playhead, frame loading | `allocate`, `prepare`, `reprepare`, `autoFFTSize`, `resetSynth`, `renderSample`, `advancePlayhead`, `copyRange`, `loadFrameN` |
 | `Analysis.cpp` | Short-window + measured-residual analysis | `prepareShortAnalysis`, `prepareNoise` (fine bands, residual frame, exact complex Hann kernel), `hannKernelLut`, `shortBandPower`, `estimateNoiseShape` (view), `subtractSinusoid` (05a), `updateNoise` (step 9) |
 | `Partials.cpp` | Per-hop orchestrator, peak picking, cloning, tracking, rotor/amplitude updates | `analyseAndPrepare` (orchestrator), `pickPeaks` (steps 1–3), `appendClonePeaks` (6b), `trackPartials` (7), `updateRotors` (8) |
-| `Shaping.cpp` | The v5 artistic stages + sub-bin calibration | `buildCalibration` (task 07), `refinePeaks` (4, sub-bin + **formant envelope warp** + sine limiter + tilt), `applyLoudnessGate` (5), `envelopeLock` (6) |
+| `Shaping.cpp` | The v5 artistic stages + sub-bin calibration | `buildCalibration` (task 07), `refinePeaks` (4, sub-bin + **formant envelope warp** + sine limiter + tilt), `applySpectralGate` (5, task 05b: gate target + compensation), `envelopeLock` (6) |
 | `run_tests.cpp` | Offline test tool + WAV renderer (no JUCE) | `renderNew` / `renderOld` (v4 is CLI-only), `renderCustom` (mono/seed probes), `runJobs` (render pool), `compare`, `diffStats`, `toneDb` / `tonePhase`, `bandSnr`, `qualityEquiv`, `compareHarmonics`, `renderPrefilledReverse`, `loadBaseline` / `writeBaseline`, `check` / `checkKnown`, sections 1, 1b, 1c, 2, 3, 3b, 3c, 3d, 3e, 4, 5, 6, 7 |
 | `vst3smoke.cpp` | Headless in-process VST3 host harness (the second ctest test) | VST3 discovery → instantiate → `prepareToPlay` → 1 s render → `hasEditor()` / `createEditor()` contract → `GenericAudioProcessorEditor` (TreeView) default-UI check |
 | `PluginProcessor.cpp/.h` | JUCE APW glue | APVTS params + 20 ms smoothing (15 ms for `enabled`), `prepareToPlay`, `getStateInformation` / `setStateInformation`, `timerCallback` (deferred FFT-size swap), `processBlock` (mix/gain/enable), `createEditor()` → `nullptr` |
@@ -90,12 +90,12 @@ canonical — reproduced here:
 |---|---|---|---|
 | 1–3 | `pickPeaks` | `Partials.cpp` | local maxima above the gate → window-sidelobe rejection → keep the strongest `bankSize` |
 | 4 | `refinePeaks` | `Shaping.cpp` | refine freq/amp/phase (parabolic, window-centre phase); **formant envelope warp + sine limiter + spectral tilt live here** |
-| 5 | `applyLoudnessGate` | `Shaping.cpp` | loudness gate ("peak killer") + output energy compensation `ch.comp` |
+| 5 | `applySpectralGate` | `Shaping.cpp` | (task 05b) spectral-gate per-peak target (`cutoff`/`balance` law) + output energy compensation `ch.comp` |
 | 6 | `envelopeLock` | `Shaping.cpp` | short-window band-energy lock (attack boost / echo cut) → per-band `envGain` |
 | 6b | `appendClonePeaks` | `Partials.cpp` | (task 03) one ghost per live peak at `cloneShift`, merged ascending; runs after step 6, before step 7 |
 | 7 | `trackPartials` | `Partials.cpp` | match peaks to tracked slots, births, frequency-sorted order, dying-slot fades |
-| 8 | `updateRotors` | `Partials.cpp` | phase lock, amplitude steps (release hook); **phase decorrelation and (task 11) the reverse-playback rotor mirror live here** |
-| 9 | `updateNoise` | `Analysis.cpp` | measured residual: input short frame − partial model (exact complex Hann kernel) → iFFT → Hann overlap-add into the ring; **(task 12)** follows pitch (spectral resample) + formant (envelope gain) with an energy match, untransformed path bit-identical |
+| 8 | `updateRotors` | `Partials.cpp` | phase lock, amplitude steps (release hook); **the one-pole-smoothed spectral-gate gain (05b), phase decorrelation and (task 11) the reverse-playback rotor mirror live here** |
+| 9 | `updateNoise` | `Analysis.cpp` | measured residual: input short frame − partial model (exact complex Hann kernel) → iFFT → Hann overlap-add into the ring; **(task 12)** follows pitch (spectral resample) + formant (envelope gain) with an energy match, untransformed path bit-identical; **(task 05b)** the layer is gated per bin with the same strong/weak/middle law |
 
 All steps (1–9 plus 6b) run from `analyseAndPrepare` (`Partials.cpp`) once per hop, in
 that order.
@@ -112,11 +112,12 @@ latency `M + hop` = 1088):
    `readPos + (hop−1)·effSpeed` (the playhead position at the *end* of the hop), capped at
    the latest written sample (`renderSample`).
 2. **Steps 1–3, peak picking** (`pickPeaks`) — local maxima in `[kLo, kHi]` (~20 Hz to Nyq)
-   above the gate; the user `floorGate` (dB of sinusoid amplitude) can only *raise* the
-   built-in gate (≈ −90 dBFS, `gateM2` in `allocate`); sidelobes of much stronger neighbours
-   are rejected (≤ 4 bins & > 20×, or within 8 bins & > 100×); the strongest `bankSize` by
-   `selTilt`-weighted score (selection weighting only, never level) are kept, still sorted by
-   frequency.
+   above the built-in gate (≈ −90 dBFS, `gateM2` in `allocate`); **(task 05b)** the old user
+   floor gate is gone: sub-threshold peaks are no longer dropped from the bank, they are
+   tracked and shaped by the spectral gate (step 5/8) so content fades instead of vanishing.
+   Sidelobes of much stronger neighbours are rejected (≤ 4 bins & > 20×, or within 8 bins &
+   > 100×); the strongest `bankSize` by `selTilt`-weighted score (selection weighting only,
+   never level) are kept, still sorted by frequency.
 3. **Step 4, refinement + shaping** (`refinePeaks`) — the sub-bin position is a **calibrated unbiased** estimate (task 07): the 3-bin log-parabolic
     fit `pb = 0.5(l0−l2)/(l0−2l1+l2)` is a monotone but *biased* function of the true offset δ
     for the Hann window, so `buildCalibration()` (built in `allocate`, N-dependent) inverts it
@@ -164,18 +165,42 @@ latency `M + hop` = 1088):
     the final, post-tilt level). Off-rule unchanged: threshold ≥ 1 or ≤ 0 (0 dB) returns `x`
     unchanged, so `ePost == ePart` bit-for-bit, `makeup == 1` exactly, and the default render
     is bit-identical (pinned by an explicit max|diff| == 0 row in §8).
-4. **Step 5, loudness gate + compensation** (`applyLoudnessGate`) — partials louder than
-   `10^(loudnessGate/20)` are hard-killed (amplitude and `pkAmpRaw` zeroed). Then the output
-   compensation `ch.comp` is set per frame: target = √(wanted/ePart) clamped to [0.25, 8],
-   where `wanted = ePart + (1−residual)·(eFrame−ePart)` (the sines make up the part the
-   residual doesn't), smoothed over hops (`comp += 0.3·(target−comp)`). **Comp exemption +
-   makeup (task 01/01b):** `ePart` is the **post-tilt, pre-limiter** partial energy
-   (`A_preLimit`), not the shaped `pkAmp` — and the limiter's energy reduction is undone by
-   the step-4 makeup gain, so the final partial energy is `ePost·makeup² = ePart` and this
-   compensation normalises it to `eFrame` at every limiter setting (the "volume is made up"
-   invariant). With the limiter off, pre- == post-limit, so every default/tilt render is
-   bit-identical. (The loudness gate's own compensation is unaffected: when it is on it
-   recomputes `ePart` from the gated partials.)
+4. **Step 5, spectral gate target + compensation** (`applySpectralGate`, task 05b) — replaces
+   the old floor + loudness gates. For `cutoff > 0` it records a per-peak **target gain** from
+   the SpectralSuite law, in the engine's sinusoid-amplitude units (`pkAmpRaw`, the measured
+   pre-gate amplitude):
+   ```
+   gate_high = cutoff^10,  gate_low = cutoff·0.6
+   strong    = balance^3,  weak = (1−balance)^4
+   amplitude ≥ gate_high → target = strong
+   amplitude <  gate_low → target = weak
+   otherwise             → target = 0      (middle zone; only reachable when cutoff ≳ 0.95,
+                                            where gate_high > gate_low)
+   ```
+   `cutoff == 0` is the **exact no-op path**: the law is not evaluated at all and every gain
+   stays 1 (the raw formula would give `gate_high = 0` and still multiply by `balance^3`).
+   (Scale note: the reference normalises a full-scale sine to magnitude 0.5, so applying its
+   constants to our sine amplitude A puts the thresholds 6 dB lower than the reference's
+   display; the law and the strong/weak mapping are identical — only the unit convention is
+   adapted. The fork's default/range are its own, per the brief.)
+   The *application* is in step 8: `updateRotors` multiplies the amplitude target by a
+   per-slot gain that follows `pkGateTarget` with a one-pole of `kGateSmearSeconds = 0.08 s`
+   (≈ 2 analysis windows). A birth starts at its own frame's target, so attacks are not
+   faded in; a tracked partial crossing the cutoff **fades with a tail** instead of stepping
+   in one hop. The gate never modifies `pkAmp`, `pkAmpRaw` or `ePart`: the compensation below
+   and the envelope lock keep referencing the pre-gate amplitude, so the reduction is
+   audible and cannot be re-normalised. Measured (§8): the old gates switched the gain in
+   one hop (floorGate −30 dB: −253.8 dB/hop; loudnessGate: ±263 dB/hop); the new one moves
+   ≤ 2.4 dB/hop (a −12→−30 dB crossing takes 187 ms at N=2048 and 213 ms at N=32768).
+   Then the output compensation `ch.comp` is set per frame: target = √(wanted/ePart) clamped
+   to [0.25, 8], where `wanted = ePart + (1−residual)·(eFrame−ePart)` (the sines make up the
+   part the residual doesn't), smoothed over hops (`comp += 0.3·(target−comp)`). **Comp
+   exemption + makeup (task 01/01b):** `ePart` is the **post-tilt, pre-limiter** partial
+   energy (`A_preLimit`), not the shaped `pkAmp` — and the limiter's energy reduction is
+   undone by the step-4 makeup gain, so the final partial energy is `ePost·makeup² = ePart`
+   and this compensation normalises it to `eFrame` at every limiter setting (the "volume is
+   made up" invariant). With the limiter off, pre- == post-limit, so every default/tilt
+   render is bit-identical. (The spectral gate is exempt too: it never touches `ePart`.)
 5. **Step 6, envelope lock** (`envelopeLock`) — a short window (~5 ms, `kShortSeconds`) at
    the same centre measures the source's true short-time energy per coarse band
    (`shortBandPower`, ~half-octave bands from 250 Hz) and compares it against the energy the
@@ -256,14 +281,18 @@ latency `M + hop` = 1088):
      (the 220 Hz original and the 110 Hz clone's ghost) were churning slots every hop in
      step 7, and each re-birth re-seeded the ghost with the source phase. The
      duplicate-tolerant matcher removes the churn (the free-run itself is unchanged) — see §9.
-   * **Amplitude ramp.** Target = `pkAmp·ch.comp·envGain[band]`. **The band is the
+   * **Amplitude ramp.** Target = `pkAmp·ch.comp·envGain[band]·gateGain[slot]`. **The band is the
      *measured* (original) frequency's band** — a pitch shift moves the *rotor* frequency
      while the amplitude and envelope stay locked to the original band; **(task 02b)** the
      formant warp likewise reassigns amplitudes on the measured bands and never moves a
      rotor. That decoupling is the feature (a time-domain formant filter cannot do it). **(task 03)**
-     a ghost targets `pkAmp_source·cloneAmount·ch.comp·envGain[sourceBand]`: it is a copy of
-     its source's shaped partial and inherits the source's band, so it follows the same
-     short-time envelope.
+     a ghost targets `pkAmp_source·cloneAmount·ch.comp·envGain[sourceBand]·gateGain`: it is a
+     copy of its source's shaped partial, inherits the source's band and gate target, so it
+     follows the same short-time envelope and gate. **(task 05b)** `gateGain[slot]` is the
+     one-pole-smoothed spectral gate from step 5 (`gg += α·(pkGateTarget−gg)`,
+     `α = 1−exp(−hop/(0.08 s·fs))`; a birth starts at its target). It multiplies the target
+     only, so the gate fades the partial *through the existing amplitude ramp* and the
+     envelope lock/compensation (which see `pkAmpRaw`) do not fight it.
      Attacks always reach the
      target within the hop (linear one-hop ramp, exactly v4). **Decays** (target < current)
      follow an exponential release when `release > 0`:
@@ -306,12 +335,16 @@ latency `M + hop` = 1088):
    (`kernRe/kernIm`, built once per `nsN` in `prepareNoise`) plus its negative-frequency image
    for partials below ~4 bins (`subtractSinusoid`): the magnitude-only `hannKernelLut`
    leaves −35…−45 dB of the partial in the layer. The model amplitudes are the measured,
-   **pre-gate, unshaped** values (`pkAmpMeas`), so the artistic controls (floor/loudness gate,
+   **pre-gate, unshaped** values (`pkAmpMeas`), so the artistic controls (spectral gate,
    tilt, limiter, formant, envelope lock, comp) stay deltas on top of the reconstruction —
-   the comp cannot re-boost the layer. Floor-gated peaks (recorded by `pickPeaks`, within
-   20 dB of the gate) are subtracted too, so the floor gate still gates; the loudness gate is
-   covered by `pkAmpMeas` being copied before `applyLoudnessGate`. Clone ghosts are not
-   subtracted (they are not in the input). `residual` blends the layer's **energy**
+   the comp cannot re-boost the layer. **(task 05b)** the layer is then gated with the same
+   strong/weak/middle law, per bin, by each bin's own magnitude (`4·|X|/nsN` in the engine's
+   sinusoid-amplitude units): the noise floor closes when the gate is on and the layer cannot
+   re-add what the sine gate removed. This is applied **after** the task-12 transform/energy
+   match (which would otherwise undo it). The residual OLA (hop = N/32 over an `nsN` frame)
+   already averages the per-bin decision over the window, so the layer's gate is smeared by
+   construction; `cutoff == 0` skips it. Clone ghosts are not subtracted (they are not in the
+   input). `residual` blends the layer's **energy**
    (amplitude `√residual`), matching the step-5 split `(1−residual)` for the sines. Frame
    size: the existing synthesis grid `nsN = max(128, nextPow2(4·hop))` — ≥4x Hann overlap at
    every FFT size, and ~the short window at the Auto sizes (both ≈5.3 ms); an explicit FFT
@@ -372,14 +405,14 @@ asserts the expected behaviour.
 | `cloneSpread` (0…1; max detune `kCloneMaxDetuneSt = 0.5 st`) | 0.15 (15 %) | `updateRotors` `fEff` ghost term × `ch.cloneSign` (step 8) | §6 (Spread 15 % → L≠R, Spread 0 % → L==R; deterministic) |
 | `refractor` | 0.0 | `updateRotors` `fEff` (per-slot detune, step 8) | §3 "refractor 30% spreads a steady tone while keeping the level" |
 | `release` | 0.0 (v4 one-hop ramp) | `updateRotors` amplitude ramp (step 8) | §3 "partial release: gated tone leaves a longer exponential tail" |
-| `floorGate` dB | −120 (off; built-in ≈ −90 dBFS gate always active) | `pickPeaks` step 1 (`Partials.cpp`) | §3 floor-gate block (−30 exact, −15/−30/−45 range, both gates, +residual, energy) |
-| `loudnessGate` dB | 0.0 (off; ≥ 0 = off) | `applyLoudnessGate` step 5 (`Shaping.cpp`) | §3 loudness-gate block (−20 exact, range, both gates, +residual) |
+| `cutoff` (0…1 linear amplitude, 0…1; **SpectralSuite spectral gate**, task 05b; shown in dB via `Decibels::gainToDecibels`, skew 2; replaces the old `floorGate`/`loudnessGate`) | 0.0 (exact no-op: the gain law is not evaluated) | target in `applySpectralGate` step 5 (`Shaping.cpp`), applied as a one-pole-smoothed per-slot gain in `updateRotors` step 8 (`Partials.cpp`); residual layer gated per bin in `updateNoise` step 9 | §3 gate-law checks (cutoff 0.7 × balance 0.6/0.4 exact `balance^3` / `(1−balance)^4`; middle zone at cutoff 1; cutoff 0 bit-identical; +residual 50%) + the N=2048/32768 smear checks |
+| `balance` (0…1, weak/strong crossfade; inert while `cutoff == 0`) | 0.5 | same as `cutoff` (`balance^3` strong scale, `(1−balance)^4` weak scale) | §3 gate law (balance 0.4 flips the crossfade: weak louder than strong) |
 | `spectralTilt` | 0.0 (flat) | `refinePeaks` step 4 (`Shaping.cpp`) | §3 "spectral tilt −1/−2" (exact dB shift), "tilt +1 brightens" |
 | `phaseDecorrelation` | 0.0 | `updateRotors` step 8 (`Partials.cpp`) | §4 (a)–(c2) determinism / L-R / energy / tone |
 | `sineLimiterThreshold` (linear amp) | 1.0 (off; ≥ 1 or ≤ 0 = off) | `refinePeaks` step 4 via `softLimit` (`Shaping.cpp` / `SpectralMath.h`) + post-limit ePost makeup gain (task 01b); comp exemption in step 5 | §3 "sine limiter 0 dB … exact no-op"; "−24 dB: total RMS within 1.5 dB of no-limiter, spread narrows > 6 dB"; "−96 dB: total RMS within 1.5 dB, spectrum strongly flattened" (task 01b) |
 | `interpolation` (`enum Interp`) | `cubic` (= v4 behaviour) | `loadFrameN` (`EngineCore.cpp`); also `shortBandPower` (`Analysis.cpp`) | §3 "linear… runs", "stepped runs / differs / == at 100%" |
 | engine `setBankSize` | 512 (`kMaxPartials`) | `pickPeaks` step 3 + `trackPartials` slot limit | §6 slot budget (bank 6); §7 sample benchmark (banks 32/64/128/256/512) |
-| engine `setResidual` | 0.0 (exact no-op: early return, bit-identical default) | `updateNoise` step 9 (measured residual, amplitude `√residual`; task 12: follows pitch/formant with an energy match) + `applyLoudnessGate` (1−residual) compensation | §3 "gates … with residual 50%"; §7 sample benchmark (512 never worse, 32 +7.5 dB, CPU/SNR crossover) + task-12 transform checks |
+| engine `setResidual` | 0.0 (exact no-op: early return, bit-identical default) | `updateNoise` step 9 (measured residual, amplitude `√residual`; task 12: follows pitch/formant with an energy match; task 05b: gated per bin) + `applySpectralGate` (1−residual) compensation | §3 "spectral gate with residual 50%"; §7 sample benchmark (512 never worse, 32 +7.5 dB, CPU/SNR crossover) + task-12 transform checks |
 | engine `setSeed` | 42 | `detune` table (`setSeed`) + per-channel `phaseRng` (`allocate`) | §4 (a) "deterministic (same seed → bit-identical wet)" |
 
 Plugin-level (`PluginProcessor.cpp`): `speed`/`refractor`/`residual`/`phaseDecorrelation`
@@ -392,8 +425,9 @@ the limiter is a spectral distortion, not a volume drop.
 `cloneShift` is "Clone Shift (st)" −24…24 step 0.1 (default **+12**, inert while Clone is 0),
 `cloneSpread` is "Clone Spread (%)" 0…100 step 1 (×0.01, default **15**); all three are
 smoothed over 20 ms (`kSmoothSeconds`) exactly like `pitch`/`formant`.
-`fftSize` choices are `1024/2048/4096/8192/Auto` (default **Auto**, index 4, so saved
-states with 0–3 keep their meaning), `interpolationMode` choices are `Linear/Cubic/Off
+`fftSize` choices are `1024/2048/4096/8192/Auto/16384/32768` (default **Auto**, index 4, so
+saved states keep their meaning: 0–3 fixed sizes, 4 Auto, 5 = 16384, 6 = 32768 — task 05b
+appended the two large sizes **after** Auto for exactly that reason), `interpolationMode` choices are `Linear/Cubic/Off
 (stepped)` (default **Cubic**, index 1, so old bool states 0.0→Linear / 1.0→Cubic survive).
 All parameter changes are smoothed before reaching the engine — 20 ms (`kSmoothSeconds`)
 for every value except `enabled`, which uses a 15 ms fade (`kEnableFadeSeconds`);
@@ -933,6 +967,16 @@ plugin (VST3 + Standalone) builds clean.
   i.e. 256–8192): **44.1/48 kHz → 2048, 88.2/96 kHz → 4096, 176.4/192 kHz → 8192**.
   `prepare(..., fftSize)` with `fftSize ≤ 0` means "Auto"; the plugin's default choice is
   Auto. `hop = max(16, N/32)`, `latency = M + hop`.
+  **(task 05b) explicit 16384/32768 are now selectable** (`allocate` snaps to a power of two
+  in [256, 32768]; 32768 is the reference SpectralSuite's maximum stable size — above it that
+  engine reduces the overlap to 2 and marks the size unstable, so it is not offered). Auto is
+  **unchanged** and still caps at 8192 (it keeps the 42.6 ms window). At 48 kHz a 32768
+  window is 683 ms with hop 1024 and latency 17408 samples (363 ms): maximum frequency
+  resolution at the cost of time resolution — it is an effect/analysis size, not a better
+  default. **Measured one-off cost of a `prepare`/`reprepare` at 32768: ~67/68 ms** (mostly
+  `buildCalibration`'s 4096-point bisection table + the 32768-point FFT tables and buffers);
+  rendering is cheap (4 s of the 40-harmonic saw: ~3.0 % of one core at 32768 vs ~2.0 % at
+  2048). Task 10 will optimise the re-prepare cost; the default sizes are not lowered.
 * **Mid-playback FFT change** goes through `reprepare(int fftSize)` (`EngineCore.cpp`), not
   `prepare`: it saves the input history (the most recent `writeCount` samples, at their
   *absolute* positions), re-runs `allocate` (fresh N-dependent state, zeroed channel
@@ -971,10 +1015,14 @@ Two modes: the synthetic suite (no args) and a CLI WAV renderer.
   inspect the diff, and commit; floors only move up (toward dry == wet, which the current
   sine + residual model cannot fully reach for noise/impulsive material). Missing baseline
   entries are a hard FAIL with a regenerate hint.
-* **1b. FFT-size battery (absolute)** — every supported size (1024/2048/4096/8192; task 05b
-  adds 16384/32768) at 48 kHz, 3 signals per size (square 220 Hz for stability/level, saw
-  110 Hz for broadband, stereo chord for polyphony), same golden-baseline rule (keys
-  `fft/<n>/<sig>`). The rate → N mapping is unit-tested separately in section 3.
+* **1b. FFT-size battery (absolute)** — every supported size (1024/2048/4096/8192/16384/32768,
+  task 05b added the last two) at 48 kHz, 3 signals per size (square 220 Hz for
+  stability/level, saw 110 Hz for broadband, stereo chord for polyphony), same golden-baseline
+  rule (keys `fft/<n>/<sig>`). The rate → N mapping is unit-tested separately in section 3.
+  Measured at 48 kHz (SNR / level): 32768 → square 33.78 / −0.02, saw 29.60 / −0.04, chord
+  32.53 / −0.02 dB; 16384 → 48.79 / −0.00, 32.16 / −0.02, 47.18 / −0.00. The large sizes trade
+  time resolution for frequency resolution (a 683 ms window smears the sample-aligned
+  waveform), so their SNR is below the 2048 numbers; levels are flat.
 * **1c. multi-rate defaults (Auto)** — 44.1/96/192 kHz, square 220 Hz + saw 110 Hz, with
   `fftSize = 0` (Auto): finite, SNR > 20 dB, `|level| < 1.5 dB`. Complements the per-size
   battery above with the actual plugin default at ordinary rates.
@@ -984,16 +1032,23 @@ Two modes: the synthetic suite (no args) and a CLI WAV renderer.
   mid-playback `reprepare()` (history survives, not silent, SNR > 15 dB after the change),
   interpolation (linear runs; stepped keeps the harmonic envelope at 50% speed; stepped
   differs from linear at 50%; all three **quality-equivalent** at 100% — a quality gate, not
-  a bit-identity pin), floor gate (exact −30 dB behaviour + range), loudness gate (exact
-  −20 dB + range), both gates, gates with residual 50%, sine limiter (**0 dB: deterministic
+  a bit-identity pin), **spectral gate (task 05b): cutoff 0.7 × balance 0.6 pins the law
+  exactly (440 Hz −13.31 dB = `balance^3`, 3 kHz −31.84 dB = `(1−balance)^4`); balance 0.4
+  flips the crossfade; cutoff 1.0 pins the muted middle zone [0.6, 1) plus the weak side;
+  cutoff 0 is bit-identical to the default and balance-inert; residual 50 % still gates
+  (−13.31 dB strong, weak tone ≥ 20 dB down); the smeared decay is pinned at N=2048 and
+  N=32768 (max ≤ 6 dB/hop, ≥ 20/≥ 5 hops for −12→−30 dB, settling on the weak scale); FFT
+  32768 prepares at the expected grid with its measured cost and a mid-playback
+  `reprepare` render**, sine limiter (**0 dB: deterministic
   default render** — reproducibility, not identity; **−24 dB: total RMS within 1.5 dB of the
   no-limiter RMS and the 440-vs-3 kHz spread narrows > 6 dB; −96 dB: total RMS within 1.5 dB
   and the spectrum is strongly flattened** — task 01b's make-up gain), tilt (exact −1 and −2
-  shifts, +1 brightens), partial release (gated 440 Hz tail: release 0 gone, release 0.5
-  clearly audible), energy preservation (gates never add energy; floor gate keeps level
-  within 1 dB), pitch (+12 st moves a 440 Hz tone to 880 Hz, 440 drops > 20 dB), refractor
+  shifts, +1 brightens), partial release (a smoothly decaying 440 Hz tone: release 0.5 keeps
+  a > 20 dB longer tail than release 0 — task 05b re-based this on a plain amplitude decay
+  because the loudness gate it used to trigger on is gone), pitch (+12 st moves a 440 Hz tone
+  to 880 Hz, 440 drops > 20 dB), refractor
   30 % (a steady tone spreads while the level stays within 1.5 dB), all controls extreme at
-  once (finite, including the −96 dB limiter and cloning).
+  once (finite, including the −96 dB limiter, cutoff 0.85/balance 1 and cloning).
 * **3b. fractional-speed stationary tone** (task 07) — a stationary 220 Hz tone stretched to
   0.5×, measured phase-invariantly (`toneDb` energy at 220/110 Hz, `tonePhase` offset vs dry
   in 50 ms windows): asserts the wet is the correct pitch (220 Hz) within 1 dB of the dry,
@@ -1116,6 +1171,43 @@ that size (~0.2–0.5 s @ 48 kHz for a 2–4 s signal), not ~20 s.
 
 ## 9. Known issues & parked work
 
+* **Fork task 05b (2026-11-29) — spectral gate replaces the floor + loudness gates; max FFT
+  32768.** The user reported the old gates sounding "steppy instead of smooth like the
+  spectral gate example" and spectral content "dying too quick instead of being smeared".
+  **Root cause (measured):** both old gates were per-hop hard thresholds. `floorGate` removed
+  sub-threshold peaks from the bank, so the slot died and faded over one hop
+  (`pickPeaks`); `loudnessGate` zeroed above-threshold amplitudes and, at `release = 0`, the
+  ramp reached 0 in one hop. On a decaying 2 kHz tone at N = 8192 the measured wet gain moved
+  **−253.8 dB/hop** (floorGate −30 dB) and **+263.1 dB/hop** (loudnessGate −20 dB) — a
+  one-hop switch in both directions, no tail.
+  **Fix:** the controls are now **Cutoff** (`cutoff` 0…1, default **0 = off**, displayed in
+  dB, skew 2) and **Weak/Strong Balance** (`balance` 0…1, default 0.5), implementing the
+  SpectralSuite gain law (`gate_high = cutoff^10`, `gate_low = cutoff·0.6`,
+  `strong = balance^3`, `weak = (1−balance)^4`, middle zone muted). It is a **post-detection
+  gain**, not a peak removal: every detected peak is tracked and the gain multiplies its
+  amplitude target in step 8, through a **per-slot one-pole of 0.08 s**
+  (`kGateSmearSeconds`, ≈ 2 analysis windows); births start at their frame's target so
+  attacks are not faded in. The comp and the envelope lock keep referencing the pre-gate
+  `pkAmpRaw`, so the reduction is audible and is not re-normalised. The residual/noise layer
+  is gated with the same law per bin, after the task-12 transform/energy match. `cutoff = 0`
+  bypasses everything (bit-identical default; the golden baseline's `defaults/*` rows are
+  unchanged and the law's no-op check is `max|diff| 0`).
+  **Verified:** the gate law is exact to 0.01 dB (cutoff 0.7/balance 0.6: 440 Hz −13.31 dB =
+  `balance^3`, 3 kHz −31.84 dB = `(1−balance)^4`; balance 0.4 flips the crossfade; cutoff 1.0
+  mutes the 0.8-amplitude middle-zone tone by 203.7 dB and leaves the 0.4 tone at −23.6 dB);
+  residual 50 % keeps the same strong/weak behaviour. **Smear:** on a 0.5→0.02 step at
+  2 kHz, the gated/ungated per-hop gain moves at most **2.21 dB/hop** (N=2048; −12→−30 dB
+  over 187 ms = 140 hops) and **2.35 dB/hop** (N=32768; 213 ms = 10 hops), settling on the
+  weak scale (−41.8 dB); the same decay measured 0.14/0.57 dB/hop. **FFT 32768:** selectable
+  (choices appended after Auto, so old saved indices keep their meaning), stable, latency
+  17408 (363 ms) at 48 kHz; one-off `prepare`/`reprepare` **66.7/68.0 ms**, 4 s saw render
+  ~3.0 % of one core (2048 ~2.0 %). **Known limitation (documented):** a hard step can excite
+  a second near-identical peak and churn slots; a re-birth re-seeds the smoothed gain to the
+  new frame's target (an attack), which shows up as ≤ ~2.4 dB/hop in the step test — well
+  inside the brief's 6 dB/hop bound, but an exact continuation of the gain across a re-birth
+  would need a content-keyed slot identity (not scheduled). A 32768 window is 683 ms, so the
+  size trades time resolution for frequency resolution (the §1b sample-aligned SNR drops, the
+  level stays flat); it is an effect/analysis size, not a better default.
 * **Oracle v2 (2026-11-28) — absolute dry baseline; v4 out of ctest; bit-exact identity
   removed.** The sacred rule is now "wet vs dry at defaults, as close as the committed golden
   baseline". `tests/reconstruction-baseline.txt` holds the floors (defaults + per-FFT-size);
