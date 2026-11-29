@@ -1331,6 +1331,65 @@ without altering the default render). Remaining candidates for run 3: the FFT bu
 (~9 % of the suite), `envelopeLock`'s per-peak kernel loop (~6 %), the `applySpectralGate`
 energy sum (~3 %, order-bound), and a fixed channel-parallel worker pool.
 
+**(task 14, run 3) FFT small stages, bit-reversal gather, shared calibration S, 8-wide
+envelope kernel — all bit-identical.** A whole-suite `gprofng` line profile (195 rendered
+jobs, Release + symbols) after run 2 put **`buildCalibration` at ~18 %** of all process CPU
+(each of the 195 fresh engines calls it from `allocate`; it is prepare-only, not per block),
+the FFT's **last three scalar stages** (size 2/4/8, ~10 %), `envelopeLock`'s per-partial
+8-bin kernel stamp (~5 %), the `RealFFT::forward` **bit-reversal scatter** (~5 %), and the
+usual per-hop core (`leakageCorrect`, `refinePeaks`, `updateRotors`, `trackPartials`). Four
+changes, each keeping the exact scalar IEEE operation sequence (verified by md5-identical
+CLI WAV renders of `prog-amen-8a.wav` at defaults, residual 100 %, pitch +7, and speed 50 %
++ refractor 40 %, plus a bitwise forward-FFT comparison over orders 10-15 including
+zero-signed inputs):
+
+* **`RealFFT::forward` reorder** (`SpectralMath.h`): bit reversal is an involution, so the
+  scatter `zr[rev[n]] = in[2n]` is the same as the destination-major `zr[n] = in[2*rev[n]]`.
+  A precomputed `revIn2` index and two 8-wide `i32gather`s write 8 contiguous outputs per
+  step (scalar tail if `M` is ever not a multiple of 8).
+* **`butterflies()` last three stages** (`SpectralMath.h`): size 2/4/8 had `half < 8`, so
+  they ran the scalar j-loop and were the FFT's hot spot. They now run 8-wide across the
+  independent `i` index with deinterleaving/re-interleaving shuffles (size 2: 8 butterflies
+  per iteration; size 4: 4; size 8: 2). The shuffles only move data; each lane computes
+  `b*wr - bi*wi`, `b*wi + bi*wr`, `a±t` in the same order, no FMA, so the spectrum is
+  bit-identical. Scalar fallback stays under `#if !defined(__AVX2__)`.
+* **`buildCalibration` S sharing** (`Shaping.cpp`): the three `hannWinMag(delta+{-1,0,1})`
+  calls evaluated S at `delta-2..delta+2` nine times; each S is now computed once and the
+  three magnitudes are assembled from the shared values in the original operand order. Pure
+  function, same doubles → the table (and every FFT-size render) is bit-identical.
+* **`envelopeLock` kernel stamp** (`Shaping.cpp`): for interior partials the 8-bin
+  `hannKernelLut(k - x)` stamp runs 8-wide (fabs, `*32`, truncate, gather + lerp, the
+  `|d| >= 3.99` zero mask, odd-bin sign bit) and accumulates `swr/swi` with the same
+  `a*val`, `w*cr` products. Destinations are distinct and partials still accumulate in j
+  order; edge partials keep the scalar loop.
+
+Measured on this machine (`taskset`-pinned, 4 s audio, 512-sample blocks = 375 blocks,
+process CPU via `getrusage`, peak threads 1; "before" = `524b54b`):
+
+| signal | before | after | block wall | real-time |
+|---|---|---|---|---|
+| sine 440 | 0.70 % | **0.42 %** | 75.0 → 44.8 µs | ×142 → ×238 |
+| saw 40 h | 1.16 % | **0.83 %** | 123.3 → 88.2 µs | ×86.5 → ×121 |
+| stereo chord | 0.77 % | **0.48 %** | 81.8 → 51.4 µs | ×130 → ×208 |
+| clicks | 1.37 % | **0.98 %** | 146.4 → 104.9 µs | ×72.9 → ×102 |
+| naive square 110 | 3.06 % | **2.52 %** | 326.8 → 268.9 µs | ×32.6 → ×39.7 |
+| white noise (512 peaks) | 6.09 % | **5.40 %** | 649.5 → 576.5 µs | ×16.4 → ×18.5 |
+
+Per-forward FFT: 2.93 → **1.23 µs** (N=2048), 12.53 → **5.96 µs** (8192), 133.8 →
+**39.6 µs** (32768). Full suite: pinned total process CPU **19.41 → 15.81 s (-18.5 %)**,
+unpinned **20.05 → 16.26 s (-18.7 %)**, unpinned wall **5.68 → 5.00 s**; suite §2 medians
+sine 9.0 → 5.0 %, naive square 15.7 → 11.0 %, saw 11.5 → 7.5 %, chord 9.5 → 5.9 %, clicks
+12.0 → 7.9 %, noise 18.2 → 13.7 %, §7 bank-512 residual-0 60.9 → 53.3 %. `prepare(32768)`
+21.8 → **18.1 ms**, `reprepare` 22.5 → **18.9 ms**, commit 0.67 → **0.65 ms** (sharing the
+calibration S evaluations is ~20 % of the table cost; no bisection step could be removed —
+29 steps already changes a table entry, see `buildCalibration`). Peak threads unchanged:
+engine renders are single-threaded (1); the suite's own 16-worker render pool peaks at 17
+(harness, untouched).
+Remaining candidates: `buildCalibration` is the prepare-only floor (libm trig, table
+must stay bit-identical), `leakageCorrect`'s re-estimation, `refinePeaks` pass 1/2 gathers,
+`trackPartials`, and the order-bound `applySpectralGate` energy sum (a vectorised sum would
+change the default render).
+
 ## 8. Test harness reference (`run_tests.cpp`)
 
 Two modes: the synthetic suite (no args) and a CLI WAV renderer.

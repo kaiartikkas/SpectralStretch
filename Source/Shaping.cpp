@@ -55,22 +55,30 @@ namespace ss
 // bounded by its 1/4096-bin resolution, not by the bisection depth.
 namespace
 {
-    inline void hannS (double x, double N, double& mag, double& ph)
+    struct HannS { double mag, ph; };
+
+    inline HannS hannS (double x, double N)
     {
-        if (std::fabs (x) < 1.0e-12) { mag = N; ph = 0.0; return; }   // S(0) = N
-        mag = std::sin (M_PI * x) / std::sin (M_PI * x / N);
-        ph = M_PI * x * (N - 1.0) / N;
+        HannS s;
+        if (std::fabs (x) < 1.0e-12) { s.mag = N; s.ph = 0.0; return s; }   // S(0) = N
+        s.mag = std::sin (M_PI * x) / std::sin (M_PI * x / N);
+        s.ph = M_PI * x * (N - 1.0) / N;
+        return s;
+    }
+
+    // |W(d)| assembled from the S values of d, d+1 and d-1 in the original operand order.
+    inline double hannWinMagFrom (const HannS& s0, const HannS& sPlus, const HannS& sMinus)
+    {
+        const double re = 0.5 * s0.mag * std::cos (s0.ph) - 0.25 * sPlus.mag * std::cos (sPlus.ph)
+                          - 0.25 * sMinus.mag * std::cos (sMinus.ph);
+        const double im = 0.5 * s0.mag * std::sin (s0.ph) - 0.25 * sPlus.mag * std::sin (sPlus.ph)
+                          - 0.25 * sMinus.mag * std::sin (sMinus.ph);
+        return std::hypot (re, im);
     }
 
     inline double hannWinMag (double d, double N)
     {
-        double m0, p0, m1, p1, m2, p2;
-        hannS (d, N, m0, p0);
-        hannS (d + 1.0, N, m1, p1);
-        hannS (d - 1.0, N, m2, p2);
-        const double re = 0.5 * m0 * std::cos (p0) - 0.25 * m1 * std::cos (p1) - 0.25 * m2 * std::cos (p2);
-        const double im = 0.5 * m0 * std::sin (p0) - 0.25 * m1 * std::sin (p1) - 0.25 * m2 * std::sin (p2);
-        return std::hypot (re, im);
+        return hannWinMagFrom (hannS (d, N), hannS (d + 1.0, N), hannS (d - 1.0, N));
     }
 } // namespace
 
@@ -85,9 +93,18 @@ void SpectralEngine::buildCalibration()
     // pb(delta): the exact refinePeaks() formula applied to an isolated tone
     auto pbOf = [nD] (double delta) -> double
     {
-        const double l0 = std::log (hannWinMag (delta + 1.0, nD) + 1.0e-30);
-        const double l1 = std::log (hannWinMag (delta, nD) + 1.0e-30);
-        const double l2 = std::log (hannWinMag (delta - 1.0, nD) + 1.0e-30);
+        // (task 14 run 3) The three hannWinMag() calls used S at delta-2..delta+2 nine
+        // times; evaluate each S once and share it. hannS is pure, so the values (and the
+        // re/im operand order below) are unchanged - the table stays bit-identical.
+        const HannS sm2 = hannS (delta - 2.0, nD);
+        const HannS sm1 = hannS (delta - 1.0, nD);
+        const HannS s0  = hannS (delta, nD);
+        const HannS sp1 = hannS (delta + 1.0, nD);
+        const HannS sp2 = hannS (delta + 2.0, nD);
+
+        const double l0 = std::log (hannWinMagFrom (sp1, sp2, s0) + 1.0e-30);
+        const double l1 = std::log (hannWinMagFrom (s0, sp1, sm1) + 1.0e-30);
+        const double l2 = std::log (hannWinMagFrom (sm1, s0, sm2) + 1.0e-30);
         const double den = l0 - 2.0 * l1 + l2;
         const double pb = (den < -1.0e-6) ? 0.5 * (l0 - l2) / den : 0.0;
         return std::min (0.5, std::max (-0.5, pb));
@@ -470,13 +487,47 @@ void SpectralEngine::envelopeLock (Channel& ch, double center, int np, const Par
         const int k0 = static_cast<int> (std::floor (x));
         const float a = 0.25f * static_cast<float> (sN) * pkAmpRaw[static_cast<size_t> (j)] * ch.comp;   // (A/2) * sum(w), unshaped amps + output comp
         const float cr = pkCr[static_cast<size_t> (j)], ci = pkCi[static_cast<size_t> (j)];
-        for (int k = k0 - 3; k <= k0 + 4; ++k)
+#if defined(__AVX2__)
+        // (task 14 run 3) The 8-bin Hann-kernel stamp runs 8-wide for interior partials.
+        // Each lane repeats hannKernelLut's exact float sequence (fabs, *32, truncate,
+        // table lerp, the |d| >= 3.99 zero, the odd-bin sign flip via the sign bit) and the
+        // same a*val, w*cr accumulation; the 8 destinations are distinct and partials still
+        // accumulate in j order, so the sums are bit-identical.
+        if (k0 - 3 >= 1 && k0 + 4 <= sM - 1)
         {
-            if (k < 1 || k > sM - 1) continue;
-            float w = a * hannKernelLut (static_cast<float> (k) - x);
-            if (k & 1) w = -w;
-            swr[static_cast<size_t> (k)] += w * cr;
-            swi[static_cast<size_t> (k)] += w * ci;
+            const __m256i kk = _mm256_setr_epi32 (k0 - 3, k0 - 2, k0 - 1, k0,
+                                                  k0 + 1, k0 + 2, k0 + 3, k0 + 4);
+            const __m256 dv = _mm256_sub_ps (_mm256_cvtepi32_ps (kk), _mm256_set1_ps (x));
+            const __m256 ad = _mm256_andnot_ps (_mm256_set1_ps (-0.0f), dv);
+            const __m256 pos = _mm256_mul_ps (ad, _mm256_set1_ps (32.0f));
+            const __m256i ii = _mm256_cvttps_epi32 (pos);
+            const __m256 fr = _mm256_sub_ps (pos, _mm256_cvtepi32_ps (ii));
+            const __m256 l0 = _mm256_i32gather_ps (kernLut.data(), ii, 4);
+            const __m256 l1 = _mm256_i32gather_ps (kernLut.data() + 1, ii, 4);
+            __m256 val = _mm256_add_ps (_mm256_mul_ps (l0, _mm256_sub_ps (_mm256_set1_ps (1.0f), fr)),
+                                        _mm256_mul_ps (l1, fr));
+            val = _mm256_andnot_ps (_mm256_cmp_ps (ad, _mm256_set1_ps (3.99f), _CMP_GE_OQ), val);
+
+            __m256 w = _mm256_mul_ps (_mm256_set1_ps (a), val);
+            const __m256i odd = _mm256_slli_epi32 (_mm256_and_si256 (kk, _mm256_set1_epi32 (1)), 31);
+            w = _mm256_xor_ps (w, _mm256_castsi256_ps (odd));
+
+            float* const rp = swr.data() + (k0 - 3);
+            float* const ip = swi.data() + (k0 - 3);
+            _mm256_storeu_ps (rp, _mm256_add_ps (_mm256_loadu_ps (rp), _mm256_mul_ps (w, _mm256_set1_ps (cr))));
+            _mm256_storeu_ps (ip, _mm256_add_ps (_mm256_loadu_ps (ip), _mm256_mul_ps (w, _mm256_set1_ps (ci))));
+        }
+        else
+#endif
+        {
+            for (int k = k0 - 3; k <= k0 + 4; ++k)
+            {
+                if (k < 1 || k > sM - 1) continue;
+                float w = a * hannKernelLut (static_cast<float> (k) - x);
+                if (k & 1) w = -w;
+                swr[static_cast<size_t> (k)] += w * cr;
+                swi[static_cast<size_t> (k)] += w * ci;
+            }
         }
     }
     {

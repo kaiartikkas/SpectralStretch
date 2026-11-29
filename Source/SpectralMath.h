@@ -235,6 +235,7 @@ public:
         M = N / 2;
 
         rev.assign (static_cast<size_t> (M), 0);
+        revIn2.assign (static_cast<size_t> (M), 0);
         const int bits = order - 1;
         for (int i = 0; i < M; ++i)
         {
@@ -242,6 +243,10 @@ public:
             for (int b = 0; b < bits; ++b)
                 if (i & (1 << b)) r |= 1 << (bits - 1 - b);
             rev[static_cast<size_t> (i)] = r;
+            // (task 14 run 3) destination-major bit reversal: zr[n] = in[2*rev[n]], so the
+            // contiguous destination can be written by an 8-wide gather from `in`. rev is an
+            // involution (rev[rev[n]] == n), hence this is exactly the old scatter loop.
+            revIn2[static_cast<size_t> (i)] = 2 * r;
         }
 
         twr.clear();
@@ -278,12 +283,30 @@ public:
         float* Zr = zr.data();
         float* Zi = zi.data();
 
+#if defined(__AVX2__)
+        int n = 0;
+        for (; n + 7 < M; n += 8)
+        {
+            const __m256i idx = _mm256_loadu_si256 (reinterpret_cast<const __m256i*> (revIn2.data() + n));
+            const __m256 vr = _mm256_i32gather_ps (in, idx, 4);
+            const __m256 vi = _mm256_i32gather_ps (in + 1, idx, 4);
+            _mm256_storeu_ps (Zr + n, vr);
+            _mm256_storeu_ps (Zi + n, vi);
+        }
+        for (; n < M; ++n)
+        {
+            const int r = rev[static_cast<size_t> (n)];
+            Zr[r] = in[2 * n];
+            Zi[r] = in[2 * n + 1];
+        }
+#else
         for (int n = 0; n < M; ++n)
         {
             const int r = rev[static_cast<size_t> (n)];
             Zr[r] = in[2 * n];
             Zi[r] = in[2 * n + 1];
         }
+#endif
 
         butterflies();
 
@@ -426,8 +449,99 @@ private:
                     }
                 }
             }
+            else if (size == 2)
+            {
+                // (task 14 run 3) Last three stages: the scalar tail used to be the hot spot.
+                // Eight butterflies at a time across the independent i index. The loads/shuffles
+                // only move data; per lane the arithmetic is the exact scalar sequence (same
+                // operands, no FMA), so the transform stays bit-identical.
+                const __m256i deint = _mm256_setr_epi32 (0, 1, 4, 5, 2, 3, 6, 7);
+                const __m256 wrv = _mm256_set1_ps (wr[0]);
+                const __m256 wiv = _mm256_set1_ps (wi[0]);
+                for (; i < M; i += 16)
+                {
+                    const __m256 v0r = _mm256_loadu_ps (Zr + i);
+                    const __m256 v1r = _mm256_loadu_ps (Zr + i + 8);
+                    const __m256 v0i = _mm256_loadu_ps (Zi + i);
+                    const __m256 v1i = _mm256_loadu_ps (Zi + i + 8);
+
+                    const __m256 ar = _mm256_permutevar8x32_ps (_mm256_shuffle_ps (v0r, v1r, 0x88), deint);
+                    const __m256 br = _mm256_permutevar8x32_ps (_mm256_shuffle_ps (v0r, v1r, 0xDD), deint);
+                    const __m256 ai = _mm256_permutevar8x32_ps (_mm256_shuffle_ps (v0i, v1i, 0x88), deint);
+                    const __m256 bi = _mm256_permutevar8x32_ps (_mm256_shuffle_ps (v0i, v1i, 0xDD), deint);
+
+                    const __m256 tr = _mm256_sub_ps (_mm256_mul_ps (br, wrv), _mm256_mul_ps (bi, wiv));
+                    const __m256 ti = _mm256_add_ps (_mm256_mul_ps (br, wiv), _mm256_mul_ps (bi, wrv));
+                    const __m256 oar = _mm256_add_ps (ar, tr), obr = _mm256_sub_ps (ar, tr);
+                    const __m256 oai = _mm256_add_ps (ai, ti), obi = _mm256_sub_ps (ai, ti);
+
+                    const __m256 lr = _mm256_unpacklo_ps (oar, obr), hr = _mm256_unpackhi_ps (oar, obr);
+                    const __m256 li = _mm256_unpacklo_ps (oai, obi), hi = _mm256_unpackhi_ps (oai, obi);
+                    _mm256_storeu_ps (Zr + i, _mm256_permute2f128_ps (lr, hr, 0x20));
+                    _mm256_storeu_ps (Zr + i + 8, _mm256_permute2f128_ps (lr, hr, 0x31));
+                    _mm256_storeu_ps (Zi + i, _mm256_permute2f128_ps (li, hi, 0x20));
+                    _mm256_storeu_ps (Zi + i + 8, _mm256_permute2f128_ps (li, hi, 0x31));
+                }
+            }
+            else if (size == 4)
+            {
+                // Four butterflies at a time: each block is [a0,a1,b0,b1]; the two shuffles
+                // deinterleave a/b from two blocks each, then re-interleave the result.
+                const __m256 wrv = _mm256_setr_ps (wr[0], wr[1], wr[0], wr[1], wr[0], wr[1], wr[0], wr[1]);
+                const __m256 wiv = _mm256_setr_ps (wi[0], wi[1], wi[0], wi[1], wi[0], wi[1], wi[0], wi[1]);
+                for (; i < M; i += 16)
+                {
+                    const __m256 v0r = _mm256_loadu_ps (Zr + i);
+                    const __m256 v1r = _mm256_loadu_ps (Zr + i + 8);
+                    const __m256 v0i = _mm256_loadu_ps (Zi + i);
+                    const __m256 v1i = _mm256_loadu_ps (Zi + i + 8);
+
+                    const __m256 ar = _mm256_shuffle_ps (v0r, v1r, 0x44);
+                    const __m256 br = _mm256_shuffle_ps (v0r, v1r, 0xEE);
+                    const __m256 ai = _mm256_shuffle_ps (v0i, v1i, 0x44);
+                    const __m256 bi = _mm256_shuffle_ps (v0i, v1i, 0xEE);
+
+                    const __m256 tr = _mm256_sub_ps (_mm256_mul_ps (br, wrv), _mm256_mul_ps (bi, wiv));
+                    const __m256 ti = _mm256_add_ps (_mm256_mul_ps (br, wiv), _mm256_mul_ps (bi, wrv));
+                    const __m256 oar = _mm256_add_ps (ar, tr), obr = _mm256_sub_ps (ar, tr);
+                    const __m256 oai = _mm256_add_ps (ai, ti), obi = _mm256_sub_ps (ai, ti);
+
+                    _mm256_storeu_ps (Zr + i, _mm256_shuffle_ps (oar, obr, 0x44));
+                    _mm256_storeu_ps (Zr + i + 8, _mm256_shuffle_ps (oar, obr, 0xEE));
+                    _mm256_storeu_ps (Zi + i, _mm256_shuffle_ps (oai, obi, 0x44));
+                    _mm256_storeu_ps (Zi + i + 8, _mm256_shuffle_ps (oai, obi, 0xEE));
+                }
+            }
             else
-#endif
+            {
+                // size == 8 (half == 4): one vector holds a and b of one butterfly, so two
+                // butterflies run per iteration after a lane swap.
+                const __m256 wrv = _mm256_setr_ps (wr[0], wr[1], wr[2], wr[3], wr[0], wr[1], wr[2], wr[3]);
+                const __m256 wiv = _mm256_setr_ps (wi[0], wi[1], wi[2], wi[3], wi[0], wi[1], wi[2], wi[3]);
+                for (; i < M; i += 16)
+                {
+                    const __m256 v0r = _mm256_loadu_ps (Zr + i);
+                    const __m256 v1r = _mm256_loadu_ps (Zr + i + 8);
+                    const __m256 v0i = _mm256_loadu_ps (Zi + i);
+                    const __m256 v1i = _mm256_loadu_ps (Zi + i + 8);
+
+                    const __m256 ar = _mm256_permute2f128_ps (v0r, v1r, 0x20);
+                    const __m256 br = _mm256_permute2f128_ps (v0r, v1r, 0x31);
+                    const __m256 ai = _mm256_permute2f128_ps (v0i, v1i, 0x20);
+                    const __m256 bi = _mm256_permute2f128_ps (v0i, v1i, 0x31);
+
+                    const __m256 tr = _mm256_sub_ps (_mm256_mul_ps (br, wrv), _mm256_mul_ps (bi, wiv));
+                    const __m256 ti = _mm256_add_ps (_mm256_mul_ps (br, wiv), _mm256_mul_ps (bi, wrv));
+                    const __m256 oar = _mm256_add_ps (ar, tr), obr = _mm256_sub_ps (ar, tr);
+                    const __m256 oai = _mm256_add_ps (ai, ti), obi = _mm256_sub_ps (ai, ti);
+
+                    _mm256_storeu_ps (Zr + i, _mm256_permute2f128_ps (oar, obr, 0x20));
+                    _mm256_storeu_ps (Zr + i + 8, _mm256_permute2f128_ps (oar, obr, 0x31));
+                    _mm256_storeu_ps (Zi + i, _mm256_permute2f128_ps (oai, obi, 0x20));
+                    _mm256_storeu_ps (Zi + i + 8, _mm256_permute2f128_ps (oai, obi, 0x31));
+                }
+            }
+#else
             {
                 for (; i < M; i += size)
                 {
@@ -447,12 +561,13 @@ private:
                     }
                 }
             }
+#endif
             off += static_cast<size_t> (half);
         }
     }
 
     int N = 0, M = 0;
-    std::vector<int> rev;
+    std::vector<int> rev, revIn2;
     std::vector<float> twr, twi, postC, postS, zr, zi;
 };
 
