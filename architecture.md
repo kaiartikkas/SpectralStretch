@@ -74,7 +74,7 @@ are the test tools):
 | `EngineCore.cpp` | Setup, reset, per-sample render, playhead, frame loading | `allocate`, `prepare`, `reprepare`, `autoFFTSize`, `resetSynth`, `renderSample`, `advancePlayhead`, `copyRange`, `loadFrameN` |
 | `Analysis.cpp` | Short-window + measured-residual analysis | `prepareShortAnalysis`, `prepareNoise` (fine bands, residual frame, exact complex Hann kernel), `hannKernelLut`, `shortBandPower`, `estimateNoiseShape` (view), `subtractSinusoid` (05a), `updateNoise` (step 9) |
 | `Partials.cpp` | Per-hop orchestrator, peak picking, cloning, tracking, rotor/amplitude updates | `analyseAndPrepare` (orchestrator), `pickPeaks` (steps 1–3), `appendClonePeaks` (6b), `trackPartials` (7), `updateRotors` (8) |
-| `Shaping.cpp` | The v5 artistic stages + sub-bin calibration | `buildCalibration` (task 07), `refinePeaks` (4, sub-bin + **formant envelope warp** + sine limiter + tilt), `applySpectralGate` (5, task 05b: gate target + compensation), `envelopeLock` (6) |
+| `Shaping.cpp` | The v5 artistic stages + sub-bin calibration | `buildCalibration` (task 07), `refinePeaks` (4, sub-bin + **formant envelope warp** + **harmonic blur** + sine limiter + tilt), `applySpectralGate` (5, task 05b: gate target + compensation), `envelopeLock` (6) |
 | `run_tests.cpp` | Offline test tool + WAV renderer (no JUCE) | `renderNew` / `renderOld` (v4 is CLI-only), `renderCustom` (mono/seed probes), `runJobs` (render pool), `compare`, `diffStats`, `toneDb` / `tonePhase`, `bandSnr`, `qualityEquiv`, `compareHarmonics`, `renderPrefilledReverse`, `loadBaseline` / `writeBaseline`, `check` / `checkKnown`, sections 1, 1b, 1c, 2, 3, 3b, 3c, 3d, 3e, 4, 5, 6, 7 |
 | `vst3smoke.cpp` | Headless in-process VST3 host harness (the second ctest test) | VST3 discovery → instantiate → `prepareToPlay` → 1 s render → `hasEditor()` / `createEditor()` contract → `GenericAudioProcessorEditor` (TreeView) default-UI check |
 | `PluginProcessor.cpp/.h` | JUCE APW glue | APVTS params + 20 ms smoothing (15 ms for `enabled`), `prepareToPlay`, `getStateInformation` / `setStateInformation`, `timerCallback` (deferred FFT-size swap), `processBlock` (mix/gain/enable), `createEditor()` → `nullptr` |
@@ -89,7 +89,7 @@ canonical — reproduced here:
 | Step | Function | File | What it does |
 |---|---|---|---|
 | 1–3 | `pickPeaks` | `Partials.cpp` | local maxima above the gate → window-sidelobe rejection → keep the strongest `bankSize` |
-| 4 | `refinePeaks` | `Shaping.cpp` | refine freq/amp/phase (parabolic, window-centre phase); **formant envelope warp + sine limiter + spectral tilt live here** |
+| 4 | `refinePeaks` | `Shaping.cpp` | refine freq/amp/phase (parabolic, window-centre phase); **formant envelope warp + harmonic blur + sine limiter + spectral tilt live here** |
 | 5 | `applySpectralGate` | `Shaping.cpp` | (task 05b) spectral-gate per-peak target (`cutoff`/`balance` law) + output energy compensation `ch.comp` |
 | 6 | `envelopeLock` | `Shaping.cpp` | short-window band-energy lock (attack boost / echo cut) → per-band `envGain` |
 | 6b | `appendClonePeaks` | `Partials.cpp` | (task 03) one ghost per live peak at `cloneShift`, merged ascending; runs after step 6, before step 7 |
@@ -147,7 +147,28 @@ latency `M + hop` = 1088):
     residual (input minus the *unwarped* model) could not compensate it without becoming a
     noise booster. `formantSemis == 0` skips the normalisation too (exact no-op). The residual
     **layer now follows the formant and pitch** as well — see step 9 and §9.
-  4a. **Sine Limiter knee + makeup (task 01, range capped in task 01b).** The plugin range is
+   4a. **Harmonic blur (task 07).** `blurAmount > 0` redistributes every measured partial's
+    **energy** across the live peaks in the same frame, using a frequency-proportional Gaussian
+    kernel. For source peak `j` and destination `i`:
+    ```
+    s    = blurWidth · f_j                       (Gaussian σ, Hz)
+    u    = (f_i − f_j) / s                       (support |u| ≤ 3, i.e. ±3·blurWidth·f_j)
+    K(u) = exp(−u²/2) · exp(2·blurTension·u/3)   (Gaussian × top/bottom tilt)
+    ```
+    `K` is row-normalised over the peaks inside the support, so each source contributes exactly
+    `A_j²` in energy (unity gain — a redistribution, not a gain); `pkBlur_i` accumulates the
+    contributions and the output amplitude is `√(energy)`. The dry/blurred crossfade is in the
+    energy domain (`A_out² = (1−a)·A_j² + a·blurred²`), so the total partial energy is invariant
+    at every amount. `blurWidth` is in harmonic units (the σ is `w·f_j`, so the same fractional
+    width at every pitch; default 2); `blurTension` −1…+1 tilts the kernel towards lower (−) or
+    higher (+) frequencies (default 0 = symmetric). A lone peak with no neighbour in its support
+    stays unblurred (the honest behaviour of a redistribution among the existing peak list:
+    **no new slots**, no slot starvation, lifecycle untouched). The pass runs **after** the
+    formant warp and **before** the tilt/limiter, so those act on the blurred spectrum; it does
+    not touch `pkAmpRaw`, so the envelope lock, the step-5 compensation (unity gain ⇒ `ePart`
+    is unchanged) and the residual model all keep referencing the measured/unblurred amplitudes
+    (like the formant). `blurAmount == 0` skips the pass entirely (Width/Tension inert).
+  4b. **Sine Limiter knee + makeup (task 01, range capped in task 01b).** The plugin range is
     **−96…0 dB** (`PluginProcessor.cpp`; task 01b capped the earlier −128 dB range because the
     0.1×t floor pushes deeper settings into inaudibility with no further audible change), and
     `softLimit` (`SpectralMath.h`) is a **hard knee with a floor at 0.1× threshold**: for
@@ -431,6 +452,9 @@ asserts the expected behaviour.
 | `combSweep` (Comb Sweep %, 0…1) | 0.0 (exact no-op: rotation block skipped, Notches/Rate inert) | `updateRotors` step 8 (`Partials.cpp`): `delta_j = sweep·(2π·notches·log2(fEff/kCombRefHz) + combPhase)`, one unit-rotor rotation per hop | §3 task-05 comb block (Sweep 50 %: 440/3k balance +2.84 dB, overall level +0.00 dB, output differs; Sweep 0 bit-identical with Notches 7 / Rate 10 Hz) |
 | `combNotches` (Int 1…16) | 2 | same hook: comb cycles per octave (notch spacing `1/notches` octave) | §3 task-05 comb block (Notches 2) |
 | `combRate` (0…10 Hz; inert while `combSweep == 0`) | 0.0 (static) | `combPhase += 2π·rate·hop/fs` once per hop in `renderSample` (`EngineCore.cpp`), shared by L/R | §3 task-05 comb block (Rate 1 Hz: level within 1 dB of the static comb, windows differ; deterministic) |
+| `blurAmount` (Blur %, 0…1) | 0.0 (exact no-op: blur pass skipped, Width/Tension inert) | `refinePeaks` step 4a (`Shaping.cpp`): energy-domain Gaussian redistribution across the live peaks, row-normalised (unity gain) | §3 task-07 blur block (saw Blur 50 % / W2: level ±0.00 dB, upper 2–10 kHz +2.4 dB; two-tone Blur 50 % / W8: level ±0.00 dB, 3k–440 ratio +34.4 dB; Amount 0 bit-identical with Width 7 / Tension +1) |
+| `blurWidth` (Int 1…8; inert while `blurAmount == 0`) | 2 | same hook: Gaussian σ = `blurWidth · f_j` (frequency-proportional), support ±3σ | §3 task-07 blur block (Width 2 saw; Width 8 two-tone) |
+| `blurTension` (−1…+1; inert while `blurAmount == 0`) | 0.0 (symmetric) | same hook: kernel tilt `exp(2·T·u/3)` (towards higher for +, lower for −) | §3 task-07 blur block (tension +1 vs −1: both ±0.00 dB level, 2–10 kHz differ by 2.39 dB) |
 | `sineLimiterThreshold` (linear amp) | 1.0 (off; ≥ 1 or ≤ 0 = off) | `refinePeaks` step 4 via `softLimit` (`Shaping.cpp` / `SpectralMath.h`) + post-limit ePost makeup gain (task 01b); comp exemption in step 5 | §3 "sine limiter 0 dB … exact no-op"; "−24 dB: total RMS within 1.5 dB of no-limiter, spread narrows > 6 dB"; "−96 dB: total RMS within 1.5 dB, spectrum strongly flattened" (task 01b) |
 | `interpolation` (`enum Interp`) | `cubic` (= v4 behaviour) | `loadFrameN` (`EngineCore.cpp`); also `shortBandPower` (`Analysis.cpp`) | §3 "linear… runs", "stepped runs / differs / == at 100%" |
 | engine `setBankSize` | 512 (`kMaxPartials`) | `pickPeaks` step 3 + `trackPartials` slot limit | §6 slot budget (bank 6); §7 sample benchmark (banks 32/64/128/256/512) |
@@ -451,6 +475,10 @@ smoothed over 20 ms (`kSmoothSeconds`) exactly like `pitch`/`formant`.
 `combNotches` is "Comb Notches" Int 1…16 (default **2**, read per block like `seed`),
 `combRate` is "Comb Rate (Hz)" 0…10 step 0.05 (default **0** = static; inert while Sweep is 0);
 Sweep and Rate are 20 ms-smoothed.
+**Blur (task 07):** `blurAmount` is "Blur (%)" 0…100 step 1 (×0.01, default **0 = off**),
+`blurWidth` is "Blur Width (harmonics)" Int 1…8 (default **2**, read per block like `combNotches`),
+`blurTension` is "Blur Tension" −1…+1 step 0.01 (default **0** = symmetric);
+Amount and Tension are 20 ms-smoothed (Width is an Int, block-rate like `seed`).
 `fftSize` choices are `1024/2048/4096/8192/Auto/16384/32768` (default **Auto**, index 4, so
 saved states keep their meaning: 0–3 fixed sizes, 4 Auto, 5 = 16384, 6 = 32768 — task 05b
 appended the two large sizes **after** Auto for exactly that reason), `interpolationMode` choices are `Linear/Cubic/Off
@@ -1134,6 +1162,15 @@ Two modes: the synthetic suite (no args) and a CLI WAV renderer.
   and 440/3 k/5 k originals are unchanged; (7) level ceiling — Clone/Spread 100 % on the
   two-tone and the saw → wet ≤ no-clone wet + 6 dB (documented: a coherent equal-amplitude
   copy adds at most 6.02 dB).
+* **6b. harmonic blur (task 07)** — on the 40-harmonic saw, Blur 50 % / Width 2: total
+  RMS within 0.5 dB of the no-blur render and the 2–10 kHz band moved by **+2.4 dB** (energy
+  leaked upward from the strong low harmonics); Blur **tension +1 vs −1**: both finite and
+  level-invariant (RMS −11.40 / −11.39 dB), with the 2–10 kHz band differing by **2.39 dB**
+  (top-biased vs bottom-biased); a forced re-render is **bit-identical** (determinism);
+  two-tone 440 + 3 kHz, Blur 50 % / Width 8: RMS within 0.5 dB and the 3k−440 ratio moved
+  **−40.00 → −5.57 dB** (+34.43 dB shift, the peaks are reachable at Width 8); and Blur 0 %
+  with Width 7 / Tension +1 is **bit-identical** to the default (max|diff| 0). Blur is also
+  included in the all-controls-extreme battery (every signal finite).
 * **7. real-material benchmark** (task 05a) — `tests/data/prog-amen-8a.wav` (the user's
   dense stereo break, PCM16 44.1 kHz), 2.0 s segment (1.0–3.0 s; 15 forced 2 s renders,
   ~2 s of suite wall time; `TEST_DATA_DIR` comes from `CMakeLists.txt`): the **bank 512 /
@@ -1189,7 +1226,7 @@ suite-wide (sections 2/3/4 reuse section 1's renders), dedupes jobs *within* a b
 and executes the fresh renders on a work-stealing pool of `min(hw, 16)` threads — legal
 because of §6. Section 4(a)'s determinism renders are `force`d (cache-bypassing) so they
 are two genuine executions. The run ends with a `render pool: N requested, M executed,
-K reused` counter (currently 172 / 127 / 45) — don't assume, read it.
+K reused` counter (currently 192 / 152 / 40) — don't assume, read it.
 
 **Cost of adding a check.** Only its *own fresh* renders cost time (deduped + parallelized):
 a check reusing existing renders is ~free; a new (signal, settings) pair costs one render of
@@ -1519,13 +1556,13 @@ that size (~0.2–0.5 s @ 48 kHz for a 2–4 s signal), not ~20 s.
   on-screen @560×760) + headless snapshot PNGs render the full UI (pre-fix snapshot =
   uniform bg + 18×18 grip = the user's screenshot). Full walkthrough: Appendix §5
   "Rendering & resize (task 01)".
-* **Three intentional `-Wfloat-equal` comparisons** — the `!= 0.0f` fast-path guards in
-  `Shaping.cpp::refinePeaks` (`formantSemis`, `spectralTilt`) and
+* **Four intentional `-Wfloat-equal` comparisons** — the `!= 0.0f` fast-path guards in
+  `Shaping.cpp::refinePeaks` (`formantSemis`, `spectralTilt`, `blurAmount`) and
   `Partials.cpp::updateRotors` (`pitchSemis`/`refractor`/`cloneSpread` `needRatio` guard).
   They pick the exact no-op code path; **do not "fix" them** (AGENTS.md). Each site keeps
   its scoped `-Wfloat-equal` pragma.
-* **Test-suite timing:** ctest is ~28 s on this machine (engine battery 102 PASS /
-  0 FAIL / 0 KNOWN-ISSUE, ~27.8 s; `vst3smoke` ~0.5 s).
+* **Test-suite timing:** ctest is ~37 s on this machine (engine battery 118 PASS /
+  0 FAIL / 0 KNOWN-ISSUE, ~36 s; `vst3smoke` ~0.5 s).
 
 ## 10. Build & run quick reference
 
@@ -1533,8 +1570,8 @@ that size (~0.2–0.5 s @ 48 kHz for a 2–4 s signal), not ~20 s.
 cd specfreeze6
 cmake -B build -DSPECTRALSTRETCH_BUILD_TESTS=ON        # one-time configure (JUCE via FetchContent; tests default OFF)
 cmake --build build --target SpectralStretch6Tests -j  # offline engine + tests (no JUCE)
-ctest --test-dir build --output-on-failure             # ~28 s; two tests: engine_tests (102 PASS, 0 FAIL, 0 KNOWN-ISSUE) + vst3smoke (host load, 1 s render, default-UI contract)
-cmake --build build --target SpectralStretch6 -j       # JUCE plugin (VST3 + Standalone)
+ctest --test-dir build --output-on-failure             # ~37 s; two tests: engine_tests (118 PASS, 0 FAIL, 0 KNOWN-ISSUE) + vst3smoke (host load, 1 s render, default-UI contract)
+cmake --build build --target SpectralStretch6_All -j   # JUCE plugin (VST3 + Standalone) and install to ~/.vst3
 ```
 
 * Test binaries: `build/SpectralStretch6Tests` (ctest: `engine_tests`) and

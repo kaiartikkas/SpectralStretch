@@ -92,9 +92,10 @@ void SpectralEngine::buildCalibration()
 }
 
 // Step 4: refine frequency / amplitude / phase of each kept peak, then optionally warp the
-// amplitude envelope (formant), then apply the Sine Limiter and Spectral Tilt (v5 shaping).
+// amplitude envelope (formant), smear it across neighbouring harmonics (blur), then apply the
+// Sine Limiter and Spectral Tilt (v5 shaping).
 // The unshaped, UNWARPED measured amplitude is stored as pkAmpRaw for the envelope lock's
-// energy error, so the lock (like tilt/limiter) does not fight the formant.
+// energy error, so the lock (like tilt/limiter and blur) does not fight the formant.
 void SpectralEngine::refinePeaks (const float* P, const float* R, const float* I, int np, const Params& p, float& ePart)
 {
     const float ampScale = 4.0f / static_cast<float> (N);   // Hann coherent gain
@@ -203,10 +204,92 @@ void SpectralEngine::refinePeaks (const float* P, const float* R, const float* I
         for (int j = 0; j < np; ++j) pkAmp[static_cast<size_t> (j)] *= warpGain;
     }
 
+    // ---- pass 2a: harmonic blur (task 07) ------------------------------------------------
+    // A unity-gain redistribution of each partial's energy across the live peaks within a
+    // frequency-proportional Gaussian blur. For peak j the kernel weight of peak i is
+    //     s    = w · f_j                          (Gaussian standard deviation, w = blurWidth)
+    //     u    = (f_i - f_j) / s                  (support |u| <= 3, i.e. ±3·w·f_j)
+    //     K(u) = exp(-u²/2) · exp(2·blurTension·u/3)   (Gaussian + top/bottom tilt)
+    // The `w · f_j` scale makes the smear frequency-proportional (the same fractional width
+    // at every partial); the kernel is truncated at 3σ for CPU. K is row-normalised over the
+    // peaks in the support; the source's energy A_j^2 is then accumulated at every
+    // destination. Summing the squares of the contributions over the destinations reproduces
+    // A_j^2 exactly, so the kernel preserves every source's energy (unity gain) — the
+    // "redistribution, not a gain" rule. The output amplitude is sqrt(accumulated energy),
+    // and blurAmount crossfades the dry and blurred energies ((1-a)·A^2 + a·blurred^2),
+    // which keeps the total energy invariant for every amount.
+    // A peak with no neighbour inside its support (only itself) is therefore unchanged: the
+    // honest behaviour of a redistribution among the existing peak list (no new slots, no
+    // slot starvation; the lifecycle is untouched).
+    // This runs AFTER the formant warp and BEFORE tilt/limiter, so tilt and the limiter act
+    // on the blurred spectrum; ePart is the post-tilt/pre-limiter energy, so the unity-gain
+    // blur leaves the step-5 compensation unchanged. The residual model still uses the
+    // measured (unblurred) amplitudes (pkAmpRaw -> pkAmpMeas), like the formant.
+    const float* baseAmp = warp ? pkAmp.data() : pkAmpRaw.data();
+    // The == 0.0f test is intentional: blurAmount is a host-supplied APVTS value where
+    // exactly 0.0 means "blur off / no-op"; the pass is then skipped entirely.
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wfloat-equal"
+    const bool blur = (p.blurAmount != 0.0f);
+#pragma GCC diagnostic pop
+    if (blur)
+    {
+        const float amount  = std::clamp (p.blurAmount, 0.0f, 1.0f);
+        const float tension = std::clamp (p.blurTension, -1.0f, 1.0f);
+        const int   width   = std::clamp (p.blurWidth, 1, 8);
+        const float aCompl  = 1.0f - amount;
+
+        for (int i = 0; i < np; ++i) pkBlur[static_cast<size_t> (i)] = 0.0f;
+
+        for (int j = 0; j < np; ++j)
+        {
+            const float fj = pkFreq[static_cast<size_t> (j)];
+            const float sigma = static_cast<float> (width) * fj;
+            const float span = 3.0f * sigma;   // truncation half-width
+            if (! (span > 0.0f)) continue;    // never a NaN width
+            const float ej = baseAmp[static_cast<size_t> (j)] * baseAmp[static_cast<size_t> (j)];
+            if (! (ej > 0.0f)) continue;
+
+            // The peak list is ascending in frequency, so the support is a contiguous range.
+            int lo = j, hi = j;
+            while (lo > 0 && fj - pkFreq[static_cast<size_t> (lo - 1)] <= span) --lo;
+            while (hi + 1 < np && pkFreq[static_cast<size_t> (hi + 1)] - fj <= span) ++hi;
+
+            float sum = 0.0f;
+            for (int i = lo; i <= hi; ++i)
+            {
+                const float f = pkFreq[static_cast<size_t> (i)];
+                const float u = (f - fj) / sigma;            // |u| <= 3
+                // exp(-u²/2): -u²/16 is inside fastExpSmall's |arg| <= 0.7 domain, then ^8.
+                const float q = fastExpSmall (-u * u * (1.0f / 16.0f));
+                const float q2 = q * q, q4 = q2 * q2, q8 = q4 * q4;
+                // Tension tilt exp(2T·u/3), |u| <= 3 -> fastExpSmall argument <= 0.5, then ^4.
+                const float e1 = fastExpSmall (tension * (u * (1.0f / 6.0f)));
+                const float e2 = e1 * e1;
+                const float wgt = q8 * e2 * e2;
+                blurWeight[static_cast<size_t> (i)] = wgt;
+                sum += wgt;
+            }
+            if (! (sum > 0.0f)) continue;
+
+            const float scale = ej / sum;
+            for (int i = lo; i <= hi; ++i)
+                pkBlur[static_cast<size_t> (i)] += scale * blurWeight[static_cast<size_t> (i)];
+        }
+
+        // Energy-domain crossfade with the unblurred amplitude (exact at amount 0 and 1).
+        for (int i = 0; i < np; ++i)
+        {
+            const float b2 = pkBlur[static_cast<size_t> (i)];
+            const float a2 = baseAmp[static_cast<size_t> (i)] * baseAmp[static_cast<size_t> (i)];
+            pkBlur[static_cast<size_t> (i)] = std::sqrt (aCompl * a2 + amount * b2);
+        }
+    }
+
     for (int j = 0; j < np; ++j)
     {
         const float freq = pkFreq[static_cast<size_t> (j)];
-        float A = warp ? pkAmp[static_cast<size_t> (j)] : pkAmpRaw[static_cast<size_t> (j)];
+        float A = blur ? pkBlur[static_cast<size_t> (j)] : baseAmp[static_cast<size_t> (j)];
 
         // Spectral tilt (artistic balance shift) is applied first, then the Sine Limiter
         // caps the resulting (post-tilt) level. (task 01 reorder: the limiter now limits

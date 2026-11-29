@@ -74,6 +74,8 @@ void SpectralEngine::allocate (int fftSize)
     pkFreq.assign (maxPk, 0.0f);
     pkAmp.assign (maxPk, 0.0f);
     pkAmpRaw.assign (maxPk, 0.0f);
+    pkBlur.assign (maxPk, 0.0f);      // (task 07) harmonic blur output
+    blurWeight.assign (maxPk, 0.0f);  // (task 07) per-source kernel weights
     pkCr.assign (maxPk, 0.0f);
     pkCi.assign (maxPk, 0.0f);
     pkSlot.assign (maxPk, -1);

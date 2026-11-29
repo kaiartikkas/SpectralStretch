@@ -151,6 +151,8 @@ namespace
         float cloneAmount = 0.0f, cloneShift = 12.0f, cloneSpread = 0.15f;   // (task 03) 0 = off
         float combSweep = 0.0f, combRate = 0.0f;               // (task 05) 0 = off
         int   combNotches = 2;                                 // (task 05) 1..16
+        float blurAmount = 0.0f, blurTension = 0.0f;           // (task 07) 0 = off / symmetric
+        int   blurWidth = 2;                                   // (task 07) 1..8
         ss::Interp interp = ss::Interp::cubic;                 // default = v4 behaviour
     };
 
@@ -203,6 +205,9 @@ namespace
             p.combSweep = s.combSweep;
             p.combNotches = s.combNotches;
             p.combRate = s.combRate;
+            p.blurAmount = s.blurAmount;
+            p.blurWidth = s.blurWidth;
+            p.blurTension = s.blurTension;
             p.interpolation = s.interp;
             e.renderSample (p, w);
         });
@@ -234,6 +239,9 @@ namespace
         p.combSweep = s.combSweep;
         p.combNotches = s.combNotches;
         p.combRate = s.combRate;
+        p.blurAmount = s.blurAmount;
+        p.blurWidth = s.blurWidth;
+        p.blurTension = s.blurTension;
         p.interpolation = s.interp;
 
         const size_t lat = static_cast<size_t> (e.getLatencySamples());
@@ -281,14 +289,17 @@ namespace
             if (s.bank != o.s.bank) return s.bank < o.s.bank;
             if (s.fftSize != o.s.fftSize) return s.fftSize < o.s.fftSize;
             // field by field (Settings is a plain struct but may contain padding, so no memcmp)
-            const float f[16] = { s.residual, s.speed, s.pitch, s.formant, s.refractor, s.release, s.cutoff,
-                                 s.balance, s.spectralTilt, s.phaseDecorrelation, s.sineLimiter,
-                                 s.cloneAmount, s.cloneShift, s.cloneSpread, s.combSweep, s.combRate };
-            const float g[16] = { o.s.residual, o.s.speed, o.s.pitch, o.s.formant, o.s.refractor, o.s.release, o.s.cutoff,
-                                 o.s.balance, o.s.spectralTilt, o.s.phaseDecorrelation, o.s.sineLimiter,
-                                 o.s.cloneAmount, o.s.cloneShift, o.s.cloneSpread, o.s.combSweep, o.s.combRate };
-            for (int i = 0; i < 16; ++i) if (f[i] != g[i]) return f[i] < g[i];
+            const float f[18] = { s.residual, s.speed, s.pitch, s.formant, s.refractor, s.release, s.cutoff,
+                                  s.balance, s.spectralTilt, s.phaseDecorrelation, s.sineLimiter,
+                                  s.cloneAmount, s.cloneShift, s.cloneSpread, s.combSweep, s.combRate,
+                                  s.blurAmount, s.blurTension };
+            const float g[18] = { o.s.residual, o.s.speed, o.s.pitch, o.s.formant, o.s.refractor, o.s.release, o.s.cutoff,
+                                  o.s.balance, o.s.spectralTilt, o.s.phaseDecorrelation, o.s.sineLimiter,
+                                  o.s.cloneAmount, o.s.cloneShift, o.s.cloneSpread, o.s.combSweep, o.s.combRate,
+                                  o.s.blurAmount, o.s.blurTension };
+            for (int i = 0; i < 18; ++i) if (f[i] != g[i]) return f[i] < g[i];
             if (s.combNotches != o.s.combNotches) return s.combNotches < o.s.combNotches;
+            if (s.blurWidth != o.s.blurWidth) return s.blurWidth < o.s.blurWidth;
             return static_cast<int> (s.interp) < static_cast<int> (o.s.interp);
         }
     };
@@ -651,6 +662,9 @@ namespace
         p.combSweep = s.combSweep;
         p.combNotches = s.combNotches;
         p.combRate = s.combRate;
+        p.blurAmount = s.blurAmount;
+        p.blurWidth = s.blurWidth;
+        p.blurTension = s.blurTension;
         p.interpolation = s.interp;
         const size_t lat = static_cast<size_t> (e.getLatencySamples());
         const size_t n = in.l.size();
@@ -1010,6 +1024,7 @@ int main (int argc, char** argv)
       s.cloneAmount = 1.0f; s.cloneShift = -24.0f; s.cloneSpread = 1.0f;   // (task 03) cloning extreme
       s.formant = 12.0f;                                                    // (task 02b) envelope-warp extreme
       s.combSweep = 1.0f; s.combNotches = 16; s.combRate = 10.0f;          // (task 05) comb max
+      s.blurAmount = 1.0f; s.blurWidth = 8; s.blurTension = 1.0f;           // (task 07) blur max
       for (auto& t : tests) addJob (t.a, s); }
     // (task 05b) smooth/smeared decay at the default size and at the new 32768 maximum
     { Settings r; r.fftSize = 2048; addJob (decayGate, r); }
@@ -1028,6 +1043,15 @@ int main (int argc, char** argv)
     { Settings s; s.combSweep = 0.0f; s.combNotches = 7; s.combRate = 10.0f; addJob (two, s); }
     { Settings s; s.combSweep = 0.5f; s.combNotches = 2; s.combRate = 0.0f; addJob (two, s, 0, true); }
     { Settings s; s.combSweep = 0.5f; s.combNotches = 2; s.combRate = 1.0f; addJob (two, s, 0, true); }
+    // (task 07) harmonic blur: saw level/redistribution, tension asymmetry, two-tone
+    // reachability at width 8, amount-0 no-op, and forced re-render for determinism.
+    addJob (tests[3].a, Settings ());                                          // saw no-blur reference
+    { Settings s; s.blurAmount = 0.5f; s.blurWidth = 2; addJob (tests[3].a, s); }
+    { Settings s; s.blurAmount = 0.5f; s.blurWidth = 2; s.blurTension = 1.0f; addJob (tests[3].a, s); }
+    { Settings s; s.blurAmount = 0.5f; s.blurWidth = 2; s.blurTension = -1.0f; addJob (tests[3].a, s); }
+    { Settings s; s.blurAmount = 0.5f; s.blurWidth = 2; addJob (tests[3].a, s, 0, true); }
+    { Settings s; s.blurAmount = 0.5f; s.blurWidth = 8; addJob (two, s); }
+    { Settings s; s.blurAmount = 0.0f; s.blurWidth = 7; s.blurTension = 1.0f; addJob (two, s); }
     runJobs (jobs);
 
     // evaluate phase: original check order, values from the renders above
@@ -1323,7 +1347,7 @@ int main (int argc, char** argv)
       //  / formant +12 (task 02b envelope-warp extreme))
         bool ok = true;
         for (auto& t : tests) { Audio& w = res ().wet; ok = ok && allFinite (w); }
-        check (ok, "all controls extreme at once: output finite on every test signal (incl. cloning, formant, comb)", "");
+        check (ok, "all controls extreme at once: output finite on every test signal (incl. cloning, formant, comb, blur)", "");
     }
     // ---- (task 05b) smooth / smeared gate: the core fix --------------------------------
     // A 2 kHz tone steps 0.5 -> 0.02 at 0.6 s (strong -> weak at cutoff 0.7 / balance 0.7).
@@ -1536,6 +1560,68 @@ int main (int argc, char** argv)
         diffStats (wCombOff, base, dOff, eOff);
         std::snprintf (buf, sizeof buf, "(Sweep 0 with Notches 7 / Rate 10 Hz vs default: max|diff| %.3g)", dOff);
         check (dOff == 0.0, "comb Sweep 0 is an exact no-op (Notches/Rate inert)", buf);
+    }
+
+    // ---- (task 07) harmonic blur ---------------------------------------------------------
+    // A unity-gain ENERGY redistribution across the live measured peaks: a row-normalised
+    // Gaussian (σ = blurWidth·f_j, support ±3σ) is applied to each source peak, so its energy
+    // is conserved (level within 0.5 dB) while the upper harmonics gain energy leaked from the
+    // strong low harmonics. Tension tilts the kernel (top vs bottom), determinism is a pure
+    // function check, and blurAmount 0 must be an exact no-op.
+    {
+        Audio& sawBase = res ().wet;   // 40-harmonic saw, defaults (no blur)
+        Audio& wBlur   = res ().wet;   // Blur 50 %, Width 2, Tension 0
+        Audio& wTop    = res ().wet;   // ... Tension +1 (top)
+        Audio& wBot    = res ().wet;   // ... Tension -1 (bottom)
+        Audio& wBlurF  = res ().wet;   // forced re-render of wBlur (determinism)
+        Audio& wTwo    = res ().wet;   // two-tone, Blur 50 %, Width 8
+        Audio& wOff    = res ().wet;   // two-tone, Blur 0 %, Width 7, Tension +1 (inert)
+
+        const double baseSawRms = rmsDb (sawBase, from, to);
+        const double blurSawRms = rmsDb (wBlur, from, to);
+        const double upperBase  = bandPowerDb (sawBase, fs, 2000.0, 10000.0);
+        const double upperBlur  = bandPowerDb (wBlur,   fs, 2000.0, 10000.0);
+        const double upperTop   = bandPowerDb (wTop,    fs, 2000.0, 10000.0);
+        const double upperBot   = bandPowerDb (wBot,    fs, 2000.0, 10000.0);
+        std::snprintf (buf, sizeof buf,
+            "(saw Blur 50%% W2: RMS %.2f vs %.2f dB [%+.2f]; upper 2-10k %.1f vs %.1f dB [%+.1f])",
+            blurSawRms, baseSawRms, blurSawRms - baseSawRms, upperBlur, upperBase, upperBlur - upperBase);
+        check (allFinite (wBlur) && std::fabs (blurSawRms - baseSawRms) <= 0.5
+                 && std::fabs (upperBlur - upperBase) > 1.0,
+               "blur 50% W2 on the 40-harmonic saw: unity gain and a > 1 dB upper-band redistribution", buf);
+
+        std::snprintf (buf, sizeof buf,
+            "(tension: RMS top %.2f / bottom %.2f dB [vs %.2f]; upper 2-10k top %.1f / bottom %.1f dB "
+            "[top-bottom %+.2f])",
+            rmsDb (wTop, from, to), rmsDb (wBot, from, to), baseSawRms, upperTop, upperBot, upperTop - upperBot);
+        check (allFinite (wTop) && allFinite (wBot)
+                 && std::fabs (rmsDb (wTop, from, to) - baseSawRms) <= 0.5
+                 && std::fabs (rmsDb (wBot, from, to) - baseSawRms) <= 0.5
+                 && std::fabs (upperTop - upperBot) > 1.0,
+               "blur tension +1 vs -1: both unity-gain and a measurably different spectral shape", buf);
+
+        double dBlur, eBlur;
+        diffStats (wBlurF, wBlur, dBlur, eBlur);
+        std::snprintf (buf, sizeof buf, "(fresh re-render max|diff|: %.3g)", dBlur);
+        check (dBlur == 0.0, "blur render is deterministic (fresh re-render bit-identical)", buf);
+
+        const double twoBaseRms = rmsDb (base, from, to);
+        const double twoBlurRms = rmsDb (wTwo, from, to);
+        const double blur440 = toneDb (wTwo, 440.0, from, to);
+        const double blur3k  = toneDb (wTwo, 3000.0, from, to);
+        std::snprintf (buf, sizeof buf,
+            "(two-tone Blur 50%% W8: RMS %.2f vs %.2f dB [%+.2f]; 440 %+.2f, 3k %+.2f dB; "
+            "3k-440 ratio %+.2f -> %+.2f [shift %+.2f])",
+            twoBlurRms, twoBaseRms, twoBlurRms - twoBaseRms, blur440 - base440, blur3k - base3k,
+            base3k - base440, blur3k - blur440, (blur3k - blur440) - (base3k - base440));
+        check (allFinite (wTwo) && std::fabs (twoBlurRms - twoBaseRms) <= 0.5
+                 && std::fabs ((blur3k - blur440) - (base3k - base440)) > 1.0,
+               "blur 50% W8 on 440 Hz + 3 kHz: unity gain and a measurable 440/3k ratio shift", buf);
+
+        double dNoOp, eNoOp;
+        diffStats (wOff, base, dNoOp, eNoOp);
+        std::snprintf (buf, sizeof buf, "(Blur 0 %% with Width 7 / Tension +1 vs default: max|diff| %.3g)", dNoOp);
+        check (dNoOp == 0.0, "blur Amount 0 is an exact no-op (Width/Tension inert)", buf);
     }
 
     // ---- 3b. fractional-speed stationary tone (task 07) ----------------------------------

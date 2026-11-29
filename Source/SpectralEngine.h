@@ -125,6 +125,16 @@ struct Params
     float combSweep = 0.0f;        // 0..1 (plugin % · 0.01); 0 = off
     int   combNotches = 2;         // 1..16; comb cycles per octave (frequency spacing)
     float combRate = 0.0f;         // 0..10 Hz sweep rate; 0 = static (inert while sweep == 0)
+    // (task 07) Harmonic blur: an ENERGY-preserving redistribution of each measured partial's
+    // energy across the live peaks with a frequency-proportional Gaussian (σ = blurWidth · f_j,
+    // truncated at 3σ). The kernel is row-normalised, optionally tilted towards higher
+    // frequencies (blurTension > 0) or lower (blurTension < 0). Because the kernel sums to 1
+    // and the redistribution is in the energy domain, every source's energy is conserved
+    // exactly (unity gain); blurAmount crossfades dry/blurred energy. blurAmount == 0 skips the
+    // whole pass (exact no-op; width/tension are inert).
+    float blurAmount = 0.0f;       // 0..1 (plugin % · 0.01); 0 = off
+    int   blurWidth = 2;           // 1..8; Gaussian σ = blurWidth · f_j
+    float blurTension = 0.0f;      // -1..+1; 0 = symmetric, > 0 = top-biased
     Interp interpolation = Interp::cubic;
 };
 
@@ -322,6 +332,9 @@ private:
 
     std::vector<int> candBin, pkBin, pkSlot, pkBand;
     std::vector<float> candMag, pkMag, pkScore, scoreTmp, pkFreq, pkAmp, pkAmpRaw, pkCr, pkCi;
+    // (task 07) Harmonic blur scratch: pkBlur = output amplitude per peak; blurWeight =
+    // per-source kernel weights (row-normalised before use).
+    std::vector<float> pkBlur, blurWeight;
     std::vector<uint8_t> pkBorn;
     std::vector<float> detune;
 

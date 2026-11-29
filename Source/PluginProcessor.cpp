@@ -57,6 +57,9 @@ SpectralStretchAudioProcessor::SpectralStretchAudioProcessor()
     combSweepParam   = apvts.getRawParameterValue ("combSweep");
     combNotchesParam = apvts.getRawParameterValue ("combNotches");
     combRateParam    = apvts.getRawParameterValue ("combRate");
+    blurAmountParam  = apvts.getRawParameterValue ("blurAmount");
+    blurWidthParam   = apvts.getRawParameterValue ("blurWidth");
+    blurTensionParam = apvts.getRawParameterValue ("blurTension");
     spectralTiltParam = apvts.getRawParameterValue ("spectralTilt");
     phaseDecorrelationParam  = apvts.getRawParameterValue ("phaseDecorrelation");
     sineLimiterThresholdParam = apvts.getRawParameterValue ("sineLimiterThreshold");
@@ -190,6 +193,22 @@ juce::AudioProcessorValueTreeState::ParameterLayout SpectralStretchAudioProcesso
         juce::NormalisableRange<float> (0.0f, 10.0f, 0.05f), 0.0f,
         juce::AudioParameterFloatAttributes().withLabel ("Hz")));
 
+    // (task 07) Harmonic blur (report §2.6): distribute each partial's energy across the live
+    // peaks within a frequency-proportional width w·f (so the smear is "one harmonic wide" in
+    // relative terms at every pitch), with a unity-gain, optionally top/bottom-tilted kernel.
+    // Blur 0 % = exact no-op (Width/Tension inert). Width 2 (1..8 "harmonics"), Tension 0
+    // (symmetric; > 0 biases the smear towards higher harmonics, < 0 towards lower).
+    params.push_back (std::make_unique<juce::AudioParameterFloat> (
+        juce::ParameterID { "blurAmount", 1 }, "Blur (%)",
+        juce::NormalisableRange<float> (0.0f, 100.0f, 1.0f), 0.0f,
+        juce::AudioParameterFloatAttributes().withLabel ("%")));
+    params.push_back (std::make_unique<juce::AudioParameterInt> (
+        juce::ParameterID { "blurWidth", 1 }, "Blur Width (harmonics)", 1, 8, 2));
+    params.push_back (std::make_unique<juce::AudioParameterFloat> (
+        juce::ParameterID { "blurTension", 1 }, "Blur Tension",
+        juce::NormalisableRange<float> (-1.0f, 1.0f, 0.01f), 0.0f,
+        juce::AudioParameterFloatAttributes().withLabel ("")));
+
     params.push_back (std::make_unique<juce::AudioParameterFloat> (
         juce::ParameterID { "spectralTilt", 1 }, "Spectral Tilt",
         juce::NormalisableRange<float> (-2.0f, 2.0f, 0.01f), 0.0f,
@@ -245,6 +264,8 @@ void SpectralStretchAudioProcessor::prepareToPlay (double sampleRate, int)
     balanceSmoothed.reset (sampleRate, kSmoothSeconds);
     combSweepSmoothed.reset (sampleRate, kSmoothSeconds);
     combRateSmoothed.reset (sampleRate, kSmoothSeconds);
+    blurAmountSmoothed.reset (sampleRate, kSmoothSeconds);
+    blurTensionSmoothed.reset (sampleRate, kSmoothSeconds);
     spectralTiltSmoothed.reset (sampleRate, kSmoothSeconds);
     phaseDecorrelationSmoothed.reset (sampleRate, kSmoothSeconds);
     sineLimiterThresholdSmoothed.reset (sampleRate, kSmoothSeconds);
@@ -264,6 +285,8 @@ void SpectralStretchAudioProcessor::prepareToPlay (double sampleRate, int)
     balanceSmoothed.setCurrentAndTargetValue (balanceParam->load());
     combSweepSmoothed.setCurrentAndTargetValue (combSweepParam->load() * 0.01f);
     combRateSmoothed.setCurrentAndTargetValue (combRateParam->load());
+    blurAmountSmoothed.setCurrentAndTargetValue (blurAmountParam->load() * 0.01f);
+    blurTensionSmoothed.setCurrentAndTargetValue (blurTensionParam->load());
     spectralTiltSmoothed.setCurrentAndTargetValue (spectralTiltParam->load());
     phaseDecorrelationSmoothed.setCurrentAndTargetValue (phaseDecorrelationParam->load() * 0.01f);
     sineLimiterThresholdSmoothed.setCurrentAndTargetValue (juce::Decibels::decibelsToGain (sineLimiterThresholdParam->load()));
@@ -335,6 +358,8 @@ void SpectralStretchAudioProcessor::processBlock (juce::AudioBuffer<float>& buff
     balanceSmoothed.setTargetValue (balanceParam->load());
     combSweepSmoothed.setTargetValue (combSweepParam->load() * 0.01f);
     combRateSmoothed.setTargetValue (combRateParam->load());
+    blurAmountSmoothed.setTargetValue (blurAmountParam->load() * 0.01f);
+    blurTensionSmoothed.setTargetValue (blurTensionParam->load());
     spectralTiltSmoothed.setTargetValue (spectralTiltParam->load());
     phaseDecorrelationSmoothed.setTargetValue (phaseDecorrelationParam->load() * 0.01f);
     sineLimiterThresholdSmoothed.setTargetValue (juce::Decibels::decibelsToGain (sineLimiterThresholdParam->load()));
@@ -352,6 +377,7 @@ void SpectralStretchAudioProcessor::processBlock (juce::AudioBuffer<float>& buff
                           : interpIndex == 1 ? ss::Interp::cubic
                                              : ss::Interp::off;
     const int combNotches = juce::jlimit (1, 16, static_cast<int> (combNotchesParam->load() + 0.5f));
+    const int blurWidth = juce::jlimit (1, 8, static_cast<int> (blurWidthParam->load() + 0.5f));
 
     float* data[2] = { buffer.getWritePointer (0), numCh > 1 ? buffer.getWritePointer (1) : nullptr };
 
@@ -397,6 +423,9 @@ void SpectralStretchAudioProcessor::processBlock (juce::AudioBuffer<float>& buff
             p.combSweep = combSweepSmoothed.getNextValue();
             p.combNotches = combNotches;
             p.combRate = combRateSmoothed.getNextValue();
+            p.blurAmount = blurAmountSmoothed.getNextValue();
+            p.blurWidth = blurWidth;
+            p.blurTension = blurTensionSmoothed.getNextValue();
             p.spectralTilt = spectralTiltSmoothed.getNextValue();
             p.phaseDecorrelation = phaseDecorrelationSmoothed.getNextValue();
             p.sineLimiterThreshold = sineLimiterThresholdSmoothed.getNextValue();
