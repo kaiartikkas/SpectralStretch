@@ -1284,6 +1284,53 @@ variant measured **no gain** (7.18 → 7.18-7.19 % of one core), so the next run
 are a gather-based 7-lobe build and a vectorised `updateRotors` (2 `fastSinCos` + `atan2` per
 peak per hop, ~19 % of the noise render).
 
+**(task 14, run 2) peak scan, rotor trig, dense leakage build — all bit-identical.** A
+whole-suite profile (the test binary compiled `-pg`, 195 executed renders) put the per-hop
+analysis at ~90 % of the DSP time. Three changes, each keeping the exact scalar IEEE
+operation order (verified by md5-identical CLI WAV renders of `prog-amen-8a.wav` at defaults,
+residual 100 %, pitch +7, and speed 50 % + refractor 40 %):
+
+* **`pickPeaks` stage 1** (`Partials.cpp`): the local-maximum scan over ~1022 bins runs
+  8-wide (`_mm256_cmp_ps`, strictly-greater left / greater-or-equal right, so the plateau
+  centre is still the peak). The candidate set, order and `sqrt` are unchanged. This was
+  **~7 % of the suite** — the scan is per hop, independent of the peak count.
+* **`updateRotors` trig** (`Partials.cpp` + `fastSinCos8`/`fastAtan2x8` in `SpectralMath.h`):
+  the rotor update is split into passes so the two `fastSinCos` and the `fastAtan2` per peak
+  run 8-wide. Each SIMD lane executes exactly the scalar operation sequence (branch signs
+  become lane masks, no FMA), confirmed bit-identical against the scalar helpers over 800k
+  random arguments. The per-slot state, `prevEffC`/`trkFreq` writes and the born/ghost logic
+  keep their original order; reverse playback conjugates the batched sin values before both
+  the predicted state and the state update (this ordering is what the §3c reverse test
+  guards).
+* **`leakageCorrect` dense build** (`Leakage.cpp`): interior peaks (x ≥ 4, window inside
+  `[0, M]`) take an 8-wide path — the 7 lobe distances `x-m` are contiguous, so the kernel
+  interpolation weights are `i32gather`ed and the same per-lane arithmetic as `hannLobe`
+  runs in SIMD, then a maskstore adds each bin (preserving the ascending-peak accumulation
+  order and the `ad ≥ 3.99` skip). Low peaks keep the scalar path (their negative-frequency
+  image sits in bins 0..3).
+
+Measured on this machine (`taskset`-pinned, 4 s audio, 512-sample blocks = 375 blocks,
+process CPU via `getrusage`, peak threads 1; "before" = `b3de23c`):
+
+| signal | before | after | block wall | real-time |
+|---|---|---|---|---|
+| sine 440 | 0.87 % | **0.70 %** | 93.1 → 75.9 µs | ×115.6 → ×140.6 |
+| saw 40 h | 1.44 % | **1.16 %** | 153.4 → 123.8 µs | ×69.5 → ×86.3 |
+| stereo chord | 1.11 % | **0.76 %** | 118.2 → 81.4 µs | ×90.3 → ×131 |
+| clicks | 1.60 % | **1.36 %** | 170.2 → 145.5 µs | ×62.9 → ×73.5 |
+| naive square 110 | 3.64 % | **3.06 %** | 388.2 → 326.7 µs | ×27.5 → ×32.6 |
+| white noise (512 peaks) | 7.20 % | **6.08 %** | 768.0 → 649.3 µs | ×13.9 → ×16.4 |
+
+Full suite (unpinned, 3 runs): total process CPU **22.30 → 20.05 s (-10.1 %)**, wall
+**6.21 → 5.64-5.78 s**. Suite §2 (unpinned) sine 0.9 → 0.7 %, naive square 4.0 → 3.1 %,
+square 220 1.7 → 1.5 %, saw 1.8 → 1.6 %, chord 1.1 → 0.8 %, clicks 2.0 → 1.4 %, noise
+7.5 → 6.0 %, §7 bank-512 residual-0 6.3 → 5.5 %. `prepare`/`reprepare`/commit are unchanged
+(21.4-21.8 ms at 32768, 0.66 ms stall); the FFT and `applySpectralGate`'s energy sum were
+left alone (the latter is a sequential float sum whose order a vectoriser may not change
+without altering the default render). Remaining candidates for run 3: the FFT butterflies
+(~9 % of the suite), `envelopeLock`'s per-peak kernel loop (~6 %), the `applySpectralGate`
+energy sum (~3 %, order-bound), and a fixed channel-parallel worker pool.
+
 ## 8. Test harness reference (`run_tests.cpp`)
 
 Two modes: the synthetic suite (no args) and a CLI WAV renderer.

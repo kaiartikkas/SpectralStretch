@@ -261,6 +261,63 @@ void SpectralEngine::leakageCorrect (int np)
             float* ownRe = &pkOwnRe[3 * sj];
             float* ownIm = &pkOwnIm[3 * sj];
             ownRe[0] = ownIm[0] = ownRe[1] = ownIm[1] = ownRe[2] = ownIm[2] = 0.0f;
+            // (task 14 run 2) Interior peaks (x >= 4, window entirely inside [0, M]) take the
+            // 8-wide kernel path: the 7 lobe distances x-m are contiguous, so the interpolation
+            // indices/weights are gathered and the same per-lane arithmetic as hannLobe runs in
+            // SIMD. Adding each lobe with a maskstore keeps the per-bin accumulation order
+            // (peaks ascend), so the model is bit-identical. Low peaks keep the scalar path
+            // (their negative-frequency image lies in bins 0..3).
+#if defined(__AVX2__)
+            if (x >= 4.0f && k0 >= 3 && k0 + 4 <= M)
+            {
+                const __m256 xv = _mm256_set1_ps (x);
+                const __m256 mv = _mm256_add_ps (_mm256_set1_ps (static_cast<float> (k0 - 3)),
+                                                 _mm256_setr_ps (0, 1, 2, 3, 4, 5, 6, 7));
+                const __m256 dv = _mm256_sub_ps (xv, mv);                 // x - m
+                const __m256 signBit = _mm256_set1_ps (-0.0f);
+                const __m256 ad = _mm256_andnot_ps (signBit, dv);
+                const __m256 pos = _mm256_mul_ps (ad, _mm256_set1_ps (32.0f));
+                const __m256i ii = _mm256_cvttps_epi32 (pos);
+                const __m256 fr = _mm256_sub_ps (pos, _mm256_cvtepi32_ps (ii));
+                const __m256 omfr = _mm256_sub_ps (_mm256_set1_ps (1.0f), fr);
+                const __m256 kr0 = _mm256_i32gather_ps (kRe, ii, 4);
+                const __m256 kr1 = _mm256_i32gather_ps (kRe + 1, ii, 4);
+                const __m256 ki0 = _mm256_i32gather_ps (kIm, ii, 4);
+                const __m256 ki1 = _mm256_i32gather_ps (kIm + 1, ii, 4);
+                const __m256 wr = _mm256_add_ps (_mm256_mul_ps (kr0, omfr), _mm256_mul_ps (kr1, fr));
+                __m256 wi = _mm256_add_ps (_mm256_mul_ps (ki0, omfr), _mm256_mul_ps (ki1, fr));
+                const __m256 dneg = _mm256_cmp_ps (dv, _mm256_setzero_ps(), _CMP_LT_OQ);
+                wi = _mm256_xor_ps (wi, _mm256_and_ps (dneg, signBit));   // W(-d) = conj(W(d))
+                // lane 7 is m = k0+4 (outside the 7-lobe window). hannLobe also returns
+                // false for ad >= 3.99 (only possible for the m = k0-3 lobe when frac >= 0.99),
+                // so both masks gate the accumulate exactly like the scalar path.
+                const __m256 valid = _mm256_cmp_ps (ad, _mm256_set1_ps (3.99f), _CMP_LT_OQ);
+                const __m256i keep = _mm256_and_si256 (_mm256_setr_epi32 (-1, -1, -1, -1, -1, -1, -1, 0),
+                                                       _mm256_castps_si256 (valid));
+                const __m256 preR = _mm256_set1_ps (pr), preI = _mm256_set1_ps (pim);
+                const __m256 rr = _mm256_sub_ps (_mm256_mul_ps (preR, wr), _mm256_mul_ps (preI, wi));
+                const __m256 ri = _mm256_add_ps (_mm256_mul_ps (preR, wi), _mm256_mul_ps (preI, wr));
+                _mm256_maskstore_ps (modRe + k0 - 3, keep,
+                                     _mm256_add_ps (_mm256_loadu_ps (modRe + k0 - 3), rr));
+                _mm256_maskstore_ps (modIm + k0 - 3, keep,
+                                     _mm256_add_ps (_mm256_loadu_ps (modIm + k0 - 3), ri));
+                float rrv[8], riv[8];
+                _mm256_storeu_ps (rrv, rr);
+                _mm256_storeu_ps (riv, ri);
+                for (int b = 0; b < 3; ++b)
+                {
+                    const int m = (b == 0) ? kl : (b == 1 ? k : kh);
+                    if (m >= k0 - 3 && m <= k0 + 3
+                        && std::fabs (x - static_cast<float> (m)) < 3.99f)
+                    {
+                        ownRe[b] = rrv[m - k0 + 3];
+                        ownIm[b] = riv[m - k0 + 3];
+                    }
+                }
+            }
+            else
+#endif
+            {
             for (int m = std::max (k0 - 3, 0); m <= k0 + 3 && m <= M; ++m)
             {
                 float rr, ii;
@@ -276,6 +333,7 @@ void SpectralEngine::leakageCorrect (int np)
                     modRe[m] += rr;                // conj(pre·W^(nu+m)) is part of the model
                     modIm[m] -= ii;
                 }
+            }
         }
 
         for (int a = 0; a < nr; ++a)

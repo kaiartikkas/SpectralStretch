@@ -72,6 +72,106 @@ inline float fastAtan2 (float y, float x) noexcept
     return r;
 }
 
+#if defined(__AVX2__)
+// (task 14 run 2) 8-wide fastSinCos / fastAtan2. Each lane executes EXACTLY the scalar
+// operation sequence (same IEEE mul/add/div rounding, no FMA, the branch signs become
+// lane masks), so the output is bit-identical to the scalar helpers. Used by updateRotors,
+// which calls them once per peak per hop.
+inline void fastSinCos8 (const float* xin, float* sout, float* cout) noexcept
+{
+    const __m256 xv = _mm256_loadu_ps (xin);
+    const __m256 signBit = _mm256_set1_ps (-0.0f);
+    const __m256 oneV = _mm256_set1_ps (1.0f);
+
+    // scalar: if (x < 0) { x = -x; sinSign = -1; }
+    const __m256 negMask = _mm256_cmp_ps (xv, _mm256_setzero_ps(), _CMP_LT_OQ);
+    __m256 x = _mm256_andnot_ps (signBit, xv);
+    __m256 sinSign = _mm256_blendv_ps (oneV, _mm256_sub_ps (_mm256_setzero_ps(), oneV), negMask);
+    __m256 cosSign = oneV;
+
+    __m256i j = _mm256_cvttps_epi32 (_mm256_mul_ps (x, _mm256_set1_ps (1.27323954473516f)));
+    __m256 y = _mm256_cvtepi32_ps (j);
+
+    // if (j & 1) { ++j; y += 1; }
+    const __m256i odd = _mm256_and_si256 (j, _mm256_set1_epi32 (1));
+    j = _mm256_add_epi32 (j, odd);
+    y = _mm256_add_ps (y, _mm256_cvtepi32_ps (odd));
+    j = _mm256_and_si256 (j, _mm256_set1_epi32 (7));
+
+    // if (j > 3) { j -= 4; sinSign = -sinSign; cosSign = -cosSign; }
+    const __m256 gt3 = _mm256_castsi256_ps (_mm256_cmpgt_epi32 (j, _mm256_set1_epi32 (3)));
+    j = _mm256_sub_epi32 (j, _mm256_and_si256 (_mm256_castps_si256 (gt3), _mm256_set1_epi32 (4)));
+    sinSign = _mm256_xor_ps (sinSign, _mm256_and_ps (gt3, signBit));
+    cosSign = _mm256_xor_ps (cosSign, _mm256_and_ps (gt3, signBit));
+
+    // if (j > 1) cosSign = -cosSign;
+    const __m256 gt1 = _mm256_castsi256_ps (_mm256_cmpgt_epi32 (j, _mm256_set1_epi32 (1)));
+    cosSign = _mm256_xor_ps (cosSign, _mm256_and_ps (gt1, signBit));
+
+    x = _mm256_sub_ps (x, _mm256_mul_ps (y, _mm256_set1_ps (0.78515625f)));
+    x = _mm256_sub_ps (x, _mm256_mul_ps (y, _mm256_set1_ps (2.4187564849853515625e-4f)));
+    x = _mm256_sub_ps (x, _mm256_mul_ps (y, _mm256_set1_ps (3.77489497744594108e-8f)));
+    const __m256 z = _mm256_mul_ps (x, x);
+
+    __m256 a = _mm256_add_ps (_mm256_mul_ps (_mm256_set1_ps (-1.9515295891e-4f), z),
+                              _mm256_set1_ps (8.3321608736e-3f));
+    a = _mm256_sub_ps (_mm256_mul_ps (a, z), _mm256_set1_ps (1.6666654611e-1f));
+    a = _mm256_mul_ps (a, z);
+    const __m256 ys = _mm256_add_ps (_mm256_mul_ps (a, x), x);
+
+    __m256 b = _mm256_sub_ps (_mm256_mul_ps (_mm256_set1_ps (2.443315711809948e-5f), z),
+                              _mm256_set1_ps (1.388731625493765e-3f));
+    b = _mm256_add_ps (_mm256_mul_ps (b, z), _mm256_set1_ps (4.166664568298827e-2f));
+    b = _mm256_mul_ps (b, z);
+    b = _mm256_mul_ps (b, z);
+    b = _mm256_sub_ps (b, _mm256_mul_ps (_mm256_set1_ps (0.5f), z));
+    const __m256 yc = _mm256_add_ps (b, oneV);
+
+    const __m256 sel = _mm256_or_ps (
+        _mm256_castsi256_ps (_mm256_cmpeq_epi32 (j, _mm256_set1_epi32 (1))),
+        _mm256_castsi256_ps (_mm256_cmpeq_epi32 (j, _mm256_set1_epi32 (2))));
+    const __m256 s = _mm256_blendv_ps (_mm256_mul_ps (ys, sinSign), _mm256_mul_ps (yc, sinSign), sel);
+    const __m256 c = _mm256_blendv_ps (_mm256_mul_ps (yc, cosSign), _mm256_mul_ps (ys, cosSign), sel);
+
+    _mm256_storeu_ps (sout, s);
+    _mm256_storeu_ps (cout, c);
+}
+
+inline void fastAtan2x8 (const float* yin, const float* xin, float* out) noexcept
+{
+    const __m256 yv = _mm256_loadu_ps (yin);
+    const __m256 xv = _mm256_loadu_ps (xin);
+    const __m256 signBit = _mm256_set1_ps (-0.0f);
+    const __m256 ax = _mm256_andnot_ps (signBit, xv);
+    const __m256 ay = _mm256_andnot_ps (signBit, yv);
+    const __m256 mx = _mm256_max_ps (ax, ay);
+    const __m256 mn = _mm256_min_ps (ax, ay);
+
+    const __m256 tiny = _mm256_cmp_ps (mx, _mm256_set1_ps (1.0e-30f), _CMP_LE_OQ);
+    const __m256 a = _mm256_div_ps (mn, mx);
+    const __m256 s = _mm256_mul_ps (a, a);
+    __m256 r = _mm256_add_ps (_mm256_mul_ps (_mm256_set1_ps (-0.0117212f), s),
+                              _mm256_set1_ps (0.05265332f));
+    r = _mm256_sub_ps (_mm256_mul_ps (r, s), _mm256_set1_ps (0.11643287f));
+    r = _mm256_add_ps (_mm256_mul_ps (r, s), _mm256_set1_ps (0.19354346f));
+    r = _mm256_sub_ps (_mm256_mul_ps (r, s), _mm256_set1_ps (0.33262347f));
+    r = _mm256_add_ps (_mm256_mul_ps (r, s), _mm256_set1_ps (0.99997726f));
+    r = _mm256_mul_ps (r, a);
+
+    // if (ay > ax) r = 1.57079632679f - r;
+    const __m256 ayGt = _mm256_cmp_ps (ay, ax, _CMP_GT_OQ);
+    r = _mm256_blendv_ps (r, _mm256_sub_ps (_mm256_set1_ps (1.57079632679f), r), ayGt);
+    // if (x < 0) r = pi - r;
+    const __m256 xNeg = _mm256_cmp_ps (xv, _mm256_setzero_ps(), _CMP_LT_OQ);
+    r = _mm256_blendv_ps (r, _mm256_sub_ps (_mm256_set1_ps (kPi), r), xNeg);
+    // if (y < 0) r = -r;
+    const __m256 yNeg = _mm256_cmp_ps (yv, _mm256_setzero_ps(), _CMP_LT_OQ);
+    r = _mm256_xor_ps (r, _mm256_and_ps (yNeg, signBit));
+
+    _mm256_storeu_ps (out, _mm256_blendv_ps (r, _mm256_setzero_ps(), tiny));
+}
+#endif
+
 // Natural log, abs error ~1e-7 (x must be positive and finite).
 inline float fastLog (float x) noexcept
 {

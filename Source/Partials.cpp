@@ -66,8 +66,37 @@ int SpectralEngine::pickPeaks()
     const float* P = m2.data();
 
     // ---- 1. local maxima above the gate
+    // (task 14 run 2) The scan is 8 bins wide with AVX2. The comparisons are the same IEEE
+    // compares as the scalar loop (strictly greater on the left neighbour, greater-or-equal on
+    // the right - this is what makes the plateau centre, not both ends, a peak), so the
+    // candidate set and its ascending order are BIT-IDENTICAL; only the scanning is vectorised.
+    // The sqrt and the store stay scalar.
     int nc = 0;
-    for (int k = kLo; k <= kHi; ++k)
+    int k = kLo;
+#if defined(__AVX2__)
+    const __m256 gateV = _mm256_set1_ps (gateM2);
+    for (; k + 7 <= kHi; k += 8)
+    {
+        const __m256 left  = _mm256_loadu_ps (P + k - 1);
+        const __m256 mid   = _mm256_loadu_ps (P + k);
+        const __m256 right = _mm256_loadu_ps (P + k + 1);
+        const __m256 gtL = _mm256_cmp_ps (mid, left,  _CMP_GT_OQ);
+        const __m256 geR = _mm256_cmp_ps (mid, right, _CMP_GE_OQ);
+        const __m256 gtG = _mm256_cmp_ps (mid, gateV, _CMP_GT_OQ);
+        const __m256 ok = _mm256_and_ps (_mm256_and_ps (gtL, geR), gtG);
+        unsigned mask = static_cast<unsigned> (_mm256_movemask_ps (ok));
+        while (mask != 0u)
+        {
+            const int b = __builtin_ctz (mask);
+            const int kk = k + b;
+            candBin[static_cast<size_t> (nc)] = kk;
+            candMag[static_cast<size_t> (nc)] = std::sqrt (P[kk]);
+            ++nc;
+            mask &= mask - 1u;
+        }
+    }
+#endif
+    for (; k <= kHi; ++k)
     {
         const float v = P[k];
         if (v > P[k - 1] && v >= P[k + 1] && v > gateM2)
@@ -431,17 +460,28 @@ void SpectralEngine::updateRotors (Channel& ch, int np, const Params& p)
     const float combInvRef = 1.0f / kCombRefHz;
     constexpr float kLog2e = 1.4426950408889634f;
 
+    // (task 14 run 2) The rotor update is split into passes so the per-peak trig runs 8-wide:
+    //   A: effective frequency, hop angle, and the unit-rotor normalisation;
+    //   B: the two fastSinCos batches (rotor rotation + hop phase) and the fastAtan2 batch;
+    //   C: the per-partial state / amplitude / gate update.
+    // Every stored value follows the original scalar operation order and the SIMD helpers are
+    // bit-identical (SpectralMath.h), so the rendered audio is unchanged.
     for (int j = 0; j < np; ++j)
     {
-        const int s = pkSlot[static_cast<size_t> (j)];
-        if (s < 0) continue;
+        const size_t sj = static_cast<size_t> (j);
+        const int s = pkSlot[sj];
+        if (s < 0)
+        {
+            rotEff[sj] = 0.0f; rotAng[sj] = 0.0f; rotHop[sj] = 0.0f; rotDr[sj] = 0.0f; rotDi[sj] = 0.0f;
+            continue;
+        }
 
         // (task 03) A ghost peak has no measured phase of its own (it is a synthesised
         // copy), so its rotor free-runs at the shifted frequency: the phase lock is disabled
         // below. Without this the lock would pull the clone back onto its source's phase/freq.
-        const bool ghost = cloneOn && pkGhost[static_cast<size_t> (j)] != 0;
+        const bool ghost = cloneOn && pkGhost[sj] != 0;
 
-        const float f = pkFreq[static_cast<size_t> (j)];
+        const float f = pkFreq[sj];
         float fEff = f;
         if (needRatio)
         {
@@ -457,27 +497,122 @@ void SpectralEngine::updateRotors (Channel& ch, int np, const Params& p)
         }
 
         const float fEffC = std::clamp (fEff * invFs, 5.0f * invFs, maxC);
-        const bool born = pkBorn[static_cast<size_t> (j)] != 0;
+        const bool born = pkBorn[sj] != 0;
         const float fAvgC = born ? fEffC : 0.5f * (ch.prevEffC[static_cast<size_t> (s)] + fEffC);
         ch.prevEffC[static_cast<size_t> (s)] = fEffC;
         ch.trkFreq[static_cast<size_t> (s)] = f;
 
-        float sw, cw;
-        fastSinCos (kTwoPi * fAvgC, sw, cw);
-
+        rotEff[sj] = fEff;
+        rotAng[sj] = kTwoPi * fAvgC;
         const double cyc = static_cast<double> (fAvgC) * hop;
         const float frac = static_cast<float> (cyc - std::floor (cyc));
-        float sp, cp;
-        fastSinCos (kTwoPi * frac, sp, cp);
+        rotHop[sj] = kTwoPi * frac;
 
-        // (task 11) Reverse playback: conjugate the rotor rotation (-f) so the measured
-        // phase (which advances at -f when the playhead walks backwards) is trackable and the
-        // phase lock above stays engaged. cr/ci keep the measured (forward) convention: the
-        // rotor must reproduce the same content-referenced waveform, not its conjugate.
-        if (rev) { sw = -sw; sp = -sp; }
+        // Non-born: normalise the unit rotor state (the predicted state and the phase error
+        // below read it). Born: pass C writes the state from the measured phase.
+        if (!born)
+        {
+            float zr = bank.zr[static_cast<size_t> (s)];
+            float zi = bank.zi[static_cast<size_t> (s)];
+            const float nrm = 1.0f / std::sqrt (zr * zr + zi * zi + 1.0e-30f);
+            zr *= nrm; zi *= nrm;
+            bank.zr[static_cast<size_t> (s)] = zr;
+            bank.zi[static_cast<size_t> (s)] = zi;
+        }
+    }
 
-        const float cr = pkCr[static_cast<size_t> (j)];
-        const float ci = pkCi[static_cast<size_t> (j)];
+    // ---- B. trig batches -------------------------------------------------------------------
+#if defined(__AVX2__)
+    {
+        int j = 0;
+        for (; j + 7 < np; j += 8)
+        {
+            fastSinCos8 (rotAng.data() + j, rotSw.data() + j, rotCw.data() + j);
+            fastSinCos8 (rotHop.data() + j, rotSp.data() + j, rotCp.data() + j);
+        }
+        for (; j < np; ++j)
+        {
+            fastSinCos (rotAng[static_cast<size_t> (j)], rotSw[static_cast<size_t> (j)], rotCw[static_cast<size_t> (j)]);
+            fastSinCos (rotHop[static_cast<size_t> (j)], rotSp[static_cast<size_t> (j)], rotCp[static_cast<size_t> (j)]);
+        }
+        // (task 11) reverse playback conjugates the rotor rotation; negate the batched
+        // sin values (exact sign flip) before both the predicted state and pass C use them.
+        if (rev)
+            for (int j = 0; j < np; ++j)
+            {
+                rotSw[static_cast<size_t> (j)] = -rotSw[static_cast<size_t> (j)];
+                rotSp[static_cast<size_t> (j)] = -rotSp[static_cast<size_t> (j)];
+            }
+        // phase-error operands for the non-born peaks, then one atan2 batch
+        for (int j = 0; j < np; ++j)
+        {
+            const size_t sj = static_cast<size_t> (j);
+            const int s = pkSlot[sj];
+            if (s < 0 || pkBorn[sj] != 0) { rotDr[sj] = 0.0f; rotDi[sj] = 0.0f; continue; }
+            const float zr = bank.zr[static_cast<size_t> (s)];
+            const float zi = bank.zi[static_cast<size_t> (s)];
+            const float cp = rotCp[sj], sp = rotSp[sj];
+            const float cr = pkCr[sj], ci = pkCi[sj];
+            const float pr = zr * cp - zi * sp;
+            const float pi = zr * sp + zi * cp;
+            rotDr[sj] = cr * pr + ci * pi;
+            rotDi[sj] = ci * pr - cr * pi;
+        }
+        int j2 = 0;
+        for (; j2 + 7 < np; j2 += 8)
+            fastAtan2x8 (rotDi.data() + j2, rotDr.data() + j2, rotE.data() + j2);
+        for (; j2 < np; ++j2)
+            rotE[static_cast<size_t> (j2)] = fastAtan2 (rotDi[static_cast<size_t> (j2)], rotDr[static_cast<size_t> (j2)]);
+    }
+#else
+    for (int j = 0; j < np; ++j)
+    {
+        const size_t sj = static_cast<size_t> (j);
+        fastSinCos (rotAng[sj], rotSw[sj], rotCw[sj]);
+        fastSinCos (rotHop[sj], rotSp[sj], rotCp[sj]);
+    }
+    if (rev)
+        for (int j = 0; j < np; ++j)
+        {
+            rotSw[static_cast<size_t> (j)] = -rotSw[static_cast<size_t> (j)];
+            rotSp[static_cast<size_t> (j)] = -rotSp[static_cast<size_t> (j)];
+        }
+    for (int j = 0; j < np; ++j)
+    {
+        const size_t sj = static_cast<size_t> (j);
+        const int s = pkSlot[sj];
+        rotE[sj] = 0.0f;
+        if (s >= 0 && pkBorn[sj] == 0)
+        {
+            const float zr = bank.zr[static_cast<size_t> (s)];
+            const float zi = bank.zi[static_cast<size_t> (s)];
+            const float cp = rotCp[sj], sp = rotSp[sj];
+            const float cr = pkCr[sj], ci = pkCi[sj];
+            const float pr = zr * cp - zi * sp;
+            const float pi = zr * sp + zi * cp;
+            rotE[sj] = fastAtan2 (ci * pr - cr * pi, cr * pr + ci * pi);
+        }
+    }
+#endif
+
+    // ---- C. per-partial state, phase lock, ramp -------------------------------------------
+    for (int j = 0; j < np; ++j)
+    {
+        const size_t sj = static_cast<size_t> (j);
+        const int s = pkSlot[sj];
+        if (s < 0) continue;
+
+        const bool ghost = cloneOn && pkGhost[sj] != 0;
+        const bool born = pkBorn[sj] != 0;
+
+        // (task 11) Reverse playback: the conjugated rotor sin values were applied to the
+        // batches in pass B, so the phase lock and the born state see the same values as the
+        // scalar original. cr/ci keep the measured (forward) convention.
+        const float sw = rotSw[sj], cw = rotCw[sj];
+        const float sp = rotSp[sj], cp = rotCp[sj];
+
+        const float cr = pkCr[sj];
+        const float ci = pkCi[sj];
 
         float rr, ri;
         if (born)
@@ -489,20 +624,7 @@ void SpectralEngine::updateRotors (Channel& ch, int np, const Params& p)
         }
         else
         {
-            float zr = bank.zr[static_cast<size_t> (s)];
-            float zi = bank.zi[static_cast<size_t> (s)];
-            const float nrm = 1.0f / std::sqrt (zr * zr + zi * zi + 1.0e-30f);
-            zr *= nrm; zi *= nrm;
-            bank.zr[static_cast<size_t> (s)] = zr;
-            bank.zi[static_cast<size_t> (s)] = zi;
-
-            // predicted state at end of hop
-            const float pr = zr * cp - zi * sp;
-            const float pi = zr * sp + zi * cp;
-            // error rotation: measured * conj(predicted)
-            const float dr = cr * pr + ci * pi;
-            const float di = ci * pr - cr * pi;
-            const float e = fastAtan2 (di, dr);
+            const float e = rotE[sj];
 
             // (task 03) ghosts free-run: no phase correction (their "measured phase" is the
             // source's, which advances at the wrong rate and would pull the clone off-pitch).
@@ -515,7 +637,7 @@ void SpectralEngine::updateRotors (Channel& ch, int np, const Params& p)
         bank.rr[static_cast<size_t> (s)] = rr;
         bank.ri[static_cast<size_t> (s)] = ri;
 
-        const int eb = pkBand[static_cast<size_t> (j)];
+        const int eb = pkBand[sj];
         // (task 05b) Spectral-gate gain for this slot: one-pole towards this frame's
         // strong/weak target. A birth starts at its own target (attacks are not faded in);
         // a tracked partial's gain is smeared over kGateSmearSeconds (a gated tone leaves a
@@ -524,12 +646,12 @@ void SpectralEngine::updateRotors (Channel& ch, int np, const Params& p)
         float gateG = 1.0f;
         if (gateOn)
         {
-            const float gt = pkGateTarget[static_cast<size_t> (j)];
+            const float gt = pkGateTarget[sj];
             float& gg = ch.gateGain[static_cast<size_t> (s)];
             gg = born ? gt : gg + gateSmooth * (gt - gg);
             gateG = gg;
         }
-        const float target = pkAmp[static_cast<size_t> (j)] * ch.comp
+        const float target = pkAmp[sj] * ch.comp
                              * (eb >= 0 ? envGain[static_cast<size_t> (eb)] : 1.0f) * gateG;
 
         // Amplitude ramp. Attacks always reach the target within the hop (a linear ramp, as in v4).
@@ -586,7 +708,7 @@ void SpectralEngine::updateRotors (Channel& ch, int np, const Params& p)
         // sweeps the pattern (combPhase is advanced once per hop in EngineCore.cpp).
         if (combOn)
         {
-            const float log2f = fastLog (std::max (fEff, 1.0f) * combInvRef) * kLog2e;
+            const float log2f = fastLog (std::max (rotEff[sj], 1.0f) * combInvRef) * kLog2e;
             float d = combSlope * log2f + combPhaseTerm;
             d -= kTwoPi * std::floor (d * (1.0f / kTwoPi) + 0.5f);   // principal (-pi, pi]
             float sn2, cs2;

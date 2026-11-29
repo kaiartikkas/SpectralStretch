@@ -88,6 +88,17 @@ void SpectralEngine::allocate (int fftSize)
     pkAmpMeas.assign (maxPk, 0.0f);
     // (task 05b) spectral-gate target gain per peak (step 5 -> step 8)
     pkGateTarget.assign (maxPk, 1.0f);
+    // (task 14 run 2) updateRotors trig batches
+    rotEff.assign (maxPk, 0.0f);
+    rotAng.assign (maxPk, 0.0f);
+    rotHop.assign (maxPk, 0.0f);
+    rotSw.assign (maxPk, 0.0f);
+    rotCw.assign (maxPk, 1.0f);
+    rotSp.assign (maxPk, 0.0f);
+    rotCp.assign (maxPk, 1.0f);
+    rotDr.assign (maxPk, 0.0f);
+    rotDi.assign (maxPk, 0.0f);
+    rotE.assign (maxPk, 0.0f);
     // (task 13) step-4 pass-1b leakage-correction scratch
     pkModRe.assign (static_cast<size_t> (M + 2), 0.0f);
     pkModIm.assign (static_cast<size_t> (M + 2), 0.0f);

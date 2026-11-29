@@ -451,6 +451,10 @@ private:
     std::vector<float> envFreq, envAmp;
     // (task 05b) per-peak spectral-gate target gain (step 5), consumed by updateRotors (step 8).
     std::vector<float> pkGateTarget;
+    // (task 14 run 2) updateRotors scratch: the per-peak rotor angles and their 8-wide
+    // trig results, computed in batches so the 2 fastSinCos + fastAtan2 per peak per hop
+    // run through the bit-identical SIMD versions (SpectralMath.h).
+    std::vector<float> rotEff, rotAng, rotHop, rotSw, rotCw, rotSp, rotCp, rotDr, rotDi, rotE;
 
     std::unique_ptr<Channel> chan[kMaxChannels];
 
