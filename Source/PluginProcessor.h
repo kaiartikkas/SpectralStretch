@@ -53,6 +53,10 @@ public:
     int getEngineLatencySamples() const;   // engine.getLatencySamples()
     int getBankSize() const;               // configured partial count (2..512, the `bankSize` choice)
 
+    // (task 19) One-line ASCII tooltip for a parameter ID (display metadata
+    // only; the editor applies it to the bound control and its name label).
+    static juce::String getParameterTooltip (const juce::String& parameterID);
+
     // ---- Read-only live-spectrum + playhead snapshot for the editor ----
     // (task 17, spec §3; extended in task 18, spec §4). The single
     // lock-serialised read both displays use: takes engineLock (the audio

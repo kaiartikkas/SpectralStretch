@@ -2,20 +2,21 @@
 
 #include <juce_gui_basics/juce_gui_basics.h>
 
-// UiLookAndFeel — the fresh SpectralStretch UI theme (task 18).
+// UiLookAndFeel — the fresh SpectralStretch UI theme (task 18, task 19).
 //
-// Dark, flat, large CIRCULAR rotary knobs, sharp (radius 0) combo boxes
-// and toggles. All visible text is ASCII; the labels themselves live in
-// UiEditor. Colours are the six-token palette below, used only here and
-// by the editor's own paint().
+// Dark, flat, CIRCULAR rotary knobs, sharp (radius 0) combo boxes and
+// toggles. All visible text is ASCII; the labels themselves live in
+// UiEditor. Task 19: the normal accent is MAGENTA; the small/niche dials
+// use a WHITE accent instead. There is no green in the theme.
 namespace UiTheme
 {
-    const juce::Colour bg     (0xff1b1b1e);   // editor background
-    const juce::Colour panel  (0xff242428);   // control fill
-    const juce::Colour line   (0xff3c3c44);   // borders / tracks
-    const juce::Colour text   (0xffe7e7ea);   // labels / values
-    const juce::Colour muted  (0xff8b8b94);   // captions / units
-    const juce::Colour accent (0xff7bd34f);   // the one accent: value / live
+    const juce::Colour bg          (0xff1b1b1e);   // editor background
+    const juce::Colour panel       (0xff242428);   // control fill
+    const juce::Colour line        (0xff3c3c44);   // borders / tracks
+    const juce::Colour text        (0xffe7e7ea);   // labels / values
+    const juce::Colour muted       (0xff8b8b94);   // captions / units
+    const juce::Colour accent      (0xffe23bd0);   // magenta: normal knobs / arcs / playhead
+    const juce::Colour accentWhite (0xffffffff);   // white: small/niche dials only
 }
 
 class UiLookAndFeel : public juce::LookAndFeel_V4

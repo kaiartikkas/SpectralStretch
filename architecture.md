@@ -87,11 +87,11 @@ are the test tools):
 | `run_tests.cpp` | Offline test tool + WAV renderer (no JUCE) | `renderNew` / `renderOld` (v4 is CLI-only), `renderCustom` (mono/seed probes), `runJobs` (render pool), `compare`, `diffStats`, `toneDb` / `tonePhase`, `bandSnr`, `qualityEquiv`, `compareHarmonics`, `renderPrefilledReverse`, `loadBaseline` / `writeBaseline`, `check` / `checkKnown`, sections 1, 1b, 1c, 2, 3, 3b, 3c, 3d, 3e, 4, 5, 6, 7 |
 | `vst3smoke.cpp` | Headless in-process VST3 host harness (the second ctest test) | VST3 discovery → instantiate → `prepareToPlay` → 1 s render → `hasEditor() == true` → real editor create/size/paint → parameter contract |
 | `PluginProcessor.cpp/.h` | JUCE APVTS glue | APVTS params + 20 ms smoothing (15 ms for `enabled`), `prepareToPlay`, `getStateInformation` / `setStateInformation`, `timerCallback` (FFT-size swap: builds off-lock, commits under `engineLock`; task 10), `processBlock` (mix/gain/enable, holds `engineLock` for the block), `createEditor()` → `SpectralStretchEditor` |
-| `UiLookAndFeel.{h,cpp}` | (task 18) fresh theme | dark flat palette, large circular `drawRotarySlider`, sharp combo/toggle drawing |
-| `UiEditor.{h,cpp}` | (task 18) the real editor | horizontal header + whole-buffer waveform + 7-column control grid + narrow right spectrograph; one bound control per APVTS parameter (`setComponentID(paramID)`) |
+| `UiLookAndFeel.{h,cpp}` | (task 18/19) fresh theme | dark flat palette, circular `drawRotarySlider` with a per-slider accent, sharp combo/toggle drawing; normal accent **magenta**, small dials **white**, hero ring |
+| `UiEditor.{h,cpp}` | (task 18/19) the real editor | horizontal header + whole-buffer waveform + 7-column control grid + narrow right spectrograph; one bound control per APVTS parameter (`setComponentID(paramID)`); importance-sized dials + tooltips |
 | `UiWaveform.{h,cpp}` | (task 18) input history display | 20 Hz lock-serialised `getEngineSpectrumView()` snapshot; whole buffer mapped to width, no zoom state/controls |
-| `UiSpectrograph.{h,cpp}` | (task 18) right strip placeholder | stable ID `spectrograph`; geometry final, real rendering/tilt in task 19 |
-| `gui_tests.cpp` | (task 18) headless GUI contract | editor/params/types/combo-sync/geometry/no-zoom/ASCII + advisory PNG snapshots |
+| `UiSpectrograph.{h,cpp}` | (task 18) right strip placeholder | stable ID `spectrograph`; geometry final, real rendering/tilt in task 20 |
+| `gui_tests.cpp` | (task 18/19) headless GUI contract | editor/params/types/combo-sync/tooltips/hierarchy/units/geometry/no-zoom/ASCII + advisory PNG snapshots |
 
 The fork now **has** the fresh `Ui*` files above. The frozen specfreeze5 UI
 (`UiTheme`, `UiControls`, `UiEditor`, `UiSpectrum`, `UiPlayhead`) remains reference only and
@@ -685,7 +685,7 @@ for every value except `enabled`, which uses a 15 ms fade (`kEnableFadeSeconds`)
 `mix`/`gain`/`enabled` live only in the plugin (dry is `engine.delayedDry`, delayed by
 exactly the engine latency, soft-limited at knee 0.95).
 
-## 4b. Fresh UI (task 18, `Source/Ui*`)
+## 4b. Fresh UI (task 18, extended by task 19, `Source/Ui*`)
 
 The fork's editor is a **real** JUCE `AudioProcessorEditor` returned by
 `SpectralStretchAudioProcessor::createEditor()` (`hasEditor()` is `true`). It is built
@@ -701,27 +701,45 @@ from four small UI modules and adds no engine code:
   Decorrelation**, **Residual** and **Release**) are `Slider`s with a rotary style and no
   text box; Bank Size / FFT Size / Interpolation / Pluck Curve are `ComboBox`es populated
   from the choice parameter and bound with `ComboBoxAttachment`; `enabled` is a
-  `ToggleButton` with `ButtonAttachment`. Knobs are circular and 56–64 px at all supported
-  sizes (64 px at the default), drawn by `UiLookAndFeel::drawRotarySlider`.
+  `ToggleButton` with `ButtonAttachment`.
+* **Importance-sized dials (task 19).** All knobs stay circular. At the 1280x720 default:
+  **Speed** is the hero (116 px, highlighted magenta ring); **Pitch, Formant, Refractor,
+  Cutoff, Residual, Release** are large (92 px); **Phase Decorrelation, Blur, Spectral
+  Tilt, Weak/Strong, Sine Limiter, Mix, Gain, Clone** are medium (76 px); **Clone Shift,
+  Clone Spread, Comb Sweep, Comb Notches, Comb Rate, Blur Width, Blur Tension, Pluck,
+  Seed** are small (60 px) with a **white** accent. Normal accents (arcs, pointers, values,
+  playhead) are **magenta**; there is no green. At 960x540 the tiers scale down with a
+  56 px floor and stay strictly ordered, so the fixed 7-column grouping still fits without
+  clipping; `gui_tests` checks the hierarchy at the default and in-bounds geometry at all
+  three sizes.
+* **Units and tooltips (task 19).** The value line uses the parameter's own
+  `getCurrentValueAsText()` (display-only `withStringFromValueFunction` lambdas, no
+  range/default/ID/behaviour change): semitones read `0.0 st` / `+12.0 st`, Release reads
+  seconds (`0.00 s`; engine 0–1 maps to 0–1.5 s), Cutoff and Sine Limiter read `Off` at 0
+  and dB otherwise, Spectral Tilt reads `dB/oct` (6.02 × the engine power law), percentages
+  read `%`, Comb Rate reads `Hz`, and the integer parameters read as integers. Every
+  interactive control (and its name label) carries a one-line ASCII tooltip from
+  `SpectralStretchAudioProcessor::getParameterTooltip()`.
 * **Combo sync.** `ComboBoxAttachment` sets `selectedId = index + 1` from the APVTS value
   on construction and on every parameter change, so bank 512 (index 8 → ID 9) and FFT
   Auto/16384/32768 (indices 4/5/6 → IDs 5/6/7) always show the true selection.
-* **Text.** All visible labels/items are ASCII-only; the old `Plucked (bright → dull)`
-  choice name was changed to `Plucked (bright to dull)` (the arrow was the only non-ASCII
-  visible character).
+* **Text.** All visible labels/items are ASCII-only. The Pluck Curve choice strings are
+  now the short `Plucked` / `Bloom` (IDs, indices and engine behaviour unchanged).
 * **Waveform.** `UiWaveform` (stable ID `waveform`) draws the whole used input history
   returned by the processor (up to the engine's 30 s look-back horizon), mapping the
   complete buffer to the width. There are no zoom buttons, viewport or zoom state.
 * **Spectrograph.** `UiSpectrograph` (stable ID `spectrograph`) is a placeholder panel in
   this task; its final geometry and ID are fixed now. Real colour rendering and the
-  display-only tilt arrive in task 19.
+  display-only tilt arrive in task 20.
 
 `gui_tests` walks the component tree (by component ID, never display text) and hard-gates
-the editor contract, parameter binding, control types, combo sync for every value, geometry
-(in-bounds children, square knobs >= 56 px, spectrograph 10–20 % width / >= 90 % height /
-right), absence of zoom controls, and ASCII-only visible text. It renders 960x540 /
-1280x720 / 1600x900 Images and writes advisory PNG snapshots to
-`build/gui-snapshots/editor_<w>x<h>.png`; snapshots are not pixel-gated.
+the editor contract, parameter binding, control types, combo sync for every value, unit
+strings, a one-line ASCII tooltip on every interactive control, the importance hierarchy
+and accent markers, geometry (in-bounds children, square knobs >= 56 px, spectrograph
+10–20 % width / >= 90 % height / right), absence of zoom controls, and ASCII-only visible
+text. It renders 960x540 / 1280x720 / 1600x900 Images and writes advisory PNG snapshots to
+`build/gui-snapshots/editor_<w>x<h>.png` (the file is deleted first so repeated runs do not
+concatenate PNGs); snapshots are not pixel-gated.
 
 ## 5. Appendix — frozen specfreeze5 UI reference (not part of this fork)
 

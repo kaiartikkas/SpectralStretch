@@ -27,5 +27,5 @@ void UiSpectrograph::paint (juce::Graphics& g)
     g.setColour (UiTheme::muted);
     g.setFont (juce::Font (juce::FontOptions (10.0f)));
     g.drawText ("SPECTRUM", r.reduced (6, 4), juce::Justification::topLeft, false);
-    g.drawText ("TASK 19", r.reduced (6, 4), juce::Justification::bottomLeft, false);
+    g.drawText ("TASK 20", r.reduced (6, 4), juce::Justification::bottomLeft, false);
 }

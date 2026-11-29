@@ -4,7 +4,7 @@
 
 // UiSpectrograph — the narrow RIGHT strip placeholder (task 18).
 //
-// The real colour spectrograph + display tilt arrives in task 19; this
+// The real colour spectrograph + display tilt arrives in task 20; this
 // component fixes the geometry and the stable component ID now. It draws
 // a flat panel, a 1px border and an ASCII caption, so it is also a valid
 // non-blank child in the headless snapshot harness.

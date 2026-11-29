@@ -10,7 +10,7 @@ class SpectralStretchAudioProcessor;
 // Draws the ENTIRE input history snapshot returned by the processor
 // (no zoom controls, no viewport, no horizontal scroll state): the x
 // axis always maps the whole copied buffer to the component width.
-// Input is the default; the wet overlay is task 19.
+// Input is the default; the wet overlay/follow is task 20.
 //
 // Threading: a 20 Hz Timer on the message thread calls the processor's
 // lock-serialised getEngineSpectrumView(); paint() reads only the stored

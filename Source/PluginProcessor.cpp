@@ -34,6 +34,71 @@ namespace
     {
         return (index >= 0 && index < kFftChoiceCount) ? kFftSizes[index] : 0;
     }
+
+    // (task 19) Display-only value formatting. These lambdas only feed
+    // AudioProcessorParameter::getText()/getCurrentValueAsText(); they never
+    // touch the value, range, default, or the engine. Trailing zeros are
+    // trimmed so 100.0 % reads as "100 %" and 0.0 st as "0.0 st" (the unit
+    // table wants one decimal for semitones).
+    inline juce::String plainNumber (float v, int decimals)
+    {
+        auto s = juce::String (v, decimals);
+        if (s.containsChar ('.'))
+        {
+            s = s.trimCharactersAtEnd ("0");
+            s = s.trimCharactersAtEnd (".");
+        }
+        return s == "-0" ? juce::String ("0") : s;
+    }
+
+    inline juce::String signedNumber (float v, int decimals)
+    {
+        const auto s = plainNumber (std::abs (v), decimals);
+        if (v < 0.0f) return "-" + s;
+        if (v > 0.0f) return "+" + s;
+        return s;
+    }
+
+    // Fixed decimals (no trailing-zero trimming): semitones and gain keep
+    // the "0.0 st" / "+12.0 st" / "0.0 dB" shape from the unit table.
+    inline juce::String signedFixed (float v, int decimals)
+    {
+        const auto s = juce::String (std::abs (v), decimals);
+        if (v < 0.0f) return "-" + s;
+        if (v > 0.0f) return "+" + s;
+        return s;
+    }
+
+    inline juce::String percentText (float v)        { return plainNumber (v, 1) + " %"; }
+    inline juce::String signedPercentText (float v)  { return signedNumber (v, 1) + " %"; }
+    inline juce::String semitoneText (float v)       { return signedFixed (v, 1) + " st"; }
+    inline juce::String decibelText (float db)       { return juce::String (db, 1) + " dB"; }
+
+    inline juce::String cutoffText (float linearGain)
+    {
+        if (linearGain <= 0.0f)
+            return "Off";
+        return decibelText (juce::Decibels::gainToDecibels (linearGain, -100.0f));
+    }
+
+    inline juce::String limiterText (float db)
+    {
+        if (db >= -0.05f)
+            return "Off";
+        return decibelText (db);
+    }
+
+    inline juce::String releaseText (float value)
+    {
+        return juce::String (value * ss::SpectralEngine::kReleaseMaxSecs, 2) + " s";
+    }
+
+    inline juce::String tiltText (float value)
+    {
+        // The engine applies a power law amplitude^(6.02 * value), i.e. the
+        // equivalent slope in dB per octave.
+        return juce::String (6.02f * value, 1) + " dB/oct";
+    }
 }
 
 //==============================================================================
@@ -84,12 +149,14 @@ juce::AudioProcessorValueTreeState::ParameterLayout SpectralStretchAudioProcesso
     params.push_back (std::make_unique<juce::AudioParameterFloat> (
         juce::ParameterID { "speed", 1 }, "Speed (%)",
         juce::NormalisableRange<float> (-400.0f, 400.0f, 0.1f), 100.0f,
-        juce::AudioParameterFloatAttributes().withLabel ("%")));
+        juce::AudioParameterFloatAttributes().withLabel ("%")
+            .withStringFromValueFunction ([] (float v, int) { return percentText (v); })));
 
     params.push_back (std::make_unique<juce::AudioParameterFloat> (
         juce::ParameterID { "pitch", 1 }, "Pitch",
         juce::NormalisableRange<float> (-24.0f, 24.0f, 0.01f), 0.0f,
-        juce::AudioParameterFloatAttributes().withLabel ("st")));
+        juce::AudioParameterFloatAttributes().withLabel ("st")
+            .withStringFromValueFunction ([] (float v, int) { return semitoneText (v); })));
 
     // (task 02b) Formant: a spectral-ENVELOPE warp, not a frequency shift. Every partial
     // keeps its measured frequency (the note/pitch is unchanged); its amplitude is taken
@@ -100,7 +167,8 @@ juce::AudioProcessorValueTreeState::ParameterLayout SpectralStretchAudioProcesso
     params.push_back (std::make_unique<juce::AudioParameterFloat> (
         juce::ParameterID { "formantSemis", 1 }, "Formant",
         juce::NormalisableRange<float> (-12.0f, 12.0f, 0.01f), 0.0f,
-        juce::AudioParameterFloatAttributes().withLabel ("st")));
+        juce::AudioParameterFloatAttributes().withLabel ("st")
+            .withStringFromValueFunction ([] (float v, int) { return semitoneText (v); })));
 
     // (task 03) Harmonic cloning / Harmonizer: duplicate the live partial set at a fixed
     // shift with a per-clone amplitude (Clone %) and a small seeded per-clone detune
@@ -109,22 +177,26 @@ juce::AudioProcessorValueTreeState::ParameterLayout SpectralStretchAudioProcesso
     params.push_back (std::make_unique<juce::AudioParameterFloat> (
         juce::ParameterID { "cloneAmount", 1 }, "Clone (%)",
         juce::NormalisableRange<float> (0.0f, 100.0f, 0.1f), 0.0f,
-        juce::AudioParameterFloatAttributes().withLabel ("%")));
+        juce::AudioParameterFloatAttributes().withLabel ("%")
+            .withStringFromValueFunction ([] (float v, int) { return percentText (v); })));
 
     params.push_back (std::make_unique<juce::AudioParameterFloat> (
         juce::ParameterID { "cloneShift", 1 }, "Clone Shift (st)",
         juce::NormalisableRange<float> (-24.0f, 24.0f, 0.1f), 12.0f,
-        juce::AudioParameterFloatAttributes().withLabel ("st")));
+        juce::AudioParameterFloatAttributes().withLabel ("st")
+            .withStringFromValueFunction ([] (float v, int) { return semitoneText (v); })));
 
     params.push_back (std::make_unique<juce::AudioParameterFloat> (
         juce::ParameterID { "cloneSpread", 1 }, "Clone Spread (%)",
         juce::NormalisableRange<float> (0.0f, 100.0f, 1.0f), 15.0f,
-        juce::AudioParameterFloatAttributes().withLabel ("%")));
+        juce::AudioParameterFloatAttributes().withLabel ("%")
+            .withStringFromValueFunction ([] (float v, int) { return percentText (v); })));
 
     params.push_back (std::make_unique<juce::AudioParameterFloat> (
         juce::ParameterID { "refractor", 1 }, "Refractor",
         juce::NormalisableRange<float> (0.0f, 100.0f, 0.1f), 0.0f,
-        juce::AudioParameterFloatAttributes().withLabel ("%")));
+        juce::AudioParameterFloatAttributes().withLabel ("%")
+            .withStringFromValueFunction ([] (float v, int) { return percentText (v); })));
 
     params.push_back (std::make_unique<juce::AudioParameterInt> (
         juce::ParameterID { "seed", 1 }, "Seed", 0, 999999, 42));
@@ -135,18 +207,21 @@ juce::AudioProcessorValueTreeState::ParameterLayout SpectralStretchAudioProcesso
     params.push_back (std::make_unique<juce::AudioParameterFloat> (
         juce::ParameterID { "mix", 1 }, "Mix",
         juce::NormalisableRange<float> (0.0f, 100.0f, 0.1f), 100.0f,
-        juce::AudioParameterFloatAttributes().withLabel ("%")));
+        juce::AudioParameterFloatAttributes().withLabel ("%")
+            .withStringFromValueFunction ([] (float v, int) { return percentText (v); })));
 
     params.push_back (std::make_unique<juce::AudioParameterFloat> (
         juce::ParameterID { "gain", 1 }, "Gain",
         juce::NormalisableRange<float> (-24.0f, 24.0f, 0.1f), 0.0f,
-        juce::AudioParameterFloatAttributes().withLabel ("dB")));
+        juce::AudioParameterFloatAttributes().withLabel ("dB")
+            .withStringFromValueFunction ([] (float v, int) { return signedFixed (v, 1) + " dB"; })));
 
     // New: adds band-shaped noise for everything the sine bank does not cover.
     params.push_back (std::make_unique<juce::AudioParameterFloat> (
         juce::ParameterID { "residual", 1 }, "Residual (%)",
         juce::NormalisableRange<float> (0.0f, 100.0f, 0.1f), 0.0f,
-        juce::AudioParameterFloatAttributes().withLabel ("%")));
+        juce::AudioParameterFloatAttributes().withLabel ("%")
+            .withStringFromValueFunction ([] (float v, int) { return percentText (v); })));
 
     // (task 05b) 16384/32768 added (32768 = the reference's maximum stable size). Auto stays
     // at index 4 so old saved states keep their meaning: 0-3 = 1024..8192, 4 = Auto,
@@ -164,7 +239,8 @@ juce::AudioProcessorValueTreeState::ParameterLayout SpectralStretchAudioProcesso
     params.push_back (std::make_unique<juce::AudioParameterFloat> (
         juce::ParameterID { "release", 1 }, "Partial Release",
         juce::NormalisableRange<float> (0.0f, 1.0f, 0.01f), 0.0f,
-        juce::AudioParameterFloatAttributes().withLabel ("")));
+        juce::AudioParameterFloatAttributes().withLabel ("s")
+            .withStringFromValueFunction ([] (float v, int) { return releaseText (v); })));
 
     // (task 08) Pluck / per-harmonic decay (report §2.7): the partial release time becomes a
     // function of the partial's rank. Plucked makes the high partials decay first ("bright
@@ -174,10 +250,11 @@ juce::AudioProcessorValueTreeState::ParameterLayout SpectralStretchAudioProcesso
     params.push_back (std::make_unique<juce::AudioParameterFloat> (
         juce::ParameterID { "pluckAmount", 1 }, "Pluck (%)",
         juce::NormalisableRange<float> (0.0f, 100.0f, 1.0f), 0.0f,
-        juce::AudioParameterFloatAttributes().withLabel ("%")));
+        juce::AudioParameterFloatAttributes().withLabel ("%")
+            .withStringFromValueFunction ([] (float v, int) { return percentText (v); })));
     params.push_back (std::make_unique<juce::AudioParameterChoice> (
         juce::ParameterID { "pluckCurve", 1 }, "Pluck Curve",
-        juce::StringArray { "Plucked (bright to dull)", "Bloom (highs ring)" }, 0));
+        juce::StringArray { "Plucked", "Bloom" }, 0));
 
     // (task 05b) Spectral gate (SpectralSuite-style): replaces the old floor + loudness
     // gates. Cutoff 0 = OFF (exact no-op; the reference's 0.6 is deliberately not used so the
@@ -191,14 +268,13 @@ juce::AudioProcessorValueTreeState::ParameterLayout SpectralStretchAudioProcesso
             juce::ParameterID { "cutoff", 1 }, "Cutoff",
             cutoffRange, 0.0f,
             juce::AudioParameterFloatAttributes().withLabel ("dB")
-                .withStringFromValueFunction ([] (float v, int) {
-                    return juce::Decibels::toString (juce::Decibels::gainToDecibels (v), 1, -100.0f, false);
-                })));
+                .withStringFromValueFunction ([] (float v, int) { return cutoffText (v); })));
     }
     params.push_back (std::make_unique<juce::AudioParameterFloat> (
         juce::ParameterID { "balance", 1 }, "Weak/Strong Balance",
         juce::NormalisableRange<float> (0.0f, 1.0f, 0.0f), 0.5f,
-        juce::AudioParameterFloatAttributes().withLabel ("")));
+        juce::AudioParameterFloatAttributes().withLabel ("%")
+            .withStringFromValueFunction ([] (float v, int) { return percentText (v * 100.0f); })));
 
     // (task 05) Spectral comb / per-band phaser: a per-partial, frequency-dependent phase
     // offset (not a time-domain delay). Sweep = depth (0 % = exact no-op); Notches = comb
@@ -207,13 +283,15 @@ juce::AudioProcessorValueTreeState::ParameterLayout SpectralStretchAudioProcesso
     params.push_back (std::make_unique<juce::AudioParameterFloat> (
         juce::ParameterID { "combSweep", 1 }, "Comb Sweep (%)",
         juce::NormalisableRange<float> (0.0f, 100.0f, 1.0f), 0.0f,
-        juce::AudioParameterFloatAttributes().withLabel ("%")));
+        juce::AudioParameterFloatAttributes().withLabel ("%")
+            .withStringFromValueFunction ([] (float v, int) { return percentText (v); })));
     params.push_back (std::make_unique<juce::AudioParameterInt> (
         juce::ParameterID { "combNotches", 1 }, "Comb Notches", 1, 16, 2));
     params.push_back (std::make_unique<juce::AudioParameterFloat> (
         juce::ParameterID { "combRate", 1 }, "Comb Rate (Hz)",
         juce::NormalisableRange<float> (0.0f, 10.0f, 0.05f), 0.0f,
-        juce::AudioParameterFloatAttributes().withLabel ("Hz")));
+        juce::AudioParameterFloatAttributes().withLabel ("Hz")
+            .withStringFromValueFunction ([] (float v, int) { return juce::String (v, 2) + " Hz"; })));
 
     // (task 07) Harmonic blur (report §2.6): distribute each partial's energy across the live
     // peaks within a frequency-proportional width w·f (so the smear is "one harmonic wide" in
@@ -223,23 +301,27 @@ juce::AudioProcessorValueTreeState::ParameterLayout SpectralStretchAudioProcesso
     params.push_back (std::make_unique<juce::AudioParameterFloat> (
         juce::ParameterID { "blurAmount", 1 }, "Blur (%)",
         juce::NormalisableRange<float> (0.0f, 100.0f, 1.0f), 0.0f,
-        juce::AudioParameterFloatAttributes().withLabel ("%")));
+        juce::AudioParameterFloatAttributes().withLabel ("%")
+            .withStringFromValueFunction ([] (float v, int) { return percentText (v); })));
     params.push_back (std::make_unique<juce::AudioParameterInt> (
         juce::ParameterID { "blurWidth", 1 }, "Blur Width (harmonics)", 1, 8, 2));
     params.push_back (std::make_unique<juce::AudioParameterFloat> (
         juce::ParameterID { "blurTension", 1 }, "Blur Tension",
         juce::NormalisableRange<float> (-1.0f, 1.0f, 0.01f), 0.0f,
-        juce::AudioParameterFloatAttributes().withLabel ("")));
+        juce::AudioParameterFloatAttributes().withLabel ("%")
+            .withStringFromValueFunction ([] (float v, int) { return signedPercentText (v * 100.0f); })));
 
     params.push_back (std::make_unique<juce::AudioParameterFloat> (
         juce::ParameterID { "spectralTilt", 1 }, "Spectral Tilt",
         juce::NormalisableRange<float> (-2.0f, 2.0f, 0.01f), 0.0f,
-        juce::AudioParameterFloatAttributes().withLabel ("")));
+        juce::AudioParameterFloatAttributes().withLabel ("dB/oct")
+            .withStringFromValueFunction ([] (float v, int) { return tiltText (v); })));
 
     params.push_back (std::make_unique<juce::AudioParameterFloat> (
         juce::ParameterID { "phaseDecorrelation", 1 }, "Phase Decorrelation",
         juce::NormalisableRange<float> (0.0f, 100.0f, 0.1f), 0.0f,
-        juce::AudioParameterFloatAttributes().withLabel ("%")));
+        juce::AudioParameterFloatAttributes().withLabel ("%")
+            .withStringFromValueFunction ([] (float v, int) { return percentText (v); })));
 
     // (task 01b) range capped at -96 dB: softLimit's 0.1x floor pushes deeper settings into
     // inaudibility with no further audible change, and the makeup gain restores the total level
@@ -248,9 +330,46 @@ juce::AudioProcessorValueTreeState::ParameterLayout SpectralStretchAudioProcesso
     params.push_back (std::make_unique<juce::AudioParameterFloat> (
         juce::ParameterID { "sineLimiterThreshold", 1 }, "Sine Limiter (dB)",
         juce::NormalisableRange<float> (-96.0f, 0.0f, 0.1f), 0.0f,
-        juce::AudioParameterFloatAttributes().withLabel ("dB")));
+        juce::AudioParameterFloatAttributes().withLabel ("dB")
+            .withStringFromValueFunction ([] (float v, int) { return limiterText (v); })));
 
     return { params.begin(), params.end() };
+}
+
+juce::String SpectralStretchAudioProcessor::getParameterTooltip (const juce::String& parameterID)
+{
+    // (task 19) One-line ASCII tooltips, display metadata only (the editor
+    // sets these on each control/label). No ID/range/default change.
+    if (parameterID == "enabled")                return "Master enable for the spectral engine.";
+    if (parameterID == "speed")                  return "Playback speed in percent (100 = original).";
+    if (parameterID == "pitch")                  return "Transpose the partials in semitones (st).";
+    if (parameterID == "formantSemis")           return "Shift the spectral envelope in semitones (st); pitch stays put.";
+    if (parameterID == "refractor")              return "Per-partial frequency refraction amount (%).";
+    if (parameterID == "release")                return "Exponential partial release time in seconds (0-1.5 s).";
+    if (parameterID == "pluckAmount")            return "Pluck depth: rank-dependent partial decay (%).";
+    if (parameterID == "pluckCurve")             return "Pluck curve: Plucked (bright to dull) or Bloom (highs ring).";
+    if (parameterID == "residual")               return "Measured residual noise layer level (%).";
+    if (parameterID == "phaseDecorrelation")     return "Randomise partial phases across the stereo field (%).";
+    if (parameterID == "cloneAmount")            return "Harmonic clone level (%).";
+    if (parameterID == "cloneShift")             return "Clone transposition in semitones (st).";
+    if (parameterID == "cloneSpread")            return "Seeded clone detune spread (%).";
+    if (parameterID == "combSweep")              return "Spectral comb depth (%).";
+    if (parameterID == "combNotches")            return "Comb cycles per octave (integer).";
+    if (parameterID == "combRate")               return "Comb sweep rate in Hz.";
+    if (parameterID == "blurAmount")             return "Harmonic blur depth (%).";
+    if (parameterID == "blurWidth")              return "Blur width in harmonics (integer).";
+    if (parameterID == "blurTension")            return "Blur direction: negative darker/down, positive brighter/up (%).";
+    if (parameterID == "cutoff")                 return "Spectral gate cutoff; Off at 0, otherwise dB.";
+    if (parameterID == "balance")                return "Weak/strong balance of the spectral gate (%).";
+    if (parameterID == "spectralTilt")           return "Spectral tilt in dB per octave.";
+    if (parameterID == "sineLimiterThreshold")   return "Sine limiter threshold; Off at 0 dB.";
+    if (parameterID == "bankSize")               return "Number of sine partials (bank size).";
+    if (parameterID == "fftSize")                return "Analysis FFT size (Auto follows the sample rate).";
+    if (parameterID == "interpolationMode")      return "Frame interpolation mode.";
+    if (parameterID == "seed")                   return "Determinism seed for clone spread and decorrelation.";
+    if (parameterID == "mix")                    return "Dry/wet mix (%).";
+    if (parameterID == "gain")                   return "Output gain in dB.";
+    return {};
 }
 
 //==============================================================================

@@ -4,13 +4,18 @@
 namespace
 {
     constexpr int kGridColumns = 7;
-    constexpr int kMaxHeadersPerColumn = 2;
-    constexpr int kMaxCellsPerColumn = 5;
     constexpr int kHeaderHeight = 10;
     constexpr int kNameHeight = 11;
     constexpr int kValueHeight = 11;
     constexpr int kMinKnob = 56;
-    constexpr int kMaxKnob = 64;
+    constexpr int kComboHeight = 24;
+
+    // (task 19) Base tier diameters at 1280x720 (the brief's sizes). The
+    // scale factor only shrinks them for smaller windows, never below 56.
+    constexpr int kHeroKnob   = 116;
+    constexpr int kLargeKnob  = 92;
+    constexpr int kMediumKnob = 76;
+    constexpr int kSmallKnob  = 60;
 }
 
 SpectralStretchEditor::SpectralStretchEditor (SpectralStretchAudioProcessor& p)
@@ -83,25 +88,72 @@ juce::String SpectralStretchEditor::shortName (const juce::String& id)
     return id;
 }
 
+SpectralStretchEditor::Tier SpectralStretchEditor::tierFor (const juce::String& id)
+{
+    // (task 19) Importance hierarchy: hero, large, medium, small (white accent).
+    if (id == "speed")               return Tier::hero;
+
+    if (id == "pitch" || id == "formantSemis" || id == "refractor"
+        || id == "cutoff" || id == "residual" || id == "release")
+        return Tier::large;
+
+    if (id == "phaseDecorrelation" || id == "blurAmount" || id == "spectralTilt"
+        || id == "balance" || id == "sineLimiterThreshold" || id == "mix"
+        || id == "gain" || id == "cloneAmount")
+        return Tier::medium;
+
+    return Tier::small;
+}
+
+int SpectralStretchEditor::knobSizeFor (Tier tier, float scale)
+{
+    const auto scaled = [scale] (int base)
+    {
+        return juce::jmax (kMinKnob, juce::roundToInt ((float) base * scale));
+    };
+
+    // Keep the hierarchy strictly ordered even when the floor (56 px) is
+    // reached by the small tier at the 960x540 minimum.
+    const int small  = scaled (kSmallKnob);
+    const int medium = juce::jmax (small + 4, scaled (kMediumKnob));
+    const int large  = juce::jmax (medium + 6, scaled (kLargeKnob));
+    const int hero   = juce::jmax (large + 10, scaled (kHeroKnob));
+
+    switch (tier)
+    {
+        case Tier::hero:   return hero;
+        case Tier::large:  return large;
+        case Tier::medium: return medium;
+        case Tier::small:  return small;
+    }
+    return medium;
+}
+
 SpectralStretchEditor::Cell SpectralStretchEditor::buildControl (const juce::String& paramID)
 {
     Cell cell;
+    cell.tier = tierFor (paramID);
+
     auto* param = processor.apvts.getParameter (paramID);
     jassert (param != nullptr);
     if (param == nullptr)
         return cell;
+
+    const auto tooltip = SpectralStretchAudioProcessor::getParameterTooltip (paramID);
 
     cell.name = nameLabels.add (new juce::Label());
     cell.name->setText (shortName (paramID), juce::dontSendNotification);
     cell.name->setFont (juce::Font (juce::FontOptions (11.0f)));
     cell.name->setColour (juce::Label::textColourId, UiTheme::text);
     cell.name->setJustificationType (juce::Justification::centred);
+    cell.name->setTooltip (tooltip);
     addAndMakeVisible (*cell.name);
 
     if (auto* choice = dynamic_cast<juce::AudioParameterChoice*> (param))
     {
         auto* combo = combos.add (new juce::ComboBox());
         combo->setComponentID (paramID);
+        combo->setTooltip (tooltip);
         combo->addItemList (choice->choices, 1);
         combo->setJustificationType (juce::Justification::centredLeft);
         addAndMakeVisible (*combo);
@@ -113,6 +165,7 @@ SpectralStretchEditor::Cell SpectralStretchEditor::buildControl (const juce::Str
     {
         auto* toggle = toggles.add (new juce::ToggleButton());
         toggle->setComponentID (paramID);
+        toggle->setTooltip (tooltip);
         toggle->setButtonText ({});
         addAndMakeVisible (*toggle);
         buttonAttachments.push_back (std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (
@@ -123,9 +176,30 @@ SpectralStretchEditor::Cell SpectralStretchEditor::buildControl (const juce::Str
     {
         auto* slider = sliders.add (new juce::Slider());
         slider->setComponentID (paramID);
+        slider->setTooltip (tooltip);
         slider->setSliderStyle (juce::Slider::RotaryVerticalDrag);
         slider->setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
         slider->setPopupDisplayEnabled (false, false, nullptr);
+
+        // (task 19) Normal accents are magenta; the small/niche tier is
+        // white. The hero also gets a highlighted ring. These are display
+        // properties/colours only (the LookAndFeel reads the fill colour).
+        if (cell.tier == Tier::small)
+        {
+            slider->setColour (juce::Slider::rotarySliderFillColourId, UiTheme::accentWhite);
+            slider->getProperties().set ("accent", "white");
+        }
+        else
+        {
+            slider->getProperties().set ("accent", "magenta");
+        }
+        slider->getProperties().set ("tier",
+            cell.tier == Tier::hero ? "hero"
+            : cell.tier == Tier::large ? "large"
+            : cell.tier == Tier::medium ? "medium" : "small");
+        if (cell.tier == Tier::hero)
+            slider->getProperties().set ("heroRing", true);
+
         addAndMakeVisible (*slider);
         sliderAttachments.push_back (std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (
             processor.apvts, paramID, *slider));
@@ -133,8 +207,10 @@ SpectralStretchEditor::Cell SpectralStretchEditor::buildControl (const juce::Str
 
         cell.value = valueLabels.add (new juce::Label());
         cell.value->setFont (juce::Font (juce::FontOptions (10.0f)));
-        cell.value->setColour (juce::Label::textColourId, UiTheme::accent);
+        cell.value->setColour (juce::Label::textColourId,
+                               cell.tier == Tier::small ? UiTheme::accentWhite : UiTheme::accent);
         cell.value->setJustificationType (juce::Justification::centred);
+        cell.value->setTooltip (tooltip);
         addAndMakeVisible (*cell.value);
         valueBindings.emplace_back (paramID, cell.value);
     }
@@ -188,27 +264,29 @@ void SpectralStretchEditor::layoutCell (Cell& cell, juce::Rectangle<int> r)
     if (cell.name != nullptr)
         cell.name->setBounds (r.getX() + 1, r.getY(), r.getWidth() - 2, kNameHeight);
 
-    const int knob = juce::jlimit (kMinKnob, kMaxKnob,
-                                   r.getHeight() - kNameHeight - kValueHeight - 2);
-    const int contentHeight = kNameHeight + knob + kValueHeight;
-    const int top = r.getY() + juce::jmax (0, (r.getHeight() - contentHeight) / 2);
-
-    if (cell.value != nullptr)
-        cell.value->setBounds (r.getX() + 1, top + kNameHeight + knob,
-                               r.getWidth() - 2, kValueHeight);
-
     if (auto* slider = dynamic_cast<juce::Slider*> (cell.control))
     {
-        slider->setBounds (r.getCentreX() - knob / 2, top + kNameHeight, knob, knob);
+        const int knob = knobSizeFor (cell.tier, knobScale);
+        slider->setBounds (r.getCentreX() - knob / 2, r.getY() + kNameHeight, knob, knob);
+
+        if (cell.value != nullptr)
+            cell.value->setBounds (r.getX() + 1, r.getY() + kNameHeight + knob,
+                                   r.getWidth() - 2, kValueHeight);
     }
     else if (cell.control != nullptr)
     {
-        const int controlHeight = 24;
         const int controlWidth = juce::jmax (20, r.getWidth() - 12);
         cell.control->setBounds (r.getCentreX() - controlWidth / 2,
-                                 top + kNameHeight + (knob - controlHeight) / 2,
-                                 controlWidth, controlHeight);
+                                 r.getY() + kNameHeight, controlWidth, kComboHeight);
     }
+}
+
+int SpectralStretchEditor::cellHeightFor (const Cell& cell) const
+{
+    if (dynamic_cast<juce::Slider*> (cell.control) != nullptr)
+        return kNameHeight + knobSizeFor (cell.tier, knobScale) + kValueHeight;
+
+    return kNameHeight + kComboHeight;
 }
 
 void SpectralStretchEditor::resized()
@@ -227,19 +305,22 @@ void SpectralStretchEditor::resized()
     titleLabel.setBounds (header.removeFromLeft (juce::jmin (320, header.getWidth() / 2)));
     statusLabel.setBounds (header);
 
-    const int waveformHeight = juce::jlimit (56, 140,
-                                             juce::roundToInt (getHeight() * 0.14f));
+    const int waveformHeight = juce::jlimit (52, 140,
+                                             juce::roundToInt (getHeight() * 0.11f));
     waveform.setBounds (area.removeFromTop (waveformHeight));
-    area.removeFromTop (6);
+    area.removeFromTop (4);
 
     controlsArea = area;
     const int cols = (int) columns.size();
     if (cols <= 0 || area.getWidth() <= 0 || area.getHeight() <= 0)
         return;
 
+    // (task 19) Tier diameters are exact at 1280x720. Smaller windows scale
+    // them down, with a hard 75 % floor so every knob stays >= 56 px; the
+    // 7-column grouping is unchanged, so the small tier still fits 960x540.
+    knobScale = juce::jlimit (0.75f, 1.0f, (float) area.getHeight() / 586.0f);
+
     columnWidth = area.getWidth() / cols;
-    cellHeight = juce::jmax (60, (area.getHeight() - kMaxHeadersPerColumn * kHeaderHeight)
-                                    / kMaxCellsPerColumn);
 
     for (int c = 0; c < cols; ++c)
     {
@@ -255,8 +336,9 @@ void SpectralStretchEditor::resized()
             }
             else
             {
-                layoutCell (item.cell, juce::Rectangle<int> (x, y, w, cellHeight));
-                y += cellHeight;
+                const int h = cellHeightFor (item.cell);
+                layoutCell (item.cell, juce::Rectangle<int> (x, y, w, h));
+                y += h;
             }
         }
     }

@@ -34,7 +34,7 @@ UiLookAndFeel::UiLookAndFeel()
 
 void UiLookAndFeel::drawRotarySlider (juce::Graphics& g, int x, int y, int width, int height,
                                       float sliderPos, float rotaryStartAngle,
-                                      float rotaryEndAngle, juce::Slider&)
+                                      float rotaryEndAngle, juce::Slider& slider)
 {
     const auto bounds = juce::Rectangle<int> (x, y, width, height).toFloat();
     const float diameter = juce::jmin (bounds.getWidth(), bounds.getHeight());
@@ -46,11 +46,23 @@ void UiLookAndFeel::drawRotarySlider (juce::Graphics& g, int x, int y, int width
     const float inner  = radius - rim;
     const float angle  = rotaryStartAngle + sliderPos * (rotaryEndAngle - rotaryStartAngle);
 
+    // (task 19) Each slider carries its own accent: magenta for the normal
+    // tiers, white for the small/niche dials. The hero (Speed) also carries
+    // a highlighted outer ring set by the editor as a component property.
+    const auto accent = slider.findColour (juce::Slider::rotarySliderFillColourId);
+    const bool heroRing = (bool) slider.getProperties().getWithDefault ("heroRing", false);
+
     // Flat dark disc with a sharp 1px-equivalent rim.
     g.setColour (UiTheme::panel);
     g.fillEllipse (disc);
     g.setColour (UiTheme::line);
     g.drawEllipse (disc.reduced (rim * 0.5f), rim);
+
+    if (heroRing)
+    {
+        g.setColour (accent.withAlpha (0.85f));
+        g.drawEllipse (disc.reduced (rim * 1.6f), juce::jmax (1.5f, rim * 1.1f));
+    }
 
     // Accent value arc from the start angle to the current value.
     if (inner > 2.0f)
@@ -58,7 +70,7 @@ void UiLookAndFeel::drawRotarySlider (juce::Graphics& g, int x, int y, int width
         juce::Path arc;
         arc.addCentredArc (disc.getCentreX(), disc.getCentreY(), inner, inner,
                            0.0f, rotaryStartAngle, angle, true);
-        g.setColour (UiTheme::accent);
+        g.setColour (accent);
         g.strokePath (arc, juce::PathStrokeType (juce::jmax (2.0f, diameter * 0.07f),
                                                  juce::PathStrokeType::curved,
                                                  juce::PathStrokeType::rounded));
@@ -68,7 +80,7 @@ void UiLookAndFeel::drawRotarySlider (juce::Graphics& g, int x, int y, int width
     const float pointerLength = inner * 0.72f;
     const juce::Point<float> tip (disc.getCentreX() + pointerLength * std::sin (angle),
                                   disc.getCentreY() - pointerLength * std::cos (angle));
-    g.setColour (UiTheme::text);
+    g.setColour (accent);
     g.drawLine (juce::Line<float> (disc.getCentre(), tip), juce::jmax (1.5f, diameter * 0.03f));
 }
 
