@@ -82,7 +82,8 @@ are the test tools):
 | `EngineCore.cpp` | Setup, reset, per-sample render, playhead, frame loading | `allocate`, `prepare`, `reprepare` (= build + commit), `buildFftChange` / `commitFftChange` (task 10), `autoFFTSize`, `resetSynth`, `renderSample`, `advancePlayhead`, `copyRange`, `loadFrameN` |
 | `Analysis.cpp` | Short-window + measured-residual analysis | `prepareShortAnalysis`, `prepareNoise` (fine bands, residual frame, exact complex Hann kernel), `hannKernelLut`, `shortBandPower`, `estimateNoiseShape` (view), `subtractSinusoid` (05a), `updateNoise` (step 9) |
 | `Partials.cpp` | Per-hop orchestrator, peak picking, cloning, tracking, rotor/amplitude updates | `analyseAndPrepare` (orchestrator), `pickPeaks` (steps 1–3), `appendClonePeaks` (6b), `trackPartials` (7), `updateRotors` (8) |
-| `Shaping.cpp` | The v5 artistic stages + sub-bin calibration | `buildCalibration` (task 07; task 10: 30 warm-bracketed bisection steps, ~20 ms at N=32768), `refinePeaks` (4, sub-bin + **formant envelope warp** + **harmonic blur** + sine limiter + tilt), `applySpectralGate` (5, task 05b: gate target + compensation), `envelopeLock` (6) |
+| `Shaping.cpp` | The v5 artistic stages + sub-bin calibration | `buildCalibration` (task 07; task 10: 30 warm-bracketed bisection steps, ~20 ms at N=32768), `refinePeaks` (4, sub-bin + **formant envelope warp** + **harmonic blur** + sine limiter + tilt; task 13: calls `leakageCorrect` (pass 1b) after pass 1), `applySpectralGate` (5, task 05b: gate target + compensation), `envelopeLock` (6) |
+| `Leakage.cpp` | (task 13) step-4 pass 1b: joint leakage-corrected re-estimation | `buildLongKernel` (exact periodic-Hann transform of the LONG window, `Ŵ = W/(N/2)`), `leakageCorrect` (subtract the other peaks' lobes + all images from each peak's 3 bins, re-estimate, one Jacobi step) |
 | `run_tests.cpp` | Offline test tool + WAV renderer (no JUCE) | `renderNew` / `renderOld` (v4 is CLI-only), `renderCustom` (mono/seed probes), `runJobs` (render pool), `compare`, `diffStats`, `toneDb` / `tonePhase`, `bandSnr`, `qualityEquiv`, `compareHarmonics`, `renderPrefilledReverse`, `loadBaseline` / `writeBaseline`, `check` / `checkKnown`, sections 1, 1b, 1c, 2, 3, 3b, 3c, 3d, 3e, 4, 5, 6, 7 |
 | `vst3smoke.cpp` | Headless in-process VST3 host harness (the second ctest test) | VST3 discovery → instantiate → `prepareToPlay` → 1 s render → `hasEditor()` / `createEditor()` contract → `GenericAudioProcessorEditor` (TreeView) default-UI check |
 | `PluginProcessor.cpp/.h` | JUCE APW glue | APVTS params + 20 ms smoothing (15 ms for `enabled`), `prepareToPlay`, `getStateInformation` / `setStateInformation`, `timerCallback` (FFT-size swap: builds off-lock, commits under `engineLock`; task 10), `processBlock` (mix/gain/enable, holds `engineLock` for the block), `createEditor()` → `nullptr` |
@@ -98,6 +99,7 @@ canonical — reproduced here:
 |---|---|---|---|
 | 1–3 | `pickPeaks` | `Partials.cpp` | local maxima above the gate → window-sidelobe rejection → keep the strongest `bankSize` |
 | 4 | `refinePeaks` | `Shaping.cpp` | refine freq/amp/phase (parabolic, window-centre phase); **formant envelope warp + harmonic blur + sine limiter + spectral tilt live here** |
+| 4 (pass 1b) | `leakageCorrect` | `Leakage.cpp` | (task 13) joint re-estimation: subtract the other peaks' exact Hann lobes (+ negative-frequency images) from each peak's 3 measurement bins, then re-estimate; one Jacobi step |
 | 5 | `applySpectralGate` | `Shaping.cpp` | (task 05b) spectral-gate per-peak target (`cutoff`/`balance` law) + output energy compensation `ch.comp` |
 | 6 | `envelopeLock` | `Shaping.cpp` | short-window band-energy lock (attack boost / echo cut) → per-band `envGain` |
 | 6b | `appendClonePeaks` | `Partials.cpp` | (task 03) one ghost per live peak at `cloneShift`, merged ascending; runs after step 6, before step 7 |
@@ -106,7 +108,8 @@ canonical — reproduced here:
 | 9 | `updateNoise` | `Analysis.cpp` | measured residual: input short frame − partial model (exact complex Hann kernel) → iFFT → Hann overlap-add into the ring; **(task 12)** follows pitch (spectral resample) + formant (envelope gain) with an energy match, untransformed path bit-identical; **(task 05b)** the layer is gated per bin with the same strong/weak/middle law |
 
 All steps (1–9 plus 6b) run from `analyseAndPrepare` (`Partials.cpp`) once per hop, in
-that order.
+that order. Step 4's pass 1b (`leakageCorrect`, `Leakage.cpp`) runs **inside** step 4, after its
+sub-bin measurement pass and before the formant warp/blur/tilt/limiter pass.
 Per-sample synthesis is separate: `renderSample` (`EngineCore.cpp`) renders the sine bank
 plus one ring sample per channel.
 
@@ -138,6 +141,31 @@ latency `M + hop` = 1088):
     the sinusoid phase *at the window centre* (`arg X[k] + πk`) is unchanged. The **unshaped,
     unwarped measured** amplitude is stored as `pkAmpRaw` **before** the formant warp, the
     Spectral Tilt (`Gain(f) = (f/1 kHz)^tilt`) and the Sine Limiter (task 01, below).
+    **(task 13) Pass 1b: joint leakage-corrected re-estimation (`leakageCorrect`).** The
+    three-bin estimator above treats every peak as an **isolated** windowed sinusoid, but a
+    neighbouring partial's Hann lobe reaches into the peak's three bins (−31 dB at 2.5 bins,
+    −40 dB at 3 bins). With two steady tones 68 Hz apart (N = 2048) the leakage-modulated
+    amplitude/phase estimate beats at the difference frequency and the model emits a spurious
+    sideband: wet-vs-dry SNR 43.9 dB, while the same tones far apart reconstruct at 101.6 dB.
+    After pass 1, `leakageCorrect` therefore makes the model self-consistent: for every peak it
+    subtracts the other peaks' exact complex lobes from its three measurement bins (one O(np)
+    sweep builds the model spectrum; each peak writes 7 kernel bins, and its own lobe is kept
+    apart) and re-estimates the peak with the same estimator + calibration table. The exact
+    long-window relation is the residual model's (`subtractSinusoid`, step 9) with
+    `buildLongKernel()`'s table `Ŵ(d) = W(d)/(N/2)`: a partial `(A, φ)` at `ν = f·N/fs` bins
+    contributes `(A/2)e^{iφ}e^{−iπν}Ŵ(ν−k)` (positive lobe) **plus** its conjugate image at
+    `(ν+k)`. The image reaches the positive bins only for `ν < 4` (bass near the analyser's
+    low cut), where it inflates the partial's bin 0 by up to 2× — that was **bass 30 Hz at
+    23.8 dB**; it is removed for the peak itself as well as for its neighbours. It is **one
+    Jacobi step** (all corrections use the pass-1 parameters, so the result is
+    order-independent, deterministic and L/R symmetric). Guards: a correction below 0.1 % of the
+    measurement (a well-separated peak) is an exact no-op, and a peak whose corrected profile
+    is **flat** (`den ≥ −1e−6`) is not a resolvable isolated sinusoid (an impulse frame's
+    exactly flat windowed-impulse spectrum) so it keeps its pass-1 estimate. No new control and
+    no default change: this is an estimator fix inside step 4, and it runs before the formant
+    warp/blur/tilt/limiter so all shaping sees the corrected measurement. Golden rows (task 13
+    run 2): stereo chord 32.62 → 39.88 dB (and the N=2048 chord row), bass 30 Hz 23.82 → 29.07,
+    N=1024 saw 20.39 → 20.53, N=1024 chord 9.04 → 9.08; total process CPU +8.9 %.
     **Formant = amplitude-envelope warp (task 02b; not a frequency shift).** For
     `formantSemis != 0`, every partial keeps its measured frequency (the pitch/note is
     unchanged) but takes its amplitude from the envelope sampled at `f_j/r`,
@@ -1187,6 +1215,15 @@ The suite's own "% of one core" column (16-way render pool) for the same signals
 row went **38.4 % → 6.2 %**. The live-slots-only bank render (task 10, P1-2) is worth ~25 % of
 the single-tone render on its own (1.6 % → 1.2 %); the rest is the -O3 build.
 
+**(task 13, run 2) step-4 pass-1b cost.** The joint leakage correction is O(np) per hop (a
+7-kernel-bin model sweep + 3 fastLog per peak) and only runs where a neighbour's lobe actually
+reaches a peak bin (>0.1 % of the measurement). Measured on the same harness: full-suite total
+process CPU 22.37 → 24.36 s (**+8.9 %**), wall 5.98 → 6.54 s (+9.4 %); §2 per-signal worst case
+is the 512-peak **white noise** render, 5.2 → 7.3 % of one core (+40 % relative on that
+signal), naive square 3.0 → 4.0 %, and every tonal row +0.1-0.2 points (single tones 1.0-1.2 %,
+chord 1.5 → 1.4 %). The second Jacobi step that would add ~2 dB on the chord costs ~+17 %
+total CPU, so it is parked.
+
 ## 8. Test harness reference (`run_tests.cpp`)
 
 Two modes: the synthetic suite (no args) and a CLI WAV renderer.
@@ -1423,6 +1460,46 @@ that size (~0.2–0.5 s @ 48 kHz for a 2–4 s signal), not ~20 s.
   still partially chases a genuinely unresolved distribution (the chord keeps ~0.1 dB of the
   old attenuation, well inside tolerance); a content-keyed band model would be needed for
   more.
+
+* **Fork task 13, run 2 (2026-11-29) — joint (leakage-corrected) peak re-estimation
+  (default reconstruction up, no regression).** Step 4's three-bin log-parabolic estimator
+  treats every peak as an isolated windowed sinusoid, but a close neighbour's Hann lobe
+  reaches into those three bins (−31 dB at 2.5 bins, −40 dB at 3 bins). The contaminated
+  amplitude/phase estimate then **beats at the frequency difference**: the model emits a
+  spurious sideband the input does not have. Measured directly on two steady tones 68 Hz
+  apart (N = 2048): wet-vs-dry SNR **43.9 dB**, while the same two tones 1.7 kHz apart
+  reconstruct at **101.6 dB** — so the leakage, not the tracker or the envelope lock, was the
+  error. A second, independent case: the **30 Hz** golden row (23.8 dB) was limited by the
+  partial's own **negative-frequency image** (at −ν it folds onto bins 0/1, inflating the
+  peak's bin 0 by up to 2×), which broke the sub-bin fit.
+  **Fix (`leakageCorrect`, step 4 pass 1b, called from `refinePeaks` after pass 1):** subtract
+  the *other* live peaks' exact complex lobes (`buildLongKernel`, `Ŵ = W/(N/2)` for the long
+  window) from each peak's three measurement bins, plus every peak's negative-frequency image
+  (the model contains both terms; only the peak's **own positive lobe** is kept), then
+  re-estimate with the same estimator + calibration table. One **Jacobi step** (order-
+  independent, deterministic, L/R symmetric). Guards: a correction below **0.1 %** of the
+  peak-bin measurement is an exact no-op (well-separated peaks — this is what keeps the
+  harmonic-spaced rows bit-identical), and a peak whose **corrected profile is flat**
+  (`den ≥ −1e−6`) is not a resolvable sinusoid (an impulse frame's exactly flat spectrum) and
+  keeps its pass-1 estimate. Cost: one O(np) model sweep per hop (7 kernel bins per peak), no
+  new control, no default change.
+  **Verified (§1/§1b, defaults, 48 kHz):** raised rows only — `defaults/7` stereo chord
+  **32.65 → 39.88**, `fft/2048/7` 32.65 → 39.88, `defaults/8` bass 30 Hz **23.82 → 29.07**,
+  `fft/1024/3` 20.39 → 20.53; within-tolerance improvements left at their old floor: naive
+  square 28.93 → 28.96, FFT-1024 chord 9.04 → 9.08, sample 8.96 → 8.99, noise 7.09 → 7.10,
+  clicks 12.73 → 12.73, saw 46.23/50.78/37.89 unchanged, 4096 chord unchanged. Chord per-band:
+  <300 40.8 → 47.3, 300-1k 42.4 → 49.3. Oracle **122 PASS / 0 FAIL / 0 KNOWN-ISSUE**, ctest
+  **2/2 (6.6 s)**, §3d invariants green (time shift 337.5 dB, channel swap 0, gain 320.1 dB,
+  seed 0, true mono 340.1 dB). **CPU:** full suite total process CPU (user+sys) **22.37 →
+  24.36 s (+8.9 %)**, wall 5.98 → 6.54 s (+9.4 %); worst-case per-signal §2: white noise
+  5.2 → 7.3 % of one core (512 peaks/hop), naive square 3.0 → 4.0 %, all tonal rows +0.1-0.2.
+  `specfreeze5` clean at `e1d0a3d`, installed VST3 `.so` `32637efd…` == the Release artefact.
+  **No test relaxed.** Remaining limitations: two harmonics closer than ~2 bins in one 42.6 ms
+  frame are still one merged peak (the N=1024 chord stays at 9.1 dB — that is a resolution
+  limit, not bias); a **second** Jacobi step was measured to add ~2 dB on the chord
+  (39.9 → 42.2) but doubles this step's cost (+~17 % total CPU) so it is budget-parked; and
+  the correction is skipped for flat corrected profiles, which is what leaves the clicks row
+  unchanged rather than improved.
 
 * **Fork task 10 (2026-11-29) — performance: -O3 build, split re-prepare, live-slots render.**
   The DSP shipped compiled at **-O0** (no `CMAKE_BUILD_TYPE`): the same source at -O3 is

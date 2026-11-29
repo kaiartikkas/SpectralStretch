@@ -4,6 +4,7 @@
 // (Split out of the former single-header engine; behaviour unchanged.)
 //
 //   refinePeaks()         step 4: refine freq/amp/phase, sine limiter, spectral tilt
+//                          (pass 1b: calls Leakage.cpp's leakageCorrect, task 13)
 //   applySpectralGate()   step 5: spectral gate target (SpectralSuite law) + energy comp
 //   envelopeLock()        step 6: short-window band-energy lock (attack boost / echo cut)
 //
@@ -173,6 +174,10 @@ void SpectralEngine::refinePeaks (const float* P, const float* R, const float* I
         pkCr[static_cast<size_t> (j)] = cr;
         pkCi[static_cast<size_t> (j)] = ci;
     }
+
+    // ---- pass 1b: joint (leakage-corrected) re-estimation (task 13) ------------------------
+    // A neighbour's Hann lobe biases the isolated-peak estimate (see leakageCorrect).
+    leakageCorrect (np);
 
     // ---- pass 2: formant envelope warp, tilt, limiter, energy -----------------------------
     // (task 02b) Formant = AMPLITUDE-envelope warp, never a frequency shift: each partial

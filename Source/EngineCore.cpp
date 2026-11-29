@@ -88,10 +88,20 @@ void SpectralEngine::allocate (int fftSize)
     pkAmpMeas.assign (maxPk, 0.0f);
     // (task 05b) spectral-gate target gain per peak (step 5 -> step 8)
     pkGateTarget.assign (maxPk, 1.0f);
+    // (task 13) step-4 pass-1b leakage-correction scratch
+    pkModRe.assign (static_cast<size_t> (M + 2), 0.0f);
+    pkModIm.assign (static_cast<size_t> (M + 2), 0.0f);
+    pkOwnRe.assign (3 * maxPk, 0.0f);
+    pkOwnIm.assign (3 * maxPk, 0.0f);
+    pk2Freq.assign (maxPk, 0.0f);
+    pk2Amp.assign (maxPk, 0.0f);
+    pk2Cr.assign (maxPk, 0.0f);
+    pk2Ci.assign (maxPk, 0.0f);
 
     buildCalibration();      // step-4 sub-bin tables (task 07) — N-dependent, one-shot; task 10:
                              // 30 warm-bracketed bisection steps, ~20 ms at N = 32768 (was
                              // ~32 ms at 50 steps; see Shaping.cpp and architecture.md §7)
+    buildLongKernel();       // (task 13) step-4 pass-1b leakage-correction kernel (long window)
 
     prepareShortAnalysis();
     prepareNoise();

@@ -327,12 +327,14 @@ private:
 
     // Shaping.cpp
     void refinePeaks (const float* P, const float* R, const float* I, int np, const Params& p, float& ePart);
+    void leakageCorrect (int np);   // (task 13) step 4 pass 1b: joint (leakage-corrected) re-estimation
     void buildCalibration();   // step 4: inverts the biased 3-bin sub-bin fit (task 07); called from allocate()
     void applySpectralGate (Channel& ch, const float* P, int np, float ePart, const Params& p);
     void envelopeLock (Channel& ch, double center, int np, const Params& p);
 
     // Analysis.cpp
     float hannKernelLut (float d) const noexcept;
+    void buildLongKernel();   // (task 13) exact periodic-Hann transform W(d)/(N/2) for the long window
     void shortBandPower (const Channel& ch, double center, float* out, Interp interp = Interp::cubic);
     void estimateNoiseShape (Channel& ch, int np);
     // (task 05a) Subtract one sinusoid's complex Hann-lobe spectrum from a spectrum of length n
@@ -415,6 +417,13 @@ private:
     // (task 12) scratch for the frequency-scaled residual spectrum (pitch/formant follow)
     std::vector<float> nsTmpRe, nsTmpIm;
     std::vector<float> kernRe, kernIm;   // exact discrete Hann transform (residual model)
+    // (task 13) exact periodic-Hann transform W(d)/(N/2) for the LONG window, used by the
+    // step-4 pass-1b leakage correction (the residual's kernRe/kernIm are tabulated for nsN).
+    std::vector<float> kernNRe, kernNIm;
+    // (task 13) step-4 pass-1b scratch: the model spectrum (bin-indexed), every peak's own lobe at its
+    // 3 measurement bins (3 per peak), and the corrected peak parameters (Jacobi output).
+    std::vector<float> pkModRe, pkModIm, pkOwnRe, pkOwnIm;
+    std::vector<float> pk2Freq, pk2Amp, pk2Cr, pk2Ci;
     // (task 05a) pre-gate measured partial amplitudes (the residual's model).
     std::vector<float> pkAmpMeas;
     // (task 12) the measured model envelope (pkFreq, pkAmpMeas of the non-ghost peaks),

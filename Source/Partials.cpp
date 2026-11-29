@@ -7,6 +7,7 @@
 // The per-hop pipeline (steps 1..9) is one method per step:
 //   1-3 pickPeaks()            Partials.cpp
 //   4   refinePeaks()          Shaping.cpp (sine limiter, spectral tilt live here)
+//   4p  leakageCorrect()       Leakage.cpp (task 13: pass 1b, joint leakage-corrected re-estimation)
 //   5   applySpectralGate()    Shaping.cpp (spectral gate target + energy compensation)
 //   6   envelopeLock()         Shaping.cpp (short-window energy lock)
 //   6b  appendClonePeaks()     Partials.cpp (task 03: clone ghost peaks, slot-budgeted)

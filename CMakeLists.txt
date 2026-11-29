@@ -59,7 +59,8 @@ target_sources(SpectralStretch6
         Source/EngineCore.cpp
         Source/Analysis.cpp
         Source/Partials.cpp
-        Source/Shaping.cpp)
+        Source/Shaping.cpp
+        Source/Leakage.cpp)
 
 target_compile_definitions(SpectralStretch6
     PUBLIC
@@ -115,7 +116,8 @@ if(SPECTRALSTRETCH_BUILD_TESTS)
         Source/EngineCore.cpp
         Source/Analysis.cpp
         Source/Partials.cpp
-        Source/Shaping.cpp)
+        Source/Shaping.cpp
+        Source/Leakage.cpp)
     target_link_libraries(SpectralStretch6Tests
         PRIVATE
             Threads::Threads)
@@ -149,7 +151,8 @@ if(SPECTRALSTRETCH_BUILD_TESTS)
         Source/EngineCore.cpp
         Source/Analysis.cpp
         Source/Partials.cpp
-        Source/Shaping.cpp)
+        Source/Shaping.cpp
+        Source/Leakage.cpp)
     target_compile_definitions(vst3smoke
         PRIVATE
             JUCE_WEB_BROWSER=0
