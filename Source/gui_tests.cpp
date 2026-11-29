@@ -3073,6 +3073,374 @@ int main()
     }
 
     //======================================================================
+    // 9c. Task 32 — spectrograph trace continuity (Harmor-style traces).
+    //     Display only: a fast swept vibrato must be one connected thin trace
+    //     that follows renderFreq, the engine's interpolation mode must be
+    //     honoured, and nothing here writes an audio parameter.
+    restoreDefaults();
+    editor->setSize (1120, 640);
+    setTiltTo (0.0f);
+    setBiasTo (0.0f);
+    setSpeedTo (2);
+    setValue ("pitch", 0.0f);
+    paintToImage (*spec);
+
+    auto setInterpTo = [&] (int index) { setValue ("interpolationMode", (float) index); };
+
+    // One display tick of a phase-continuous 20 Hz -> 20 kHz log sweep with a
+    // 1 Hz vibrato of +/- `vibSemis` semitones. `t` is absolute sweep time.
+    double sweepClock = 0.0;
+    auto processSweepChunk = [&] (double seconds, float vibSemis, float amp,
+                                  double sweepDuration)
+    {
+        const double twoPi = juce::MathConstants<double>::twoPi;
+        const int blocks = (int) ((seconds * kTestSampleRate) / (double) kTestBlock);
+        juce::AudioBuffer<float> buf (2, kTestBlock);
+        juce::MidiBuffer midi;
+        for (int b = 0; b < blocks; ++b)
+        {
+            for (int i = 0; i < kTestBlock; ++i)
+            {
+                const double t = sweepClock + (double) i / kTestSampleRate;
+                const double u = juce::jlimit (0.0, 1.0, t / sweepDuration);
+                const double baseHz = 20.0 * std::pow (1000.0, u);
+                const double hz = baseHz * std::exp2 ((double) vibSemis / 12.0
+                                                      * std::sin (twoPi * 1.0 * t));
+                const float s = amp * (float) std::sin (phase);
+                phase += twoPi * hz / kTestSampleRate;
+                buf.setSample (0, i, s);
+                buf.setSample (1, i, s);
+            }
+            phase = std::fmod (phase, twoPi);
+            proc.processBlock (buf, midi);
+        }
+        sweepClock += (double) blocks * (double) kTestBlock / kTestSampleRate;
+    };
+
+    // A column's lit interval and the number of separate lit runs in it.
+    auto columnProfile = [&] (int x, int& top, int& bottom, int& runs)
+    {
+        const auto& img = spec->getTrailImage();
+        top = -1; bottom = -1; runs = 0;
+        if (! img.isValid() || x < 0 || x >= img.getWidth())
+            return false;
+        bool inRun = false;
+        for (int y = 0; y < img.getHeight(); ++y)
+        {
+            const bool lit = maxChannelDifference (img.getPixelAt (x, y), baseColour) > 2;
+            if (lit)
+            {
+                if (top < 0) top = y;
+                bottom = y;
+                if (! inRun) ++runs;
+            }
+            inRun = lit;
+        }
+        return top >= 0;
+    };
+    auto countEmptyColumns = [&] (int nCols)
+    {
+        const int x0 = juce::jmax (0, spec->getTrailWidth() - nCols);
+        int empty = 0;
+        for (int x = x0; x < spec->getTrailWidth(); ++x)
+        {
+            int top = -1, bottom = -1, runs = 0;
+            if (! columnProfile (x, top, bottom, runs)) ++empty;
+        }
+        return empty;
+    };
+    // Adjacent lit columns whose vertical extents do not meet: the stepped
+    // (Off) trace leaves these; a connected trace has none.
+    auto countSeparatedColumns = [&] (int nCols)
+    {
+        const int x0 = juce::jmax (0, spec->getTrailWidth() - nCols);
+        int separated = 0, prevTop = -1, prevBottom = -1;
+        bool havePrev = false;
+        for (int x = x0; x < spec->getTrailWidth(); ++x)
+        {
+            int top = -1, bottom = -1, runs = 0;
+            if (! columnProfile (x, top, bottom, runs)) { havePrev = false; continue; }
+            if (havePrev && (top > prevBottom + 1 || prevTop > bottom + 1))
+                ++separated;
+            prevTop = top; prevBottom = bottom; havePrev = true;
+        }
+        return separated;
+    };
+    // Rows at (nearly) the core level: a thin trace has 1-2, a solid block more.
+    auto coreRows = [&] (int x)
+    {
+        const auto& img = spec->getTrailImage();
+        if (! img.isValid() || x < 0 || x >= img.getWidth())
+            return 0;
+        float maxLum = 0.0f;
+        for (int y = 0; y < img.getHeight(); ++y)
+        {
+            const auto p = img.getPixelAt (x, y);
+            if (maxChannelDifference (p, baseColour) > 2)
+                maxLum = juce::jmax (maxLum, p.getPerceivedBrightness());
+        }
+        int n = 0;
+        for (int y = 0; y < img.getHeight(); ++y)
+            if (img.getPixelAt (x, y).getPerceivedBrightness() >= 0.6f * maxLum)
+                ++n;
+        return n;
+    };
+    auto imageDifference = [&] (const juce::Image& a, const juce::Image& b, int nCols)
+    {
+        if (! a.isValid() || ! b.isValid()
+            || a.getWidth() != b.getWidth() || a.getHeight() != b.getHeight())
+            return -1;
+        const int x0 = juce::jmax (0, a.getWidth() - nCols);
+        int n = 0;
+        for (int x = x0; x < a.getWidth(); ++x)
+            for (int y = 0; y < a.getHeight(); ++y)
+                if (maxChannelDifference (a.getPixelAt (x, y), b.getPixelAt (x, y)) > 8)
+                    ++n;
+        return n;
+    };
+    auto correlation = [] (const std::vector<float>& a, const std::vector<float>& b,
+                           int& usedOut, float& maxErrOut)
+    {
+        double ma = 0.0, mb = 0.0;
+        int n = 0;
+        maxErrOut = 0.0f;
+        const size_t count = juce::jmin (a.size(), b.size());
+        for (size_t i = 0; i < count; ++i)
+            if (a[i] >= 0.0f && b[i] >= 0.0f)
+            {
+                ma += a[i]; mb += b[i]; ++n;
+                maxErrOut = juce::jmax (maxErrOut, std::abs (a[i] - b[i]));
+            }
+        usedOut = n;
+        if (n < 4) return 0.0f;
+        ma /= n; mb /= n;
+        double sab = 0.0, saa = 0.0, sbb = 0.0;
+        for (size_t i = 0; i < count; ++i)
+            if (a[i] >= 0.0f && b[i] >= 0.0f)
+            {
+                const double da = a[i] - ma, db = b[i] - mb;
+                sab += da * db; saa += da * da; sbb += db * db;
+            }
+        if (saa <= 0.0 || sbb <= 0.0) return 0.0f;
+        return (float) (sab / std::sqrt (saa * sbb));
+    };
+
+    // ---- 32/1: the user's stress test (20 Hz -> 20 kHz with a 1 Hz vibrato)
+    //      is one connected trace that follows the engine's renderFreq. ------
+    struct StressResult
+    {
+        std::vector<int> pixRows;      // brightest row, height above the bottom
+        std::vector<float> refRows;    // rowForHz(renderFreq of the strongest partial)
+        std::vector<float> hz;         // renderFreq of the strongest partial
+    };
+    auto runStress = [&] (int interpIndex, int ticks, double seconds) -> StressResult
+    {
+        StressResult r;
+        setInterpTo (interpIndex);
+        proc.prepareToPlay (kTestSampleRate, kTestBlock);
+        sweepClock = 0.0;
+        for (int i = 0; i < ticks; ++i)
+        {
+            processSweepChunk (0.05, 3.0f, 0.5f, seconds);
+            spec->advanceTrail();
+
+            const auto view = proc.getEngineSpectrumView();
+            float bestAmp = -1.0f, bestHz = 0.0f;
+            for (const auto& ch : view.channels)
+                for (const auto& p : ch.partials)
+                {
+                    const float hz = p.renderFreq > 0.0f ? p.renderFreq : p.freq;
+                    if (p.amp > bestAmp) { bestAmp = p.amp; bestHz = hz; }
+                }
+            int row = -1, h = 0;
+            latestTrailTick (row, h);
+            r.pixRows.push_back (h > 0 && row >= 0 ? h - 1 - row : -1);
+            r.refRows.push_back (bestHz > 0.0f
+                                     ? (float) (h - 1 - spec->rowForHz ((double) bestHz))
+                                     : -1.0f);
+            r.hz.push_back (bestHz);
+        }
+        paintToImage (*spec);
+        return r;
+    };
+
+    const int kStressTicks = 40;          // 2 s of audio
+    const double kStressSeconds = 2.0;
+    const StressResult stress = runStress (1, kStressTicks, kStressSeconds);
+    const int nSweepCols = kStressTicks * spec->getScrollSpeed();
+    {
+        int used = 0;
+        float maxErr = 0.0f;
+        const std::vector<float> pix (stress.pixRows.begin(), stress.pixRows.end());
+        const float corr = correlation (pix, stress.refRows, used, maxErr);
+        const int empty = countEmptyColumns (nSweepCols);
+        int tracked = 0;
+        for (float hz : stress.hz) tracked += hz > 0.0f ? 1 : 0;
+        int oldBreaks = 0;
+        for (size_t i = 1; i < stress.hz.size(); ++i)
+            if (stress.hz[i - 1] > 0.0f && stress.hz[i] > 0.0f
+                && std::abs (std::log2 (stress.hz[i] / stress.hz[i - 1])) > 0.5)
+                ++oldBreaks;
+        std::printf ("info : task32/1 stress: %d/%d ticks tracked, %d empty columns of %d, "
+                     "row corr %.3f, max row err %.1f px, old 0.5-oct gate would break %d\n",
+                     tracked, kStressTicks, empty, nSweepCols, corr, maxErr, oldBreaks);
+        for (int i = 0; i < (int) stress.hz.size(); i += 4)
+            std::printf ("info :   tick %2d: renderFreq %8.1f Hz -> ref row %.0f, pixel row %d\n",
+                         i, (double) stress.hz[(size_t) i], (double) stress.refRows[(size_t) i],
+                         stress.pixRows[(size_t) i]);
+        check (tracked == kStressTicks,
+               "task32/1: the engine tracks every tick of the 20 Hz -> 20 kHz sweep ("
+                   + juce::String (tracked) + "/" + juce::String (kStressTicks) + ")");
+        check (empty == 0,
+               "task32/1: the 20 Hz -> 20 kHz vibrato sweep is gap-free ("
+                   + juce::String (empty) + " empty columns of "
+                   + juce::String (nSweepCols) + ")");
+        check (used >= kStressTicks - 2 && corr >= 0.95f && maxErr <= 3.0f,
+               "task32/1: the drawn trace follows renderFreq (correlation "
+                   + juce::String (corr, 3) + ", max row error "
+                   + juce::String (maxErr, 1) + " px over " + juce::String (used) + " ticks)");
+    }
+
+    // ---- 32/2: the interpolation mode is honoured. Synthetic display ticks
+    //      (no engine leakage) make the trace shape itself the gate. ---------
+    auto pushSineVibrato = [&] (int interpIndex, int ticks, double baseHz,
+                                double depthSt, double cyclesPerTick, juce::Image& imageOut)
+    {
+        setInterpTo (interpIndex);
+        paintToImage (*spec);              // sync the mode and re-render the history
+        for (int i = 0; i < ticks; ++i)
+        {
+            const double hz = baseHz * std::exp2 ((double) depthSt / 12.0
+                * std::sin (juce::MathConstants<double>::twoPi * cyclesPerTick * (double) i));
+            spec->pushTestColumn ({ { (float) hz, 0.5f } });
+        }
+        paintToImage (*spec);
+        imageOut = spec->getTrailImage().createCopy();
+    };
+    auto pushTwoPointVibrato = [&] (int interpIndex, int ticks, juce::Image& imageOut)
+    {
+        setInterpTo (interpIndex);
+        paintToImage (*spec);
+        for (int i = 0; i < ticks; ++i)
+            spec->pushTestColumn ({ { i % 2 == 0 ? 440.0f : 880.0f, 0.5f } });
+        paintToImage (*spec);
+        imageOut = spec->getTrailImage().createCopy();
+    };
+
+    const int kModeTicks = 40;
+    juce::Image imgLinear, imgCubic, imgOff;
+    pushSineVibrato (0, kModeTicks, 4000.0, 6.0, 0.12, imgLinear);
+    const int separatedLinear = countSeparatedColumns (kModeTicks * spec->getScrollSpeed());
+    pushSineVibrato (1, kModeTicks, 4000.0, 6.0, 0.12, imgCubic);
+    const int separatedCubic = countSeparatedColumns (kModeTicks * spec->getScrollSpeed());
+    pushSineVibrato (2, kModeTicks, 4000.0, 6.0, 0.12, imgOff);
+    const int separatedOffSine = countSeparatedColumns (kModeTicks * spec->getScrollSpeed());
+
+    juce::Image stepLinear, stepCubic, stepOff;
+    pushTwoPointVibrato (0, kModeTicks, stepLinear);
+    const int stepSeparatedLinear = countSeparatedColumns (kModeTicks * spec->getScrollSpeed());
+    pushTwoPointVibrato (1, kModeTicks, stepCubic);
+    const int stepSeparatedCubic = countSeparatedColumns (kModeTicks * spec->getScrollSpeed());
+    pushTwoPointVibrato (2, kModeTicks, stepOff);
+    const int stepSeparatedOff = countSeparatedColumns (kModeTicks * spec->getScrollSpeed());
+
+    const int nVibCols = kModeTicks * spec->getScrollSpeed();
+    const int diffLinearCubic = juce::jmax (imageDifference (imgLinear, imgCubic, nVibCols),
+                                            imageDifference (stepLinear, stepCubic, nVibCols));
+    const int diffLinearOff = juce::jmax (imageDifference (imgLinear, imgOff, nVibCols),
+                                          imageDifference (stepLinear, stepOff, nVibCols));
+    const int diffCubicOff = juce::jmax (imageDifference (imgCubic, imgOff, nVibCols),
+                                         imageDifference (stepCubic, stepOff, nVibCols));
+    std::printf ("info : task32/2 modes: sine vibrato separated columns linear %d / cubic %d / "
+                 "off %d; two-point one-octave linear %d / cubic %d / off %d; "
+                 "pixel diffs L-C %d, L-O %d, C-O %d\n",
+                 separatedLinear, separatedCubic, separatedOffSine,
+                 stepSeparatedLinear, stepSeparatedCubic, stepSeparatedOff,
+                 diffLinearCubic, diffLinearOff, diffCubicOff);
+    check (separatedLinear == 0 && separatedCubic == 0 && stepSeparatedLinear == 0
+               && stepSeparatedCubic == 0,
+           "task32/2: Linear and Cubic traces stay connected through the fast vibrato and a "
+           "one-octave jump (0 separated columns)");
+    check (separatedOffSine > 0 && stepSeparatedOff > 0,
+           "task32/2: Off (stepped) holds its samples and leaves visible steps ("
+               + juce::String (separatedOffSine) + " / "
+               + juce::String (stepSeparatedOff) + " separated columns) - distinct semantics");
+    check (diffLinearCubic > 200 && diffLinearOff > 200 && diffCubicOff > 200,
+           "task32/2: Linear, Cubic and Off render visibly different connections (L-C "
+               + juce::String (diffLinearCubic) + ", L-O " + juce::String (diffLinearOff)
+               + ", C-O " + juce::String (diffCubicOff) + " differing pixels)");
+
+    {
+        setInterpTo (0);
+        paintToImage (*spec);
+        const auto audioBefore = audioParamSignature();
+        paintToImage (*spec);
+        spec->advanceTrail();
+        paintToImage (*spec);
+        const auto audioAfter = audioParamSignature();
+        check (spec->getTraceInterpolation() == 0,
+               "task32/2: the trail reads the engine interpolation mode (Linear -> "
+                   + juce::String (spec->getTraceInterpolation()) + ")");
+        check (sameSignature (audioBefore, audioAfter),
+               "task32/2: drawing / advancing the trail does NOT write any audio parameter");
+        setInterpTo (1);
+        paintToImage (*spec);
+        check (spec->getTraceInterpolation() == 1,
+               "task32/2: switching to Cubic re-renders the stored history with the mode ("
+                   + juce::String (spec->getTraceInterpolation()) + ")");
+    }
+
+    // ---- 32/3: a static tone is a thin 1-2 px core with a soft glow, not a
+    //      block; the low end reaches the display floor. ---------------------
+    {
+        auto profileTone = [&] (double hz, float amp, int& top, int& bottom, int& runs,
+                                int& core, int& lit)
+        {
+            proc.prepareToPlay (kTestSampleRate, kTestBlock);
+            processSine (hz, 1.2, amp, 0);
+            for (int i = 0; i < 8; ++i) spec->advanceTrail();
+            paintToImage (*spec);
+            const int x = spec->getTrailWidth() - 1;
+            columnProfile (x, top, bottom, runs);
+            core = coreRows (x);
+            lit = top >= 0 ? bottom - top + 1 : 0;
+        };
+
+        int top = -1, bottom = -1, runs = 0, core = 0, lit = 0;
+        profileTone (1000.0, 0.5f, top, bottom, runs, core, lit);
+        std::printf ("info : task32/3 1 kHz tone: rows %d..%d (%d lit), %d core rows, %d run(s)\n",
+                     top, bottom, lit, core, runs);
+        check (lit > 0 && runs == 1 && core <= 2 && lit <= 6,
+               "task32/3: a static 1 kHz tone is a thin line (1-2 px core, "
+                   + juce::String (core) + " core rows, " + juce::String (lit)
+                   + " lit rows total)");
+
+        profileTone (100.0, 0.6f, top, bottom, runs, core, lit);
+        std::printf ("info : task32/3 100 Hz tone: rows %d..%d (%d lit), %d core rows, %d run(s)\n",
+                     top, bottom, lit, core, runs);
+        check (lit > 0 && runs == 1 && core <= 2 && lit >= 6 && lit <= 20,
+               "task32/3: a 100 Hz tone keeps a 1-2 px core (" + juce::String (core)
+                   + " core rows) inside a soft glow (" + juce::String (lit)
+                   + " lit rows), not a solid fat block");
+
+        int topL = -1, bottomL = -1, runsL = 0, coreL = 0, litL = 0;
+        profileTone (40.0, 0.6f, topL, bottomL, runsL, coreL, litL);
+        const int centreRow = topL >= 0 ? (topL + bottomL) / 2 : -1;
+        const int expectRow = spec->rowForHz (40.0);
+        const int floorRow = spec->rowForHz (20.0);
+        std::printf ("info : task32/3 40 Hz tone: centre row %d (expected %d), rows %d..%d, "
+                     "20 Hz floor row %d of %d\n",
+                     centreRow, expectRow, topL, bottomL, floorRow, spec->getTrailHeight() - 1);
+        check (litL > 0 && std::abs (centreRow - expectRow) <= 2,
+               "task32/3: a 40 Hz tone is drawn at its renderFreq row ("
+                   + juce::String (centreRow) + " vs " + juce::String (expectRow) + ")");
+        check (floorRow == spec->getTrailHeight() - 1,
+               "task32/3: the log axis reaches the display floor (20 Hz -> row "
+                   + juce::String (floorRow) + " of "
+                   + juce::String (spec->getTrailHeight() - 1) + ")");
+    }
+
+    //======================================================================
     // 10. Task 27 — the three reported waveform bugs, each with a strict
     //     data/pixel gate.
     //       (1) Follow lost the input A when the playhead was mid-history;
@@ -3528,6 +3896,93 @@ int main()
         }
         setBiasTo (0.0f);
         restoreDefaults();
+    }
+
+    // Extra snapshots (task 32): the 20 Hz -> 20 kHz stress trace, a static
+    // tone and a low-frequency tone at every required window size. Each strip
+    // must be a thin connected trace (the stress one is gated gap-free).
+    {
+        auto writeSnapshot = [&] (const juce::String& name, const juce::Image& img)
+        {
+            const auto file = dir.getChildFile (name);
+            file.deleteFile();
+            auto stream = file.createOutputStream();
+            juce::PNGImageFormat png;
+            const bool written = stream != nullptr && png.writeImageToStream (img, *stream);
+            check (written, "snapshot: wrote " + file.getFullPathName());
+            if (written)
+                std::printf ("info : snapshot %s\n", file.getFullPathName().toRawUTF8());
+        };
+        auto fillTrail = [&] (double hz, float amp, int ticks)
+        {
+            proc.prepareToPlay (kTestSampleRate, kTestBlock);
+            processSine (hz, (double) ticks * 0.05, amp, 0);
+            for (int i = 0; i < ticks; ++i) spec->advanceTrail();
+            paintToImage (*spec);
+        };
+
+        const struct { int w, h; } traceSizes[] = { { 800, 450 }, { 1120, 640 }, { 1600, 900 } };
+        for (const auto& size : traceSizes)
+        {
+            editor->setSize (size.w, size.h);
+            restoreDefaults();
+            setInterpTo (1);
+            setTiltTo (0.0f);
+            setBiasTo (0.0f);
+            setSpeedTo (2);
+            paintToImage (*spec);                       // allocate the trail at this size
+            const int ticks = spec->getTrailWidth() / 2 + 2;
+            const double secs = (double) ticks * 0.05;
+
+            proc.prepareToPlay (kTestSampleRate, kTestBlock);
+            sweepClock = 0.0;
+            for (int i = 0; i < ticks; ++i)
+            {
+                processSweepChunk (0.05, 3.0f, 0.5f, secs);
+                spec->advanceTrail();
+            }
+            paintToImage (*spec);
+            // Skip the first 40 columns: the sweep starts at 20 Hz, which the
+            // 42.6 ms analysis window cannot resolve yet (task 33 owns the low
+            // end), so the engine produces no partial there.
+            int empty = 0;
+            const int x0 = juce::jmax (0, spec->getTrailWidth()
+                                              - ticks * spec->getScrollSpeed() + 40);
+            for (int x = x0; x < spec->getTrailWidth(); ++x)
+            {
+                int top = -1, bottom = -1, runs = 0;
+                if (! columnProfile (x, top, bottom, runs)) ++empty;
+            }
+            check (empty == 0,
+                   "snapshot: the " + juce::String (size.w) + "x" + juce::String (size.h)
+                       + " stress trace is gap-free (" + juce::String (empty)
+                       + " empty columns after the 20 Hz acquisition)");
+            writeSnapshot ("editor_" + juce::String (size.w) + "x" + juce::String (size.h)
+                               + "_stress.png",
+                           renderToImage (*editor, size.w, size.h));
+
+            fillTrail (1000.0, 0.5f, ticks);
+            writeSnapshot ("editor_" + juce::String (size.w) + "x" + juce::String (size.h)
+                               + "_tone.png",
+                           renderToImage (*editor, size.w, size.h));
+
+            fillTrail (40.0, 0.6f, ticks);
+            {
+                const int x = spec->getTrailWidth() - 1;
+                int top = -1, bottom = -1, runs = 0;
+                const bool lit = columnProfile (x, top, bottom, runs);
+                check (lit && std::abs ((top + bottom) / 2 - spec->rowForHz (40.0)) <= 2,
+                       "snapshot: the " + juce::String (size.w) + "x" + juce::String (size.h)
+                           + " low-frequency trace is drawn at its 40 Hz row");
+            }
+            writeSnapshot ("editor_" + juce::String (size.w) + "x" + juce::String (size.h)
+                               + "_low.png",
+                           renderToImage (*editor, size.w, size.h));
+        }
+        setSpeedTo (2);
+        restoreDefaults();
+        editor->setSize (1120, 640);
+        paintToImage (*spec);
     }
 
     // Extra snapshot (task 24): A+B overlay with the mixed third colour and a

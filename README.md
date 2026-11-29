@@ -83,8 +83,12 @@ Three things worth knowing before you touch anything:
   together; **SPEED** (1x ... 4x, default 2x) sets how many columns scroll per tick (4x shows
   half the time of 2x). Changing any of them recolours or moves the history already on
   screen - it never resets it. On the strip, 0 dB is white, mid-level is magenta and the
-  noise floor is black; low partials are drawn fatter than high ones, and a vibrato is a
-  continuous trace rather than separated dots.
+  noise floor is black; every partial is a **thin 1-2 px line with a soft glow** (low
+  partials keep a wider, dimmer glow instead of a solid bar), and successive ticks are
+  joined into **continuously connected traces** - a fast swept vibrato is one continuous
+  curve, not a field of dots or blocks. The connection follows the engine's **Interp**
+  setting: **Linear** draws straight chords, **Cubic** a smooth Catmull-Rom curve, and
+  **Off (stepped)** holds each value (no diagonal join).
 
 Building from source, running the tests and the project layout are covered in
 [DEVELOPING.md](DEVELOPING.md). Cross-platform builds, packaging and the CI setup are in

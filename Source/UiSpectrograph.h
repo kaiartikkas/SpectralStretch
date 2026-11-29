@@ -29,12 +29,24 @@ class SpectralStretchAudioProcessor;
 //   * successive ticks are connected with a vertical segment, so a vibrato is
 //     a continuous trace, not separated dots.
 //
+// task 32 (trace continuity, Harmor-style):
+//   * every column is joined to its neighbours by a REAL antialiased line
+//     between the matched partial rows (nearest log-frequency, up to 4
+//     octaves), not by a 0.5-octave-gated vertical segment at one column;
+//   * the trace follows the engine's interpolation mode: Linear = straight
+//     chord, Cubic = Catmull-Rom through the neighbour points, Off (stepped)
+//     = hold-only, no diagonal connector;
+//   * a partial is a thin 1-2 px full-level core plus a soft low-alpha glow
+//     that keeps the absolute-bandwidth low-end thickness, instead of a solid
+//     fat block.
+//
 // Test seams (read-only display state; no audio involvement):
 //   `advanceTrail()` is the tick the timer runs — the headless tests call it to
 //   build a time history; `getTrailImage()`/`getTrailWidth()` expose the trail,
 //   `rowForHz()` and `getLastDrawnRow()` the drawn mapping; `getMarkerRow()`
 //   the log-frequency marker positions; `getDisplayTilt/Bias/ScrollSpeed()`
-//   the display-only controls.
+//   the display-only controls; `getTraceInterpolation()` the mode the trace
+//   was last drawn with.
 //
 // The controls are DISPLAY-ONLY and never write an audio parameter.
 class UiSpectrograph : public juce::Component,
@@ -51,11 +63,20 @@ public:
     float getDisplayTilt() const noexcept { return displayTilt; }      // dB/oct
     float getDisplayBias() const noexcept { return displayBias; }      // semitones
     int   getScrollSpeed() const noexcept { return scrollSpeed; }      // 1..4
+    // (task 32) The interpolation mode the trail was last drawn with:
+    // 0 = Linear, 1 = Cubic, 2 = Off (stepped). Read from the APVTS choice.
+    int   getTraceInterpolation() const noexcept { return traceInterp; }
     juce::Rectangle<int> getPlotBounds() const noexcept { return plotBounds; }
 
     // (task 24) One trail tick: pull the current engine view and push a column.
     // The 20 Hz timer calls exactly this; the headless tests call it directly.
     void advanceTrail();
+
+    // (task 32) Display-only test seam: push one synthetic trail tick from
+    // (Hz, linear amplitude) pairs. It builds the on-screen history exactly
+    // like a real tick and never touches the engine or an audio parameter;
+    // `gui_tests` uses it to gate the trace shape without engine leakage.
+    void pushTestColumn (const std::vector<std::pair<float, float>>& lines);
 
     // (task 24/28) Trail state for the hard gates.
     static constexpr int kTrailMax = 2208;   // 57.5 % of a 3840-wide window
@@ -101,8 +122,22 @@ private:
     juce::Rectangle<int> calculatePlotBounds() const;
     void ensureTrail();
     DisplayColumn makeColumn (const ss::SpectrumView& view) const;
+    // Draw one display column: its thin core + glow, plus the interpolated
+    // connector half-segments towards the previous and the next column
+    // (task 32). The four neighbours give the Cubic mode the same control
+    // points from either side of a segment, so adjacent columns meet exactly;
+    // a null `next` is the live head (linear extrapolation).
     void drawColumn (juce::Graphics&, int x, int width, int height,
-                     const DisplayColumn& column, const DisplayColumn* previous);
+                     const DisplayColumn& column,
+                     const DisplayColumn* previous,
+                     const DisplayColumn* next,
+                     const DisplayColumn* previous2,
+                     const DisplayColumn* next2);
+    // Redraw a run of stored columns from their data (the tail after a tick,
+    // or the whole history after a display change). Every column is drawn the
+    // same way, so a live tail and a later re-render are identical.
+    void drawHistoryRange (juce::Graphics&, int fromX, int count, int height);
+    void syncTraceInterpolation();
     void fillTrail (const ss::SpectrumView& view);
     void scrollAndPush (const ss::SpectrumView& view);
     void rerenderHistory();
@@ -127,6 +162,7 @@ private:
     int trailW = 0, trailH = 0;
     bool trailValid = false;
     bool trailDirty = false;          // re-render the stored history on next paint
+    bool syntheticHead = false;       // head came from pushTestColumn (test seam)
     ss::SpectrumView lastView;
 
     // One entry per displayed column, oldest first; size == trailW.
@@ -139,9 +175,11 @@ private:
     float displayTilt = 0.0f;         // dB/oct, display gain
     float displayBias = 0.0f;         // semitones, display frequency offset
     int   scrollSpeed = 2;            // columns pushed per 20 Hz tick (1..4)
+    int   traceInterp = 1;            // 0 Linear / 1 Cubic / 2 Off (task 32)
     juce::Rectangle<int> plotBounds;
     int markerRows[3] = { -1, -1, -1 };
-    std::vector<float> rowEnergy;
+    std::vector<float> colAlpha;      // per-row trace alpha scratch (task 32)
+    std::vector<float> colLevel;      // per-row level (colour) scratch
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (UiSpectrograph)
 };

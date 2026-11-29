@@ -18,6 +18,16 @@ namespace
     constexpr float kHalfWidthMin = 1.2f; // rows; keeps a high line visible
     constexpr float kHalfWidthMax = 8.0f; // rows; cap at 8 rows half-width
 
+    // (task 32) Trace rendering: a thin, fully opaque core (1-2 px), a soft
+    // low-alpha glow that follows the absolute bandwidth, and an antialiased
+    // connector between matched partials. The connector is drawn as a real
+    // line between the two time points instead of a gated vertical segment.
+    constexpr float kCoreHalfRows = 0.85f;   // core half-thickness in rows
+    constexpr float kGlowGain = 0.30f;       // peak alpha of the glow
+    constexpr float kLineGain = 0.92f;       // connector alpha
+    constexpr float kMinAlpha = 0.035f;      // below this a pixel is base
+    constexpr double kMaxConnectOct = 4.0;   // no 0.5-octave trace breaks
+
     juce::Colour trailBase() { return juce::Colour (0xff0a0710); }
 
     // Level map (task 28 item 6): t = (dB + 90) / 90.
@@ -42,6 +52,15 @@ namespace
             }
         }
         return juce::Colour (stops[n - 1].argb);
+    }
+
+    // (task 32) Catmull-Rom through p1 -> p2 (p0 before, p3 after), u in 0..1.
+    float catmullRom (float p0, float p1, float p2, float p3, float u)
+    {
+        const float u2 = u * u, u3 = u2 * u;
+        return 0.5f * (2.0f * p1 + (-p0 + p2) * u
+                       + (2.0f * p0 - 5.0f * p1 + 4.0f * p2 - p3) * u2
+                       + (-p0 + 3.0f * p1 - 3.0f * p2 + p3) * u3);
     }
 
     double topHz (const ss::SpectrumView& view)
@@ -164,11 +183,54 @@ void UiSpectrograph::timerCallback()
 void UiSpectrograph::advanceTrail()
 {
     lastView = proc.getEngineSpectrumView();
+    syntheticHead = false;
+    syncTraceInterpolation();
     ensureTrail();
     if (trailValid)
         scrollAndPush (lastView);
     else
         fillTrail (lastView);
+}
+
+void UiSpectrograph::pushTestColumn (const std::vector<std::pair<float, float>>& lines)
+{
+    // (task 32) Display-only test seam (no engine read, no audio parameter).
+    syncTraceInterpolation();
+    ensureTrail();
+    if (trailW <= 0 || trailH <= 0)
+        return;
+
+    DisplayColumn column;
+    for (const auto& line : lines)
+        if (line.first > 0.0f && line.second > 0.0f)
+            column.lines.push_back ({ line.first, line.second });
+    std::sort (column.lines.begin(), column.lines.end(),
+               [] (const DisplayLine& a, const DisplayLine& b) { return a.hz < b.hz; });
+
+    if (! trailValid)
+    {
+        history.assign ((size_t) trailW, DisplayColumn {});
+        juce::Graphics g (trail);
+        g.fillAll (trailBase());
+        trailValid = true;
+    }
+    else if (trailDirty)
+    {
+        rerenderHistory();
+    }
+
+    const int steps = juce::jlimit (1, 4, scrollSpeed);
+    for (int k = 0; k < steps; ++k)
+    {
+        trail.moveImageSection (0, 0, 1, 0, trailW - 1, trailH);
+        history.push_back (column);
+        while ((int) history.size() > trailW)
+            history.pop_front();
+    }
+    const int tail = juce::jmin (steps + 3, trailW);
+    juce::Graphics g (trail);
+    drawHistoryRange (g, trailW - tail, tail, trailH);
+    syntheticHead = true;
 }
 
 void UiSpectrograph::updateTiltLabel()
@@ -317,19 +379,46 @@ int UiSpectrograph::rowForHz (double hz) const
 }
 
 void UiSpectrograph::drawColumn (juce::Graphics& g, int x, int width, int height,
-                                 const DisplayColumn& column, const DisplayColumn* previous)
+                                 const DisplayColumn& column,
+                                 const DisplayColumn* previous,
+                                 const DisplayColumn* next,
+                                 const DisplayColumn* previous2,
+                                 const DisplayColumn* next2)
 {
     if (width <= 0 || height <= 0)
         return;
 
-    rowEnergy.assign ((size_t) height, 0.0f);
-    auto& scratch = rowEnergy;
+    // Clear the column first: it is drawn deterministically from its own and
+    // its neighbours' stored data, so re-drawing it later is exact.
+    g.setColour (trailBase());
+    g.fillRect (x, 0, width, height);
 
     const double fMax = topHz (lastView);
     const double logSpan = std::log (fMax / kFMin);
-    const double biasOct = (double) displayBias / 12.0;
+    if (logSpan <= 0.0)
+        return;
 
-    // The drawn-mapping record is per live column (task 24's display gates).
+    const double biasOct = (double) displayBias / 12.0;
+    const float lastRowPx = (float) (height - 1);
+
+    // Log-frequency mapping in fractional pixel rows (0 = top of the plot).
+    auto rowOf = [&] (double hz)
+    {
+        const double f = juce::jlimit (kFMin, fMax, hz);
+        const double tF = (std::log (f) + biasOct * std::log (2.0) - std::log (kFMin)) / logSpan;
+        return (1.0f - (float) juce::jlimit (0.0, 1.0, tF)) * lastRowPx;
+    };
+    // Fixed full-scale reference; the display tilt is a gain in dB/oct around
+    // 1 kHz, applied to the TRUE frequency.
+    auto levelOf = [&] (double hz, float amp)
+    {
+        const double f = juce::jlimit (kFMin, fMax, hz);
+        const double db = 20.0 * std::log10 ((double) juce::jmax (1.0e-7f, amp))
+                        + (double) displayTilt * std::log2 (f / 1000.0);
+        return juce::jlimit (0.0f, 1.0f, (float) ((db - kFloorDb) / (0.0 - kFloorDb)));
+    };
+
+    // (task 32) The drawn-mapping record is per live column (the display gates).
     lastRow.assign (lastView.channels.size(), {});
     lastHz.assign (lastView.channels.size(), {});
     for (size_t c = 0; c < lastView.channels.size(); ++c)
@@ -346,75 +435,176 @@ void UiSpectrograph::drawColumn (juce::Graphics& g, int x, int width, int height
         }
     }
 
-    size_t prevIndex = 0;
+    colAlpha.assign ((size_t) height, 0.0f);   // per-row coverage
+    colLevel.assign ((size_t) height, 0.0f);   // per-row level (colour)
+
+    auto put = [&] (int r, float a, float t)
+    {
+        if (r < 0 || r >= height || a <= 0.0f)
+            return;
+        if (a > colAlpha[(size_t) r])
+        {
+            colAlpha[(size_t) r] = a;
+            colLevel[(size_t) r] = t;
+        }
+    };
+    auto fillSpan = [&] (float y0, float y1, float a, float t)
+    {
+        const float lo = juce::jmin (y0, y1), hi = juce::jmax (y0, y1);
+        for (int r = (int) std::lround (lo); r <= (int) std::lround (hi); ++r)
+            put (r, a, t);
+    };
+
+    // Nearest partial in a sorted column by log-frequency (task 32: no 0.5
+    // octave gate; the caller bounds the match to kMaxConnectOct).
+    auto nearest = [&] (const std::vector<DisplayLine>& lines, double hz, double& octOut) -> int
+    {
+        octOut = 1.0e9;
+        if (lines.empty())
+            return -1;
+        auto it = std::lower_bound (lines.begin(), lines.end(), hz,
+                                    [] (const DisplayLine& l, double v) { return (double) l.hz < v; });
+        int best = -1;
+        double bestD = 1.0e9;
+        auto consider = [&] (const DisplayLine& l)
+        {
+            const double d = std::abs (std::log2 (juce::jmax (1.0e-3f, l.hz)
+                                                  / juce::jmax (1.0e-3, hz)));
+            if (d < bestD)
+            {
+                bestD = d;
+                best = (int) (&l - lines.data());
+            }
+        };
+        if (it != lines.end()) consider (*it);
+        if (it != lines.begin()) consider (*(it - 1));
+        octOut = bestD;
+        return best;
+    };
+
+    // A partial is a thin full-level core plus a soft glow that keeps the
+    // absolute-bandwidth low-end thickness without a solid fat block.
     for (const auto& line : column.lines)
     {
-        if (logSpan <= 0.0)
-            break;
-        const double f = juce::jlimit (kFMin, fMax, (double) line.hz);
-        const double tF = (std::log (f) + biasOct * std::log (2.0) - std::log (kFMin)) / logSpan;
-        const float rowF = (float) juce::jlimit (0.0, 1.0, tF) * (float) (height - 1);
-
-        // Fixed full-scale reference (-90 dB floor, 0 dB white); the display
-        // tilt is a gain in dB/oct around 1 kHz, applied to the TRUE frequency.
-        const double db = 20.0 * std::log10 ((double) juce::jmax (1.0e-7f, line.amp))
-                        + (double) displayTilt * std::log2 (f / 1000.0);
-        const float t = juce::jlimit (0.0f, 1.0f,
-                                      (float) ((db - kFloorDb) / (0.0 - kFloorDb)));
-
-        // Frequency-dependent band: solid core, anti-aliased edge (item 4).
-        const float half = bandHalfWidthRows (f, height);
-        const float core = juce::jmax (0.5f, half - 0.5f);
-        const int r0 = (int) std::floor (rowF - half - 0.5f);
-        const int r1 = (int) std::ceil (rowF + half + 0.5f);
+        const float y = rowOf ((double) line.hz);
+        const float t = levelOf ((double) line.hz, line.amp);
+        const float half = bandHalfWidthRows ((double) line.hz, height);
+        const int r0 = (int) std::floor (y - half - 0.5f);
+        const int r1 = (int) std::ceil (y + half + 0.5f);
         for (int r = r0; r <= r1; ++r)
         {
-            if (r < 0 || r >= height)
-                continue;
-            const float dist = std::abs (rowF - (float) r);
-            if (dist > half + 0.5f)
-                continue;
-            const float wgt = dist <= core ? 1.0f : (half + 0.5f - dist);
-            const int yy = height - 1 - r;
-            scratch[(size_t) yy] = juce::jmax (scratch[(size_t) yy], t * wgt);
-        }
-
-        // (task 28, item 5) Connect this tick's row to the nearest row of the
-        // previous column with a vertical segment: a slow vibrato is a
-        // continuous trace, never separated dots.
-        if (previous != nullptr && ! previous->lines.empty())
-        {
-            while (prevIndex + 1 < previous->lines.size())
+            const float dist = std::abs (y - (float) r);
+            float a;
+            if (dist <= kCoreHalfRows)
             {
-                const double d0 = std::abs (std::log2 ((double) previous->lines[prevIndex].hz / (double) line.hz));
-                const double d1 = std::abs (std::log2 ((double) previous->lines[prevIndex + 1].hz / (double) line.hz));
-                if (d1 < d0) ++prevIndex; else break;
+                a = 1.0f;
             }
-            const DisplayLine& pl = previous->lines[juce::jmin (prevIndex, previous->lines.size() - 1)];
-            const double ratio = std::abs (std::log2 (juce::jmax (1.0f, pl.hz) / juce::jmax (1.0f, line.hz)));
-            if (ratio <= 0.5)
+            else
             {
-                const double ptF = (std::log (juce::jlimit (kFMin, fMax, (double) pl.hz))
-                                    + biasOct * std::log (2.0) - std::log (kFMin)) / logSpan;
-                const float pRowF = (float) juce::jlimit (0.0, 1.0, ptF) * (float) (height - 1);
-                const int lo = (int) std::ceil (juce::jmin (rowF, pRowF));
-                const int hi = (int) std::floor (juce::jmax (rowF, pRowF));
-                for (int r = lo; r <= hi; ++r)
-                    if (r >= 0 && r < height)
-                        scratch[(size_t) (height - 1 - r)] = juce::jmax (scratch[(size_t) (height - 1 - r)], t * 0.85f);
+                const float span = juce::jmax (0.25f, half - kCoreHalfRows);
+                const float d = juce::jlimit (0.0f, 1.0f, (dist - kCoreHalfRows) / span);
+                a = kGlowGain * (1.0f - d) * (1.0f - d);
+                if (a < kMinAlpha)
+                    continue;
             }
+            put (r, a, t);
         }
     }
 
-    g.setColour (trailBase());
-    g.fillRect (x, 0, width, height);
-    for (int y = 0; y < height; ++y)
+    // (task 32) Connect the matched partial to the previous and next columns
+    // with a real line, honouring the engine's interpolation mode. Off has no
+    // diagonal connector (hold/step, matching the engine's no-interpolation
+    // mode).
+    if (previous != nullptr && traceInterp != 2 && ! previous->lines.empty())
     {
-        const float t = scratch[(size_t) y];
-        if (t <= 0.02f)
+        auto matchedRow = [&] (const DisplayColumn* col, double hz, float fallback)
+        {
+            if (col == nullptr)
+                return fallback;
+            double oct = 0.0;
+            const int idx = nearest (col->lines, hz, oct);
+            if (idx < 0 || oct > kMaxConnectOct)
+                return fallback;
+            return rowOf ((double) col->lines[(size_t) idx].hz);
+        };
+        for (const auto& line : column.lines)
+        {
+            double octPrev = 0.0;
+            const int pi = nearest (previous->lines, (double) line.hz, octPrev);
+            if (pi < 0 || octPrev > kMaxConnectOct)
+                continue;
+            const DisplayLine& pl = previous->lines[(size_t) pi];
+            const float yPrev = rowOf ((double) pl.hz);
+            const float yCur = rowOf ((double) line.hz);
+
+            // The head has no successor yet: extrapolate linearly. The 4-point
+            // control set is shared with the neighbouring column's evaluation,
+            // so Cubic's half-segments meet exactly at the midpoints.
+            const double prevHz = (double) pl.hz;
+            const double curHz = (double) line.hz;
+            const float yPrev2 = matchedRow (previous2, prevHz, 2.0f * yPrev - yCur);
+            const float yNext = matchedRow (next, curHz, 2.0f * yCur - yPrev);
+            const float yNext2 = matchedRow (next2, (double) juce::jmax (1.0, curHz),
+                                             2.0f * yNext - yCur);
+
+            float yIn, yOut;
+            if (traceInterp == 1)
+            {
+                yIn = catmullRom (yPrev2, yPrev, yCur, yNext, 0.5f);
+                yOut = catmullRom (yPrev, yCur, yNext, yNext2, 0.5f);
+            }
+            else
+            {
+                yIn = 0.5f * (yPrev + yCur);
+                yOut = 0.5f * (yCur + yNext);
+            }
+            const float t = juce::jmax (levelOf ((double) line.hz, line.amp),
+                                        levelOf ((double) pl.hz, pl.amp));
+            // A long match (a re-acquired partial) is a faint seam; a real
+            // sweep step stays bright, so the trace never breaks visually.
+            const float w = 1.0f - 0.6f * (float) juce::jlimit (0.0, 1.0,
+                                                                octPrev / kMaxConnectOct);
+            fillSpan (yIn, yOut, kLineGain * w, t);
+        }
+    }
+
+    for (int r = 0; r < height; ++r)
+    {
+        const float a = colAlpha[(size_t) r];
+        if (a <= 0.0f)
             continue;
-        g.setColour (heatColour (t));
-        g.fillRect (x, y, width, 1);
+        g.setColour (trailBase().interpolatedWith (heatColour (colLevel[(size_t) r]), a));
+        g.fillRect (x, r, width, 1);
+    }
+}
+
+void UiSpectrograph::syncTraceInterpolation()
+{
+    // (task 32) Read the engine's interpolation choice (display only). A
+    // change re-renders the stored history, exactly like tilt/bias/speed.
+    const int mode = proc.getInterpolationModeIndex();
+    if (mode == traceInterp)
+        return;
+    traceInterp = mode;
+    trailDirty = true;
+    repaint();
+}
+
+void UiSpectrograph::drawHistoryRange (juce::Graphics& g, int fromX, int count, int height)
+{
+    // Every stored column is drawn with its actual neighbours, so the live
+    // tail and any later full re-render produce identical pixels.
+    const int n = (int) history.size();
+    for (int i = 0; i < count; ++i)
+    {
+        const int x = fromX + i;
+        if (x < 0 || x >= n)
+            continue;
+        const DisplayColumn* prev  = x > 0     ? &history[(size_t) x - 1] : nullptr;
+        const DisplayColumn* next  = x + 1 < n ? &history[(size_t) x + 1] : nullptr;
+        const DisplayColumn* prev2 = x > 1     ? &history[(size_t) x - 2] : nullptr;
+        const DisplayColumn* next2 = x + 2 < n ? &history[(size_t) x + 2] : nullptr;
+        drawColumn (g, x, 1, height, history[(size_t) x], prev, next, prev2, next2);
     }
 }
 
@@ -428,8 +618,7 @@ void UiSpectrograph::fillTrail (const ss::SpectrumView& view)
 
     juce::Graphics g (trail);
     g.fillAll (trailBase());
-    for (int x = 0; x < trailW; ++x)
-        drawColumn (g, x, 1, trailH, column, x > 0 ? &history[(size_t) x - 1] : nullptr);
+    drawHistoryRange (g, 0, (int) history.size(), trailH);
     trailDirty = false;
     trailValid = true;
 }
@@ -447,11 +636,14 @@ void UiSpectrograph::scrollAndPush (const ss::SpectrumView& view)
         history.push_back (column);
         while ((int) history.size() > trailW)
             history.pop_front();
-
-        const DisplayColumn* prev = history.size() > 1 ? &history[history.size() - 2] : nullptr;
-        juce::Graphics g (trail);
-        drawColumn (g, trailW - 1, 1, trailH, column, prev);
     }
+
+    // Redraw the tail (task 32): the new tick's columns, plus the previous
+    // tick's columns whose successor / second successor just changed (Cubic
+    // uses next2, Linear only next).
+    const int tail = juce::jmin (steps + 3, trailW);
+    juce::Graphics g (trail);
+    drawHistoryRange (g, trailW - tail, tail, trailH);
 }
 
 void UiSpectrograph::rerenderHistory()
@@ -463,11 +655,7 @@ void UiSpectrograph::rerenderHistory()
         return;
     juce::Graphics g (trail);
     g.fillAll (trailBase());
-    for (int x = 0; x < trailW && x < (int) history.size(); ++x)
-    {
-        const DisplayColumn* prev = x > 0 ? &history[(size_t) x - 1] : nullptr;
-        drawColumn (g, x, 1, trailH, history[(size_t) x], prev);
-    }
+    drawHistoryRange (g, 0, (int) history.size(), trailH);
     trailDirty = false;
 }
 
@@ -483,6 +671,7 @@ void UiSpectrograph::paint (juce::Graphics& g)
     g.drawRect (r, 1);
 
     lastView = proc.getEngineSpectrumView();
+    syncTraceInterpolation();
     if (! trailValid)
         fillTrail (lastView);
     else if (trailDirty)
@@ -492,12 +681,14 @@ void UiSpectrograph::paint (juce::Graphics& g)
         // Keep the newest column live (also makes a tick visible without a
         // running timer) and keep its stored data current for a later re-render.
         const DisplayColumn column = makeColumn (lastView);
-        if (! history.empty())
+        if (! history.empty() && ! syntheticHead)
         {
             history.back() = column;
-            const DisplayColumn* prev = history.size() > 1 ? &history[history.size() - 2] : nullptr;
+            // Redraw the head and the two columns before it: their outgoing
+            // connectors follow the refreshed head data (task 32, next/next2).
+            const int tail = juce::jmin (3, (int) history.size());
             juce::Graphics tg (trail);
-            drawColumn (tg, trailW - 1, 1, trailH, column, prev);
+            drawHistoryRange (tg, (int) history.size() - tail, tail, trailH);
         }
     }
 

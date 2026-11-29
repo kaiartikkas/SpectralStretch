@@ -762,6 +762,16 @@ int SpectralStretchAudioProcessor::getBankSize() const
     return 2 << index;
 }
 
+int SpectralStretchAudioProcessor::getInterpolationModeIndex() const
+{
+    // (task 32) Read-only display view of the choice parameter (0 Linear,
+    // 1 Cubic, 2 Off), the SAME mapping processBlock applies to the engine.
+    // Never writes the parameter; no audio-state involvement.
+    if (interpolationModeParam == nullptr)
+        return 1;
+    return juce::jlimit (0, 2, static_cast<int> (interpolationModeParam->load() + 0.5f));
+}
+
 ss::SpectrumView SpectralStretchAudioProcessor::getEngineSpectrumView() const
 {
     // The single lock-serialised UI read (task 17, spec §3). Both engine

@@ -54,6 +54,11 @@ public:
     int getEngineLatencySamples() const;   // engine.getLatencySamples()
     int getBankSize() const;               // configured partial count (2..512, the `bankSize` choice)
 
+    // (task 32) The engine's frame-interpolation choice, 0 = Linear, 1 = Cubic,
+    // 2 = Off (stepped). DISPLAY-ONLY reads use it to draw the spectrograph
+    // trace with the same interpolation; nothing writes the parameter.
+    int getInterpolationModeIndex() const;
+
     // (task 19) One-line ASCII tooltip for a parameter ID (display metadata
     // only; the editor applies it to the bound control and its name label).
     static juce::String getParameterTooltip (const juce::String& parameterID);
