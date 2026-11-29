@@ -165,6 +165,14 @@ public:
     static constexpr float  kEnvMaxBoostDb = 15.0f;   // max boost applied on a detected attack
     static constexpr float  kEnvMinDb      = -40.0f;  // max attenuation (pre-/post-echo removal)
     static constexpr float  kEnvRiseDb     = 2.0f;    // rise above recent average that counts as an attack
+    // (task 13) A per-hop model overshoot deeper than this is treated as a genuine echo /
+    // artifact (the source has essentially nothing in the band) and followed immediately;
+    // shallower overshoot must persist for kEnvPersistHops hops first.
+    static constexpr float  kEnvDeepDb     = 10.0f;
+    // (task 13) Consecutive hops a shallow per-band model overshoot must last before the
+    // envelope lock attenuates it. A per-hop source null (unresolved close partials) is a
+    // one-hop event; pre-/post-echo and a mis-resolved distribution last several hops.
+    static constexpr int    kEnvPersistHops = 2;
     static constexpr float  kReleaseMaxSecs = 1.5f;   // release = 1 -> this exponential decay time constant
     // (task 08) Bloom curve: the per-rank release multiplier reaches its maximum at this
     // rank (all higher partials get `1 + kPluckBloomGain·amount`), capped at 4 at amount 1.
@@ -294,6 +302,9 @@ private:
         bool compInit = false;
         std::vector<float> bandRms;     // smoothed noise-floor shape (fine bands)
         std::vector<float> envSlow;     // slow average of the short-window band energy
+        // (task 13) Consecutive hops the band's model overshoot has persisted (step 6); an
+        // attenuation is applied only once it reaches kEnvPersistHops (or is deep enough).
+        std::vector<int> envBelow;
         // (task 05b) Spectral-gate gain per slot, one-pole-smoothed over hops (1 = open).
         // Kept per SLOT so a tracked partial's gate decision is averaged over time; a birth
         // starts at its own frame's target (no fade-in on a new peak).

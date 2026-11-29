@@ -110,6 +110,7 @@ void SpectralEngine::allocate (int fftSize)
         ch->newOrder.assign (kMaxPartials, 0);
         ch->bandRms.assign (bandLoBin.size() + 8, 0.0f);
         ch->envSlow.assign (static_cast<size_t> (nEnv + 1), 0.0f);
+        ch->envBelow.assign (static_cast<size_t> (nEnv + 1), 0);         // (task 13)
         ch->gateGain.assign (kMaxPartials, 1.0f);   // (task 05b) open (no gate)
         ch->noise.init (ringSize);
         // Phase-decorrelation stream: seeded from the engine seed AND the channel index so it is
@@ -221,6 +222,7 @@ void SpectralEngine::resetSynth()
         std::fill (ch.trkFreq.begin(), ch.trkFreq.end(), 0.0f);
         std::fill (ch.bandRms.begin(), ch.bandRms.end(), 0.0f);
         std::fill (ch.envSlow.begin(), ch.envSlow.end(), 0.0f);
+        std::fill (ch.envBelow.begin(), ch.envBelow.end(), 0);           // (task 13)
         std::fill (ch.gateGain.begin(), ch.gateGain.end(), 1.0f);   // (task 05b)
         ch.orderCount = 0;
         ch.noise.clear();

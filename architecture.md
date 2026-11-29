@@ -240,6 +240,22 @@ latency `M + hop` = 1088):
    boost **only on a detected attack** (rise > 2 dB above the slow per-band average, scaled
    1/3, up to +15 dB) → `envGain`. This keeps the sines' energy locked to the true envelope:
    no pre-echo, crisp attacks.
+   (task 13) **Persistence rule for the attenuation.** The source band power is a quadratic
+   (interference) quantity: two near harmonics that cancel inside the 5.3 ms window make one
+   band's power dip while its neighbours rise, and the measured partials (finite
+   amplitude/phase precision) cannot reproduce that null. The per-hop ratio therefore swings
+   by ±10 dB on steady, rich material, and because only *overshoot* is attenuated (an
+   undershoot needs an attack), that estimator noise became a **net attenuation** of every
+   steady spectrum (the saw lost up to 57 dB at N = 8192). A source null is a **one-hop**
+   event, while a genuine model overshoot (pre-/post-echo, or a distribution the long window
+   could not resolve at the low FFT sizes) lasts several hops, so a shallow attenuation is
+   applied only after `kEnvPersistHops` (2) consecutive hops of overshoot; an overshoot
+   deeper than `kEnvDeepDb` (10 dB) is unambiguous (the source has essentially nothing in
+   the band) and is followed immediately. The attack boost is unchanged. `envBelow` (per
+   band, per channel) is the only new state; it resets on a non-overshoot hop and in
+   `resetSynth()`. At the default this raises the 40-harmonic saw's wet-vs-dry SNR at every
+   FFT size ≥ 2048 (2048 +2.35, 4096 +5.77, 8192 +4.41, 16384 +3.96, 32768 +2.54 dB) and
+   leaves every other golden row within tolerance (see §9, task 13).
    5b. **Step 6b, clone spawn — the ghost-slot pattern (task 03).** `appendClonePeaks`
    (`Partials.cpp`) runs **after** step 6 and **before** step 7. When `cloneAmount > 0`, for
    each live peak `j` it appends one *ghost* peak at `f_j · 2^(cloneShift/12)`, amplitude
@@ -1369,6 +1385,44 @@ a check reusing existing renders is ~free; a new (signal, settings) pair costs o
 that size (~0.2–0.5 s @ 48 kHz for a 2–4 s signal), not ~20 s.
 
 ## 9. Known issues & parked work
+
+* **Fork task 13, run 1 (2026-11-29) — envelope-lock persistence rule (default reconstruction
+  up, no regression).** The step-6 envelope lock was attenuating steady rich material. The
+  source band power in the 5.3 ms short window is a *coherent* (interference) quantity: two
+  close harmonics can cancel to a deep null in one half-octave band, and the measured
+  partials cannot reproduce that null (amplitude/phase precision), so the per-hop
+  source/model ratio swung by up to ±10 dB. Since the law attenuates overshoot but only
+  *boosts* undershoot on a detected attack, the noise produced a **net attenuation** of every
+  steady spectrum. Ablation (lock gain forced to 1, everything else unchanged) put the
+  headroom at up to **+57 dB**: saw 110 Hz/40 harmonics 33.5 → 90.6 dB (N = 8192), 45.0 → 72.5
+  (4096), 43.9 → 49.2 (2048); but removing the lock costs clicks 12.9 → 5.5 dB, the FFT-1024
+  saw/chord ~5/1.5 dB, and the 12 kHz sine 2.5 dB, so the lock's job is real and it stays.
+  **Fix (step 6, `envelopeLock`)**: a shallow per-band attenuation now needs the overshoot to
+  **persist for `kEnvPersistHops` = 2 consecutive hops**; an overshoot deeper than
+  `kEnvDeepDb` = 10 dB is followed immediately (the source has essentially nothing in that
+  band — this preserves the near-silent-band artifact removal, e.g. the 12 kHz row, whose
+  111 dB SNR is precision-dominated and whose tiny per-hop gains come from ~−23 dB trims of
+  spurious low-band energy). One new per-band counter (`envBelow`) and no new control; the
+  attack boost is untouched. Two earlier variants were measured and rejected: smoothing both
+  band powers with a one-pole (kills the click attack — 12.9 → 8.4 dB — because the gain
+  cannot recover in one hop) and `max(fast, smoothed)` (loses the 12 kHz trim, 111.1 → 108.7).
+  **Verified (§1/§1b, defaults, 48 kHz):** raised rows (golden diff, up only):
+  `defaults/3` **43.89 → 46.23**, `fft/1024/3` 20.36 → 20.39, `fft/2048/3` 43.89 → 46.23,
+  `fft/4096/3` 45.00 → 50.78, `fft/8192/3` 33.48 → 37.89, `fft/16384/3` 32.16 → 36.11,
+  `fft/32768/3` 29.60 → 32.14, `fft/8192/7` chord 77.58 → 77.71, `fft/4096/1` 104.3017 →
+  104.3059, `fft/16384/7` +0.0001; no row lowered. Neutral-within-tolerance: naive square
+  28.96 → 28.93, clicks 12.89 → 12.73, noise 7.13 → 7.09, chord 32.65 → 32.62, FFT-1024 chord
+  9.15 → 9.04, 16384/32768 chord unchanged; the real sample `prog-amen-8a` 9.02 → 8.96 (level
+  −0.54 → −0.50). Oracle **122 PASS / 0 FAIL / 0 KNOWN-ISSUE**, ctest **2/2 (6.06 s)**,
+  `specfreeze5` clean at `e1d0a3d`, installed VST3 `.so` `347bfbec…` == the Release artefact.
+  **CPU:** wall 5.986 → 5.974 s, total process CPU (user+sys) 22.32 → 22.32 s (0 %); §2
+  per-signal CPU unchanged within its ±0.1 % print resolution. **No test relaxed.** The
+  sub-bin `hannKernelLut` approximation in the lock's model is NOT the cause (the exact
+  complex kernel was prototyped and leaves the ±10 dB null error identical — the null is a
+  parameter-precision effect), so it is left as is. Remaining limitation: at N = 1024 the lock
+  still partially chases a genuinely unresolved distribution (the chord keeps ~0.1 dB of the
+  old attenuation, well inside tolerance); a content-keyed band model would be needed for
+  more.
 
 * **Fork task 10 (2026-11-29) — performance: -O3 build, split re-prepare, live-slots render.**
   The DSP shipped compiled at **-O0** (no `CMAKE_BUILD_TYPE`): the same source at -O3 is

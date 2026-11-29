@@ -485,6 +485,10 @@ void SpectralEngine::envelopeLock (Channel& ch, double center, int np, const Par
         }
     }
 
+    // (task 13) dB of a power ratio with the lock's dead band applied (0 inside the band).
+    auto dead = [] (float v) { const float e = std::fabs (v) - kEnvDeadDb;
+                               return (e <= 0.0f) ? 0.0f : std::copysign (e, v); };
+
     for (int b = 0; b < nEnv; ++b)
     {
         envGain[static_cast<size_t> (b)] = 1.0f;
@@ -495,11 +499,26 @@ void SpectralEngine::envelopeLock (Channel& ch, double center, int np, const Par
         slow += 0.25f * (ps - slow);
 
         const float pw = envPwet[static_cast<size_t> (b)];
-        if (pw < 1.0e-14f) continue;
+        if (! (pw > 1.0e-14f)) continue;
 
-        float dB = 10.0f * std::log10 (std::max (ps, 1.0e-14f) / pw);
-        const float e = std::fabs (dB) - kEnvDeadDb;
-        dB = (e <= 0.0f) ? 0.0f : std::copysign (e, dB);
+        // (task 13) Two independent tests before the model's band is attenuated.
+        // A per-hop NULL in one band of the source (two near harmonics cancelling inside the
+        // 5.3 ms window) makes the source/model power ratio swing by ~10 dB, and the
+        // asymmetric law (only overshoot is attenuated; an undershoot needs a detected attack)
+        // turned that estimator noise into a net attenuation of steady, rich material. A null
+        // is a ONE-hop event while a genuine model overshoot - pre-/post-echo, or a
+        // distribution the long window could not resolve (the low FFT sizes) - lasts several
+        // hops. So an attenuation is taken only when the overshoot persists
+        // (kEnvPersistHops consecutive hops), or when it is deep (> kEnvDeepDb: an echo /
+        // artifact the source essentially does not have). The attack boost is unchanged.
+        const float dBf = dead (10.0f * std::log10 (std::max (ps, 1.0e-14f) / pw));
+
+        int& below = ch.envBelow[static_cast<size_t> (b)];
+        if (dBf < 0.0f) { if (below < kEnvPersistHops) ++below; }
+        else            below = 0;
+
+        const bool persist = (below >= kEnvPersistHops) || (dBf < -kEnvDeepDb);
+        float dB = (dBf > 0.0f) ? dBf : ((persist ? dBf : 0.0f));
 
         const float boostAllowed = kEnvMaxBoostDb * std::clamp ((riseDb - kEnvRiseDb) * (1.0f / 3.0f), 0.0f, 1.0f);
         dB = std::clamp (dB, kEnvMinDb, boostAllowed);
