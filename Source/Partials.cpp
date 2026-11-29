@@ -406,6 +406,17 @@ void SpectralEngine::updateRotors (Channel& ch, int np, const Params& p)
     const float gateSmooth = gateOn
         ? 1.0f - std::exp (-static_cast<float> (hop) / (kGateSmearSeconds * static_cast<float> (fs)))
         : 0.0f;
+    // (task 05) Spectral comb: deterministic, frequency-dependent per-hop phase rotation of the
+    // unit rotor (phase-only — amp/step are untouched). sweep 0 skips it entirely (exact no-op).
+    // delta_j = sweep * (2*pi*notches*log2(fEff/ref) + combPhase), wrapped to (-pi, pi].
+    // A constant delta per hop is a phase sawtooth: carrier attenuation |sinc(delta/2)|, so the
+    // dip is bounded and differs by frequency (the comb). combPhase is advanced in renderSample.
+    const bool combOn = p.combSweep > 0.0f;
+    const float combDepth = combOn ? std::clamp (p.combSweep, 0.0f, 1.0f) : 0.0f;
+    const float combSlope = combDepth * kTwoPi * static_cast<float> (std::clamp (p.combNotches, 1, 16));
+    const float combPhaseTerm = combDepth * combPhase;
+    const float combInvRef = 1.0f / kCombRefHz;
+    constexpr float kLog2e = 1.4426950408889634f;
 
     for (int j = 0; j < np; ++j)
     {
@@ -540,6 +551,22 @@ void SpectralEngine::updateRotors (Channel& ch, int np, const Params& p)
             const float zr0 = bank.zr[static_cast<size_t> (s)], zi0 = bank.zi[static_cast<size_t> (s)];
             bank.zr[static_cast<size_t> (s)] = zr0 * cs - zi0 * sn;
             bank.zi[static_cast<size_t> (s)] = zi0 * cs + zr0 * sn;
+        }
+
+        // (task 05) Spectral comb rotation: one deterministic, frequency-dependent phase add
+        // per live partial per hop. Applied to the unit rotor state, so it is phase-only
+        // (magnitude stays 1; amp/step are never touched). Rate 0 = a static comb; rate > 0
+        // sweeps the pattern (combPhase is advanced once per hop in EngineCore.cpp).
+        if (combOn)
+        {
+            const float log2f = fastLog (std::max (fEff, 1.0f) * combInvRef) * kLog2e;
+            float d = combSlope * log2f + combPhaseTerm;
+            d -= kTwoPi * std::floor (d * (1.0f / kTwoPi) + 0.5f);   // principal (-pi, pi]
+            float sn2, cs2;
+            fastSinCos (d, sn2, cs2);
+            const float zr2 = bank.zr[static_cast<size_t> (s)], zi2 = bank.zi[static_cast<size_t> (s)];
+            bank.zr[static_cast<size_t> (s)] = zr2 * cs2 - zi2 * sn2;
+            bank.zi[static_cast<size_t> (s)] = zi2 * cs2 + zr2 * sn2;
         }
     }
 }

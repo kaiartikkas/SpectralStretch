@@ -189,6 +189,7 @@ void SpectralEngine::resetSynth()
     readPos = static_cast<double> (writeCount - 1 - latency);
     effSpeed = 1.0;
     hopCounter = hop;   // analyse immediately
+    combPhase = 0.0f;   // (task 05) comb sweep restarts with the synthesis state
 }
 
 void SpectralEngine::setSeed (int newSeed, bool force)
@@ -241,6 +242,14 @@ void SpectralEngine::renderSample (const Params& p, float* wetOut)
         // closest the model can get to the synthesis instant (see updateNoise).
         double nCenter = readPos + static_cast<double> (2 * hop) * effSpeed;
         nCenter = std::min (nCenter, static_cast<double> (latest - sM - 2));
+
+        // (task 05) Spectral comb sweep: advance the shared phase ONCE per hop (before the
+        // per-channel analysis), so L and R use the same comb and the result is deterministic.
+        if (p.combSweep > 0.0f && p.combRate > 0.0f)
+        {
+            combPhase += kTwoPi * p.combRate * static_cast<float> (hop) / static_cast<float> (fs);
+            combPhase = std::fmod (combPhase, kTwoPi);
+        }
 
         for (int c = 0; c < nCh; ++c)
             analyseAndPrepare (*chan[static_cast<size_t> (c)], center, nCenter, p);

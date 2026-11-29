@@ -87,6 +87,9 @@ private:
     std::atomic<float>* releaseParam     = nullptr;
     std::atomic<float>* cutoffParam      = nullptr;   // (task 05b) spectral gate
     std::atomic<float>* balanceParam     = nullptr;   // (task 05b) weak/strong crossfade
+    std::atomic<float>* combSweepParam   = nullptr;   // (task 05) spectral comb
+    std::atomic<float>* combNotchesParam = nullptr;   // (task 05) comb frequency spacing (Int)
+    std::atomic<float>* combRateParam    = nullptr;   // (task 05) comb sweep rate
     std::atomic<float>* spectralTiltParam = nullptr;
     std::atomic<float>* phaseDecorrelationParam = nullptr;
     std::atomic<float>* sineLimiterThresholdParam = nullptr;
@@ -116,6 +119,8 @@ private:
     juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> releaseSmoothed;
     juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> cutoffSmoothed;
     juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> balanceSmoothed;
+    juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> combSweepSmoothed;
+    juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> combRateSmoothed;
     juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> spectralTiltSmoothed;
     juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> phaseDecorrelationSmoothed;
     juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> sineLimiterThresholdSmoothed;

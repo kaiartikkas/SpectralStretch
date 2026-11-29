@@ -247,6 +247,19 @@ int main (int argc, char** argv)
                "cutoff present, default 0 (off / exact no-op)");
         check (bal != nullptr && std::fabs (bal->get() - 0.5f) < 1.0e-6f,
                "balance present, default 0.5");
+        // (task 05) spectral comb contract: Sweep 0 % default (off / exact no-op), Notches 1..16
+        // default 2, Rate 0..10 Hz default 0 (static; inert while Sweep is 0).
+        auto* cmpSweep   = dynamic_cast<juce::AudioParameterFloat*> (findParam ("combSweep"));
+        auto* cmpNotches = dynamic_cast<juce::AudioParameterInt*> (findParam ("combNotches"));
+        auto* cmpRate    = dynamic_cast<juce::AudioParameterFloat*> (findParam ("combRate"));
+        check (cmpSweep != nullptr && std::fabs (cmpSweep->get() - 0.0f) < 1.0e-6f,
+               "combSweep present, default 0 (off / exact no-op)");
+        check (cmpNotches != nullptr && cmpNotches->get() == 2
+                 && std::fabs (cmpNotches->getNormalisableRange().start - 1.0f) < 1.0e-6f
+                 && std::fabs (cmpNotches->getNormalisableRange().end - 16.0f) < 1.0e-6f,
+               "combNotches present, Int 1..16, default 2");
+        check (cmpRate != nullptr && std::fabs (cmpRate->get() - 0.0f) < 1.0e-6f,
+               "combRate present, default 0 (static; inert while sweep is 0)");
         if (fft != nullptr)
         {
             check (fft->choices.contains ("16384") && fft->choices.contains ("32768"),

@@ -149,6 +149,8 @@ namespace
         float release = 0.0f, cutoff = 0.0f, balance = 0.5f, spectralTilt = 0.0f;
         float phaseDecorrelation = 0.0f, sineLimiter = 1.0f;   // linear amplitude, 1.0 = off
         float cloneAmount = 0.0f, cloneShift = 12.0f, cloneSpread = 0.15f;   // (task 03) 0 = off
+        float combSweep = 0.0f, combRate = 0.0f;               // (task 05) 0 = off
+        int   combNotches = 2;                                 // (task 05) 1..16
         ss::Interp interp = ss::Interp::cubic;                 // default = v4 behaviour
     };
 
@@ -198,6 +200,9 @@ namespace
             p.spectralTilt = s.spectralTilt;
             p.phaseDecorrelation = s.phaseDecorrelation;
             p.sineLimiterThreshold = s.sineLimiter;
+            p.combSweep = s.combSweep;
+            p.combNotches = s.combNotches;
+            p.combRate = s.combRate;
             p.interpolation = s.interp;
             e.renderSample (p, w);
         });
@@ -226,6 +231,9 @@ namespace
         p.spectralTilt = s.spectralTilt;
         p.phaseDecorrelation = s.phaseDecorrelation;
         p.sineLimiterThreshold = s.sineLimiter;
+        p.combSweep = s.combSweep;
+        p.combNotches = s.combNotches;
+        p.combRate = s.combRate;
         p.interpolation = s.interp;
 
         const size_t lat = static_cast<size_t> (e.getLatencySamples());
@@ -273,13 +281,14 @@ namespace
             if (s.bank != o.s.bank) return s.bank < o.s.bank;
             if (s.fftSize != o.s.fftSize) return s.fftSize < o.s.fftSize;
             // field by field (Settings is a plain struct but may contain padding, so no memcmp)
-            const float f[14] = { s.residual, s.speed, s.pitch, s.formant, s.refractor, s.release, s.cutoff,
+            const float f[16] = { s.residual, s.speed, s.pitch, s.formant, s.refractor, s.release, s.cutoff,
                                  s.balance, s.spectralTilt, s.phaseDecorrelation, s.sineLimiter,
-                                 s.cloneAmount, s.cloneShift, s.cloneSpread };
-            const float g[14] = { o.s.residual, o.s.speed, o.s.pitch, o.s.formant, o.s.refractor, o.s.release, o.s.cutoff,
+                                 s.cloneAmount, s.cloneShift, s.cloneSpread, s.combSweep, s.combRate };
+            const float g[16] = { o.s.residual, o.s.speed, o.s.pitch, o.s.formant, o.s.refractor, o.s.release, o.s.cutoff,
                                  o.s.balance, o.s.spectralTilt, o.s.phaseDecorrelation, o.s.sineLimiter,
-                                 o.s.cloneAmount, o.s.cloneShift, o.s.cloneSpread };
-            for (int i = 0; i < 14; ++i) if (f[i] != g[i]) return f[i] < g[i];
+                                 o.s.cloneAmount, o.s.cloneShift, o.s.cloneSpread, o.s.combSweep, o.s.combRate };
+            for (int i = 0; i < 16; ++i) if (f[i] != g[i]) return f[i] < g[i];
+            if (s.combNotches != o.s.combNotches) return s.combNotches < o.s.combNotches;
             return static_cast<int> (s.interp) < static_cast<int> (o.s.interp);
         }
     };
@@ -639,6 +648,9 @@ namespace
         p.spectralTilt = s.spectralTilt;
         p.phaseDecorrelation = s.phaseDecorrelation;
         p.sineLimiterThreshold = s.sineLimiter;
+        p.combSweep = s.combSweep;
+        p.combNotches = s.combNotches;
+        p.combRate = s.combRate;
         p.interpolation = s.interp;
         const size_t lat = static_cast<size_t> (e.getLatencySamples());
         const size_t n = in.l.size();
@@ -997,6 +1009,7 @@ int main (int argc, char** argv)
       s.interp = ss::Interp::linear; s.residual = 0.5f; s.release = 0.5f; s.phaseDecorrelation = 0.5f;
       s.cloneAmount = 1.0f; s.cloneShift = -24.0f; s.cloneSpread = 1.0f;   // (task 03) cloning extreme
       s.formant = 12.0f;                                                    // (task 02b) envelope-warp extreme
+      s.combSweep = 1.0f; s.combNotches = 16; s.combRate = 10.0f;          // (task 05) comb max
       for (auto& t : tests) addJob (t.a, s); }
     // (task 05b) smooth/smeared decay at the default size and at the new 32768 maximum
     { Settings r; r.fftSize = 2048; addJob (decayGate, r); }
@@ -1008,6 +1021,13 @@ int main (int argc, char** argv)
     { Settings s; s.speed = 0.5f; addJob (tests[3].a, s); }    // 40-harmonic saw @ 50%
     { Settings s; s.pitch = 12.0f; addJob (tests[0].a, s); }   // 440 Hz sine -> 880 Hz
     { Settings s; s.refractor = 0.3f; addJob (tests[0].a, s); } // 440 Hz sine, seeded spread
+    // (task 05) spectral comb: static, sweeping, inert (sweep 0), and forced re-renders for
+    // the determinism checks (consumed at the end of section 3).
+    { Settings s; s.combSweep = 0.5f; s.combNotches = 2; s.combRate = 0.0f; addJob (two, s); }
+    { Settings s; s.combSweep = 0.5f; s.combNotches = 2; s.combRate = 1.0f; addJob (two, s); }
+    { Settings s; s.combSweep = 0.0f; s.combNotches = 7; s.combRate = 10.0f; addJob (two, s); }
+    { Settings s; s.combSweep = 0.5f; s.combNotches = 2; s.combRate = 0.0f; addJob (two, s, 0, true); }
+    { Settings s; s.combSweep = 0.5f; s.combNotches = 2; s.combRate = 1.0f; addJob (two, s, 0, true); }
     runJobs (jobs);
 
     // evaluate phase: original check order, values from the renders above
@@ -1303,7 +1323,7 @@ int main (int argc, char** argv)
       //  / formant +12 (task 02b envelope-warp extreme))
         bool ok = true;
         for (auto& t : tests) { Audio& w = res ().wet; ok = ok && allFinite (w); }
-        check (ok, "all controls extreme at once: output finite on every test signal (incl. cloning, formant)", "");
+        check (ok, "all controls extreme at once: output finite on every test signal (incl. cloning, formant, comb)", "");
     }
     // ---- (task 05b) smooth / smeared gate: the core fix --------------------------------
     // A 2 kHz tone steps 0.5 -> 0.02 at 0.6 s (strong -> weak at cutoff 0.7 / balance 0.7).
@@ -1454,6 +1474,68 @@ int main (int argc, char** argv)
                        dry440, a440, levR);
         check (allFinite (wR) && a440 < dry440 - 6.0 && std::fabs (levR) < 1.5,
                "refractor 30% spreads a steady tone while keeping the level", buf);
+    }
+
+    // ---- (task 05) spectral comb / per-band phaser ---------------------------------------
+    // The comb is a per-partial, frequency-dependent phase offset applied as one deterministic
+    // rotation of the unit rotor per hop (phase-only: amp/step untouched). A constant delta per
+    // hop is a phase sawtooth, so a partial's carrier is attenuated by |sinc(delta/2)| — the
+    // dip is bounded and depends on the partial's frequency (that is the comb).
+    {
+        Audio& wComb     = res ().wet;   // Sweep 50%, Notches 2, Rate 0 (static)
+        Audio& wCombRate = res ().wet;   // same, Rate 1 Hz
+        Audio& wCombOff  = res ().wet;   // Sweep 0 with non-default Notches/Rate (must be inert)
+        Audio& wCombF0   = res ().wet;   // forced re-render of the static comb
+        Audio& wCombF1   = res ().wet;   // forced re-render of the rate comb
+
+        const double c440 = toneDb (wComb, 440.0, from, to), c3k = toneDb (wComb, 3000.0, from, to);
+        const double ratioBase = base3k - base440;    // no-comb 3k relative to 440
+        const double ratioComb = c3k - c440;
+        double snrC, levC; compare (two, wComb, snrC, levC, skipSet);
+        const double dipC = levC - levDefaults;       // overall level vs the no-comb render
+        std::snprintf (buf, sizeof buf,
+            "(Sweep 50%% / Notches 2 / Rate 0: 440 %+.2f, 3k %+.2f dB; 3k-440 ratio %+.2f -> %+.2f "
+            "[shift %+.2f]; level %+.2f dB vs no-comb)",
+            c440 - base440, c3k - base3k, ratioBase, ratioComb, ratioComb - ratioBase, dipC);
+        check (allFinite (wComb) && std::fabs (dipC) <= 3.0
+                 && std::fabs (ratioComb - ratioBase) > 2.0,
+               "comb Sweep 50%: bounded dip (<=3 dB) and a >2 dB frequency-dependent 440/3k shift", buf);
+
+        double maxDiff, relDb;
+        diffStats (wComb, base, maxDiff, relDb);
+        std::snprintf (buf, sizeof buf, "(comb vs no-comb: max|diff| %.3g, diff energy %+.1f dB)",
+                       maxDiff, relDb);
+        check (maxDiff > 1.0e-3, "comb changes the output (frequency-dependent phase is present)", buf);
+
+        // Rate 1 Hz over the 2 s render: still finite, the overall level stays near the static
+        // comb's (the dip is bounded), and the output moves between two time windows.
+        const double r440 = toneDb (wCombRate, 440.0, from, to), r3k = toneDb (wCombRate, 3000.0, from, to);
+        double snrR, levR; compare (two, wCombRate, snrR, levR, skipSet);
+        const double dipR = levR - levC;
+        const size_t win = static_cast<size_t> (fs * 0.2);
+        const size_t wA0 = from, wB0 = to - win;
+        double winDiff = 0.0;
+        for (size_t i = 0; i < win; ++i)
+            winDiff = std::max (winDiff, static_cast<double> (std::fabs (wCombRate.l[wA0 + i] - wCombRate.l[wB0 + i])));
+        std::snprintf (buf, sizeof buf,
+            "(Rate 1 Hz: 440 %+.2f, 3k %+.2f dB; level %+.2f dB vs static comb; "
+            "0.2 s windows differ by max|diff| %.3g)",
+            r440 - c440, r3k - c3k, dipR, winDiff);
+        check (allFinite (wCombRate) && std::fabs (dipR) <= 1.0 && winDiff > 1.0e-3,
+               "comb Rate 1 Hz: bounded level vs static, and the comb moves between windows", buf);
+
+        // Determinism: a fresh render of the same settings/seed must be bit-identical.
+        double d0, e0, d1, e1;
+        diffStats (wCombF0, wComb, d0, e0);
+        diffStats (wCombF1, wCombRate, d1, e1);
+        std::snprintf (buf, sizeof buf, "(fresh re-render max|diff|: Rate 0 %.3g, Rate 1 Hz %.3g)", d0, d1);
+        check (d0 == 0.0 && d1 == 0.0, "comb renders are deterministic (pure function of hop count)", buf);
+
+        // Sweep 0 is an exact no-op: Notches/Rate must be inert at the default (comb off).
+        double dOff, eOff;
+        diffStats (wCombOff, base, dOff, eOff);
+        std::snprintf (buf, sizeof buf, "(Sweep 0 with Notches 7 / Rate 10 Hz vs default: max|diff| %.3g)", dOff);
+        check (dOff == 0.0, "comb Sweep 0 is an exact no-op (Notches/Rate inert)", buf);
     }
 
     // ---- 3b. fractional-speed stationary tone (task 07) ----------------------------------

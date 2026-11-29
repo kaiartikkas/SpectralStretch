@@ -54,6 +54,9 @@ SpectralStretchAudioProcessor::SpectralStretchAudioProcessor()
     releaseParam     = apvts.getRawParameterValue ("release");
     cutoffParam      = apvts.getRawParameterValue ("cutoff");
     balanceParam     = apvts.getRawParameterValue ("balance");
+    combSweepParam   = apvts.getRawParameterValue ("combSweep");
+    combNotchesParam = apvts.getRawParameterValue ("combNotches");
+    combRateParam    = apvts.getRawParameterValue ("combRate");
     spectralTiltParam = apvts.getRawParameterValue ("spectralTilt");
     phaseDecorrelationParam  = apvts.getRawParameterValue ("phaseDecorrelation");
     sineLimiterThresholdParam = apvts.getRawParameterValue ("sineLimiterThreshold");
@@ -172,6 +175,21 @@ juce::AudioProcessorValueTreeState::ParameterLayout SpectralStretchAudioProcesso
         juce::NormalisableRange<float> (0.0f, 1.0f, 0.0f), 0.5f,
         juce::AudioParameterFloatAttributes().withLabel ("")));
 
+    // (task 05) Spectral comb / per-band phaser: a per-partial, frequency-dependent phase
+    // offset (not a time-domain delay). Sweep = depth (0 % = exact no-op); Notches = comb
+    // cycles per octave (1..16); Rate sweeps the pattern (0 = static). Phase-only: the dip is
+    // bounded (~-3.9 dB worst case per partial), and the effect never scales amplitude.
+    params.push_back (std::make_unique<juce::AudioParameterFloat> (
+        juce::ParameterID { "combSweep", 1 }, "Comb Sweep (%)",
+        juce::NormalisableRange<float> (0.0f, 100.0f, 1.0f), 0.0f,
+        juce::AudioParameterFloatAttributes().withLabel ("%")));
+    params.push_back (std::make_unique<juce::AudioParameterInt> (
+        juce::ParameterID { "combNotches", 1 }, "Comb Notches", 1, 16, 2));
+    params.push_back (std::make_unique<juce::AudioParameterFloat> (
+        juce::ParameterID { "combRate", 1 }, "Comb Rate (Hz)",
+        juce::NormalisableRange<float> (0.0f, 10.0f, 0.05f), 0.0f,
+        juce::AudioParameterFloatAttributes().withLabel ("Hz")));
+
     params.push_back (std::make_unique<juce::AudioParameterFloat> (
         juce::ParameterID { "spectralTilt", 1 }, "Spectral Tilt",
         juce::NormalisableRange<float> (-2.0f, 2.0f, 0.01f), 0.0f,
@@ -225,6 +243,8 @@ void SpectralStretchAudioProcessor::prepareToPlay (double sampleRate, int)
     releaseSmoothed.reset (sampleRate, kSmoothSeconds);
     cutoffSmoothed.reset (sampleRate, kSmoothSeconds);
     balanceSmoothed.reset (sampleRate, kSmoothSeconds);
+    combSweepSmoothed.reset (sampleRate, kSmoothSeconds);
+    combRateSmoothed.reset (sampleRate, kSmoothSeconds);
     spectralTiltSmoothed.reset (sampleRate, kSmoothSeconds);
     phaseDecorrelationSmoothed.reset (sampleRate, kSmoothSeconds);
     sineLimiterThresholdSmoothed.reset (sampleRate, kSmoothSeconds);
@@ -242,6 +262,8 @@ void SpectralStretchAudioProcessor::prepareToPlay (double sampleRate, int)
     releaseSmoothed.setCurrentAndTargetValue (releaseParam->load());
     cutoffSmoothed.setCurrentAndTargetValue (cutoffParam->load());
     balanceSmoothed.setCurrentAndTargetValue (balanceParam->load());
+    combSweepSmoothed.setCurrentAndTargetValue (combSweepParam->load() * 0.01f);
+    combRateSmoothed.setCurrentAndTargetValue (combRateParam->load());
     spectralTiltSmoothed.setCurrentAndTargetValue (spectralTiltParam->load());
     phaseDecorrelationSmoothed.setCurrentAndTargetValue (phaseDecorrelationParam->load() * 0.01f);
     sineLimiterThresholdSmoothed.setCurrentAndTargetValue (juce::Decibels::decibelsToGain (sineLimiterThresholdParam->load()));
@@ -311,6 +333,8 @@ void SpectralStretchAudioProcessor::processBlock (juce::AudioBuffer<float>& buff
     releaseSmoothed.setTargetValue (releaseParam->load());
     cutoffSmoothed.setTargetValue (cutoffParam->load());
     balanceSmoothed.setTargetValue (balanceParam->load());
+    combSweepSmoothed.setTargetValue (combSweepParam->load() * 0.01f);
+    combRateSmoothed.setTargetValue (combRateParam->load());
     spectralTiltSmoothed.setTargetValue (spectralTiltParam->load());
     phaseDecorrelationSmoothed.setTargetValue (phaseDecorrelationParam->load() * 0.01f);
     sineLimiterThresholdSmoothed.setTargetValue (juce::Decibels::decibelsToGain (sineLimiterThresholdParam->load()));
@@ -327,6 +351,7 @@ void SpectralStretchAudioProcessor::processBlock (juce::AudioBuffer<float>& buff
     const ss::Interp interp = interpIndex == 0 ? ss::Interp::linear
                           : interpIndex == 1 ? ss::Interp::cubic
                                              : ss::Interp::off;
+    const int combNotches = juce::jlimit (1, 16, static_cast<int> (combNotchesParam->load() + 0.5f));
 
     float* data[2] = { buffer.getWritePointer (0), numCh > 1 ? buffer.getWritePointer (1) : nullptr };
 
@@ -369,6 +394,9 @@ void SpectralStretchAudioProcessor::processBlock (juce::AudioBuffer<float>& buff
             p.release = releaseSmoothed.getNextValue();
             p.cutoff = cutoffSmoothed.getNextValue();
             p.balance = balanceSmoothed.getNextValue();
+            p.combSweep = combSweepSmoothed.getNextValue();
+            p.combNotches = combNotches;
+            p.combRate = combRateSmoothed.getNextValue();
             p.spectralTilt = spectralTiltSmoothed.getNextValue();
             p.phaseDecorrelation = phaseDecorrelationSmoothed.getNextValue();
             p.sineLimiterThreshold = sineLimiterThresholdSmoothed.getNextValue();

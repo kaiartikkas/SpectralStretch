@@ -14,10 +14,10 @@
 > **Task numbering (read before cross-referencing).** This doc carries **two** task
 > number series: the inherited **specfreeze5-era** numbers (01 = UI-blank fix, 07 =
 > sub-bin bias, 08 parked, 13–18 UI, 20 = VST3 crash — see Appendix §5 and §9) and the
-> **fork's restarted** queue. Fork status (2026-11-28): **done** — 00 fork setup, 01/01b
-> sine limiter, 02/02b formant, 03 harmonic cloning; **withdrawn** — 04 partial FM;
-> **dropped** — 09 stereo unison; **queued** — 05 spectral comb, 06 noise shimmer, 07
-> harmonic blur, 08 pluck, 10 performance. The two series are independent: the fork's
+> **fork's restarted** queue. Fork status (2026-11-29): **done** — 00 fork setup, 01/01b
+> sine limiter, 02/02b formant, 03 harmonic cloning, 05 spectral comb, 05b spectral gate;
+> **withdrawn** — 04 partial FM; **dropped** — 06 noise shimmer, 09 stereo unison;
+> **queued** — 07 harmonic blur, 08 pluck, 10 performance. The two series are independent: the fork's
 > **task 01 (sine limiter strength)** is not the specfreeze5-era **task 01 (UI blank)**.
 > Context disambiguates each mention.
 
@@ -94,7 +94,7 @@ canonical — reproduced here:
 | 6 | `envelopeLock` | `Shaping.cpp` | short-window band-energy lock (attack boost / echo cut) → per-band `envGain` |
 | 6b | `appendClonePeaks` | `Partials.cpp` | (task 03) one ghost per live peak at `cloneShift`, merged ascending; runs after step 6, before step 7 |
 | 7 | `trackPartials` | `Partials.cpp` | match peaks to tracked slots, births, frequency-sorted order, dying-slot fades |
-| 8 | `updateRotors` | `Partials.cpp` | phase lock, amplitude steps (release hook); **the one-pole-smoothed spectral-gate gain (05b), phase decorrelation and (task 11) the reverse-playback rotor mirror live here** |
+| 8 | `updateRotors` | `Partials.cpp` | phase lock, amplitude steps (release hook); **the one-pole-smoothed spectral-gate gain (05b), phase decorrelation, the frequency-dependent spectral comb (05) and (task 11) the reverse-playback rotor mirror live here** |
 | 9 | `updateNoise` | `Analysis.cpp` | measured residual: input short frame − partial model (exact complex Hann kernel) → iFFT → Hann overlap-add into the ring; **(task 12)** follows pitch (spectral resample) + formant (envelope gain) with an energy match, untransformed path bit-identical; **(task 05b)** the layer is gated per bin with the same strong/weak/middle law |
 
 All steps (1–9 plus 6b) run from `analyseAndPrepare` (`Partials.cpp`) once per hop, in
@@ -307,6 +307,25 @@ latency `M + hop` = 1088):
      click spike) lose level ≈ `1 − (sin j / j)²` against a phase-uniform cloud; at
      j = 0.8 rad that is ≈ −0.95 dB, inside the ~1 dB energy budget. The `> 0` guard keeps
      the default bit-identical.
+   * **Spectral comb / per-band phaser** (task 05). If `combSweep > 0`, each partial's unit
+     rotor state is rotated once per hop by a deterministic, frequency-dependent angle
+     ```
+         delta_j = combSweep · ( 2π · combNotches · log2(fEff_j / kCombRefHz) + combPhase )
+         combPhase += 2π · combRate · hop / fs      (once per hop, shared by L and R)
+     ```
+     (`kCombRefHz = 311 Hz`, `Partials.cpp` step 8; `combPhase` lives in `EngineCore.cpp`).
+     The angle is wrapped to (−π, π] before the rotation. **Phase-only:** it rotates the unit
+     rotor (`bank.zr/zi`), never `amp`/`step`, so amplitude targets, comp and the envelope
+     lock are untouched. A *constant* per-hop angle is a phase sawtooth: it moves a partial's
+     carrier energy into hop-rate sidebands, so the carrier level falls by `|sinc(delta/2)|`
+     (worst case ≈ −3.9 dB at `delta = π`) while the **total** energy is preserved (the
+     overall wet level stays flat). Because `delta` is a function of each partial's frequency,
+     the attenuation differs across the spectrum — the comb "notches". `combRate > 0`
+     advances `combPhase`, sweeping the pattern (and, since a changing phase offset is a
+     frequency offset, adding a gentle ≤ `combSweep·combRate` Hz vibrato). `combSweep == 0`
+     skips the block entirely (bit-identical default; Notches/Rate are inert). Measured
+     (task-05 block in §3): at Sweep 50 % / Notches 2 the 440/3k balance shifts +2.84 dB
+     (440 −3.91 dB carrier, 3 kHz −1.08 dB) with the overall level unchanged (+0.00 dB).
    * **Reverse playback (task 11).** For `effSpeed < 0` the rotor is **mirrored**: the
      per-sample (`sw`) and per-hop (`sp`) rotation steps are conjugated, so the rotor turns
      at −f and the measured phase (which advances at −f when the playhead walks backwards)
@@ -409,6 +428,9 @@ asserts the expected behaviour.
 | `balance` (0…1, weak/strong crossfade; inert while `cutoff == 0`) | 0.5 | same as `cutoff` (`balance^3` strong scale, `(1−balance)^4` weak scale) | §3 gate law (balance 0.4 flips the crossfade: weak louder than strong) |
 | `spectralTilt` | 0.0 (flat) | `refinePeaks` step 4 (`Shaping.cpp`) | §3 "spectral tilt −1/−2" (exact dB shift), "tilt +1 brightens" |
 | `phaseDecorrelation` | 0.0 | `updateRotors` step 8 (`Partials.cpp`) | §4 (a)–(c2) determinism / L-R / energy / tone |
+| `combSweep` (Comb Sweep %, 0…1) | 0.0 (exact no-op: rotation block skipped, Notches/Rate inert) | `updateRotors` step 8 (`Partials.cpp`): `delta_j = sweep·(2π·notches·log2(fEff/kCombRefHz) + combPhase)`, one unit-rotor rotation per hop | §3 task-05 comb block (Sweep 50 %: 440/3k balance +2.84 dB, overall level +0.00 dB, output differs; Sweep 0 bit-identical with Notches 7 / Rate 10 Hz) |
+| `combNotches` (Int 1…16) | 2 | same hook: comb cycles per octave (notch spacing `1/notches` octave) | §3 task-05 comb block (Notches 2) |
+| `combRate` (0…10 Hz; inert while `combSweep == 0`) | 0.0 (static) | `combPhase += 2π·rate·hop/fs` once per hop in `renderSample` (`EngineCore.cpp`), shared by L/R | §3 task-05 comb block (Rate 1 Hz: level within 1 dB of the static comb, windows differ; deterministic) |
 | `sineLimiterThreshold` (linear amp) | 1.0 (off; ≥ 1 or ≤ 0 = off) | `refinePeaks` step 4 via `softLimit` (`Shaping.cpp` / `SpectralMath.h`) + post-limit ePost makeup gain (task 01b); comp exemption in step 5 | §3 "sine limiter 0 dB … exact no-op"; "−24 dB: total RMS within 1.5 dB of no-limiter, spread narrows > 6 dB"; "−96 dB: total RMS within 1.5 dB, spectrum strongly flattened" (task 01b) |
 | `interpolation` (`enum Interp`) | `cubic` (= v4 behaviour) | `loadFrameN` (`EngineCore.cpp`); also `shortBandPower` (`Analysis.cpp`) | §3 "linear… runs", "stepped runs / differs / == at 100%" |
 | engine `setBankSize` | 512 (`kMaxPartials`) | `pickPeaks` step 3 + `trackPartials` slot limit | §6 slot budget (bank 6); §7 sample benchmark (banks 32/64/128/256/512) |
@@ -425,6 +447,10 @@ the limiter is a spectral distortion, not a volume drop.
 `cloneShift` is "Clone Shift (st)" −24…24 step 0.1 (default **+12**, inert while Clone is 0),
 `cloneSpread` is "Clone Spread (%)" 0…100 step 1 (×0.01, default **15**); all three are
 smoothed over 20 ms (`kSmoothSeconds`) exactly like `pitch`/`formant`.
+**Comb (task 05):** `combSweep` is "Comb Sweep (%)" 0…100 step 1 (×0.01, default **0 = off**),
+`combNotches` is "Comb Notches" Int 1…16 (default **2**, read per block like `seed`),
+`combRate` is "Comb Rate (Hz)" 0…10 step 0.05 (default **0** = static; inert while Sweep is 0);
+Sweep and Rate are 20 ms-smoothed.
 `fftSize` choices are `1024/2048/4096/8192/Auto/16384/32768` (default **Auto**, index 4, so
 saved states keep their meaning: 0–3 fixed sizes, 4 Auto, 5 = 16384, 6 = 32768 — task 05b
 appended the two large sizes **after** Auto for exactly that reason), `interpolationMode` choices are `Linear/Cubic/Off
