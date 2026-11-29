@@ -339,8 +339,9 @@ void SpectralEngine::renderSample (const Params& p, float* wetOut)
         double nCenter = readPos + static_cast<double> (2 * hop) * effSpeed;
         nCenter = std::min (nCenter, static_cast<double> (latest - sM - 2));
 
-        // (task 05) Spectral comb sweep: advance the shared phase ONCE per hop (before the
-        // per-channel analysis), so L and R use the same comb and the result is deterministic.
+        // (task 05 / 29) Spectral comb pattern motion: advance the shared phase ONCE per hop
+        // (before the per-channel analysis), so L and R use the same notch pattern and the
+        // result is deterministic. This is the notch-pattern phase now, not a rotor rotation.
         if (p.combSweep > 0.0f && p.combRate > 0.0f)
         {
             combPhase += kTwoPi * p.combRate * static_cast<float> (hop) / static_cast<float> (fs);

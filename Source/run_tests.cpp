@@ -1165,6 +1165,26 @@ int main (int argc, char** argv)
                  + 0.05 * std::sin (2 * kPi * 2662.0 * t);
         l = r = static_cast<float> (v);
     });
+    // (task 29) comb probe: five equal partials placed exactly on the task-29 amplitude-comb
+    // law's peaks/notch/mid-slope positions for Notches 4 (reference kCombRefHz = 311 Hz):
+    //   622.0   = 311*2^(1.000) -> peak      (also a peak at Notches 1/2)
+    //   959.26  = 311*2^(1.625) -> notch     (Notches 4)
+    //   1299.08 = 311*2^(2.0625) -> mid-slope (Notches 4; used for the Rate motion test)
+    //   1759.28 = 311*2^(2.500) -> peak      (a NOTCH at Notches 1: the position-move probe)
+    //   1918.51 = 311*2^(2.625) -> notch     (Notches 4; mid at Notches 1)
+    // At N = 2048 the closest pair is 6.8 bins apart, so the peak picker resolves all five.
+    const double combFreq[5] = { 622.0, 959.2551334037391, 1299.0765853397027,
+                                 1759.2816715921304, 1918.5102668074783 };
+    const Audio combTones = makeSig (fs, 3.0, [&] (size_t i, float& l, float& r)
+    {
+        const double t = static_cast<double> (i) / fs;
+        double v = 0.0;
+        for (double f : combFreq) v += 0.1 * std::sin (2 * kPi * f * t);
+        l = r = static_cast<float> (v);
+    });
+    // (task 29) sine-limiter loud-sine probe: the standard -1 dBFS 440 Hz sine, rendered at
+    // -24/-46/-96 dB to pin the monotone depth behaviour of the retained level reduction.
+    const Audio loudSine = tests[11].a;
     char buf[160];
 
     // render phase: every section-3 render, in the exact order the checks below consume it
@@ -1196,13 +1216,20 @@ int main (int argc, char** argv)
     { Settings s0; s0.release = 0.0f; addJob (stepDown, s0); }                  // release reference
     { Settings s5; s5.release = 0.5f; addJob (stepDown, s5); }                  // longer exponential tail
     { Settings s; s.sineLimiter = std::pow (10.0f, -24.0f / 20.0f); addJob (two, s); }
+    { Settings s; s.sineLimiter = std::pow (10.0f, -46.0f / 20.0f); addJob (two, s); }    // (task 29)
     { Settings s; s.sineLimiter = std::pow (10.0f, -96.0f / 20.0f); addJob (two, s); }    // deepest (task 01b)
-    // (task 15) multiband limiter: the within-band cluster at the same two settings plus its
-    // limiter-off reference (the old two-tone checks pinned the GLOBAL makeup's cross-band
-    // redistribution, which this task removes; the cluster tests the behaviour that replaces it)
+    // (task 15) multiband limiter: the within-band cluster plus its limiter-off reference (the
+    // old two-tone checks pinned the GLOBAL makeup's cross-band redistribution, which task 15
+    // removes; task 29 adds -24/-46 to pin that the within-band flattening is monotone)
     addJob (cluster, Settings ());                                                        // limiter off
-    { Settings s; s.sineLimiter = std::pow (10.0f, -40.0f / 20.0f); addJob (cluster, s); }
+    { Settings s; s.sineLimiter = std::pow (10.0f, -24.0f / 20.0f); addJob (cluster, s); }
+    { Settings s; s.sineLimiter = std::pow (10.0f, -46.0f / 20.0f); addJob (cluster, s); }
     { Settings s; s.sineLimiter = std::pow (10.0f, -96.0f / 20.0f); addJob (cluster, s); }
+    // (task 29) sine limiter on the loud -1 dBFS 440 Hz sine: the retained depth reduction must
+    // be monotone across -24/-46/-96 dB (a lone partial is otherwise an exact makeup no-op)
+    { Settings s; s.sineLimiter = std::pow (10.0f, -24.0f / 20.0f); addJob (loudSine, s); }
+    { Settings s; s.sineLimiter = std::pow (10.0f, -46.0f / 20.0f); addJob (loudSine, s); }
+    { Settings s; s.sineLimiter = std::pow (10.0f, -96.0f / 20.0f); addJob (loudSine, s); }
     { Settings s; s.spectralTilt = -1.0f; addJob (two, s); }
     { Settings s; s.spectralTilt = -2.0f; addJob (two, s); }
     { Settings s; s.spectralTilt = 1.0f; addJob (two, s); }
@@ -1224,13 +1251,23 @@ int main (int argc, char** argv)
     { Settings s; s.speed = 0.5f; addJob (tests[3].a, s); }    // 40-harmonic saw @ 50%
     { Settings s; s.pitch = 12.0f; addJob (tests[0].a, s); }   // 440 Hz sine -> 880 Hz
     { Settings s; s.refractor = 0.3f; addJob (tests[0].a, s); } // 440 Hz sine, seeded spread
-    // (task 05) spectral comb: static, sweeping, inert (sweep 0), and forced re-renders for
+    // (task 05 / 29) spectral comb: static, sweeping, inert (sweep 0), and forced re-renders for
     // the determinism checks (consumed at the end of section 3).
     { Settings s; s.combSweep = 0.5f; s.combNotches = 2; s.combRate = 0.0f; addJob (two, s); }
     { Settings s; s.combSweep = 0.5f; s.combNotches = 2; s.combRate = 1.0f; addJob (two, s); }
     { Settings s; s.combSweep = 0.0f; s.combNotches = 7; s.combRate = 10.0f; addJob (two, s); }
     { Settings s; s.combSweep = 0.5f; s.combNotches = 2; s.combRate = 0.0f; addJob (two, s, 0, true); }
     { Settings s; s.combSweep = 0.5f; s.combNotches = 2; s.combRate = 1.0f; addJob (two, s, 0, true); }
+    // (task 29) steady 440 Hz sine through a STATIC comb (440 is a Notches-2 peak): the output
+    // must stay a pure 440 Hz tone (no frequency shift / ring-mod sidebands).
+    { Settings s; s.combSweep = 0.5f; s.combNotches = 2; s.combRate = 0.0f; addJob (tests[0].a, s); }
+    // (task 29) amplitude-comb probe: base, Notches 4 (notches at 959/1919 Hz), Notches 1
+    // (1759 Hz moves from peak to notch), and a 2 Hz moving pattern for the Rate check.
+    addJob (combTones, Settings ());                                               // comb off reference
+    { Settings s; s.combSweep = 0.75f; s.combNotches = 4; s.combRate = 0.0f; addJob (combTones, s); }
+    { Settings s; s.combSweep = 0.75f; s.combNotches = 1; s.combRate = 0.0f; addJob (combTones, s); }
+    { Settings s; s.combSweep = 0.75f; s.combNotches = 4; s.combRate = 2.0f; addJob (combTones, s); }
+    { Settings s; s.combSweep = 0.75f; s.combNotches = 4; s.combRate = 0.0f; addJob (combTones, s, 0, true); }
     // (task 07) harmonic blur: saw level/redistribution, tension asymmetry, two-tone
     // reachability at width 8, amount-0 no-op, and forced re-render for determinism.
     addJob (tests[3].a, Settings ());                                          // saw no-blur reference
@@ -1503,37 +1540,52 @@ int main (int argc, char** argv)
         check (allFinite (w0) && allFinite (w5) && l5 > l0 + 20.0 && l5 > pre - 6.0,
                "partial release: a stepped-down tone leaves a longer exponential tail (release 0.5 vs 0)", buf);
     }
-    { // limiter -24 dB on the cross-band two-tone (task 15): the multiband makeup restores each
-      // 1/3-octave band, so the 440 Hz and 3 kHz partials are each alone in their band and the
-      // render is essentially the no-limiter one. This REPLACES the task-01b "spread narrows
-      // > 6 dB" clause, which pinned the removed global makeup's cross-band redistribution:
-      // the new invariant is that strong limiting does NOT move a lone cross-band partial.
+    // (task 29) The dB setting is now also a depth: the knee is blended toward the measured
+    // amplitude (so within-band flattening grows across the range) and a uniform
+    // kLimiterRetainDb*d reduction survives the per-band makeup (so a lone partial is no longer
+    // an exact no-op). Retained dB at a positive `limDb`:
+    auto retainDb = [] (double limDb) { return -3.0 * limDb / 96.0; };
+    { // (task 29) two-tone at -24 dB: each lone cross-band partial is still an energy-restored
+      // band, so the only change is the uniform retained reduction; 440 and 3 kHz must track.
         Audio& w = res ().wet;
         const double a = toneDb (w, 440.0, from, to), b = toneDb (w, 3000.0, from, to);
         const double rw = rmsDb (w, from, to);
         std::snprintf (buf, sizeof buf,
-                       "(440 Hz %+.2f dB, 3 kHz %+.2f dB re no-limiter, RMS %.2f vs %.2f dB)",
-                       a - base440, b - base3k, rw, baseRms);
-        check (allFinite (w) && std::fabs (rw - baseRms) < 1.5
-                 && std::fabs (a - base440) < 1.0 && std::fabs (b - base3k) < 1.0,
-               "sine limiter -24 dB: per-band makeup keeps each band's level (no cross-band tilt)", buf);
+                       "(440 Hz %+.2f dB, 3 kHz %+.2f dB re no-limiter [expected %+.2f]; RMS %.2f vs %.2f dB)",
+                       a - base440, b - base3k, retainDb (24.0), rw, baseRms);
+        check (allFinite (w) && std::fabs ((a - base440) - retainDb (24.0)) < 0.5
+                 && std::fabs ((a - base440) - (b - base3k)) < 0.1
+                 && std::fabs (rw - baseRms - retainDb (24.0)) < 0.5,
+               "sine limiter -24 dB: retained depth is -0.75 dB, no cross-band tilt", buf);
     }
-    { // limiter at the deepest setting (-96 dB, task 01b) on the same cross-band two-tone: still
-      // no cross-band redistribution (each lone band is a no-op), and finite. The old
-      // "spectrum strongly flattened" clause is replaced by the within-band cluster checks below.
+    { // (task 29) -46 dB: same shape, deeper retained reduction (monotone).
         Audio& w = res ().wet;
         const double a = toneDb (w, 440.0, from, to), b = toneDb (w, 3000.0, from, to);
         const double rw = rmsDb (w, from, to);
         std::snprintf (buf, sizeof buf,
-                       "(440 Hz %+.2f dB, 3 kHz %+.2f dB re no-limiter, RMS %.2f vs %.2f dB)",
-                       a - base440, b - base3k, rw, baseRms);
-        check (allFinite (w) && std::fabs (rw - baseRms) < 1.5
-                 && std::fabs (a - base440) < 1.0 && std::fabs (b - base3k) < 1.0,
-               "sine limiter -96 dB: per-band makeup keeps each band's level (no cross-band tilt)", buf);
+                       "(440 Hz %+.2f dB, 3 kHz %+.2f dB re no-limiter [expected %+.2f]; RMS %.2f vs %.2f dB)",
+                       a - base440, b - base3k, retainDb (46.0), rw, baseRms);
+        check (allFinite (w) && std::fabs ((a - base440) - retainDb (46.0)) < 0.5
+                 && std::fabs ((a - base440) - (b - base3k)) < 0.1
+                 && std::fabs (rw - baseRms - retainDb (46.0)) < 0.5,
+               "sine limiter -46 dB: retained depth is -1.44 dB, no cross-band tilt", buf);
     }
-    { // (task 15) within-band limiting: 900/1000/1100 Hz sit in ONE 1/3-octave band at
-      // 0 / -6 / -12 dB. Strong limiting must equalise the peaks towards the band level
-      // (loudest-quietest spread drops) while the band's total energy stays put.
+    { // (task 29) deepest setting: -3 dB retained reduction, still no cross-band tilt.
+        Audio& w = res ().wet;
+        const double a = toneDb (w, 440.0, from, to), b = toneDb (w, 3000.0, from, to);
+        const double rw = rmsDb (w, from, to);
+        std::snprintf (buf, sizeof buf,
+                       "(440 Hz %+.2f dB, 3 kHz %+.2f dB re no-limiter [expected %+.2f]; RMS %.2f vs %.2f dB)",
+                       a - base440, b - base3k, retainDb (96.0), rw, baseRms);
+        check (allFinite (w) && std::fabs ((a - base440) - retainDb (96.0)) < 0.5
+                 && std::fabs ((a - base440) - (b - base3k)) < 0.1
+                 && std::fabs (rw - baseRms - retainDb (96.0)) < 0.5,
+               "sine limiter -96 dB: retained depth is -3.00 dB, no cross-band tilt", buf);
+    }
+    { // (task 29) within-band limiting is now monotone across the whole range: 900/1000/1100 Hz
+      // sit in ONE 1/3-octave band at 0 / -6 / -12 dB. The geometric depth blend makes the
+      // loudest-quietest spread shrink progressively at -24 < -46 < -96 dB, and the uniform
+      // retained reduction is the same for the band total (no cross-band tilt).
         Audio& wOff = res ().wet;
         const double off[3] = { tone (wOff, 900.0), tone (wOff, 1000.0), tone (wOff, 1100.0) };
         const double spreadOff = std::max (off[0], std::max (off[1], off[2]))
@@ -1541,23 +1593,52 @@ int main (int argc, char** argv)
         const double totalOff = 10.0 * std::log10 (std::pow (10.0, off[0] / 10.0)
                                                  + std::pow (10.0, off[1] / 10.0)
                                                  + std::pow (10.0, off[2] / 10.0));
-        auto withinBand = [&] (Audio& w, double limDb, const char* name)
+        double red[3] = { 0.0, 0.0, 0.0 };
+        const double limDb[3] = { 24.0, 46.0, 96.0 };
+        for (int i = 0; i < 3; ++i)
         {
+            Audio& w = res ().wet;
             const double d[3] = { tone (w, 900.0), tone (w, 1000.0), tone (w, 1100.0) };
             const double spread = std::max (d[0], std::max (d[1], d[2]))
                                 - std::min (d[0], std::min (d[1], d[2]));
             const double total = 10.0 * std::log10 (std::pow (10.0, d[0] / 10.0)
                                                   + std::pow (10.0, d[1] / 10.0)
                                                   + std::pow (10.0, d[2] / 10.0));
+            red[i] = spreadOff - spread;
             std::snprintf (buf, sizeof buf,
-                           "(%.0f dB: spread %.2f -> %.2f dB [-%.2f], band total %+.2f dB, tones %.1f/%.1f/%.1f dB)",
-                           limDb, spreadOff, spread, spreadOff - spread, total - totalOff,
+                           "(%.0f dB: spread %.2f -> %.2f dB [-%.2f], band total %+.2f dB [expected %+.2f], "
+                           "tones %.1f/%.1f/%.1f dB)",
+                           limDb[i], spreadOff, spread, red[i], total - totalOff, retainDb (limDb[i]),
                            d[0], d[1], d[2]);
-            check (allFinite (w) && spreadOff - spread >= 3.0 && std::fabs (total - totalOff) <= 1.0,
-                   name, buf);
-        };
-        withinBand (res ().wet, 40.0, "sine limiter -40 dB: within-band peaks equalise, band energy preserved");
-        withinBand (res ().wet, 96.0, "sine limiter -96 dB: within-band peaks equalise, band energy preserved");
+            check (allFinite (w) && spreadOff - spread >= 2.5
+                     && std::fabs (total - totalOff - retainDb (limDb[i])) <= 0.5,
+                   i == 0 ? "sine limiter -24 dB: within-band peaks partly equalise, band total = retained depth"
+                          : i == 1 ? "sine limiter -46 dB: within-band peaks equalise more than at -24"
+                                   : "sine limiter -96 dB: within-band peaks equalise most, band total = retained depth",
+                   buf);
+        }
+        std::snprintf (buf, sizeof buf,
+                       "(spread reduction -24/-46/-96 dB: %.2f / %.2f / %.2f dB; strictly monotone)",
+                       red[0], red[1], red[2]);
+        check (red[1] > red[0] + 1.5 && red[2] > red[1] + 1.5,
+               "sine limiter depth: within-band flattening is monotone across -24/-46/-96 dB", buf);
+    }
+    { // (task 29) loud pure sine (-1 dBFS): the old per-band makeup made every setting an exact
+      // no-op here; the retained depth reduction must now be monotone and >1 dB stronger at -96
+      // than at -46, while staying within kLimiterRetainDb of the dry level.
+        Audio& w24 = res ().wet;
+        Audio& w46 = res ().wet;
+        Audio& w96 = res ().wet;
+        const double dry = tone (loudSine, 440.0);
+        const double l24 = tone (w24, 440.0), l46 = tone (w46, 440.0), l96 = tone (w96, 440.0);
+        std::snprintf (buf, sizeof buf,
+                       "(loud sine -1 dBFS, 440 Hz: dry %.2f, -24 %.2f, -46 %.2f, -96 %.2f dB; "
+                       "-46-(-96) %.2f dB)",
+                       dry, l24, l46, l96, l46 - l96);
+        check (allFinite (w24) && allFinite (w46) && allFinite (w96)
+                 && l24 > l46 + 0.4 && l46 > l96 + 1.0
+                 && std::fabs (l96 - dry) < 3.5 && std::fabs (l24 - dry) < 1.5,
+               "sine limiter on a loud sine: level reduction is monotone, -96 clearly stronger than -46", buf);
     }
     { // tilt: exact spectral balance shift. Negative tilt is exact; positive is owned by task 03.
         Audio& w = res ().wet;
@@ -1754,53 +1835,81 @@ int main (int argc, char** argv)
                "refractor 30% spreads a steady tone while keeping the level", buf);
     }
 
-    // ---- (task 05) spectral comb / per-band phaser ---------------------------------------
-    // The comb is a per-partial, frequency-dependent phase offset applied as one deterministic
-    // rotation of the unit rotor per hop (phase-only: amp/step untouched). A constant delta per
-    // hop is a phase sawtooth, so a partial's carrier is attenuated by |sinc(delta/2)| — the
-    // dip is bounded and depends on the partial's frequency (that is the comb).
+    // ---- (task 05, reworked task 29) spectral comb: amplitude notches ----------------------
+    // The old design was a per-hop PHASE rotation: a constant per-hop angle is a frequency
+    // offset (ring-modulation / squarewave-like phase errors) and a magnitude spectrograph
+    // could not show it. Task 29 makes it a smooth AMPLITUDE comb:
+    //   gain_j = 1 - depth*0.5*(1 - cos(2*pi*notches*log2(fEff/ref) + phase)),  ref = 311 Hz
+    // Partials at the notch frequencies are attenuated, everything else passes; it is a pure
+    // gain, so there is no frequency shift and no hop-rate phase sideband. `Sweep` = depth,
+    // `Notches` = cycles/octave, `Rate` = how fast the pattern moves (`phase`).
     {
         Audio& wComb     = res ().wet;   // Sweep 50%, Notches 2, Rate 0 (static)
         Audio& wCombRate = res ().wet;   // same, Rate 1 Hz
         Audio& wCombOff  = res ().wet;   // Sweep 0 with non-default Notches/Rate (must be inert)
         Audio& wCombF0   = res ().wet;   // forced re-render of the static comb
         Audio& wCombF1   = res ().wet;   // forced re-render of the rate comb
+        Audio& wTone     = res ().wet;   // steady 440 Hz sine, static Notches-2 peak (no ring-mod)
 
-        const double c440 = toneDb (wComb, 440.0, from, to), c3k = toneDb (wComb, 3000.0, from, to);
-        const double ratioBase = base3k - base440;    // no-comb 3k relative to 440
-        const double ratioComb = c3k - c440;
-        double snrC, levC; compare (two, wComb, snrC, levC, skipSet);
-        const double dipC = levC - levDefaults;       // overall level vs the no-comb render
+        const auto combGain = [] (double f, int notches, double depth)
+        {
+            const double th = 2.0 * kPi * static_cast<double> (notches) * std::log2 (f / 311.0);
+            return 1.0 - depth * 0.5 * (1.0 - std::cos (th));
+        };
+
+        // Static two-tone: 440 Hz is a peak (gain 1), 3 kHz is near a Notches-2 notch.
+        const double c440 = tone (wComb, 440.0), c3k = tone (wComb, 3000.0);
+        const double g440 = combGain (440.0, 2, 0.5), g3k = combGain (3000.0, 2, 0.5);
+        const double e440 = 20.0 * std::log10 (g440), e3k = 20.0 * std::log10 (g3k);
         std::snprintf (buf, sizeof buf,
-            "(Sweep 50%% / Notches 2 / Rate 0: 440 %+.2f, 3k %+.2f dB; 3k-440 ratio %+.2f -> %+.2f "
-            "[shift %+.2f]; level %+.2f dB vs no-comb)",
-            c440 - base440, c3k - base3k, ratioBase, ratioComb, ratioComb - ratioBase, dipC);
-        check (allFinite (wComb) && std::fabs (dipC) <= 3.0
-                 && std::fabs (ratioComb - ratioBase) > 2.0,
-               "comb Sweep 50%: bounded dip (<=3 dB) and a >2 dB frequency-dependent 440/3k shift", buf);
+            "(Sweep 50%% / Notches 2 / Rate 0: 440 %+.2f dB [law %+.2f], 3k %+.2f dB [law %+.2f]; "
+            "3k-440 %+.2f -> %+.2f dB)",
+            c440 - base440, e440, c3k - base3k, e3k, base3k - base440, c3k - c440);
+        check (allFinite (wComb) && std::fabs (c440 - base440 - e440) < 0.75
+                 && std::fabs (c3k - base3k - e3k) < 1.0 && c3k < c440 - 4.0,
+               "comb is an amplitude comb: 440 Hz passes, 3 kHz sits in a Notches-2 notch", buf);
+
+        // (task 29) A steady tone must NOT acquire frequency shifts or hop-rate sidebands: the
+        // old per-hop phase rotation shifted 440 Hz by hundreds of Hz; the amplitude comb leaves
+        // the carrier at 440 and puts no energy at the hop-rate / rate multiples.
+        {
+            const double main = tone (wTone, 440.0);
+            double side = -300.0;
+            for (double df : { -1502.0, -751.0, -375.0, -100.0, 100.0, 375.0, 751.0, 1502.0 })
+                side = std::max (side, tone (wTone, 440.0 + df));
+            std::snprintf (buf, sizeof buf,
+                           "(static comb on a steady 440 Hz tone: carrier %.2f dB [no-comb %.2f], "
+                           "worst nearby sideband %.1f dB [%.1f dB below carrier])",
+                           main, base440, side, main - side);
+            check (std::fabs (main - base440) < 0.5 && side < main - 50.0,
+                   "comb is a pure gain: no frequency shift and no ring-mod sidebands on a steady tone", buf);
+        }
 
         double maxDiff, relDb;
         diffStats (wComb, base, maxDiff, relDb);
         std::snprintf (buf, sizeof buf, "(comb vs no-comb: max|diff| %.3g, diff energy %+.1f dB)",
                        maxDiff, relDb);
-        check (maxDiff > 1.0e-3, "comb changes the output (frequency-dependent phase is present)", buf);
+        check (maxDiff > 1.0e-3, "comb changes the output by attenuating partials", buf);
 
-        // Rate 1 Hz over the 2 s render: still finite, the overall level stays near the static
-        // comb's (the dip is bounded), and the output moves between two time windows.
-        const double r440 = toneDb (wCombRate, 440.0, from, to), r3k = toneDb (wCombRate, 3000.0, from, to);
-        double snrR, levR; compare (two, wCombRate, snrR, levR, skipSet);
-        const double dipR = levR - levC;
-        const size_t win = static_cast<size_t> (fs * 0.2);
-        const size_t wA0 = from, wB0 = to - win;
-        double winDiff = 0.0;
-        for (size_t i = 0; i < win; ++i)
-            winDiff = std::max (winDiff, static_cast<double> (std::fabs (wCombRate.l[wA0 + i] - wCombRate.l[wB0 + i])));
+        // Rate moves the pattern: the same tone's gain differs between two time windows for the
+        // moving comb, while the static comb's windows are identical on a steady input.
+        const size_t rateA0 = static_cast<size_t> (fs * 1.00), rateA1 = static_cast<size_t> (fs * 1.10);
+        const size_t rateB0 = static_cast<size_t> (fs * 1.25), rateB1 = static_cast<size_t> (fs * 1.35);
+        auto windowGain = [&] (const Audio& w, double f)
+        {
+            return toneDb (w, f, rateA0, rateA1) - toneDb (w, f, rateB0, rateB1);
+        };
+        const double move440 = windowGain (wCombRate, 440.0);
+        const double move3k  = windowGain (wCombRate, 3000.0);
+        const double still440 = windowGain (wComb, 440.0);
+        const double still3k  = windowGain (wComb, 3000.0);
         std::snprintf (buf, sizeof buf,
-            "(Rate 1 Hz: 440 %+.2f, 3k %+.2f dB; level %+.2f dB vs static comb; "
-            "0.2 s windows differ by max|diff| %.3g)",
-            r440 - c440, r3k - c3k, dipR, winDiff);
-        check (allFinite (wCombRate) && std::fabs (dipR) <= 1.0 && winDiff > 1.0e-3,
-               "comb Rate 1 Hz: bounded level vs static, and the comb moves between windows", buf);
+            "(Rate 1 Hz vs static, tone level between 1.0-1.1 s and 1.25-1.35 s: "
+            "moving 440 %+.2f / 3k %+.2f dB; static 440 %+.2f / 3k %+.2f dB)",
+            move440, move3k, still440, still3k);
+        check (allFinite (wCombRate) && (std::fabs (move440) > 1.0 || std::fabs (move3k) > 1.0)
+                 && std::fabs (still440) < 0.25 && std::fabs (still3k) < 0.25,
+               "comb Rate moves the notch pattern; Rate 0 is static on a steady tone", buf);
 
         // Determinism: a fresh render of the same settings/seed must be bit-identical.
         double d0, e0, d1, e1;
@@ -1814,6 +1923,132 @@ int main (int argc, char** argv)
         diffStats (wCombOff, base, dOff, eOff);
         std::snprintf (buf, sizeof buf, "(Sweep 0 with Notches 7 / Rate 10 Hz vs default: max|diff| %.3g)", dOff);
         check (dOff == 0.0, "comb Sweep 0 is an exact no-op (Notches/Rate inert)", buf);
+    }
+    { // (task 29) multi-partial notch probe: five tones on/next to the law's Notches-4 comb.
+      // Notches 4: 959 Hz and 1919 Hz are notches, 622/1759 Hz are peaks, 1299 Hz is mid-slope.
+      // Notches 1: 1759 Hz moves from peak to notch and 1919 Hz from notch to mid-slope.
+        Audio& wOff  = res ().wet;   // comb off
+        Audio& wN4   = res ().wet;   // Sweep 75%, Notches 4, Rate 0
+        Audio& wN1   = res ().wet;   // Sweep 75%, Notches 1, Rate 0
+        Audio& wRate = res ().wet;   // Sweep 75%, Notches 4, Rate 1 Hz
+        Audio& wN4F  = res ().wet;   // forced re-render (determinism)
+
+        const auto combGain = [] (double f, int notches, double depth)
+        {
+            const double th = 2.0 * kPi * static_cast<double> (notches) * std::log2 (f / 311.0);
+            return 1.0 - depth * 0.5 * (1.0 - std::cos (th));
+        };
+        double g4[5], g1[5], m4[5], m1[5];
+        for (int i = 0; i < 5; ++i)
+        {
+            g4[i] = combGain (combFreq[i], 4, 0.75);
+            g1[i] = combGain (combFreq[i], 1, 0.75);
+            m4[i] = tone (wN4, combFreq[i]) - tone (wOff, combFreq[i]);
+            m1[i] = tone (wN1, combFreq[i]) - tone (wOff, combFreq[i]);
+        }
+        std::snprintf (buf, sizeof buf,
+            "(Notches 4 measured/law dB: 622 %+.2f/%+.2f, 959 %+.2f/%+.2f, 1299 %+.2f/%+.2f, "
+            "1759 %+.2f/%+.2f, 1919 %+.2f/%+.2f)",
+            m4[0], 20.0 * std::log10 (g4[0]), m4[1], 20.0 * std::log10 (g4[1]),
+            m4[2], 20.0 * std::log10 (g4[2]), m4[3], 20.0 * std::log10 (g4[3]),
+            m4[4], 20.0 * std::log10 (g4[4]));
+        bool lawOk4 = true, lawOk1 = true;
+        for (int i = 0; i < 5; ++i)
+        {
+            lawOk4 = lawOk4 && std::fabs (m4[i] - 20.0 * std::log10 (g4[i])) < 1.5;
+            lawOk1 = lawOk1 && std::fabs (m1[i] - 20.0 * std::log10 (g1[i])) < 1.5;
+        }
+        check (allFinite (wN4) && lawOk4,
+               "comb Notches 4: rendered partial levels follow the amplitude-notch law", buf);
+        std::snprintf (buf, sizeof buf,
+            "(notch contrast: 959 %+.2f, 1919 %+.2f dB vs peaks 622 %+.2f / 1759 %+.2f dB)",
+            m4[1], m4[4], m4[0], m4[3]);
+        check (m4[1] < std::min (m4[0], m4[3]) - 8.0
+                 && m4[4] < std::min (m4[0], m4[3]) - 8.0,
+               "comb Notches 4: the two notch partials are >= 8 dB below the passing peaks", buf);
+        std::snprintf (buf, sizeof buf,
+            "(Notches 1 measured/law dB: 622 %+.2f/%+.2f, 959 %+.2f/%+.2f, 1299 %+.2f/%+.2f, "
+            "1759 %+.2f/%+.2f, 1919 %+.2f/%+.2f)",
+            m1[0], 20.0 * std::log10 (g1[0]), m1[1], 20.0 * std::log10 (g1[1]),
+            m1[2], 20.0 * std::log10 (g1[2]), m1[3], 20.0 * std::log10 (g1[3]),
+            m1[4], 20.0 * std::log10 (g1[4]));
+        check (allFinite (wN1) && lawOk1,
+               "comb Notches 1: rendered partial levels follow the amplitude-notch law", buf);
+        std::snprintf (buf, sizeof buf,
+            "(pattern move Notches 4 -> 1: 1759 Hz %+.2f -> %+.2f dB [peak -> notch], "
+            "1919 Hz %+.2f -> %+.2f dB [notch -> mid], 622 Hz %+.2f -> %+.2f dB [stays peak])",
+            m4[3], m1[3], m4[4], m1[4], m4[0], m1[0]);
+        check (m1[3] < m4[3] - 8.0 && m1[4] > m4[4] + 2.0 && std::fabs (m1[0] - m4[0]) < 0.75,
+               "comb notch positions move with Notches (1759 Hz peak -> notch, 1919 Hz notch -> mid)", buf);
+
+        // Rate motion on the mid-slope partial (1299 Hz): the pattern phase advances 2*pi*rate*t,
+        // so the tone sweeps from mid-slope toward the notch between the two windows.
+        {
+            const size_t a0 = static_cast<size_t> (fs * 1.00), a1 = static_cast<size_t> (fs * 1.10);
+            const size_t b0 = static_cast<size_t> (fs * 1.25), b1 = static_cast<size_t> (fs * 1.35);
+            const double moving = toneDb (wRate, combFreq[2], a0, a1)
+                                - toneDb (wRate, combFreq[2], b0, b1);
+            const double still = toneDb (wN4, combFreq[2], a0, a1)
+                               - toneDb (wN4, combFreq[2], b0, b1);
+            std::snprintf (buf, sizeof buf,
+                           "(Rate 1 Hz mid-slope 1299 Hz: moving %+.2f dB between windows, static %+.2f dB)",
+                           moving, still);
+            check (std::fabs (moving) > 2.0 && std::fabs (still) < 0.25,
+                   "comb Rate moves the notch pattern past a mid-slope partial; Rate 0 is static", buf);
+        }
+
+        double dN4, eN4;
+        diffStats (wN4F, wN4, dN4, eN4);
+        std::snprintf (buf, sizeof buf, "(fresh re-render max|diff|: %.3g)", dN4);
+        check (dN4 == 0.0, "comb notch probe render is deterministic (fresh re-render bit-identical)", buf);
+
+        // (task 29) The attenuation is visible in takeSpectrumView (the UI spectrograph reads it):
+        // render the same probe directly and compare the live partial amplitudes with comb off.
+        auto renderView = [&] (float sweep, int notches, float rate, double (&amp)[5])
+        {
+            ss::SpectralEngine e;
+            e.prepare (fs, 2, 2048);
+            e.setBankSize (512);
+            e.setResidual (0.0f);
+            ss::Params p;
+            p.combSweep = sweep;
+            p.combNotches = notches;
+            p.combRate = rate;
+            const size_t lat = static_cast<size_t> (e.getLatencySamples());
+            const size_t n = std::min (combTones.l.size(), static_cast<size_t> (fs * 2.0));
+            for (size_t i = 0; i < n + lat; ++i)
+            {
+                const float frame[2] = { i < n ? combTones.l[i] : 0.0f, i < n ? combTones.r[i] : 0.0f };
+                e.writeFrame (frame);
+                if (i == 0) e.resetSynth();
+                float w[2];
+                e.renderSample (p, w);
+            }
+            const ss::SpectrumView v = e.takeSpectrumView();
+            for (int i = 0; i < 5; ++i) amp[i] = 0.0;
+            if (v.channels.empty()) return;
+            for (const auto& pi : v.channels[0].partials)
+                for (int i = 0; i < 5; ++i)
+                    if (std::fabs (pi.freq - combFreq[i]) < 0.02 * combFreq[i]
+                        && pi.amp > amp[i])
+                        amp[i] = pi.amp;
+        };
+        double vOff[5], vOn[5];
+        renderView (0.0f, 4, 0.0f, vOff);
+        renderView (0.75f, 4, 0.0f, vOn);
+        bool viewOk = true;
+        char vbuf[260];
+        std::snprintf (vbuf, sizeof vbuf, "(spectrum view comb vs off, dB:");
+        for (int i = 0; i < 5; ++i)
+        {
+            const double rel = vOff[i] > 0.0 && vOn[i] > 0.0 ? 20.0 * std::log10 (vOn[i] / vOff[i]) : -300.0;
+            viewOk = viewOk && std::fabs (rel - 20.0 * std::log10 (combGain (combFreq[i], 4, 0.75))) < 1.5;
+            const int used = std::snprintf (vbuf + std::strlen (vbuf), sizeof vbuf - std::strlen (vbuf),
+                                            " %.0f: %+.1f", combFreq[i], rel);
+            (void) used;
+        }
+        std::snprintf (vbuf + std::strlen (vbuf), sizeof vbuf - std::strlen (vbuf), ")");
+        check (viewOk, "comb notches are visible in takeSpectrumView (UI spectrograph amplitudes)", vbuf);
     }
 
     // ---- (task 07) harmonic blur ---------------------------------------------------------
@@ -3364,17 +3599,21 @@ int main (int argc, char** argv)
                              100.0 * g_entries[jobsLim[1].slot].secs / segSecs);
 
                 char b40[300], b96[300];
+                // (task 29) The retained depth reduction (kLimiterRetainDb * d: -1.25 dB at -40,
+                // -3.00 dB at -96) is uniform across bands by design, so compare every octave
+                // band to that expected offset: the relative envelope must still be preserved.
+                const double expDb[2] = { -3.0 * 40.0 / 96.0, -3.0 * 96.0 / 96.0 };
                 for (int i = 0; i < 2; ++i)
                 {
                     double worst = 0.0;
                     for (int b = 0; b < 9; ++b)
-                        worst = std::max (worst, std::fabs (on[i].db[b] - offSpec.db[b]));
+                        worst = std::max (worst, std::fabs (on[i].db[b] - offSpec.db[b] - expDb[i]));
                     std::snprintf (i == 0 ? b40 : b96, 300,
-                                   "(worst octave %+.2f dB, tilt %+.2f vs %+.2f dB/dec = %+.2f dB/dec)",
-                                   worst, on[i].tilt, offSpec.tilt, on[i].tilt - offSpec.tilt);
+                                   "(worst octave %+.2f dB vs expected %+.2f dB, tilt %+.2f vs %+.2f dB/dec = %+.2f dB/dec)",
+                                   worst, expDb[i], on[i].tilt, offSpec.tilt, on[i].tilt - offSpec.tilt);
                     check (worst <= 2.0 && std::fabs (on[i].tilt - offSpec.tilt) <= 1.0,
-                           i == 0 ? "task 15: sample at limiter -40 dB keeps the octave-band envelope and tilt"
-                                  : "task 15: sample at limiter -96 dB keeps the octave-band envelope and tilt",
+                           i == 0 ? "task 15/29: sample at limiter -40 dB keeps the octave-band envelope (plus -1.25 dB retained depth)"
+                                  : "task 15/29: sample at limiter -96 dB keeps the octave-band envelope (plus -3.00 dB retained depth)",
                            i == 0 ? b40 : b96);
                 }
             }

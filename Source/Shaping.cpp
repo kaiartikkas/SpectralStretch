@@ -153,12 +153,29 @@ void SpectralEngine::refinePeaks (const float* P, const float* R, const float* I
     // makeup pass are then skipped entirely, which keeps limiter-off bit-identical and free.
     const float limT = p.sineLimiterThreshold;
     const bool limiterOn = (limT > 0.0f && limT < 1.0f);
+    // (task 29) The fixed knee alone saturates once the content is far above it: every limited
+    // partial lands in [0.1*t, t], the band makeup then restores band energy, and -24/-46/-96 dB
+    // give almost the same "flat" result (a lone partial was an exact no-op). The dB setting now
+    // also sets a depth d in [0,1] (0 at 0 dB, 1 at -96 dB) with two effects:
+    //   (a) the limited amplitude is blended geometrically toward the measured one,
+    //       A' = A_pre * (A_lim/A_pre)^d, so within-band flattening grows smoothly across the
+    //       whole range instead of saturating by ~-40 dB;
+    //   (b) after the per-band energy normalisation a small uniform depth reduction
+    //       kLimiterRetainDb*d remains, so the knob is audible/measurable even on material
+    //       with one partial per third-octave band (where energy-only makeup is an identity).
+    // 0 dB is still exactly off (the pass is skipped), and the per-band energy ratio is still
+    // restored, so the source's cross-band envelope (task 15) is preserved.
+    float limDepth = 0.0f, limRetain = 1.0f;
     if (limiterOn)
+    {
+        limDepth = std::clamp (-20.0f * std::log10 (limT) / 96.0f, 0.0f, 1.0f);
+        limRetain = std::pow (10.0f, -kLimiterRetainDb * limDepth / 20.0f);
         for (int b = 0; b < limBands; ++b)
         {
             limPre[static_cast<size_t> (b)] = 0.0f;
             limPost[static_cast<size_t> (b)] = 0.0f;
         }
+    }
 
     // ---- pass 1: measured frequency, unwarped amplitude, measured phase ------------------
     // The measured peaks are in ascending frequency order (pickPeaks keeps them sorted).
@@ -445,8 +462,14 @@ void SpectralEngine::refinePeaks (const float* P, const float* R, const float* I
         // the ePart accumulation below).
         const float A_preLimit = A;
 
-        // Sine Limiter (level cap, after the tilt, before the step-5 compensation)
-        A = softLimit (A, p.sineLimiterThreshold);
+        // Sine Limiter (level cap, after the tilt, before the step-5 compensation). (task 29)
+        // The depth blend `A_pre * (A_lim/A_pre)^d` interpolates between the measured amplitude
+        // (d = 0) and the raw knee output (d = 1); the per-band pass below then restores the
+        // band's shape energy. limiter off -> A_lim == A_preLimit and the value is unchanged.
+        const float A_lim = softLimit (A_preLimit, p.sineLimiterThreshold);
+        A = limiterOn && A_preLimit > 0.0f
+            ? A_preLimit * std::pow (A_lim / A_preLimit, limDepth)
+            : A_lim;
 
         pkAmp[static_cast<size_t> (j)] = A;
 
@@ -470,13 +493,15 @@ void SpectralEngine::refinePeaks (const float* P, const float* R, const float* I
         }
     }
 
-    // (task 15) Per-band makeup gain: makeup[b] = clamp(sqrt(ePre[b]/ePost[b]), 1, kMakeupMax).
-    // Every third-octave band keeps its pre-limiter energy (within float rounding), so the source
-    // envelope survives at any limiter setting; the reduction inside a band is still audible as
-    // the peaks there move towards the band level. A band with a single partial is an exact
-    // no-op (the makeup cancels the knee on that peak). Band energies sum to the same total as
-    // before, so the step-5 reference ePart (total, pre-limiter) stays correct.
-    // Limiter off: this whole block is skipped, so the old render is bit-identical.
+    // (task 15 / 29) Per-band makeup gain: makeup[b] = clamp(sqrt(ePre[b]/ePost[b]), 1, kMakeupMax).
+    // Every third-octave band keeps its pre-limiter SHAPE energy (within float rounding), so the
+    // source's cross-band envelope is preserved at any limiter setting; the reduction inside a
+    // band is audible as the peaks there move towards the band level. The geometric depth blend
+    // above makes that within-band flattening progressive across the whole threshold range. The
+    // uniform `limRetain` (task 29) is then applied to every band: it is the depth-dependent
+    // level reduction that survives the makeup, so a band with a single partial (where the
+    // makeup is otherwise an exact identity) still changes monotonically with the threshold.
+    // Limiter off: this whole block is skipped, so the default render is bit-identical.
     if (limiterOn)
     {
         for (int b = 0; b < limBands; ++b)
@@ -487,7 +512,8 @@ void SpectralEngine::refinePeaks (const float* P, const float* R, const float* I
                 : 1.0f;
         }
         for (int j = 0; j < np; ++j)
-            pkAmp[static_cast<size_t> (j)] *= limGain[static_cast<size_t> (pkLimBand[static_cast<size_t> (j)])];
+            pkAmp[static_cast<size_t> (j)] *= limGain[static_cast<size_t> (pkLimBand[static_cast<size_t> (j)])]
+                                             * limRetain;
     }
 }
 

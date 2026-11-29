@@ -129,16 +129,15 @@ struct Params
     float cloneAmount = 0.0f;      // 0..1 (plugin % · 0.01); 0 = off
     float cloneShift = 12.0f;      // semitones, -24..24; ghost freq = f · 2^(shift/12)
     float cloneSpread = 0.15f;     // 0..1 (plugin % · 0.01); stable per-clone detune depth
-    // (task 05) Spectral comb (report §2.4): a per-partial phase offset that is a function of
-    // each partial's frequency (plus an optional slow sweep), applied as ONE deterministic
-    // rotation of the unit rotor per hop — phase only, amp/step are never touched:
-    //     delta_j = combSweep * ( 2*pi * combNotches * log2(fEff_j / kCombRefHz) + combPhase )
+    // (task 05, reworked task 29) Spectral comb (report §2.4): a smooth AMPLITUDE comb. Each
+    // partial's amplitude target (in updateRotors) is multiplied by
+    //     gain_j = 1 - combSweep * 0.5 * (1 - cos(2*pi*combNotches*log2(fEff_j/kCombRefHz) + combPhase))
     //     combPhase += 2*pi * combRate * hop / fs        (radians, once per hop)
-    // The rotation is the same mechanism as the phase-decorrelation jitter, but deterministic
-    // and frequency-dependent: a constant delta per hop is a phase sawtooth, so each partial's
-    // carrier is attenuated by |sinc(delta/2)| (bounded at ~-3.9 dB for the principal delta)
-    // and the attenuation differs with frequency — the bounded, musical comb "dips".
-    // combSweep == 0 skips the block entirely (exact no-op).
+    // so partials near the notch frequencies are attenuated and the rest pass. It is a pure
+    // gain: no rotor rotation, so it cannot shift a partial's frequency or create ring-mod /
+    // hop-rate phase sidebands, and the notches are visible in the rendered amplitude and in
+    // takeSpectrumView. Sweep = depth (0..1), Notches = cycles per octave, Rate = pattern
+    // motion (combPhase). combSweep == 0 skips the block entirely (exact no-op).
     float combSweep = 0.0f;        // 0..1 (plugin % · 0.01); 0 = off
     int   combNotches = 2;         // 1..16; comb cycles per octave (frequency spacing)
     float combRate = 0.0f;         // 0..10 Hz sweep rate; 0 = static (inert while sweep == 0)
@@ -231,12 +230,19 @@ public:
     // above the threshold and bounds a near-silent ePost (division safety). (task 15) the cap
     // applies to each third-octave band's makeup.
     static constexpr float  kMakeupMax = 1.0e7f;
-    // (task 05) Fixed comb reference frequency (Hz): delta_j = 0 at f = kCombRefHz and at every
-    // f = kCombRefHz * 2^(k/notches). 311 Hz = 440/sqrt(2), half an octave below A4: with the
-    // default Notches = 2 and Sweep 50 % the 440 Hz partial lands on a comb notch while 3 kHz
-    // lands near a peak, which is the largest frequency-dependent 440/3k contrast the
-    // per-partial phase comb can produce at that sweep (measured +2.84 dB).
+    // (task 05 / 29) Fixed comb reference frequency (Hz). The amplitude law has a peak at
+    // f = kCombRefHz * 2^(k/notches) and a notch halfway between (at 2^((k+0.5)/notches)).
+    // 311 Hz = 440/sqrt(2): with Notches 1 the 440 Hz partial lands on a notch, with
+    // Notches 2/4 it lands on a peak — the oracle uses exactly this to pin that the notch
+    // positions move with Notches.
     static constexpr float  kCombRefHz = 311.0f;
+    // (task 29) Sine-limiter depth retained after the per-band makeup: the makeup restores
+    // the band's spectral shape, but the deepest setting (-96 dB) leaves the band level
+    // kLimiterRetainDb below limiter-off so the threshold knob is audible even on material
+    // with one partial per third-octave band (a lone sine is otherwise an exact no-op because
+    // the band makeup cancels the knee). Scaled linearly with depth d (0 at 0 dB, 1 at
+    // -96 dB), so 0 dB = off stays bit-identical and the effect is monotone across the range.
+    static constexpr float  kLimiterRetainDb = 3.0f;
 
     // ------------------------------------------------------------------ setup
     void prepare (double sampleRate, int numChannels, int fftSize, double maxZoneSeconds = 30.0);
@@ -455,8 +461,9 @@ private:
     double maxZoneSeconds = 30.0;   // playback look-back horizon (kept stable across re-prepares)
     double lagMax = 0.0;
     int hopCounter = 0;
-    // (task 05) Comb sweep phase (radians), advanced once per hop so L and R share it.
-    // Deterministic: reset by resetSynth() and advanced only from hop count / rate / fs.
+    // (task 05 / 29) Comb pattern phase (radians), advanced once per hop so L and R share the
+    // same notch pattern. It moves the amplitude notches in log-frequency (it is not a rotor
+    // phase). Deterministic: reset by resetSynth() and advanced only from hop count / rate / fs.
     float combPhase = 0.0f;
 
     int seed = 42;

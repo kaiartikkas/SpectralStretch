@@ -757,15 +757,16 @@ void SpectralEngine::updateRotors (Channel& ch, int np, const Params& p)
     const float gateSmooth = gateOn
         ? 1.0f - std::exp (-static_cast<float> (hop) / (kGateSmearSeconds * static_cast<float> (fs)))
         : 0.0f;
-    // (task 05) Spectral comb: deterministic, frequency-dependent per-hop phase rotation of the
-    // unit rotor (phase-only — amp/step are untouched). sweep 0 skips it entirely (exact no-op).
-    // delta_j = sweep * (2*pi*notches*log2(fEff/ref) + combPhase), wrapped to (-pi, pi].
-    // A constant delta per hop is a phase sawtooth: carrier attenuation |sinc(delta/2)|, so the
-    // dip is bounded and differs by frequency (the comb). combPhase is advanced in renderSample.
+    // (task 05, reworked task 29) Spectral comb: a smooth, deterministic AMPLITUDE comb. Each
+    // partial's amplitude target is multiplied by
+    //     gain_j = 1 - depth * 0.5 * (1 - cos(2*pi*notches*log2(fEff_j/ref) + combPhase))
+    // so partials near the notch frequencies are attenuated and the rest pass at unity. It is
+    // a pure gain: no rotor rotation, hence no frequency shift, no ring modulation and no
+    // hop-rate phase sidebands. combPhase is advanced once per hop in renderSample (Rate) and
+    // moves the notch pattern in log-frequency. sweep 0 skips the block (exact no-op).
     const bool combOn = p.combSweep > 0.0f;
     const float combDepth = combOn ? std::clamp (p.combSweep, 0.0f, 1.0f) : 0.0f;
-    const float combSlope = combDepth * kTwoPi * static_cast<float> (std::clamp (p.combNotches, 1, 16));
-    const float combPhaseTerm = combDepth * combPhase;
+    const float combNotches = static_cast<float> (std::clamp (p.combNotches, 1, 16));
     const float combInvRef = 1.0f / kCombRefHz;
     constexpr float kLog2e = 1.4426950408889634f;
 
@@ -989,8 +990,22 @@ void SpectralEngine::updateRotors (Channel& ch, int np, const Params& p)
             gg = born ? gt : gg + gateSmooth * (gt - gg);
             gateG = gg;
         }
+        // (task 29) Spectral comb gain: a smooth notch pattern in log-frequency. Applied to the
+        // amplitude TARGET only (not pkAmp/ePart), so the step-5 compensation and the envelope
+        // lock keep referencing the un-combed amplitudes and cannot undo the notches; the
+        // rendered bank amplitude (and takeSpectrumView) therefore shows them directly.
+        float combG = 1.0f;
+        if (combOn)
+        {
+            const float log2f = fastLog (std::max (rotEff[sj], 1.0f) * combInvRef) * kLog2e;
+            float th = kTwoPi * (combNotches * log2f) + combPhase;
+            th -= kTwoPi * std::floor (th * (1.0f / kTwoPi));   // [0, 2pi) for fastSinCos
+            float sn, cs;
+            fastSinCos (th, sn, cs);
+            combG = 1.0f - combDepth * 0.5f * (1.0f - cs);
+        }
         const float target = pkAmp[sj] * ch.comp
-                             * (eb >= 0 ? envGain[static_cast<size_t> (eb)] : 1.0f) * gateG;
+                             * (eb >= 0 ? envGain[static_cast<size_t> (eb)] : 1.0f) * gateG * combG;
 
         // Amplitude ramp. Attacks always reach the target within the hop (a linear ramp, as in v4).
         // Decays (target < current) follow an exponential release when release > 0, so a hard-gated
@@ -1040,21 +1055,9 @@ void SpectralEngine::updateRotors (Channel& ch, int np, const Params& p)
             bank.zi[static_cast<size_t> (s)] = zi0 * cs + zr0 * sn;
         }
 
-        // (task 05) Spectral comb rotation: one deterministic, frequency-dependent phase add
-        // per live partial per hop. Applied to the unit rotor state, so it is phase-only
-        // (magnitude stays 1; amp/step are never touched). Rate 0 = a static comb; rate > 0
-        // sweeps the pattern (combPhase is advanced once per hop in EngineCore.cpp).
-        if (combOn)
-        {
-            const float log2f = fastLog (std::max (rotEff[sj], 1.0f) * combInvRef) * kLog2e;
-            float d = combSlope * log2f + combPhaseTerm;
-            d -= kTwoPi * std::floor (d * (1.0f / kTwoPi) + 0.5f);   // principal (-pi, pi]
-            float sn2, cs2;
-            fastSinCos (d, sn2, cs2);
-            const float zr2 = bank.zr[static_cast<size_t> (s)], zi2 = bank.zi[static_cast<size_t> (s)];
-            bank.zr[static_cast<size_t> (s)] = zr2 * cs2 - zi2 * sn2;
-            bank.zi[static_cast<size_t> (s)] = zi2 * cs2 + zr2 * sn2;
-        }
+        // (task 05 / 29) The spectral comb is an AMPLITUDE gain applied to `target` above; no
+        // per-hop rotor rotation remains (the old phase-sawtooth rotation was the ring-mod /
+        // squarewave-phase artifact and shifted the partial frequency).
     }
 }
 

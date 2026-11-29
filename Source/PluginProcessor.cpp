@@ -277,10 +277,11 @@ juce::AudioProcessorValueTreeState::ParameterLayout SpectralStretchAudioProcesso
         juce::AudioParameterFloatAttributes().withLabel ("%")
             .withStringFromValueFunction ([] (float v, int) { return percentText (v * 100.0f); })));
 
-    // (task 05) Spectral comb / per-band phaser: a per-partial, frequency-dependent phase
-    // offset (not a time-domain delay). Sweep = depth (0 % = exact no-op); Notches = comb
-    // cycles per octave (1..16); Rate sweeps the pattern (0 = static). Phase-only: the dip is
-    // bounded (~-3.9 dB worst case per partial), and the effect never scales amplitude.
+    // (task 05, reworked task 29) Spectral comb: a per-partial AMPLITUDE notch pattern that is
+    // a function of each partial's frequency (gain = 1 - depth*0.5*(1 - cos(...))). Sweep =
+    // depth (0 % = exact no-op); Notches = pattern cycles per octave (1..16); Rate moves the
+    // pattern (0 = static). Partials near the notches are attenuated and the rest pass; it is
+    // a pure gain, so it shifts no frequency and creates no ring-mod sidebands.
     params.push_back (std::make_unique<juce::AudioParameterFloat> (
         juce::ParameterID { "combSweep", 1 }, "Comb Sweep (%)",
         juce::NormalisableRange<float> (0.0f, 100.0f, 1.0f), 0.0f,
@@ -324,10 +325,11 @@ juce::AudioProcessorValueTreeState::ParameterLayout SpectralStretchAudioProcesso
         juce::AudioParameterFloatAttributes().withLabel ("%")
             .withStringFromValueFunction ([] (float v, int) { return percentText (v); })));
 
-    // (task 01b) range capped at -96 dB: softLimit's 0.1x floor pushes deeper settings into
-    // inaudibility with no further audible change, and the makeup gain restores the total level
-    // so the effect is a spectral distortion, not a volume drop. 0 dB = off (exact no-op); step
-    // 0.1 unchanged.
+    // (task 01b / 29) range capped at -96 dB. The knee is hard with a 0.1x threshold floor; the
+    // dB value also sets the depth (task 29): the limited shape is blended progressively toward
+    // the measured amplitude and a small retained level reduction (kLimiterRetainDb at -96 dB)
+    // survives the per-band makeup, so the control is monotone/audible across the whole range.
+    // 0 dB = off (exact no-op); step 0.1 unchanged.
     params.push_back (std::make_unique<juce::AudioParameterFloat> (
         juce::ParameterID { "sineLimiterThreshold", 1 }, "Sine Limiter (dB)",
         juce::NormalisableRange<float> (-96.0f, 0.0f, 0.1f), 0.0f,
@@ -354,16 +356,16 @@ juce::String SpectralStretchAudioProcessor::getParameterTooltip (const juce::Str
     if (parameterID == "cloneAmount")            return "Harmonic clone level (%).";
     if (parameterID == "cloneShift")             return "Clone transposition in semitones (st).";
     if (parameterID == "cloneSpread")            return "Seeded clone detune spread (%).";
-    if (parameterID == "combSweep")              return "Spectral comb depth (%).";
-    if (parameterID == "combNotches")            return "Comb cycles per octave (integer).";
-    if (parameterID == "combRate")               return "Comb sweep rate in Hz.";
+    if (parameterID == "combSweep")              return "Spectral comb depth; partials at the notches are attenuated (0 = off).";
+    if (parameterID == "combNotches")            return "Comb notch spacing in cycles per octave (integer).";
+    if (parameterID == "combRate")               return "Comb pattern motion in Hz (0 = static).";
     if (parameterID == "blurAmount")             return "Harmonic blur depth (%).";
     if (parameterID == "blurWidth")              return "Blur width in harmonics (integer).";
     if (parameterID == "blurTension")            return "Blur direction: negative darker/down, positive brighter/up (%).";
     if (parameterID == "cutoff")                 return "Spectral gate cutoff; Off at 0, otherwise dB.";
     if (parameterID == "balance")                return "Weak/strong balance of the spectral gate (%).";
     if (parameterID == "spectralTilt")           return "Spectral tilt in dB per octave.";
-    if (parameterID == "sineLimiterThreshold")   return "Sine limiter threshold; Off at 0 dB.";
+    if (parameterID == "sineLimiterThreshold")   return "Sine limiter depth in dB; 0 dB = off, deeper flattens partials within a band.";
     if (parameterID == "bankSize")               return "Number of sine partials (bank size).";
     if (parameterID == "fftSize")                return "Analysis FFT size (Auto follows the sample rate).";
     if (parameterID == "interpolationMode")      return "Frame interpolation mode.";

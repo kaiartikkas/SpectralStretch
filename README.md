@@ -176,9 +176,9 @@ input. Release 0.5 s plus Pluck 60 % turns a held note into a plucked one.
 
 | Control | What it does | Range | Default |
 |---|---|---|---|
-| **Sweep** | Depth of a spectral comb: a frequency-dependent phase pattern that hollows out some partials. Purely phase, so it never changes a partial's level by much. | 0 ... 100 % | 0 % |
-| **Notches** | How many comb cycles per octave. | 1 ... 16 | 2 |
-| **Rate** | How fast the comb pattern sweeps. 0 is static. | 0 ... 10 Hz | 0 Hz |
+| **Sweep** | Depth of a spectral comb: a frequency-dependent amplitude notch pattern that hollows out the partials that fall on its notches (visible on the spectrograph). | 0 ... 100 % | 0 % |
+| **Notches** | How many comb notch cycles per octave. | 1 ... 16 | 2 |
+| **Rate** | How fast the notch pattern moves. 0 is static. | 0 ... 10 Hz | 0 Hz |
 
 *Try it:* Sweep 60 %, Notches 3, Rate 0.3 Hz for a slow, phasey animation that a flanger
 cannot make, because it moves the notches per partial rather than in time.
@@ -201,7 +201,7 @@ shimmering cloud without adding reverb.
 | **Cutoff** | Threshold for the spectral gate: partials below it are pulled down, with a short fade instead of a hard chop. The engine restores the overall level, so you hear the balance change rather than a volume drop. **Off** by default. | Off ... 0 dB | Off |
 | **Balance** | Which side of the gate is reduced: turn it up to gate the quiet partials, down to gate the loud ones; 50 % treats both. | 0 ... 100 % | 50 % |
 | **Tilt** | A broad spectral slope around 1 kHz: positive brightens the top, negative darkens it. | about -12 ... +12 dB/oct | 0 dB/oct |
-| **Limiter** | Sine limiter: caps the level of each partial and adds per-third-octave makeup gain, so it compresses the tone rather than turning it down. **Off** at 0 dB. | -96 ... 0 dB | 0 dB (Off) |
+| **Limiter** | Sine limiter: squashes the partials inside each third-octave band towards the band's level (more so as the setting gets deeper) and leaves a small depth-dependent level reduction. **Off** at 0 dB. | -96 ... 0 dB | 0 dB (Off) |
 
 *Try it:* Cutoff around -40 dB with Balance 50 % pulls down quiet ringing after a hit; a low
 Limiter (-10 dB) gives a dense, saturated spectral tone that still holds its pitch.
@@ -252,8 +252,8 @@ resynthesiser**:
     the frequencies alone. They compose and never cancel.
   - Refractor and Clone Spread apply seeded per-partial detune; Clone duplicates the partial
     set at a fixed shift.
-  - Comb applies a frequency-dependent *phase rotation* per hop (a spectral, not time-domain,
-    comb). Blur convolves partial energy across a frequency-proportional width. The gate, tilt
+  - Comb applies a frequency-dependent *amplitude notch* to each partial (not a phase
+    rotation, so it cannot ring-mod or shift pitch). Blur convolves partial energy across a frequency-proportional width. The gate, tilt
     and limiter are per-partial gains and thresholds; the limiter's makeup is per third-octave
     band.
 - **Latency and sync.** The reported latency is `N/2 + hop`; the dry path is delayed by the

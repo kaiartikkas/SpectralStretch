@@ -131,7 +131,7 @@ canonical — reproduced here:
 | 6 | `envelopeLock` | `Shaping.cpp` | short-window band-energy lock (attack boost / echo cut) → per-band `envGain` |
 | 6b | `appendClonePeaks` | `Partials.cpp` | (task 03) one ghost per live peak at `cloneShift`, merged ascending; runs after step 6, before step 7 |
 | 7 | `trackPartials` | `Partials.cpp` | match peaks to tracked slots, births, frequency-sorted order, dying-slot fades |
-| 8 | `updateRotors` | `Partials.cpp` | phase lock, amplitude steps (release hook); **the one-pole-smoothed spectral-gate gain (05b), phase decorrelation, the frequency-dependent spectral comb (05) and (task 11) the reverse-playback rotor mirror live here** |
+| 8 | `updateRotors` | `Partials.cpp` | phase lock, amplitude steps (release hook); **the one-pole-smoothed spectral-gate gain (05b), phase decorrelation, the amplitude spectral comb (05/29: a notch gain on the amplitude target, no rotor rotation) and (task 11) the reverse-playback rotor mirror live here** |
 | 9 | `updateNoise` | `Analysis.cpp` | measured residual: input short frame − partial model (exact complex Hann kernel) → iFFT → Hann overlap-add into the ring; **(task 12)** follows pitch (spectral resample) + formant (envelope gain) with an energy match, untransformed path bit-identical; **(task 05b)** the layer is gated per bin with the same strong/weak/middle law |
 
 All steps (1–9 plus 6b) run from `analyseAndPrepare` (`Partials.cpp`) once per hop, in
@@ -269,33 +269,45 @@ latency `M + hop` = 1088):
     measured/unblurred amplitudes (like the formant). `blurAmount == 0` skips the pass entirely
     (Width/Tension inert).
   4b. **Sine Limiter knee + multiband makeup (task 01, range capped in task 01b, makeup made
-    per-band in task 15).** The plugin range is **−96…0 dB** (`PluginProcessor.cpp`; task 01b
-    capped the earlier −128 dB range because the 0.1×t floor pushes deeper settings into
-    inaudibility with no further audible change), and `softLimit` (`SpectralMath.h`) is a
-    **hard knee with a floor at 0.1× threshold**: for `x > threshold`,
-    `out = F + (threshold − F)/(1 + (x − threshold)/threshold)` with `F = 0.1·threshold` —
-    continuous at the knee, strictly monotone, `out → F` as `x → ∞`. At the deepest setting
-    (threshold = 10^(−96/20) = −96 dBFS) a partial well above the threshold is clamped to
-    F = 10^(−116/20) = −116 dBFS.
-    **Per-band makeup (task 15, replacing task 01b's single global gain).** `refinePeaks`
-    accumulates each third-octave band's pre/post-limiter partial energy (see
-    `SineLimiterBands.h`; the bands are anchored so every third edge is an IEC octave-band
-    edge, 44.194/88.388/176.78 Hz …) and, after the loop, scales that band's `pkAmp` by
-    `makeup[b] = clamp(sqrt(ePre[b]/ePost[b]), 1, kMakeupMax = 1e7)` (140 dB cap). Each band's
-    energy is therefore restored, not the total's: the source's spectral envelope survives
-    at every limiter setting and the audible effect is **peak equalisation WITHIN a band**
-    (loud partials move toward the band level, quiet ones up) — a per-band peak equaliser /
-    spectral-balance tool, not a loudness limiter. A band holding a single partial is an exact
-    no-op: the makeup cancels the knee on that peak. The old global `sqrt(ePart/ePost)` was
-    exactly the reported bug: loud low bands were pushed to the knee floor and one global gain
-    then lifted the quiet bands on top, tilting a broadband source up (measured on
-    `prog-amen-8a`, −40 dB: −6.0 → +2.3 dB/decade in the user's metric; the oracle's 125 Hz–8 kHz
-    log-fit went −0.36 → +12.93 dB/decade).
-    `pkAmpRaw` is untouched, so the envelope lock keeps seeing the unshaped energy and does
-    not fight the makeup. Stage order is **tilt first, then limiter** (the limiter caps the
-    final, post-tilt level). Off-rule unchanged: threshold ≥ 1 or ≤ 0 (0 dB) returns `x`
-    unchanged and the partition/makeup pass is skipped entirely, so the default render is
-    bit-identical (pinned by an explicit max|diff| == 0 row in §8) and costs no CPU.
+     per-band in task 15, depth behaviour added in task 29).** The plugin range is **-96…0 dB**
+     (`PluginProcessor.cpp`; task 01b capped the earlier -128 dB range), and `softLimit`
+     (`SpectralMath.h`) is a **hard knee with a floor at 0.1× threshold**: for `x > threshold`,
+     `out = F + (threshold - F)/(1 + (x - threshold)/threshold)` with `F = 0.1·threshold` —
+     continuous at the knee, strictly monotone, `out → F` as `x → ∞`. At the deepest setting
+     (threshold = 10^(-96/20) = -96 dBFS) a partial well above the threshold is clamped to
+     F = 10^(-116/20) = -116 dBFS.
+     **Per-band makeup (task 15, replacing task 01b's single global gain).** `refinePeaks`
+     accumulates each third-octave band's pre/post-limiter partial energy (see
+     `SineLimiterBands.h`; the bands are anchored so every third edge is an IEC octave-band
+     edge, 44.194/88.388/176.78 Hz …) and, after the loop, scales that band's `pkAmp` by
+     `makeup[b] = clamp(sqrt(ePre[b]/ePost[b]), 1, kMakeupMax = 1e7)` (140 dB cap). Restoring
+     each band's energy (not the total's) is what fixes task 15's upward tilt: the source's
+     cross-band envelope survives at every limiter setting.
+     **Depth behaviour (task 29).** The task-15 makeup alone made the settings
+     indistinguishable on material with one partial per band (a lone partial was an exact
+     no-op), and the fixed knee saturated within-band flattening by ≈ -40 dB. The dB value now
+     also defines a depth `d = clamp(-T_dB / 96, 0, 1)` (0 at 0 dB, 1 at -96 dB) with two
+     effects:
+     * the limited amplitude is blended geometrically toward the measured one,
+       `A' = A_pre · (A_lim / A_pre)^d`, so within-band flattening grows smoothly across the
+       whole range instead of saturating;
+     * after the per-band energy normalisation (`scale = sqrt(ePre[b]/eBlend[b])`) a uniform
+       retained reduction `retain = 10^(-kLimiterRetainDb·d/20)` is applied to every band
+       (`kLimiterRetainDb = 3 dB`), so a lone partial still changes monotonically with the
+       threshold. The reduction is the same for all bands, so it adds no cross-band tilt.
+     The result is a **progressive per-band peak equaliser**: loud partials move toward the
+     band level, quiet ones up, with a small depth-dependent level reduction. `pkAmpRaw` is
+     untouched, so the envelope lock keeps seeing the unshaped energy and does not fight the
+     makeup. Stage order is **tilt first, then limiter** (the limiter caps the final, post-tilt
+     level). Off-rule unchanged: threshold ≥ 1 or ≤ 0 (0 dB) returns `x` unchanged and the
+     partition/makeup pass is skipped entirely, so the default render is bit-identical (pinned
+     by an explicit max|diff| == 0 row in §8) and costs no CPU.
+     Measured (§3 task-29 block): within-band cluster spread reduction **5.07 / 6.68 /
+     11.89 dB** at -24/-46/-96 dB (strictly monotone), band total **-0.75 / -1.44 / -3.00 dB**
+     (= the retained depth); a loud -1 dBFS 440 Hz sine **-1.75 / -2.44 / -4.00 dB**
+     (dry -1.00 dB) instead of the old exact no-op; the two-tone levels move by exactly the
+     retained depth with **no cross-band tilt**; the real-material octave envelope at -40/-96 dB
+     is within **0.22 / 0.37 dB** of the expected uniform offset (tilt delta 0.09/0.20 dB/dec).
 4. **Step 5, spectral gate target + compensation** (`applySpectralGate`, task 05b) — replaces
    the old floor + loudness gates. For `cutoff > 0` it records a per-peak **target gain** from
    the SpectralSuite law, in the engine's sinusoid-amplitude units (`pkAmpRaw`, the measured
@@ -488,25 +500,34 @@ latency `M + hop` = 1088):
      click spike) lose level ≈ `1 − (sin j / j)²` against a phase-uniform cloud; at
      j = 0.8 rad that is ≈ −0.95 dB, inside the ~1 dB energy budget. The `> 0` guard keeps
      the default bit-identical.
-   * **Spectral comb / per-band phaser** (task 05). If `combSweep > 0`, each partial's unit
-     rotor state is rotated once per hop by a deterministic, frequency-dependent angle
+   * **Spectral comb (task 05, reworked as an amplitude comb in task 29).** If
+     `combSweep > 0`, each partial's **amplitude target** in `updateRotors` is multiplied by a
+     smooth, frequency-dependent notch gain
      ```
-         delta_j = combSweep · ( 2π · combNotches · log2(fEff_j / kCombRefHz) + combPhase )
+         gain_j = 1 − combSweep · 0.5 · (1 − cos(2π · combNotches · log2(fEff_j / kCombRefHz) + combPhase))
          combPhase += 2π · combRate · hop / fs      (once per hop, shared by L and R)
      ```
-     (`kCombRefHz = 311 Hz`, `Partials.cpp` step 8; `combPhase` lives in `EngineCore.cpp`).
-     The angle is wrapped to (−π, π] before the rotation. **Phase-only:** it rotates the unit
-     rotor (`bank.zr/zi`), never `amp`/`step`, so amplitude targets, comp and the envelope
-     lock are untouched. A *constant* per-hop angle is a phase sawtooth: it moves a partial's
-     carrier energy into hop-rate sidebands, so the carrier level falls by `|sinc(delta/2)|`
-     (worst case ≈ −3.9 dB at `delta = π`) while the **total** energy is preserved (the
-     overall wet level stays flat). Because `delta` is a function of each partial's frequency,
-     the attenuation differs across the spectrum — the comb "notches". `combRate > 0`
-     advances `combPhase`, sweeping the pattern (and, since a changing phase offset is a
-     frequency offset, adding a gentle ≤ `combSweep·combRate` Hz vibrato). `combSweep == 0`
-     skips the block entirely (bit-identical default; Notches/Rate are inert). Measured
-     (task-05 block in §3): at Sweep 50 % / Notches 2 the 440/3k balance shifts +2.84 dB
-     (440 −3.91 dB carrier, 3 kHz −1.08 dB) with the overall level unchanged (+0.00 dB).
+     (`kCombRefHz = 311 Hz`, `Partials.cpp` step 8; `combPhase` lives in `EngineCore.cpp`;
+     the angle is reduced to [0, 2π) before the fast trig). A partial at a notch frequency
+     (`combNotches · log2(fEff/ref) + phase/2π = k + 0.5`) is attenuated by up to `combSweep`;
+     one at a peak (`= k`) passes unchanged. It is a **pure gain on `target`**, never a rotor
+     rotation, so it neither shifts a partial's frequency nor creates ring-mod / hop-rate phase
+     sidebands, and the attenuation is directly visible in the rendered bank amplitude and in
+     `takeSpectrumView()` (the UI spectrograph). `pkAmp`/`ePart` are untouched, so the step-5
+     compensation and the envelope lock keep referencing the un-combed amplitudes and cannot
+     undo the notches. `combRate > 0` advances `combPhase`, moving the notch pattern in
+     log-frequency. `combSweep == 0` skips the block entirely (bit-identical default;
+     Notches/Rate are inert). Measured (task-29 block in §3, Sweep 75 % / Notches 4): the
+     rendered partial levels are 0.0 dB at the 622/1759 Hz peaks, −4.1 dB at the 1299 Hz
+     mid-slope and −12.0 dB at the 959/1919 Hz notches (the law within 0.03 dB), the same
+     levels in `takeSpectrumView`, and at Notches 1 the 1759 Hz partial becomes a −12.0 dB
+     notch while 1919 Hz rises to −8.9 dB.
+     *History:* the task-05 implementation was a per-hop **phase** rotation,
+     `delta_j = sweep·(2π·notches·log2(fEff/ref) + combPhase)` applied to the unit rotor. A
+     constant per-hop angle is a frequency offset, so it produced the user's ring-mod /
+     squarewave-phase artifact and could not show up on a magnitude spectrograph; task 29
+     replaced it with the amplitude law above (the old "bounded −3.9 dB dip" contract is
+     retired).
    * **Reverse playback (task 11).** For `effSpeed < 0` the rotor is **mirrored**: the
      per-sample (`sw`) and per-hop (`sp`) rotation steps are conjugated, so the rotor turns
      at −f and the measured phase (which advances at −f when the playhead walks backwards)
@@ -671,13 +692,13 @@ asserts the expected behaviour.
 | `balance` (0…1, weak/strong crossfade; inert while `cutoff == 0`) | 0.5 | same as `cutoff` (`balance^3` strong scale, `(1−balance)^4` weak scale) | §3 gate law (balance 0.4 flips the crossfade: weak louder than strong) |
 | `spectralTilt` | 0.0 (flat) | `refinePeaks` step 4 (`Shaping.cpp`) | §3 "spectral tilt −1/−2" (exact dB shift), "tilt +1 brightens" |
 | `phaseDecorrelation` | 0.0 | `updateRotors` step 8 (`Partials.cpp`) | §4 (a)–(c2) determinism / L-R / energy / tone |
-| `combSweep` (Comb Sweep %, 0…1) | 0.0 (exact no-op: rotation block skipped, Notches/Rate inert) | `updateRotors` step 8 (`Partials.cpp`): `delta_j = sweep·(2π·notches·log2(fEff/kCombRefHz) + combPhase)`, one unit-rotor rotation per hop | §3 task-05 comb block (Sweep 50 %: 440/3k balance +2.84 dB, overall level +0.00 dB, output differs; Sweep 0 bit-identical with Notches 7 / Rate 10 Hz) |
-| `combNotches` (Int 1…16) | 2 | same hook: comb cycles per octave (notch spacing `1/notches` octave) | §3 task-05 comb block (Notches 2) |
-| `combRate` (0…10 Hz; inert while `combSweep == 0`) | 0.0 (static) | `combPhase += 2π·rate·hop/fs` once per hop in `renderSample` (`EngineCore.cpp`), shared by L/R | §3 task-05 comb block (Rate 1 Hz: level within 1 dB of the static comb, windows differ; deterministic) |
+| `combSweep` (Comb Sweep %, 0…1) | 0.0 (exact no-op: gain block skipped, Notches/Rate inert) | `updateRotors` step 8 (`Partials.cpp`): amplitude gain `1 - sweep·0.5·(1 - cos(2π·notches·log2(fEff/kCombRefHz) + combPhase))` on the target; no rotor rotation | §3 task-29 comb block (Sweep 75 % / Notches 4: 622/1759 Hz 0.0 dB, 1299 Hz -4.1 dB, 959/1919 Hz -12.0 dB; law within 0.03 dB; view shows the same; Sweep 0 bit-identical with Notches 7 / Rate 10 Hz) |
+| `combNotches` (Int 1…16) | 2 | same hook: comb cycles per octave (notch spacing `1/notches` octave); peaks at `2^(k/notches)`, notches between | §3 task-29 comb block (Notches 4 law + notch contrast ≥ 8 dB; Notches 1 moves 1759 Hz peak -> notch and 1919 Hz notch -> mid) |
+| `combRate` (0…10 Hz; inert while `combSweep == 0`) | 0.0 (static) | `combPhase += 2π·rate·hop/fs` once per hop in `renderSample` (`EngineCore.cpp`), shared by L/R; moves the notch pattern, no frequency shift | §3 task-29 comb block (Rate 1 Hz: mid-slope 1299 Hz moves -8.43 dB between windows, static -0.03 dB; deterministic) |
 | `blurAmount` (Blur %, 0…1) | 0.0 (exact no-op: blur pass skipped, Width/Tension inert) | `refinePeaks` step 4a (`Shaping.cpp`): energy-domain Gaussian redistribution across the live peaks, row-normalised (unity gain) | §3 task-07 blur block (saw Blur 50 % / W2: level ±0.00 dB, upper 2–10 kHz +2.4 dB; two-tone Blur 50 % / W8: level ±0.00 dB, 3k–440 ratio +34.4 dB; Amount 0 bit-identical with Width 7 / Tension +1); §7 task-17 sample block |
 | `blurWidth` (Int 1…8; inert while `blurAmount == 0`) | 2 | same hook: Gaussian σ = `blurWidth · f_j` (frequency-proportional), support ±3σ | §3 task-07 blur block (Width 2 saw; Width 8 two-tone) |
 | `blurTension` (−1…+1; inert while `blurAmount == 0`) | 0.0 (symmetric; original kernel, bit-identical) | same hook: asymmetric width `σ_up = σ·(1 + 0.9·T)`, `σ_down = σ·(1 − 0.9·T)` (task 17; support ±3σ on each side), tension-0 guard keeps the task-07 symmetric kernel | §3 task-17 saw: T+1 vs T−1 upper 2–10 kHz **+6.53 dB** (from +2.39), levels ±0.00 dB; 4-partial centroid T+1/T−1 **1.77×**; §7 sample centroid **2.07×** and 16k−63 Hz **+14.09 dB** (from ~3.2), levels within 0.21 dB; extremes level within 0.4 dB |
-| `sineLimiterThreshold` (linear amp) | 1.0 (off; ≥ 1 or ≤ 0 = off) | `refinePeaks` step 4 via `softLimit` (`Shaping.cpp` / `SpectralMath.h`) + **per-third-octave makeup** (`SineLimiterBands.h`, task 15); comp exemption in step 5 | §3 "sine limiter off/0 dB: exact no-op (bit-identical)"; task-15 cluster: "−40 dB: within-band spread 11.96 → 3.34 dB, band total +0.00 dB", "−96 dB: 11.96 → 0.08 dB, band total +0.00 dB"; "−24/−96 dB: each lone cross-band partial within 1 dB of no-limiter (no cross-band tilt)"; §7 task-15 sample: every octave band 63 Hz–16 kHz within 2 dB and tilt within 1 dB/decade at −40/−96 dB |
+| `sineLimiterThreshold` (linear amp; dB also sets depth `d = -T_dB/96`) | 1.0 (off; ≥ 1 or ≤ 0 = off) | `refinePeaks` step 4 via `softLimit` (`Shaping.cpp` / `SpectralMath.h`) + depth blend + **per-third-octave makeup** (`SineLimiterBands.h`, tasks 15/29) + uniform retained reduction `kLimiterRetainDb·d`; comp exemption in step 5 | §3 "0 dB: exact no-op (bit-identical)"; task-29 cluster: "spread reduction 5.07/6.68/11.89 dB, band total -0.75/-1.44/-3.00 dB at -24/-46/-96"; loud sine "dry -1.00 -> -1.75/-2.44/-4.00 dB"; two-tone "levels = retained depth, no cross-band tilt"; §7 sample: octave envelope within 0.22/0.37 dB of the expected uniform offset at -40/-96 dB, tilt delta 0.09/0.20 dB/dec |
 | `interpolation` (`enum Interp`) | `cubic` (= v4 behaviour) | `loadFrameN` (`EngineCore.cpp`); also `shortBandPower` (`Analysis.cpp`) | §3 "linear… runs", "stepped runs / differs / == at 100%" |
 | engine `setBankSize` | 512 (`kMaxPartials`) | `pickPeaks` step 3 + `trackPartials` slot limit | §6 slot budget (bank 6); §7 sample benchmark (banks 32/64/128/256/512) |
 | engine `setResidual` | 0.0 (exact no-op: early return, bit-identical default) | `updateNoise` step 9 (measured residual, amplitude `√residual`; task 12: follows pitch/formant with an energy match; task 05b: gated per bin) + `applySpectralGate` (1−residual) compensation | §3 "spectral gate with residual 50%"; §7 sample benchmark (512 never worse, 32 +7.5 dB, CPU/SNR crossover) + task-12 transform checks |
@@ -696,10 +717,12 @@ volume drop.
 `cloneShift` is "Clone Shift (st)" −24…24 step 0.1 (default **+12**, inert while Clone is 0),
 `cloneSpread` is "Clone Spread (%)" 0…100 step 1 (×0.01, default **15**); all three are
 smoothed over 20 ms (`kSmoothSeconds`) exactly like `pitch`/`formant`.
-**Comb (task 05):** `combSweep` is "Comb Sweep (%)" 0…100 step 1 (×0.01, default **0 = off**),
-`combNotches` is "Comb Notches" Int 1…16 (default **2**, read per block like `seed`),
-`combRate` is "Comb Rate (Hz)" 0…10 step 0.05 (default **0** = static; inert while Sweep is 0);
-Sweep and Rate are 20 ms-smoothed.
+**Comb (task 05 / 29):** `combSweep` is "Comb Sweep (%)" 0…100 step 1 (×0.01, default **0 = off**)
+and is the **depth** of the amplitude notches (0 = no-op, 1 = a partial exactly at a notch is
+fully attenuated); `combNotches` is "Comb Notches" Int 1…16 (default **2**, read per block like
+`seed`) = pattern cycles per octave (peaks at `ref·2^(k/notches)`, notches halfway between);
+`combRate` is "Comb Rate (Hz)" 0…10 step 0.05 (default **0** = static; inert while Sweep is 0)
+= how fast the notch pattern moves. Sweep and Rate are 20 ms-smoothed.
 **Blur (task 07):** `blurAmount` is "Blur (%)" 0…100 step 1 (×0.01, default **0 = off**),
 `blurWidth` is "Blur Width (harmonics)" Int 1…8 (default **2**, read per block like `combNotches`),
 `blurTension` is "Blur Tension" −1…+1 step 0.01 (default **0** = symmetric; the task-07
@@ -2533,8 +2556,9 @@ that size (~0.2–0.5 s @ 48 kHz for a 2–4 s signal), not ~20 s.
   `makeup[b] = clamp(sqrt(ePre[b]/ePost[b]), 1, 1e7)`, applied to the band's `pkAmp`), with the
   partition anchored on the IEC 63 Hz octave edge (44.194 Hz) so three bands nest exactly in
   every octave band. `softLimit` and the −96…0 dB range are unchanged; `ePart` remains the
-  total pre-limiter energy for the step-5 comp. A single partial in a band is an exact no-op
-  (the control is a per-band peak equaliser / spectral-balance tool, not a loudness limiter).
+  total pre-limiter energy for the step-5 comp. At task 15 a single partial in a band was an
+  exact no-op (a per-band peak equaliser); task 29 (below) adds the depth blend + retained
+  reduction that make the control monotone there too.
   Limiter off is bit-identical (`max|diff| 0`, verified against the previous binary) and skips
   the whole pass (no CPU at defaults). **Tests replaced (task-01b global-gain coverage):** the
   old "−24 dB: spread narrows > 6 dB" and "−96 dB: spectrum strongly flattened" two-tone rows
@@ -2544,6 +2568,22 @@ that size (~0.2–0.5 s @ 48 kHz for a 2–4 s signal), not ~20 s.
   and **11.96 → 0.08 dB** (−96 dB) with the band total within **0.01 dB**, and (c) the
   real-material octave/tilt gate in §7 (worst band **0.42 dB**, tilt within **0.20 dB/decade**).
   Logged as R5 in `reports/11-test-relaxations.md` (replacement, not a loosening).
+  **Task 29 rework (2026-11-29, user bugs) - comb is an amplitude comb; limiter depth matters (BUGs retired).**
+  User report: the comb "kind of sounds like ring-modulation", shows squarewave-like phase
+  errors on an oscilloscope and does not affect the magnitude spectrograph; the sine limiter
+  sounds the same at -46 and -96 dB. **Root causes:** (1) task 05's comb rotated the unit rotor
+  by a constant per-hop angle, i.e. a frequency offset (phase modulation); it was phase-only,
+  so a magnitude view could not show it; (2) the task-15 per-band energy makeup made a band
+  with a single partial an exact identity, and the fixed knee saturated within-band flattening
+  by ~-40 dB, so the dB value had little or no effect on sparse material. **Fix:** the comb is
+  now a smooth amplitude gain on the partial target (amplitude notches visible in
+  `takeSpectrumView`; no rotor rotation, no frequency shift, no ring-mod); the limiter keeps
+  the per-band makeup but adds a depth blend `A' = A_pre*(A_lim/A_pre)^d` and a uniform
+  `kLimiterRetainDb*d = 3 dB*d` retained reduction (d = -T_dB/96), so both the within-band
+  flattening and the level are monotone across -24/-46/-96 dB. Defaults (`combSweep = 0`,
+  limiter 0 dB) skip both blocks -> the golden baseline and default render are bit-identical.
+  Tests updated (task-29 comb/limiter blocks; section 7 sample gate re-based on the expected
+  uniform offset); the changes are logged in `reports/11-test-relaxations.md` (R7).
 
 * **Fork task 02b (FIXED) — Formant was a pitch duplicate (BUG retired).** User report: "setting
   pitch to −12 and formant to 12 cancel each other out … two variables that do the same
