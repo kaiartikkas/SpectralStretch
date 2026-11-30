@@ -165,3 +165,4 @@ jobs:
           files: artifacts/*
           generate_release_notes: true
           fail_on_unmatched_files: true
+          prerelease: true   # v7 builds are internal pre-alpha; the public build stays v1
