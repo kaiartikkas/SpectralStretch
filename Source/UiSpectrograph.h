@@ -199,6 +199,9 @@ public:
     int getHistoryLineCount (int back) const;
     float getHistoryHz (int back, int line) const;
     float getHistoryAmp (int back, int line) const;
+    // (task 49) Engine identity of a stored line (channel, slot, birth), so the reverse gate can
+    // prove the same partial connects across the speed change. Display-only.
+    uint64_t getHistoryKey (int back, int line) const;
     double getHistoryTime (int back) const;
 
 private:
@@ -258,9 +261,9 @@ private:
     void drawHistoryRange (juce::Graphics&, int fromX, int count, int height);
     void syncTraceInterpolation();
     void fillTrail (const ss::SpectrumView& view);
-    void scrollAndPush (int steps, double stepContent, double contentLimit);   // (task 39/42)
-    // (task 42) Content seconds represented by one pixel column at the playhead's real
-    // advance (0 when the playhead is stopped).
+    void scrollAndPush (int steps, double stepContent, double contentLimit);   // (task 39/42/49)
+    // (task 42/49) SIGNED content seconds represented by one pixel column at the playhead's
+    // real advance (negative in reverse; 0 only when the playhead is stopped).
     double contentStepSeconds() const;
     void pushColumn (const DisplayColumn& column, int steps);   // synthetic seams
     int  pendingColumns (double seconds);   // consume columns/s accumulator (task 38/35)
@@ -301,6 +304,13 @@ private:
     std::vector<ss::PartialLineView> frameScratch;
     double lastColumnTime = 0.0;
     double lastContentTime = 0.0;
+    // (task 49) The content time of the frame most RECENTLY received (in reverse this is the
+    // smallest time, so it is not recentFrames.back()), and the SIGNED content rate used by
+    // the uniform column grid (content seconds per wall second; refreshed at 60 Hz).
+    double newestFrameTime = 0.0;
+    bool haveNewestFrame = false;
+    double contentRate = 1.0;
+    int lastRateSign = 0;              // (task 49) +1 forward / -1 reverse, for the flip resync
     int lastViewPhase = 0;
 
     // (task 24) What the last drawn column used (for the display gates).

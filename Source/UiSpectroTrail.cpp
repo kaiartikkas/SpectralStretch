@@ -149,6 +149,11 @@ void UiSpectrograph::clearTrail()
     columnCarry = 0.0;
     lastColumnTime = 0.0;
     lastContentTime = 0.0;
+    // (task 49) Start the newest-frame tracking fresh; the next display tick seeds it.
+    haveNewestFrame = false;
+    newestFrameTime = 0.0;
+    contentRate = 1.0;   // pre-play default; the next 60 Hz tick replaces it
+    lastRateSign = 0;
 }
 
 int UiSpectrograph::pendingColumns (double seconds)
@@ -302,9 +307,9 @@ UiSpectrograph::DisplayColumn UiSpectrograph::makeColumn (const ss::SpectrumView
     return column;
 }
 
-// (task 39) Append the new hop-rate frames to the short recent window. Each frame's
+// (task 39/49) Append the new hop-rate frames to the short recent window. Each frame's
 // lines are sorted by identity key so makeColumnAt() can binary-search the bracketing
-// frame. Frames are dropped once they are older than the current content-time window
+// frame. Frames are dropped once they are outside the current content-time window
 // (the image itself keeps the long history).
 void UiSpectrograph::appendRecentFrames (const std::vector<ss::PartialLineView>& lines)
 {
@@ -322,6 +327,10 @@ void UiSpectrograph::appendRecentFrames (const std::vector<ss::PartialLineView>&
         std::sort (frame.lines.begin(), frame.lines.end(),
                    [] (const ss::PartialFrameLine& a, const ss::PartialFrameLine& b)
                    { return a.key < b.key; });
+        // (task 49) The last frame appended is the most recently RECEIVED one. In reverse the
+        // frames arrive in descending content time, so this is not recentFrames.back().
+        newestFrameTime = frame.time;
+        haveNewestFrame = true;
         recentFrames.push_back (std::move (frame));
         frame = RecentFrame {};
         have = false;
@@ -348,15 +357,34 @@ void UiSpectrograph::appendRecentFrames (const std::vector<ss::PartialLineView>&
     }
     flush();
 
-    // Keep only a short content-time window around the newest column. The cap also
-    // bounds memory if the audio rate is high and the UI is momentarily busy.
-    while ((int) recentFrames.size() > 256)
-        recentFrames.pop_front();
-    if (! recentFrames.empty())
+    // (task 49) makeColumnAt() requires recentFrames sorted ASCENDING by time. Forward
+    // batches are already ascending; reverse batches arrive descending, so sort the merged
+    // set every tick (<= 256 frames, trivial at 60 Hz) and keep that contract.
+    std::sort (recentFrames.begin(), recentFrames.end(),
+               [] (const RecentFrame& a, const RecentFrame& b) { return a.time < b.time; });
+
+    // Keep a ~1 s content-time window AROUND the newest time actually received, dropping
+    // from whichever end is stale (in reverse that is the back/upper end).
+    while (recentFrames.size() > 2)
     {
-        const double newest = recentFrames.back().time;
-        while (recentFrames.size() > 2 && recentFrames.front().time < newest - 1.0)
+        if (recentFrames.front().time < newestFrameTime - 1.0)
             recentFrames.pop_front();
+        else if (recentFrames.back().time > newestFrameTime + 1.0)
+            recentFrames.pop_back();
+        else
+            break;
+    }
+
+    // The cap bounds memory if frames arrive fast; drop the end farther from the newest time,
+    // so the newest frame is never the one thrown away.
+    while ((int) recentFrames.size() > 256)
+    {
+        const double dFront = std::abs (recentFrames.front().time - newestFrameTime);
+        const double dBack  = std::abs (recentFrames.back().time - newestFrameTime);
+        if (dFront >= dBack)
+            recentFrames.pop_front();
+        else
+            recentFrames.pop_back();
     }
 }
 
@@ -506,7 +534,9 @@ void UiSpectrograph::fillTrail (const ss::SpectrumView& view)
     DisplayColumn column;
     if (! recentFrames.empty())
     {
-        lastColumnTime = recentFrames.back().time;
+        // (task 49) In reverse the most recently received frame is the smallest content
+        // time, so use the tracked newest, never recentFrames.back().
+        lastColumnTime = haveNewestFrame ? newestFrameTime : recentFrames.back().time;
         lastContentTime = lastColumnTime;
         column = makeColumnAt (lastColumnTime);
     }
@@ -531,26 +561,42 @@ void UiSpectrograph::fillTrail (const ss::SpectrumView& view)
 
 void UiSpectrograph::scrollAndPush (int steps, double stepContent, double contentLimit)
 {
-    // (task 39/42) Advance the content-time column grid by one uniform step per column.
-    // Every column is sampled from the hop-rate frames at ITS content time, so consecutive
-    // columns differ by the true motion. If the tap has not reached a column's time yet
-    // (the display is ahead of the drained batches), the column holds the last content
-    // time; that is the honest clamped/stalled case, never an extrapolation.
+    // (task 39/42/49) Advance the content-time column grid by one uniform SIGNED step per
+    // column. Every column is sampled from the hop-rate frames at ITS content time, so
+    // consecutive columns differ by the true motion. In reverse the stored times decrease.
+    // If the tap has not reached a column's time yet (the display is ahead of the drained
+    // batches in the direction of travel), the column holds the last content time; that is
+    // the honest clamped/stalled case, never an extrapolation.
     if (trailW <= 1 || trailH <= 0)
         return;
     steps = juce::jlimit (0, juce::jmax (0, trailW), steps);
     if (steps <= 0)
         return;
-    if (! (stepContent >= 0.0))
+    if (! std::isfinite (stepContent))
         stepContent = 0.0;
-    if (! (contentLimit > 0.0))
+    if (! std::isfinite (contentLimit))
         contentLimit = lastColumnTime;
-    if (contentLimit - lastColumnTime > kMaxContentLag)
-        lastColumnTime = contentLimit - kMaxContentLag;   // never replay a long stall
+    // Directional stall resync: skip past a tap that jumped farther than the replay window,
+    // on whichever side that is for the sign of travel.
+    if (stepContent > 0.0)
+    {
+        if (contentLimit - lastColumnTime > kMaxContentLag)
+            lastColumnTime = contentLimit - kMaxContentLag;   // never replay a long stall
+    }
+    else if (stepContent < 0.0)
+    {
+        if (lastColumnTime - contentLimit > kMaxContentLag)
+            lastColumnTime = contentLimit + kMaxContentLag;
+    }
 
     for (int k = 0; k < steps; ++k)
     {
-        if (stepContent > 0.0 && lastColumnTime + stepContent <= contentLimit)
+        const bool haveNext = stepContent > 0.0
+                                ? (lastColumnTime + stepContent <= contentLimit)
+                                : stepContent < 0.0
+                                ? (lastColumnTime + stepContent >= contentLimit)
+                                : false;
+        if (haveNext)
             lastColumnTime += stepContent;
         // else: no data yet for the next step -> hold this column's content time.
         DisplayColumn column = makeColumnAt (lastColumnTime);

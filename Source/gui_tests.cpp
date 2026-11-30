@@ -3429,6 +3429,235 @@ int main (int argc, char* argv[])
     }
     restoreDefaults();
 
+    // ---- 49: reverse playback keeps the SAME smooth content-time grid. -------------------
+    //  The user reported the sine trace going steppy (flat treads + vertical jumps) at -100 %
+    //  and recovering after a while. Reverse frames arrive in DESCENDING content time, so the
+    //  ascending-column pipeline stalled. Run the task-47/49 vibrato (60 Hz <-> 4 kHz, 1 Hz)
+    //  at a true 60 Hz tick for ~1.2 s forward, flip to -100 % for ~1.2 s, and gate both
+    //  halves on the stored per-column float drawn row. LOG axis, 10x scroll, as the user
+    //  sees it. The forward run is 1.4 s and the first 0.2 s (engine warm-up) is excluded
+    //  from the forward stats, so the measured half is 1.2 s of steady state.
+    {
+        restoreDefaults();
+        setAxisTo (0.0f);
+        setTiltTo (0.0f);
+        setSpeedTo (2);                        // 10x display scroll
+        editor->setSize (1280, 640);           // ~594 trail columns: both halves fit
+        proc.prepareToPlay (kTestSampleRate, 800);
+        if (auto* ui = dynamic_cast<SpectralStretchEditor*> (editor.get()))
+            ui->refreshReadouts();
+        spec->clearTrail();
+        spec->setBulkFeed (true);
+
+        const double twoPi = juce::MathConstants<double>::twoPi;
+        constexpr int kTickBlock = 800;        // exactly 1/60 s at 48 kHz
+        const double tickDt = (double) kTickBlock / kTestSampleRate;
+        const int kFwdTicks = (int) std::lround (1.4 / tickDt);   // 84: 1.2 s measured + warm-up
+        const int kRevTicks = (int) std::lround (1.2 / tickDt);   // 72
+        const int kWarmColumns = 40;           // ~0.2 s at 10x = 200 columns/s
+
+        auto analyticHz = [&] (double t)
+        {
+            const double u = 0.5 * (1.0 - std::cos (twoPi * t));   // 1 Hz: 60 Hz .. 4 kHz
+            return 60.0 * std::pow (4000.0 / 60.0, u);
+        };
+
+        double sigT = 0.0, sigPhase = 0.0;
+        juce::AudioBuffer<float> buf (2, kTickBlock);
+        juce::MidiBuffer midi;
+        auto feedTick = [&] ()
+        {
+            for (int n = 0; n < kTickBlock; ++n)
+            {
+                const double hz = analyticHz (sigT + (double) n / kTestSampleRate);
+                const float s = 0.35f * (float) std::sin (sigPhase);
+                sigPhase += twoPi * hz / kTestSampleRate;
+                buf.setSample (0, n, s);
+                buf.setSample (1, n, s);
+            }
+            sigPhase = std::fmod (sigPhase, twoPi);
+            sigT += tickDt;
+            proc.processBlock (buf, midi);
+            spec->advanceTrail (tickDt);
+        };
+
+        setValue ("speed", 100.0f);
+        for (int i = 0; i < kFwdTicks; ++i) feedTick();
+        setValue ("speed", -100.0f);
+        for (int i = 0; i < kRevTicks; ++i) feedTick();
+
+        spec->setBulkFeed (false);
+        spec->repaintTrail();
+        // No paint: the headless paint refreshes the newest column from the coarser 20 Hz
+        // view, which is a different sample path from the hop-rate tap being gated.
+
+        // Whole stored history, oldest first: content time, drawn row, analytic row, identity.
+        struct Col { double t; float row; float ref; uint64_t key; };
+        std::vector<Col> cols;
+        for (int back = 0; back < spec->getHistorySize(); ++back)
+        {
+            const int nl = spec->getHistoryLineCount (back);
+            const double t = spec->getHistoryTime (back);
+            if (nl <= 0 || t <= 0.0)
+                continue;
+            int best = 0;
+            for (int l = 1; l < nl; ++l)
+                if (spec->getHistoryAmp (back, l) > spec->getHistoryAmp (back, best))
+                    best = l;
+            cols.push_back ({ t,
+                              spec->rowForHzFloat ((double) spec->getHistoryHz (back, best)),
+                              spec->rowForHzFloat (analyticHz (t)),
+                              spec->getHistoryKey (back, best) });
+        }
+        std::reverse (cols.begin(), cols.end());   // oldest first
+
+        // Forward content time rises; the first decreasing step is the speed flip.
+        int split = (int) cols.size();
+        for (int i = 1; i < (int) cols.size(); ++i)
+            if (cols[(size_t) i].t < cols[(size_t) i - 1].t - 1.0e-9)
+            {
+                split = i;
+                break;
+            }
+        std::vector<Col> fwd (cols.begin(), cols.begin() + juce::jmin (split, (int) cols.size()));
+        std::vector<Col> rev;
+        if (split < (int) cols.size())
+            rev.assign (cols.begin() + split, cols.end());
+
+        struct HalfStats
+        {
+            int cols = 0, advancing = 0, steps = 0, maxRun = 0;
+            float p50 = 0.0f, p90 = 0.0f, maxDy = 0.0f, maxErr = 0.0f;
+        };
+        auto measure = [&] (const std::vector<Col>& c, bool forward)
+        {
+            HalfStats s;
+            s.cols = (int) c.size();
+            s.steps = juce::jmax (0, s.cols - 1);
+            std::vector<float> dys;
+            int run = 0;
+            for (int i = 0; i < s.cols; ++i)
+            {
+                const bool same = i > 0 && std::abs (c[(size_t) i].row
+                                                    - c[(size_t) i - 1].row) < 1.0e-6f;
+                run = same ? run + 1 : 1;
+                s.maxRun = juce::jmax (s.maxRun, run);
+                if (i > 0)
+                {
+                    dys.push_back (std::abs (c[(size_t) i].row - c[(size_t) i - 1].row));
+                    const bool adv = forward ? (c[(size_t) i].t > c[(size_t) i - 1].t + 1.0e-9)
+                                             : (c[(size_t) i].t < c[(size_t) i - 1].t - 1.0e-9);
+                    if (adv) ++s.advancing;
+                }
+                s.maxErr = juce::jmax (s.maxErr, std::abs (c[(size_t) i].row - c[(size_t) i].ref));
+            }
+            std::sort (dys.begin(), dys.end());
+            auto pct = [&] (double q)
+            {
+                return dys.empty() ? 0.0f
+                                   : dys[(size_t) juce::jmin ((int) dys.size() - 1,
+                                                              (int) (q * (double) dys.size()))];
+            };
+            s.p50 = pct (0.5);
+            s.p90 = pct (0.9);
+            s.maxDy = dys.empty() ? 0.0f : dys.back();
+            return s;
+        };
+
+        // Steady windows: the forward stats skip the engine warm-up (the first ~0.2 s still
+        // show the analysis ramping in; that is not the display grid the user's "kinks" came
+        // from) and the columns of the flip tick; the reverse stats skip the flip tick. The
+        // turn itself is gated separately below (identity + step + no tread), so these are
+        // the two steady traces the user actually watches.
+        const int kTransitionColumns = 8;
+        const int fwdBegin = juce::jmin (kWarmColumns, (int) fwd.size());
+        const int fwdEnd = juce::jmax (fwdBegin, (int) fwd.size() - kTransitionColumns);
+        std::vector<Col> fwdSteady (fwd.begin() + fwdBegin, fwd.begin() + fwdEnd);
+        const int revBegin = juce::jmin (kTransitionColumns, (int) rev.size());
+        std::vector<Col> revSteady (rev.begin() + revBegin, rev.end());
+
+        const HalfStats fs = measure (fwdSteady, true);
+        const HalfStats rs = measure (revSteady, false);
+
+        // Forward jitter: the per-column content step should be one uniform value. Spread is
+        // max/median of the POSITIVE steps (a held column is counted separately).
+        std::vector<float> tsteps;
+        for (size_t i = 1; i < fwdSteady.size(); ++i)
+            tsteps.push_back ((float) (fwdSteady[i].t - fwdSteady[i - 1].t));
+        std::vector<float> posSteps;
+        for (float d : tsteps)
+            if (d > 1.0e-9f)
+                posSteps.push_back (d);
+        std::sort (posSteps.begin(), posSteps.end());
+        const float stepMedian = posSteps.empty() ? 0.0f : posSteps[posSteps.size() / 2];
+        const float stepMax = posSteps.empty() ? 0.0f : posSteps.back();
+        const float stepRatio = stepMax / juce::jmax (1.0e-9f, stepMedian);
+        const int fwdHolds = (int) tsteps.size() - (int) posSteps.size();
+
+        // Tread across the flip itself (the transition window on both sides of the split).
+        const int tFrom = juce::jmax (0, split - kTransitionColumns);
+        const int tTo = juce::jmin ((int) cols.size(), split + kTransitionColumns);
+        int transRun = 0, run = 0;
+        for (int i = tFrom; i < tTo; ++i)
+        {
+            const bool same = i > tFrom && std::abs (cols[(size_t) i].row
+                                                     - cols[(size_t) i - 1].row) < 1.0e-6f;
+            run = same ? run + 1 : 1;
+            transRun = juce::jmax (transRun, run);
+        }
+
+        std::printf ("info : task49 forward %d cols (%d/%d advancing), tread %d, "
+                     "dy p50 %.2f p90 %.2f max %.2f, row err %.2f px\n",
+                     fs.cols, fs.advancing, fs.steps, fs.maxRun, fs.p50, fs.p90, fs.maxDy,
+                     fs.maxErr);
+        std::printf ("info : task49 reverse %d cols (%d/%d advancing), tread %d, "
+                     "dy p50 %.2f p90 %.2f max %.2f, row err %.2f px\n",
+                     rs.cols, rs.advancing, rs.steps, rs.maxRun, rs.p50, rs.p90, rs.maxDy,
+                     rs.maxErr);
+        std::printf ("info : task49 forward jitter step p50 %.5f max %.5f ratio %.2f, holds %d\n",
+                     stepMedian, stepMax, stepRatio, fwdHolds);
+
+        check (fs.cols >= 180 && rs.cols >= 200,
+               "task49: both halves are stored with enough columns (forward steady "
+                   + juce::String (fs.cols) + ", reverse " + juce::String (rs.cols) + ")");
+        check (fs.advancing == fs.steps && rs.advancing == rs.steps,
+               "task49: every column step advances in content time in both directions (forward "
+                   + juce::String (fs.advancing) + "/" + juce::String (fs.steps) + ", reverse "
+                   + juce::String (rs.advancing) + "/" + juce::String (rs.steps) + ")");
+        check (fs.maxRun < 3 && rs.maxRun < 3,
+               "task49: no 3+ identical drawn rows in either direction (forward tread "
+                   + juce::String (fs.maxRun) + ", reverse tread " + juce::String (rs.maxRun) + ")");
+        check (fs.maxErr <= 1.0f && rs.maxErr <= 1.0f,
+               "task49: the drawn row tracks the analytic vibrato within 1 px in both "
+               "directions (forward " + juce::String (fs.maxErr, 2) + ", reverse "
+                   + juce::String (rs.maxErr, 2) + " px)");
+        check (fwdHolds == 0 && stepRatio <= 1.5f,
+               "task49: the forward content-time grid is uniform (max/median step "
+                   + juce::String (stepRatio, 2) + " <= 1.5, no holds)");
+
+        // The same identity must carry across the speed change: the columns either side of
+        // the turning point show the same partial (so the connector is continuous), and the
+        // stored content times on both sides are one ordinary step apart (no gap/jump).
+        bool identityOk = false;
+        double gapPrev = 0.0, gapNext = 0.0;
+        if (split > 0 && split + 1 < (int) cols.size())
+        {
+            identityOk = cols[(size_t) split - 1].key == cols[(size_t) split].key
+                      && cols[(size_t) split].key == cols[(size_t) split + 1].key;
+            gapPrev = std::abs (cols[(size_t) split].t - cols[(size_t) split - 1].t);
+            gapNext = std::abs (cols[(size_t) split + 1].t - cols[(size_t) split].t);
+        }
+        check (identityOk && gapPrev < 0.06 && gapNext < 0.06 && transRun < 3,
+               "task49: the speed change is a continuous turn with no tread/gap (keys "
+                   + juce::String (identityOk ? "match" : "differ") + ", step "
+                   + juce::String (gapPrev, 4) + " s / " + juce::String (gapNext, 4)
+                   + " s, tread " + juce::String (transRun) + ")");
+
+        setValue ("speed", 100.0f);
+        setSpeedTo (1);
+        restoreDefaults();
+    }
+
 
     // A column's lit interval and the number of separate lit runs in it.
     auto columnProfile = [&] (int x, int& top, int& bottom, int& runs)

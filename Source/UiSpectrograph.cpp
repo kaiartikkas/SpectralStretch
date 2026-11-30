@@ -150,9 +150,19 @@ void UiSpectrograph::advanceTrail (double dtSeconds)
         recentFrames.clear();
         lastColumnTime = 0.0;
         lastContentTime = 0.0;
+        haveNewestFrame = false;
+        newestFrameTime = 0.0;
+        lastRateSign = 0;
         trailValid = false;
     }
     appendRecentFrames (frameScratch);
+
+    // (task 49) Refresh the playhead's content rate at the full 60 Hz from the cheap
+    // metadata read (readPos / effSpeed only). The old code used lastView.effSpeed, which is
+    // refreshed every third tick (20 Hz); that stale estimate made the uniform column grid
+    // jitter (the small forward "kinks") and flipped direction a tick or two late at the
+    // reverse speed change. The tap's own newest frame supplies the content time itself.
+    contentRate = proc.getPlaybackInfo().effSpeed;
 
     // The engine view is still needed for the sample rate / axis top / test seams, but
     // it is a full partial+noise copy: keep it at 20 Hz, not on every 60 Hz tick.
@@ -170,18 +180,37 @@ void UiSpectrograph::advanceTrail (double dtSeconds)
     const int steps = pendingColumns (dtSeconds);
     if (steps > 0)
     {
-        // (task 39/42) Each column sits on a UNIFORM content-time grid, one nominal
+        // (task 39/42/49) Each column sits on a UNIFORM content-time grid, one nominal
         // step apart. (task 42) The step must not be `span / steps`: the engine publishes
         // in host-block batches, so between two blocks the newest drained frame has not
         // moved and span == 0, which made a whole run of columns share one content time
         // (flat tread) and the next block jump vertically. Instead advance each column by
-        // its true content step; if the tap has not caught up yet, hold the last column
-        // (a clamped/stalled playhead legitimately repeats, it is never extrapolated).
-        const double contentNow = recentFrames.empty() ? lastContentTime
-                                                       : recentFrames.back().time;
-        scrollAndPush (steps, contentStepSeconds(), contentNow);
-        if (contentNow > lastContentTime)
-            lastContentTime = contentNow;
+        // its true SIGNED content step; if the tap has not caught up yet, hold the last
+        // column (a clamped/stalled playhead legitimately repeats, it is never extrapolated).
+        const double contentNow = haveNewestFrame ? newestFrameTime : lastContentTime;
+        double stepContent = contentStepSeconds();
+        // (task 49) On a direction flip, distribute the ACTUAL available content span over
+        // this tick's columns instead of stepping the nominal amount: the columns fill the
+        // span from the previous grid time to the newest frame (catching up to the last
+        // forward data first if the grid was behind), so the turn is continuous with no
+        // tread/gap and never extrapolates. The first actual DECREASING step is the reverse.
+        const int rateSign = contentRate > 0.0 ? 1 : contentRate < 0.0 ? -1 : 0;
+        const bool flipped = rateSign != 0 && lastRateSign != 0 && rateSign != lastRateSign;
+        if (flipped && haveNewestFrame && steps > 0)
+        {
+            const double span = contentNow - lastColumnTime;
+            if (std::abs (span) > 1.0e-12)
+                stepContent = span / (double) steps;
+        }
+        if (rateSign != 0)
+            lastRateSign = rateSign;
+        scrollAndPush (steps, stepContent, contentNow);
+        // lastContentTime follows the direction of travel: forward takes the newest, reverse
+        // takes the oldest received content time (both are "the newest data" for that sign).
+        if (stepContent > 0.0)
+            lastContentTime = juce::jmax (lastContentTime, contentNow);
+        else if (stepContent < 0.0)
+            lastContentTime = juce::jmin (lastContentTime, contentNow);
     }
     else if (! history.empty())
         updateLastDrawn (history.back());   // keep the drawn-row test seam current
@@ -217,15 +246,16 @@ double UiSpectrograph::getScrollSpeed() const noexcept
     return kSpeedFactors[juce::jlimit (0, kSpeedModeCount - 1, speedMode)];
 }
 
-// (task 42) One pixel column is this much content time: the playhead's real advance
+// (task 42/49) One pixel column is this much content time: the playhead's real advance
 // (content seconds per wall second) divided by the nominal 20 * scrollSpeed columns/s.
-// A stopped playhead returns 0, which freezes the column grid (no invented motion).
+// The step is SIGNED: negative in reverse, so the stored content times decrease. Only a
+// genuinely stopped playhead returns 0 (and freezes the grid: no invented motion).
 double UiSpectrograph::contentStepSeconds() const
 {
-    const double eff = lastView.effSpeed;
-    if (! (eff > 0.0) || ! std::isfinite (eff))
+    const double rate = contentRate;
+    if (! std::isfinite (rate) || std::abs (rate) < 1.0e-6)
         return 0.0;
-    return eff / (kDataTickHz * getScrollSpeed());
+    return rate / (kDataTickHz * getScrollSpeed());
 }
 
 void UiSpectrograph::nudgeTilt (float delta)
@@ -307,7 +337,7 @@ void UiSpectrograph::paint (juce::Graphics& g)
             DisplayColumn column = makeColumn (lastView);
             if (! recentFrames.empty())
             {
-                lastColumnTime = recentFrames.back().time;
+                lastColumnTime = haveNewestFrame ? newestFrameTime : recentFrames.back().time;
                 lastContentTime = lastColumnTime;
             }
             column.time = lastColumnTime;
@@ -415,6 +445,17 @@ float UiSpectrograph::getHistoryAmp (int back, int line) const
     if (line < 0 || line >= (int) lines.size())
         return 0.0f;
     return lines[(size_t) line].amp;
+}
+
+uint64_t UiSpectrograph::getHistoryKey (int back, int line) const
+{
+    const int i = (int) history.size() - 1 - back;
+    if (i < 0 || i >= (int) history.size())
+        return 0;
+    const auto& lines = history[(size_t) i].lines;
+    if (line < 0 || line >= (int) lines.size())
+        return 0;
+    return lines[(size_t) line].key;
 }
 
 double UiSpectrograph::getHistoryTime (int back) const
