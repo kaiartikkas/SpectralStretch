@@ -245,6 +245,14 @@ Limiter (-10 dB) gives a dense, saturated spectral tone that still holds its pit
 | **Gain** | Output trim. | -24 ... +24 dB | 0 dB |
 | **FREE RUN** | Ignore the host transport and free-run through the input history (default off). With it off, starting playback or locating snaps the wet playhead to the latest input, and once playback has started, pausing/stopping fades the wet to silence (the dry path is unchanged); with it on the engine keeps running exactly as it did before transport follow existed. | Off / On | Off |
 
+**HELP mode.** The **HELP** toggle at the right of the header is a UI-only switch: it is not
+an audio parameter, so it is never automated and never changes the sound. With it on, every
+control gets a magenta outline and hovering a control opens a small plain-language dialog
+next to it, written for playing rather than for reading the manual (Speed explains 100 % /
+0 / negative, Cutoff calls itself a gate that pulls down quiet partials, and so on for all
+30 controls). Move the pointer off the control, click anywhere, or turn HELP off to dismiss
+it; the usual tooltips return when the mode is off.
+
 The editor resizes; at the minimum size (800 x 450) it keeps the same cards, dials and
 control order. At larger sizes the dial zone stays exactly the same size and the extra room
 goes to the displays:

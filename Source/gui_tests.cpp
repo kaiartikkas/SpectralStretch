@@ -41,6 +41,13 @@
        freeRunning default (false), start/locate snap to latest, the pause
        fade to silence, restart, freeRunning=true ignoring the events, and
        the null-playhead free-run
+    16. task 34 help mode: the header helpMode toggle (not an APVTS parameter,
+       default off, no APVTS change), the highlight property on every bound
+       control, a nearby dialog with the exact mapped musician text for
+       Speed/Pitch/Cutoff/Mix/Seed (inside the editor, beside and never over
+       the control, checked for every parameter at 800x450), dismissal on
+       mouse exit / click elsewhere / mode off, and normal-mode restoration
+       (no highlight/dialog, standard tooltips back)
 
   Exit code 0 = all hard gates pass. The PNGs are written to
   build/gui-snapshots/ for the user, never compared pixel-by-pixel (only the
@@ -51,6 +58,8 @@
 #include <juce_audio_processors/juce_audio_processors.h>
 
 #include "PluginProcessor.h"
+#include "UiEditor.h"
+#include "UiHelpText.h"
 #include "UiLookAndFeel.h"
 #include "UiSpectrograph.h"
 #include "UiWaveform.h"
@@ -4749,6 +4758,274 @@ int main()
         proc.setPlayHead (nullptr);
         restoreDefaults();
         proc.prepareToPlay (kTestSampleRate, kTestBlock);
+    }
+
+    //======================================================================
+    // 12. Task 34 — GUI help mode. A header HELP toggle (not an APVTS
+    //     parameter) highlights every bound control and shows a nearby,
+    //     musician-friendly dialog on hover. Normal mode is unchanged.
+    {
+        auto* sse = dynamic_cast<SpectralStretchEditor*> (editor.get());
+        check (sse != nullptr, "task34: editor is the fresh SpectralStretchEditor");
+
+        auto* helpButton = dynamic_cast<juce::ToggleButton*> (findById (all, "helpMode"));
+        check (helpButton != nullptr && helpButton->isVisible(),
+               "task34: 'helpMode' header button exists and is visible");
+        check (proc.apvts.getParameter ("helpMode") == nullptr,
+               "task34: help mode is NOT an APVTS/audio parameter");
+
+        if (sse != nullptr && helpButton != nullptr)
+        {
+            check (! helpButton->getToggleState() && ! sse->isHelpMode(),
+                   "task34: help mode defaults off");
+            check (helpButton->getTooltip() == "Show parameter help on hover",
+                   "task34: help button tooltip is 'Show parameter help on hover'");
+
+            auto* dialog = dynamic_cast<UiHelpPanel*> (findById (all, "helpDialog"));
+            auto* overlay = findById (all, "helpOverlay");
+            check (dialog != nullptr && overlay != nullptr,
+                   "task34: help dialog and highlight overlay exist");
+            check (dialog != nullptr && ! dialog->isVisible(),
+                   "task34: the nearby dialog starts hidden");
+            check (overlay != nullptr && ! overlay->isVisible(),
+                   "task34: the highlight overlay starts hidden");
+
+            // Snapshot the APVTS text so the toggle/hover can be proven audio-neutral.
+            // (Comparing the displayed text avoids a float-equality gate here; an
+            // unchanged value always formats identically.)
+            std::vector<juce::String> apvtsBefore;
+            for (auto* p : proc.getParameters())
+                if (auto* ranged = dynamic_cast<juce::RangedAudioParameter*> (p))
+                    apvtsBefore.push_back (ranged->getCurrentValueAsText());
+
+            editor->setSize (1120, 640);
+            helpButton->setToggleState (true, juce::dontSendNotification);
+            helpButton->onClick();
+            check (sse->isHelpMode() && helpButton->getToggleState() == true,
+                   "task34: toggling the header button turns help mode on");
+
+            bool apvtsSame = true;
+            size_t index = 0;
+            for (auto* p : proc.getParameters())
+                if (auto* ranged = dynamic_cast<juce::RangedAudioParameter*> (p))
+                {
+                    if (index >= apvtsBefore.size()
+                        || ranged->getCurrentValueAsText() != apvtsBefore[index])
+                        apvtsSame = false;
+                    ++index;
+                }
+            check (apvtsSame, "task34: turning help mode on changes no APVTS value");
+
+            // Every parameter control reports the highlight property.
+            int highlighted = 0;
+            bool highlightsOk = true;
+            for (auto* p : proc.getParameters())
+            {
+                auto* ranged = dynamic_cast<juce::RangedAudioParameter*> (p);
+                if (ranged == nullptr)
+                    continue;
+                if (sse->isControlHelpHighlighted (ranged->getParameterID()))
+                    ++highlighted;
+                else
+                {
+                    check (false, "task34: control '" + ranged->getParameterID()
+                                      + "' is not highlighted in help mode");
+                    highlightsOk = false;
+                }
+            }
+            check (highlightsOk && highlighted == paramCount,
+                   "task34: all " + juce::String (highlighted)
+                       + " bound controls are highlighted in help mode");
+            check (sse->isHelpHighlightActive() && overlay->isVisible()
+                       && overlay->getBounds() == editor->getLocalBounds(),
+                   "task34: the highlight overlay is active and covers the editor");
+
+            auto* speedControl = findControl ("speed");
+            auto* speedTip = dynamic_cast<juce::SettableTooltipClient*> (speedControl);
+            check (speedTip != nullptr && speedTip->getTooltip().isEmpty(),
+                   "task34: standard tooltips are suppressed while help mode is on");
+
+            auto makeMove = [&] (juce::Component& target)
+            {
+                const auto position = target.getLocalBounds().getCentre().toFloat();
+                return juce::MouseEvent (juce::Desktop::getInstance().getMainMouseSource(),
+                                         position, juce::ModifierKeys(),
+                                         0.0f, 0.0f, 0.0f, 0.0f, 0.0f,
+                                         &target, &target, juce::Time::getCurrentTime(),
+                                         position, juce::Time::getCurrentTime(), 0, false);
+            };
+            auto makeEvent = [&] (juce::Component& target, juce::Point<float> position)
+            {
+                return juce::MouseEvent (juce::Desktop::getInstance().getMainMouseSource(),
+                                         position, juce::ModifierKeys(),
+                                         0.0f, 0.0f, 0.0f, 0.0f, 0.0f,
+                                         &target, &target, juce::Time::getCurrentTime(),
+                                         position, juce::Time::getCurrentTime(), 1, false);
+            };
+
+            // Hover representative controls at the minimum size, where the
+            // dialog has the least room: Speed, Pitch, Cutoff, Mix, Seed.
+            editor->setSize (800, 450);
+            const char* reps[] = { "speed", "pitch", "cutoff", "mix", "seed" };
+            bool hoverOk = true;
+            for (const char* id : reps)
+            {
+                auto* control = findControl (id);
+                if (control == nullptr)
+                {
+                    check (false, juce::String ("task34: representative control '") + id
+                                      + "' is missing");
+                    hoverOk = false;
+                    continue;
+                }
+
+                sse->mouseMove (makeMove (*control));
+                check (dialog->isVisible(),
+                       juce::String ("task34: hovering '") + id + "' shows the help dialog");
+                check (dialog->getParameterID() == id,
+                       juce::String ("task34: the dialog belongs to '") + id + "' (got '"
+                           + dialog->getParameterID() + "')");
+                check (dialog->getHelpText() == UiHelpText::forParameter (id)
+                           && dialog->getDisplayedText() == UiHelpText::forParameter (id),
+                       juce::String ("task34: the dialog text for '") + id
+                           + "' matches the help-text map");
+
+                const auto dialogBounds = dialog->getBounds();   // parent is the editor
+                const auto controlBounds = editor->getLocalArea (control,
+                                                                 control->getLocalBounds());
+                check (editor->getLocalBounds().contains (dialogBounds),
+                       juce::String ("task34: the '") + id
+                           + "' dialog is fully inside the editor");
+                check (! dialogBounds.intersects (controlBounds),
+                       juce::String ("task34: the '") + id
+                           + "' dialog does not cover its control");
+
+                const int dx = juce::jmax (controlBounds.getX() - dialogBounds.getRight(),
+                                           dialogBounds.getX() - controlBounds.getRight(), 0);
+                const int dy = juce::jmax (controlBounds.getY() - dialogBounds.getBottom(),
+                                           dialogBounds.getY() - controlBounds.getBottom(), 0);
+                check (juce::jmin (dx, dy) <= 12,
+                       juce::String ("task34: the '") + id
+                           + "' dialog sits next to its control (gap "
+                           + juce::String (juce::jmin (dx, dy)) + " px)");
+                if (! dialog->isVisible() || dialog->getHelpText().isEmpty())
+                    hoverOk = false;
+            }
+            check (hoverOk, "task34: all representative controls show mapped help text");
+
+            // Every APVTS parameter has a musician help text, and at 800x450 its
+            // dialog always fits the editor without covering the control.
+            editor->setSize (800, 450);
+            bool mapOk = true, placementOk = true;
+            for (auto* p : proc.getParameters())
+            {
+                auto* ranged = dynamic_cast<juce::RangedAudioParameter*> (p);
+                if (ranged == nullptr)
+                    continue;
+                const auto id = ranged->getParameterID();
+                if (UiHelpText::forParameter (id).isEmpty())
+                {
+                    check (false, "task34: no help text mapped for '" + id + "'");
+                    mapOk = false;
+                }
+                auto* control = findControl (id);
+                if (control == nullptr)
+                    continue;
+                sse->mouseMove (makeMove (*control));
+                const auto dialogBounds = dialog->getBounds();
+                const auto controlBounds = editor->getLocalArea (control,
+                                                                 control->getLocalBounds());
+                if (! dialog->isVisible()
+                    || ! editor->getLocalBounds().contains (dialogBounds)
+                    || dialogBounds.intersects (controlBounds))
+                {
+                    check (false, "task34: the dialog for '" + id
+                                      + "' is hidden, outside the editor or over its control");
+                    placementOk = false;
+                }
+            }
+            check (mapOk, "task34: every APVTS parameter has a musician help text");
+            check (placementOk,
+                   "task34: at 800x450 every dialog fits the editor and avoids its control");
+
+            // Mouse exit hides the dialog.
+            sse->mouseExit (makeEvent (*editor, { -5.0f, -5.0f }));
+            check (! dialog->isVisible(), "task34: leaving the control hides the dialog");
+
+            // Clicking elsewhere (the dialog is open again) hides it.
+            sse->mouseMove (makeMove (*findControl ("speed")));
+            check (dialog->isVisible(), "task34: the dialog is back before the click test");
+            sse->mouseDown (makeEvent (*editor, { 4.0f, 4.0f }));
+            check (! dialog->isVisible(), "task34: clicking elsewhere hides the dialog");
+
+            // Turning the mode off restores normal mode.
+            helpButton->setToggleState (false, juce::dontSendNotification);
+            helpButton->onClick();
+            check (! sse->isHelpMode() && ! sse->isHelpHighlightActive()
+                       && ! dialog->isVisible(),
+                   "task34: turning help mode off removes the highlight and dialog");
+            check (! sse->isControlHelpHighlighted ("speed")
+                       && ! sse->isControlHelpHighlighted ("cutoff"),
+                   "task34: normal mode reports no highlighted controls");
+            check (speedTip != nullptr
+                       && speedTip->getTooltip()
+                              == SpectralStretchAudioProcessor::getParameterTooltip ("speed"),
+                   "task34: the standard tooltip is restored when help mode is off");
+
+            apvtsSame = true;
+            index = 0;
+            for (auto* p : proc.getParameters())
+                if (auto* ranged = dynamic_cast<juce::RangedAudioParameter*> (p))
+                {
+                    if (index >= apvtsBefore.size()
+                        || ranged->getCurrentValueAsText() != apvtsBefore[index])
+                        apvtsSame = false;
+                    ++index;
+                }
+            check (apvtsSame, "task34: leaving help mode changes no APVTS value");
+
+            // Snapshots: help mode on with Speed hovered, at 800x450 and 1120x640.
+            juce::File helpDir (GUI_SNAPSHOT_DIR);
+            helpDir.createDirectory();
+            auto writeHelpSnapshot = [&] (const juce::String& name)
+            {
+                const auto img = paintToImage (*editor);
+                const auto file = helpDir.getChildFile (name);
+                file.deleteFile();
+                auto stream = file.createOutputStream();
+                juce::PNGImageFormat png;
+                const bool written = stream != nullptr && png.writeImageToStream (img, *stream);
+                check (written, "task34: wrote help-mode snapshot " + file.getFullPathName());
+                if (written)
+                    std::printf ("info : snapshot %s\n", file.getFullPathName().toRawUTF8());
+                return nonBackgroundPixels (img);
+            };
+
+            helpButton->setToggleState (true, juce::dontSendNotification);
+            helpButton->onClick();
+            const struct { int w, h; } helpSizes[] = { { 800, 450 }, { 1120, 640 } };
+            for (const auto& size : helpSizes)
+            {
+                editor->setSize (size.w, size.h);
+                auto* speed = findControl ("speed");
+                sse->mouseMove (makeMove (*speed));
+                check (dialog->isVisible(),
+                       "task34: help snapshot at " + juce::String (size.w) + "x"
+                           + juce::String (size.h) + " has the dialog open");
+                const int painted = writeHelpSnapshot ("editor_" + juce::String (size.w)
+                                                       + "x" + juce::String (size.h)
+                                                       + "_help.png");
+                check (painted > 100,
+                       "task34: help snapshot at " + juce::String (size.w) + "x"
+                           + juce::String (size.h) + " is non-blank");
+            }
+
+            // Leave normal mode for the end of the harness.
+            helpButton->setToggleState (false, juce::dontSendNotification);
+            helpButton->onClick();
+            restoreDefaults();
+            editor->setSize (1120, 640);
+        }
     }
 
     std::printf (failures == 0 ? "gui_tests: PASS\n" : "gui_tests: FAIL\n");

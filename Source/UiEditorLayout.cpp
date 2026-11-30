@@ -384,8 +384,11 @@ void SpectralStretchEditor::resized()
     const int dialY = H - kPad - kDialH;
 
     // Header: product name + live engine status, in the fixed left column.
+    // (task 34) The compact HELP toggle sits at the right end of the header;
+    // the status readout keeps the remaining width and stays right-aligned.
     auto header = juce::Rectangle<int> (leftX, kPad, leftW, kHeaderH);
     titleLabel.setBounds (header.removeFromLeft (juce::jmin (320, header.getWidth() / 2)));
+    helpButton.setBounds (header.removeFromRight (56).reduced (0, 1));
     statusLabel.setBounds (header);
 
     // Waveform: 22 % of the editor height at 800x450, then it grows upward
@@ -403,6 +406,12 @@ void SpectralStretchEditor::resized()
     const int specX = leftX + kDialW + kGap;
     const int specW = juce::jmax (1, W - kPad - specX);
     spectrograph.setBounds (specX, kPad, specW, juce::jmax (1, H - 2 * kPad));
+
+    // (task 34) The help overlay covers the editor (it paints in editor
+    // coordinates); a resize dismisses any open nearby dialog.
+    helpOverlay.setBounds (getLocalBounds());
+    if (helpMode)
+        hideHelpDialog();
 
     if (groups.empty())
         return;
@@ -517,4 +526,8 @@ void SpectralStretchEditor::resized()
             y += h + gap;
         }
     }
+
+    // (task 34) The cell/control bounds moved: refresh the highlight rings.
+    if (helpMode)
+        refreshHelpHighlights();
 }

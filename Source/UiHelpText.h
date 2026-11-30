@@ -1,0 +1,60 @@
+#pragma once
+
+#include <juce_core/juce_core.h>
+
+// UiHelpText — the musician-facing help text shown by the editor's help mode
+// (task 34). One short, plain-language explanation per APVTS parameter, keyed
+// by the parameter ID. ASCII only (the GUI contract gates visible text), and
+// deliberately shorter and friendlier than the technical tooltips in
+// SpectralStretchAudioProcessor::getParameterTooltip(). Display metadata only:
+// no ID, range, default or engine behaviour changes.
+namespace UiHelpText
+{
+    struct Entry
+    {
+        const char* id;
+        const char* text;
+    };
+
+    inline constexpr Entry entries[] =
+    {
+        { "enabled",                 "Master switch for the engine. Off passes the dry input through, so you hear what came in." },
+        { "speed",                   "How fast the playhead moves through the captured sound. 100 % is normal, lower is slower and longer, 0 freezes, negative plays backwards." },
+        { "pitch",                   "Transposes the sound in semitones without changing its speed." },
+        { "formantSemis",            "Shifts the body and resonance of the sound without moving its pitch." },
+        { "refractor",               "A seeded random detune that makes the tone shimmer and drift instead of sitting still." },
+        { "release",                 "Adds a decay tail after the input stops or a partial disappears; longer is smoother." },
+        { "pluckAmount",             "Turns Release into a per-harmonic decay, like a struck string rather than an even fade." },
+        { "pluckCurve",              "Chooses which harmonics fade first when Pluck is up: Plucked 1/h dulls the highs, Bloom linear lets them ring." },
+        { "residual",                "Brings the measured noise, breath and grit back in, so stretched material still sounds like the input." },
+        { "phaseDecorrelation",      "Randomises partial phase (seeded), softening attacks and making the stereo image wider." },
+        { "cloneAmount",             "Adds copies of the live partials at a fixed interval, a harmoniser that follows the input." },
+        { "cloneShift",              "How far the cloned copies are transposed; +12 st is an octave up." },
+        { "cloneSpread",             "Seeded detune across the copies so they do not stack in phase." },
+        { "combSweep",               "Depth of a spectral comb; partials that land on its notches are hollowed out." },
+        { "combNotches",             "How many comb notch cycles per octave; higher is a finer pattern." },
+        { "combRate",                "How fast the comb pattern moves. 0 is static." },
+        { "blurAmount",              "Smears each partial into its neighbouring harmonics, turning a tone into a soft haze." },
+        { "blurWidth",               "How many neighbouring harmonics take part in the blur." },
+        { "blurTension",             "Tilts the blur: negative leans darker and down, positive leans brighter and up." },
+        { "cutoff",                  "A spectral gate that pulls down quiet partials below the threshold; Off lets everything through." },
+        { "balance",                 "Which side of the gate is reduced: up gates the quiet partials, down gates the loud ones, 50 % treats both." },
+        { "spectralTilt",            "A broad tone control: positive brightens the top, negative darkens it, around 1 kHz." },
+        { "sineLimiterThreshold",    "Caps every partial to the same level and restores the total, for a dense, flat, saturated tone. 0 dB is off." },
+        { "bankSize",                "How many sine partials the engine tracks. More is more detailed; fewer is cheaper and softer." },
+        { "fftSize",                 "The analysis window. Bigger hears finer detail but reacts slower and adds latency; Auto follows the sample rate." },
+        { "interpolationMode",       "How analysis frames are joined: Linear, Cubic for smooth, or Off for stepped." },
+        { "seed",                    "Fixes the randomness used by Spread and Phase Decorr, so the same settings give the same result every time." },
+        { "freeRunning",             "Ignores the host transport and keeps running through the input history; off follows play, pause and locate." },
+        { "mix",                     "Dry/wet. 0 % is the input, 100 % is the full resynthesis." },
+        { "gain",                    "Output trim in dB." },
+    };
+
+    inline juce::String forParameter (const juce::String& parameterID)
+    {
+        for (const auto& entry : entries)
+            if (parameterID == entry.id)
+                return entry.text;
+        return {};
+    }
+}

@@ -21,6 +21,15 @@ SpectralStretchEditor::SpectralStretchEditor (SpectralStretchAudioProcessor& p)
     statusLabel.setJustificationType (juce::Justification::centredRight);
     addAndMakeVisible (statusLabel);
 
+    // (task 34) Header help toggle: UI only, no APVTS parameter, off by
+    // default. The standard tooltips are restored whenever the mode is off.
+    helpButton.setComponentID ("helpMode");
+    helpButton.setButtonText ("HELP");
+    helpButton.setTooltip ("Show parameter help on hover");
+    helpButton.setClickingTogglesState (true);
+    helpButton.onClick = [this] { setHelpMode (helpButton.getToggleState()); };
+    addAndMakeVisible (helpButton);
+
     addAndMakeVisible (waveform);
     addAndMakeVisible (spectrograph);
 
@@ -28,6 +37,17 @@ SpectralStretchEditor::SpectralStretchEditor (SpectralStretchAudioProcessor& p)
     addAndMakeVisible (dialZone);
 
     buildLayout();
+
+    // (task 34) Highlight layer above the cards, then the nearby dialog on
+    // top. Both are mouse-transparent; the dialog starts hidden.
+    addAndMakeVisible (helpOverlay);
+    helpOverlay.setVisible (false);
+    addChildComponent (helpDialog);
+    helpDialog.setVisible (false);
+
+    // Hover/click feedback for every card, label and control (and for the
+    // header/displays, so a click anywhere dismisses the nearby dialog).
+    addMouseListener (this, true);
 
     setSize (1120, 640);
     updateReadouts();

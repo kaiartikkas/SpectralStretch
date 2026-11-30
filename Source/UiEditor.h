@@ -3,6 +3,7 @@
 #include <juce_audio_processors/juce_audio_processors.h>
 #include "UiControlSpec.h"
 #include "UiGroupCard.h"
+#include "UiHelp.h"
 #include "UiLookAndFeel.h"
 #include "UiSpectrograph.h"
 #include "UiWaveform.h"
@@ -55,6 +56,23 @@ public:
     void paint (juce::Graphics&) override;
     void resized() override;
 
+    // MouseListener overrides (task 34): the editor listens to its whole tree,
+    // so these fire while the pointer is over any card, label, control or
+    // display. They only do work in help mode.
+    void mouseMove (const juce::MouseEvent&) override;
+    void mouseExit (const juce::MouseEvent&) override;
+    void mouseDown (const juce::MouseEvent&) override;
+
+    // Help mode (task 34): a UI toggle only, never an APVTS parameter.
+    bool isHelpMode() const noexcept { return helpMode; }
+    void setHelpMode (bool shouldBeOn);
+
+    // Test/driver hooks: the same paths the mouse handlers use.
+    void showHelpFor (const juce::String& parameterID);
+    void hideHelpDialog();
+    bool isHelpHighlightActive() const { return helpOverlay.isActive(); }
+    bool isControlHelpHighlighted (const juce::String& parameterID) const;
+
 private:
     using Tier = UiControlSpec::Tier;
 
@@ -97,6 +115,13 @@ private:
     void updateReadouts();
     void timerCallback() override;
 
+    // Help-mode helpers (task 34).
+    juce::Rectangle<int> cellBoundsInEditor (const Cell&) const;
+    const Cell* findCellAt (juce::Point<int> positionInEditor) const;
+    juce::Rectangle<int> helpDialogBounds (juce::Rectangle<int> hoveredCell) const;
+    void refreshHelpHighlights();
+    void setHelpTooltipsSuppressed (bool suppressed);
+
     int knobSizeFor (Tier) const;   // tier diameter at the current knobScale
 
     SpectralStretchAudioProcessor& processor;
@@ -104,10 +129,15 @@ private:
 
     juce::Label titleLabel;
     juce::Label statusLabel;
+    juce::ToggleButton helpButton;   // header "HELP" toggle (ID "helpMode")
 
     juce::Component dialZone;        // fixed 800x450 dial region (ID "dial_zone")
     UiWaveform waveform;
     UiSpectrograph spectrograph;
+
+    UiHelpOverlay helpOverlay;       // highlight rings (ID "helpOverlay")
+    UiHelpPanel helpDialog;          // nearby dialog (ID "helpDialog")
+    bool helpMode = false;
 
     std::vector<Group> groups;      // in column order: motion, texture, comb, tonal, ...
     juce::OwnedArray<UiGroupCard> groupCards;
