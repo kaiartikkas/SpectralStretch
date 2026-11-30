@@ -445,6 +445,7 @@ void SpectralEngine::trackPartials (Channel& ch, int np, const Params& p)
             if (fsl >= bankSize) { pkSlot[static_cast<size_t> (j)] = -2; continue; }
 
             alive[fsl] = 1;
+            ++ch.birthGen[static_cast<size_t> (fsl)];   // (task 38) new UI identity
             amp[fsl] = 0.0f;
             step[fsl] = 0.0f;
             pkSlot[static_cast<size_t> (j)] = fsl;

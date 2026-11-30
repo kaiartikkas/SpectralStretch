@@ -45,10 +45,14 @@ namespace ss
 // Read-only analysis snapshot for the UI (task 17, spec §3).
 // A plain copy of existing per-channel state for the editor's spectrograph —
 // the live partials being synthesized and the smoothed noise-floor shape.
-// NO new engine state and NO behaviour change: `takeSpectrumView()` (below)
-// is a `const noexcept` pure read of the members the audio path already
-// writes (EngineCore.cpp), so the audio path and the ctest oracle are
-// structurally unaffected. This is the guardrail's one exception (spec §8).
+// NO audio behaviour change: `takeSpectrumView()` (below) is a
+// `const noexcept` pure read of the members the audio path already writes
+// (EngineCore.cpp), so the audio path and the ctest oracle are structurally
+// unaffected. This is the guardrail's one exception (spec §8).
+// (task 38) The identity fields are display metadata only: `birthGen` is a
+// per-slot counter the tracker increments when a free slot is re-born, so the
+// spectrograph can tell a continuing partial from a reused slot. It is never
+// read by the audio/render path (golden renders stay byte-identical).
 // ============================================================================
 struct PartialInfo
 {
@@ -59,6 +63,11 @@ struct PartialInfo
     // rotor state — the spectrograph can now follow the Pitch control. `freq` is kept as the
     // measured value for compatibility; the audio path never reads this field.
     float renderFreq = 0.0f;  // Hz
+    // (task 38) Read-only partial identity: the bank slot plus the birth generation of that
+    // slot. The UI connects only lines with the same (slot, birth), so a slot reused by a new
+    // partial starts a new trace instead of drawing a vertical bar across the discontinuity.
+    int slot = -1;
+    uint32_t birth = 0;
 };
 
 struct ChannelView
@@ -343,6 +352,10 @@ private:
         std::vector<float> renderFreq; // (task 23) last RENDERED Hz of each slot (fEff)
         std::vector<float> prevEffC;    // last effective cycles/sample of each slot
         std::vector<uint8_t> alive, matched;
+        // (task 38) Per-slot birth generation for the read-only UI identity. Incremented when
+        // a free slot is re-born (step 7) and bumped on resetSynth so an old trace never
+        // reconnects to a post-reset partial. Never read by the audio path.
+        std::vector<uint32_t> birthGen;
         std::vector<int> order, newOrder;
         int orderCount = 0;
         int loopCount = 8;

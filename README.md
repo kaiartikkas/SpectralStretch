@@ -80,15 +80,18 @@ Three things worth knowing before you touch anything:
 - The spectrograph's three header controls are display-only and never change the sound:
   **TILT** (-12 ... +12 dB/oct) is a brightness slope around 1 kHz; **BIAS** (-24 ... +24 st)
   shifts the frequency axis, so the content *and* the 100 Hz / 1 kHz / 10 kHz labels move
-  together; **SPEED** (1x ... 4x, default 2x) sets how many columns scroll per tick (4x shows
-  half the time of 2x). Changing any of them recolours or moves the history already on
-  screen - it never resets it. On the strip, 0 dB is white, mid-level is magenta and the
-  noise floor is black; every partial is a **thin 1-2 px line with a soft glow** (low
-  partials keep a wider, dimmer glow instead of a solid bar), and successive ticks are
-  joined into **continuously connected traces** - a fast swept vibrato is one continuous
-  curve, not a field of dots or blocks. The connection follows the engine's **Interp**
-  setting: **Linear** draws straight chords, **Cubic** a smooth Catmull-Rom curve, and
-  **Off (stepped)** holds each value (no diagonal join).
+  together; **SPEED** is exactly **0.25x / 2x / 10x** (default 2x) and sets the scroll as a
+  fractional columns/second rate (0.25x shows eight times the 2x time span, 10x one fifth of
+  it). Changing any of them recolours or moves the history already on screen - it never
+  resets it. On the strip, 0 dB is white, mid-level is magenta and the noise floor is black;
+  every partial is a **float-coordinate antialiased line with a 2 px core and a soft glow**
+  (low partials keep a wider, dimmer glow instead of a solid bar), so a static tone is a flat
+  sub-pixel line and a slow sine is a smooth curve - never a row staircase. Successive ticks
+  are joined into **continuously connected traces** only for the **same partial**: a birth
+  starts a new line and a death ends it, so a partial starting or stopping (an amen break at
+  2 % speed) is an honest gap, never a vertical bar. The connection follows the engine's
+  **Interp** setting: **Linear** draws straight chords, **Cubic** a smooth Catmull-Rom curve,
+  and **Off (stepped)** holds each value (no diagonal join).
 
 Building from source, running the tests and the project layout are covered in
 [DEVELOPING.md](DEVELOPING.md). Cross-platform builds, packaging and the CI setup are in

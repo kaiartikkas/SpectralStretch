@@ -40,13 +40,27 @@ class SpectralStretchAudioProcessor;
 //     that keeps the absolute-bandwidth low-end thickness, instead of a solid
 //     fat block.
 //
+// task 38 (trace fidelity + speed modes):
+//   * every partial is drawn as a float-coordinate antialiased juce::Path
+//     (sub-pixel rows, ~2 px core + soft glow), so a static tone is a flat
+//     sub-pixel line and a vibrato is a smooth curve instead of integer row
+//     stamps;
+//   * the connector uses the engine's read-only partial identity
+//     (channel, bank slot, birth generation) instead of nearest frequency:
+//     a birth starts a line, a death ends it and no connector crosses a
+//     slot reuse, so a start/stop is never drawn as a vertical bar;
+//   * scroll speed is exactly 0.25x / 2x / 10x (default 2x) with a
+//     fractional columns/second accumulator (20 * speed columns/s), so
+//     0.25x pushes one column every four 20 Hz ticks and 10x ten per tick.
+//
 // Test seams (read-only display state; no audio involvement):
 //   `advanceTrail()` is the tick the timer runs — the headless tests call it to
 //   build a time history; `getTrailImage()`/`getTrailWidth()` expose the trail,
-//   `rowForHz()` and `getLastDrawnRow()` the drawn mapping; `getMarkerRow()`
-//   the log-frequency marker positions; `getDisplayTilt/Bias/ScrollSpeed()`
-//   the display-only controls; `getTraceInterpolation()` the mode the trace
-//   was last drawn with.
+//   `rowForHz()`/`rowForHzFloat()` and `getLastDrawnRow()` the drawn mapping;
+//   `getMarkerRow()` the log-frequency marker positions; `getDisplayTilt/Bias/
+//   ScrollSpeed()` and `getSpeedMode()` the display-only controls;
+//   `getTraceInterpolation()` the mode the trace was last drawn with;
+//   `pushTestColumn()` / `pushIdentifiedColumn()` build synthetic histories.
 //
 // The controls are DISPLAY-ONLY and never write an audio parameter.
 class UiSpectrograph : public juce::Component,
@@ -62,7 +76,10 @@ public:
     // Display-only controls (never write an audio parameter).
     float getDisplayTilt() const noexcept { return displayTilt; }      // dB/oct
     float getDisplayBias() const noexcept { return displayBias; }      // semitones
-    int   getScrollSpeed() const noexcept { return scrollSpeed; }      // 1..4
+    // (task 38) The scroll factor in use: exactly 0.25, 2 or 10.
+    double getScrollSpeed() const noexcept;
+    int   getSpeedMode() const noexcept { return speedMode; }          // 0 / 1 / 2
+    static constexpr int kSpeedModeCount = 3;
     // (task 32) The interpolation mode the trail was last drawn with:
     // 0 = Linear, 1 = Cubic, 2 = Off (stepped). Read from the APVTS choice.
     int   getTraceInterpolation() const noexcept { return traceInterp; }
@@ -78,21 +95,37 @@ public:
     // `gui_tests` uses it to gate the trace shape without engine leakage.
     void pushTestColumn (const std::vector<std::pair<float, float>>& lines);
 
+    // (task 38) Same, with an explicit per-line identity: columns with the same
+    // `id` are the same partial; a changed/absent id starts/ends a line. Used
+    // by the birth/death gate.
+    struct TestTraceLine { float hz = 0.0f; float amp = 0.0f; int id = 0; };
+    void pushIdentifiedColumn (const std::vector<TestTraceLine>& lines);
+
+    // (task 38) Display-only test seam: drop the stored history and start from
+    // an empty trail (used before a new stress run; never touches the engine).
+    void clearTrail();
+
     // (task 24/28) Trail state for the hard gates.
     static constexpr int kTrailMax = 2208;   // 57.5 % of a 3840-wide window
+    static constexpr double kDataTickHz = 20.0;
     int getTrailWidth() const noexcept  { return trailW; }
     int getTrailHeight() const noexcept { return trailH; }
-    // Visible history span in seconds: trailW columns at 20 ticks/s, each tick
-    // pushing `scrollSpeed` columns (default 2x => trailW/40 s).
+    // Visible history span in seconds: trailW columns at 20 * speed columns/s.
     double getTrailSeconds() const noexcept
     {
-        return (double) trailW / (20.0 * (double) juce::jmax (1, scrollSpeed));
+        return (double) trailW / (kDataTickHz * getScrollSpeed());
     }
+    // (task 38) Fractional scroll accumulator and the number of columns pushed
+    // so far (read-only test seams for the 0.25x / 2x / 10x gate).
+    double getColumnCarry() const noexcept { return columnCarry; }
+    long long getPushedColumnCount() const noexcept { return pushedColumns; }
     juce::Image& getTrailImage() noexcept { return trail; }
 
     // Log-frequency row mapping actually used to draw (trail coordinates,
     // 0 = top). Applies the display frequency bias (the markers use it too).
     int rowForHz (double hz) const;
+    // (task 38) The same mapping with sub-pixel rows (the trace's coordinate).
+    float rowForHzFloat (double hz) const;
 
     // Marker rows for 100 Hz / 1 kHz / 10 kHz in PLOT coordinates (0 = top of
     // the plot); -1 when the marker is outside the displayed axis. These move
@@ -111,10 +144,22 @@ private:
     {
         float hz = 0.0f;
         float amp = 0.0f;
+        // (task 38) Read-only identity. Synthetic test lines use a channel
+        // outside 0/1 and their `id` as the slot, so they never collide with
+        // real engine lines.
+        int channel = 0;
+        int slot = -1;
+        uint32_t birth = 0;
+    };
+    struct IdEntry
+    {
+        uint64_t key = 0;
+        int index = 0;
     };
     struct DisplayColumn
     {
         std::vector<DisplayLine> lines;   // sorted ascending by hz
+        std::vector<IdEntry> byId;        // sorted by identity key (task 38)
     };
 
     void timerCallback() override;
@@ -122,11 +167,12 @@ private:
     juce::Rectangle<int> calculatePlotBounds() const;
     void ensureTrail();
     DisplayColumn makeColumn (const ss::SpectrumView& view) const;
-    // Draw one display column: its thin core + glow, plus the interpolated
-    // connector half-segments towards the previous and the next column
-    // (task 32). The four neighbours give the Cubic mode the same control
-    // points from either side of a segment, so adjacent columns meet exactly;
-    // a null `next` is the live head (linear extrapolation).
+    void buildColumnIndex (DisplayColumn& column) const;
+    // Draw one display column: its antialiased float-coordinate core + glow,
+    // plus the interpolated connector half-segments towards the previous and
+    // the next column (task 32/38). A connector is drawn only when the same
+    // partial identity is present in the neighbour; a null `next` is the live
+    // head (no outgoing half yet).
     void drawColumn (juce::Graphics&, int x, int width, int height,
                      const DisplayColumn& column,
                      const DisplayColumn* previous,
@@ -140,6 +186,8 @@ private:
     void syncTraceInterpolation();
     void fillTrail (const ss::SpectrumView& view);
     void scrollAndPush (const ss::SpectrumView& view);
+    void pushColumn (const DisplayColumn& column, int steps);
+    int  pendingColumns();   // consume the fractional accumulator (task 38)
     void rerenderHistory();
     float bandHalfWidthRows (double hz, int height) const;
     void updateTiltLabel();
@@ -174,12 +222,12 @@ private:
 
     float displayTilt = 0.0f;         // dB/oct, display gain
     float displayBias = 0.0f;         // semitones, display frequency offset
-    int   scrollSpeed = 2;            // columns pushed per 20 Hz tick (1..4)
+    int   speedMode = 1;              // (task 38) 0 = 0.25x, 1 = 2x, 2 = 10x
+    double columnCarry = 0.0;         // fractional columns pending
+    long long pushedColumns = 0;      // total columns pushed (test seam)
     int   traceInterp = 1;            // 0 Linear / 1 Cubic / 2 Off (task 32)
     juce::Rectangle<int> plotBounds;
     int markerRows[3] = { -1, -1, -1 };
-    std::vector<float> colAlpha;      // per-row trace alpha scratch (task 32)
-    std::vector<float> colLevel;      // per-row level (colour) scratch
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (UiSpectrograph)
 };

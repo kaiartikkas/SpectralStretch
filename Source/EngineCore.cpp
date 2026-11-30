@@ -133,6 +133,7 @@ void SpectralEngine::allocate (int fftSize)
         ch->prevEffC.assign (kMaxPartials, 0.0f);
         ch->alive.assign (kMaxPartials, 0);
         ch->matched.assign (kMaxPartials, 0);
+        ch->birthGen.assign (kMaxPartials, 0u);   // (task 38) UI identity only
         ch->order.assign (kMaxPartials, 0);
         ch->newOrder.assign (kMaxPartials, 0);
         ch->bandRms.assign (bandLoBin.size() + 8, 0.0f);
@@ -260,6 +261,9 @@ void SpectralEngine::resetSynth()
         ch.bank.clear();
         std::fill (ch.alive.begin(), ch.alive.end(), static_cast<uint8_t> (0));
         std::fill (ch.matched.begin(), ch.matched.end(), static_cast<uint8_t> (0));
+        // (task 38) A reset ends every displayed trace: bumping the per-slot birth
+        // generation makes the UI treat any later partial as a new identity.
+        for (auto& g : ch.birthGen) ++g;
         std::fill (ch.prevEffC.begin(), ch.prevEffC.end(), 0.0f);
         std::fill (ch.trkFreq.begin(), ch.trkFreq.end(), 0.0f);
         std::fill (ch.renderFreq.begin(), ch.renderFreq.end(), 0.0f);   // (task 23)
@@ -513,6 +517,8 @@ SpectrumView SpectralEngine::takeSpectrumView() const noexcept
             pi.freq = ch->trkFreq[static_cast<size_t> (s)];
             pi.renderFreq = ch->renderFreq[static_cast<size_t> (s)];   // (task 23) rendered fEff
             pi.amp = ch->bank.amp[static_cast<size_t> (s)];
+            pi.slot = s;                                               // (task 38) stable bank slot
+            pi.birth = ch->birthGen[static_cast<size_t> (s)];          // (task 38) birth generation
             cv.partials.push_back (pi);
         }
 

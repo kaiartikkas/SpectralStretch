@@ -2480,12 +2480,13 @@ int main()
             else break;
         }
     };
-    auto setSpeedTo = [&] (int v)
+    auto setSpeedTo = [&] (int mode)
     {
+        // (task 38) `mode` is the display MODE (0 = 0.25x, 1 = 2x, 2 = 10x).
         for (int guard = 0; guard < 16; ++guard)
         {
-            if (spec->getScrollSpeed() < v && speedUpBtn != nullptr) speedUpBtn->onClick();
-            else if (spec->getScrollSpeed() > v && speedDownBtn != nullptr) speedDownBtn->onClick();
+            if (spec->getSpeedMode() < mode && speedUpBtn != nullptr) speedUpBtn->onClick();
+            else if (spec->getSpeedMode() > mode && speedDownBtn != nullptr) speedDownBtn->onClick();
             else break;
         }
     };
@@ -2653,38 +2654,79 @@ int main()
     }
 
     //----------------------------------------------------------------------
-    // Item 2: scroll speed defaults to 2x, exposes 1x-4x, and never writes an
-    // audio parameter. Speed 4x halves the default 2x span (quarters 1x).
+    // Item 2 (task 38): scroll modes are exactly 0.25x / 2x / 10x, default 2x,
+    // and never write an audio parameter. 0.25x shows 8x the 2x time span and
+    // 10x shows 1/5 of it.
     {
         restoreDefaults();
-        check (spec->getScrollSpeed() == 2,
-               "task28/2: scroll speed defaults to 2x (actual "
+        check (spec->getSpeedMode() == 1 && std::abs (spec->getScrollSpeed() - 2.0) < 1.0e-9,
+               "task38/3: scroll speed defaults to 2x (mode "
+                   + juce::String (spec->getSpeedMode()) + ", "
                    + juce::String (spec->getScrollSpeed()) + "x)");
 
         const auto audioBefore = audioParamSignature();
-        setSpeedTo (1);
-        const double secs1 = spec->getTrailSeconds();
-        setSpeedTo (2);
-        const double secs2 = spec->getTrailSeconds();
-        setSpeedTo (4);
-        const double secs4 = spec->getTrailSeconds();
-        setSpeedTo (6);   // clamp
-        const int clamped = spec->getScrollSpeed();
         setSpeedTo (0);
-        const int clampedLow = spec->getScrollSpeed();
+        const double secsQ = spec->getTrailSeconds();
+        const int modeQ = spec->getSpeedMode();
+        const double speedQ = spec->getScrollSpeed();
+        setSpeedTo (1);
+        const double secs2 = spec->getTrailSeconds();
         setSpeedTo (2);
+        const double secs10 = spec->getTrailSeconds();
+        const int mode10 = spec->getSpeedMode();
+        const double speed10 = spec->getScrollSpeed();
+        setSpeedTo (9);   // clamp high
+        const int clamped = spec->getSpeedMode();
+        setSpeedTo (-4);  // clamp low
+        const int clampedLow = spec->getSpeedMode();
+        setSpeedTo (1);
         const auto audioAfter = audioParamSignature();
 
-        std::printf ("info : task28/2 scroll 1x %.2f s, 2x %.2f s, 4x %.2f s; clamps %d/%d\n",
-                     secs1, secs2, secs4, clampedLow, clamped);
-        check (clamped == 4 && clampedLow == 1,
-               "task28/2: the scroll-speed control exposes and clamps 1x-4x ("
+        std::printf ("info : task38/3 scrolls 0.25x %.2f s, 2x %.2f s, 10x %.2f s; "
+                     "modes %d..%d, clamps %d/%d\n",
+                     secsQ, secs2, secs10, modeQ, mode10, clampedLow, clamped);
+        check (UiSpectrograph::kSpeedModeCount == 3
+                   && modeQ == 0 && std::abs (speedQ - 0.25) < 1.0e-9
+                   && mode10 == 2 && std::abs (speed10 - 10.0) < 1.0e-9,
+               "task38/3: the mode set is exactly 0.25x / 2x / 10x");
+        check (clamped == 2 && clampedLow == 0,
+               "task38/3: the speed control clamps to the three modes ("
                    + juce::String (clampedLow) + ".." + juce::String (clamped) + ")");
-        check (std::abs (secs4 - 0.5 * secs2) < 1.0e-9
-                   && std::abs (secs2 - 0.5 * secs1) < 1.0e-9,
-               "task28/2: 4x shows half the default 2x time span (and a quarter of 1x)");
+        check (std::abs (secsQ - 8.0 * secs2) < 1.0e-9
+                   && std::abs (secs10 - secs2 / 5.0) < 1.0e-9,
+               "task38/3: 0.25x shows 8x the 2x time span and 10x shows 1/5 of it");
         check (sameSignature (audioBefore, audioAfter),
-               "task28/2: changing the scroll speed does NOT write any audio parameter");
+               "task38/3: changing the scroll speed does NOT write any audio parameter");
+    }
+
+    //----------------------------------------------------------------------
+    // Item 2b (task 38): the fractional columns/second accumulator. At a 20 Hz
+    // data tick 0.25x pushes one column every four ticks; 2x pushes two per
+    // tick and 10x ten per tick.
+    {
+        restoreDefaults();
+        auto pushTicks = [&] (int mode, int ticks)
+        {
+            setSpeedTo (mode);
+            const long long before = spec->getPushedColumnCount();
+            for (int i = 0; i < ticks; ++i)
+                spec->pushTestColumn ({ { 1000.0f, 0.4f } });
+            return (int) (spec->getPushedColumnCount() - before);
+        };
+        const int q4 = pushTicks (0, 4);
+        const int q8 = pushTicks (0, 8);
+        const int two5 = pushTicks (1, 5);
+        const int ten3 = pushTicks (2, 3);
+        const double carryQ = spec->getColumnCarry();
+        std::printf ("info : task38/3b columns pushed: 0.25x 4t=%d 8t=%d, 2x 5t=%d, "
+                     "10x 3t=%d (carry %.2f)\n", q4, q8, two5, ten3, carryQ);
+        check (q4 == 1 && q8 == 2 && two5 == 10 && ten3 == 30,
+               "task38/3b: the fractional accumulator pushes 1 column per four 0.25x "
+               "ticks, 2 per 2x tick and 10 per 10x tick");
+        check (std::abs (carryQ) < 1.0e-9,
+               "task38/3b: the column accumulator drains exactly (carry "
+                   + juce::String (carryQ, 6) + ")");
+        setSpeedTo (1);
     }
 
     //----------------------------------------------------------------------
@@ -2694,7 +2736,7 @@ int main()
         restoreDefaults();
         setTiltTo (0.0f);
         setBiasTo (0.0f);
-        setSpeedTo (2);
+        setSpeedTo (1);
         proc.prepareToPlay (kTestSampleRate, kTestBlock);
         processSine (440.0, 1.2, 0.35, 0);
         spec->advanceTrail();
@@ -2803,7 +2845,7 @@ int main()
         restoreDefaults();
         setTiltTo (0.0f);
         setBiasTo (0.0f);
-        setSpeedTo (2);
+        setSpeedTo (1);
         proc.prepareToPlay (kTestSampleRate, kTestBlock);
         const int ticks = 50;
         const double stepSeconds = 0.02;
@@ -2958,7 +3000,7 @@ int main()
         restoreDefaults();
         setTiltTo (0.0f);
         setBiasTo (0.0f);
-        setSpeedTo (2);
+        setSpeedTo (1);
         editor->setSize (800, 450);            // shorter trail = quicker to fill
         paintToImage (*spec);
         const int W = spec->getTrailWidth();
@@ -3059,13 +3101,13 @@ int main()
 
         setBiasTo (0.0f);
         paintToImage (*spec);
-        setSpeedTo (4);
+        setSpeedTo (0);
         paintToImage (*spec);
-        compareRows (0, 0, "a 2x -> 4x scroll-speed change");
+        compareRows (0, 0, "a 2x -> 0.25x scroll-speed change");
         check (litCount() >= litBefore,
                "task28/3c: the scroll-speed change keeps the whole history lit ("
                    + juce::String (litCount()) + " >= " + juce::String (litBefore) + " columns)");
-        setSpeedTo (2);
+        setSpeedTo (1);
         setValue ("pitch", 0.0f);
         editor->setSize (1120, 640);
         restoreDefaults();
@@ -3081,7 +3123,7 @@ int main()
     editor->setSize (1120, 640);
     setTiltTo (0.0f);
     setBiasTo (0.0f);
-    setSpeedTo (2);
+    setSpeedTo (1);
     setValue ("pitch", 0.0f);
     paintToImage (*spec);
 
@@ -3233,16 +3275,21 @@ int main()
         std::vector<float> refRows;    // rowForHz(renderFreq of the strongest partial)
         std::vector<float> hz;         // renderFreq of the strongest partial
     };
-    auto runStress = [&] (int interpIndex, int ticks, double seconds) -> StressResult
+    auto runStress = [&] (int mode, int interpIndex, int ticks, double seconds) -> StressResult
     {
         StressResult r;
+        setSpeedTo (mode);
         setInterpTo (interpIndex);
         proc.prepareToPlay (kTestSampleRate, kTestBlock);
+        paintToImage (*spec);
+        spec->clearTrail();     // no stale columns from the previous run
         sweepClock = 0.0;
         for (int i = 0; i < ticks; ++i)
         {
             processSweepChunk (0.05, 3.0f, 0.5f, seconds);
             spec->advanceTrail();
+            paintToImage (*spec);   // refresh the live head (also at 0.25x, where
+                                    // most ticks do not push a new column)
 
             const auto view = proc.getEngineSpectrumView();
             float bestAmp = -1.0f, bestHz = 0.0f;
@@ -3260,46 +3307,50 @@ int main()
                                      : -1.0f);
             r.hz.push_back (bestHz);
         }
-        paintToImage (*spec);
         return r;
     };
 
-    const int kStressTicks = 40;          // 2 s of audio
-    const double kStressSeconds = 2.0;
-    const StressResult stress = runStress (1, kStressTicks, kStressSeconds);
-    const int nSweepCols = kStressTicks * spec->getScrollSpeed();
+    // (task 38) The same stress runs at all three speed modes. 0.25x needs four
+    // times the ticks to push the same number of columns.
+    const int kStressModes[3] = { 0, 1, 2 };
+    const int kStressTicksFor[3] = { 80, 40, 40 };
+    for (int sm = 0; sm < 3; ++sm)
     {
+        const int mode = kStressModes[sm];
+        const int ticks = kStressTicksFor[sm];
+        const double speed = (mode == 0 ? 0.25 : (mode == 1 ? 2.0 : 10.0));
+        const StressResult stress = runStress (mode, 1, ticks, (double) ticks * 0.05);
+        const int pushed = (int) std::lround ((double) ticks * speed);
+        const int nSweepCols = juce::jmin (spec->getTrailWidth(), pushed);
+
         int used = 0;
         float maxErr = 0.0f;
-        const std::vector<float> pix (stress.pixRows.begin(), stress.pixRows.end());
-        const float corr = correlation (pix, stress.refRows, used, maxErr);
+        // Skip the acquisition tick: the sweep starts at 20 Hz, below the
+        // analysis resolution, so the first frame is a transient (tick 0's
+        // "strongest" partial is a weak 256 Hz startup artefact, not the tone).
+        const std::vector<float> pix (stress.pixRows.begin() + 1, stress.pixRows.end());
+        const std::vector<float> ref (stress.refRows.begin() + 1, stress.refRows.end());
+        const float corr = correlation (pix, ref, used, maxErr);
         const int empty = countEmptyColumns (nSweepCols);
         int tracked = 0;
         for (float hz : stress.hz) tracked += hz > 0.0f ? 1 : 0;
-        int oldBreaks = 0;
-        for (size_t i = 1; i < stress.hz.size(); ++i)
-            if (stress.hz[i - 1] > 0.0f && stress.hz[i] > 0.0f
-                && std::abs (std::log2 (stress.hz[i] / stress.hz[i - 1])) > 0.5)
-                ++oldBreaks;
-        std::printf ("info : task32/1 stress: %d/%d ticks tracked, %d empty columns of %d, "
-                     "row corr %.3f, max row err %.1f px, old 0.5-oct gate would break %d\n",
-                     tracked, kStressTicks, empty, nSweepCols, corr, maxErr, oldBreaks);
-        for (int i = 0; i < (int) stress.hz.size(); i += 4)
-            std::printf ("info :   tick %2d: renderFreq %8.1f Hz -> ref row %.0f, pixel row %d\n",
-                         i, (double) stress.hz[(size_t) i], (double) stress.refRows[(size_t) i],
-                         stress.pixRows[(size_t) i]);
-        check (tracked == kStressTicks,
-               "task32/1: the engine tracks every tick of the 20 Hz -> 20 kHz sweep ("
-                   + juce::String (tracked) + "/" + juce::String (kStressTicks) + ")");
+        std::printf ("info : task38/1 stress %.2fx: %d/%d ticks tracked, %d empty columns "
+                     "of %d, row corr %.3f, max row err %.1f px\n",
+                     speed, tracked, ticks, empty, nSweepCols, corr, maxErr);
+        check (tracked == ticks,
+               "task38/1: the engine tracks every tick of the 20 Hz -> 20 kHz sweep at "
+                   + juce::String (speed) + "x (" + juce::String (tracked) + "/"
+                   + juce::String (ticks) + ")");
         check (empty == 0,
-               "task32/1: the 20 Hz -> 20 kHz vibrato sweep is gap-free ("
-                   + juce::String (empty) + " empty columns of "
-                   + juce::String (nSweepCols) + ")");
-        check (used >= kStressTicks - 2 && corr >= 0.95f && maxErr <= 3.0f,
-               "task32/1: the drawn trace follows renderFreq (correlation "
-                   + juce::String (corr, 3) + ", max row error "
+               "task38/1: the 20 Hz -> 20 kHz vibrato sweep is gap-free at "
+                   + juce::String (speed) + "x (" + juce::String (empty)
+                   + " empty columns of " + juce::String (nSweepCols) + ")");
+        check (used >= ticks - 3 && corr >= 0.95f && maxErr <= 3.0f,
+               "task38/1: the drawn row follows renderFreq at " + juce::String (speed)
+                   + "x (correlation " + juce::String (corr, 3) + ", max row error "
                    + juce::String (maxErr, 1) + " px over " + juce::String (used) + " ticks)");
     }
+    setSpeedTo (1);
 
     // ---- 32/2: the interpolation mode is honoured. Synthetic display ticks
     //      (no engine leakage) make the trace shape itself the gate. ---------
@@ -3328,23 +3379,26 @@ int main()
     };
 
     const int kModeTicks = 40;
+    setSpeedTo (1);
+    paintToImage (*spec);
+    const int nModeCols = (int) std::lround ((double) kModeTicks * spec->getScrollSpeed());
     juce::Image imgLinear, imgCubic, imgOff;
     pushSineVibrato (0, kModeTicks, 4000.0, 6.0, 0.12, imgLinear);
-    const int separatedLinear = countSeparatedColumns (kModeTicks * spec->getScrollSpeed());
+    const int separatedLinear = countSeparatedColumns (nModeCols);
     pushSineVibrato (1, kModeTicks, 4000.0, 6.0, 0.12, imgCubic);
-    const int separatedCubic = countSeparatedColumns (kModeTicks * spec->getScrollSpeed());
+    const int separatedCubic = countSeparatedColumns (nModeCols);
     pushSineVibrato (2, kModeTicks, 4000.0, 6.0, 0.12, imgOff);
-    const int separatedOffSine = countSeparatedColumns (kModeTicks * spec->getScrollSpeed());
+    const int separatedOffSine = countSeparatedColumns (nModeCols);
 
     juce::Image stepLinear, stepCubic, stepOff;
     pushTwoPointVibrato (0, kModeTicks, stepLinear);
-    const int stepSeparatedLinear = countSeparatedColumns (kModeTicks * spec->getScrollSpeed());
+    const int stepSeparatedLinear = countSeparatedColumns (nModeCols);
     pushTwoPointVibrato (1, kModeTicks, stepCubic);
-    const int stepSeparatedCubic = countSeparatedColumns (kModeTicks * spec->getScrollSpeed());
+    const int stepSeparatedCubic = countSeparatedColumns (nModeCols);
     pushTwoPointVibrato (2, kModeTicks, stepOff);
-    const int stepSeparatedOff = countSeparatedColumns (kModeTicks * spec->getScrollSpeed());
+    const int stepSeparatedOff = countSeparatedColumns (nModeCols);
 
-    const int nVibCols = kModeTicks * spec->getScrollSpeed();
+    const int nVibCols = nModeCols;
     const int diffLinearCubic = juce::jmax (imageDifference (imgLinear, imgCubic, nVibCols),
                                             imageDifference (stepLinear, stepCubic, nVibCols));
     const int diffLinearOff = juce::jmax (imageDifference (imgLinear, imgOff, nVibCols),
@@ -3438,6 +3492,265 @@ int main()
                "task32/3: the log axis reaches the display floor (20 Hz -> row "
                    + juce::String (floorRow) + " of "
                    + juce::String (spec->getTrailHeight() - 1) + ")");
+    }
+
+    //======================================================================
+    // 9d. Task 38 — sub-pixel trace fidelity, identity-based birth/death, and
+    //     the read-only partial identity the UI consumes. Display only.
+    {
+        restoreDefaults();
+        editor->setSize (1120, 640);
+        setTiltTo (0.0f);
+        setBiasTo (0.0f);
+        setSpeedTo (1);
+        setInterpTo (1);
+        paintToImage (*spec);
+
+        auto columnCentroid = [&] (int x, float& centroid) -> bool
+        {
+            const auto& img = spec->getTrailImage();
+            if (! img.isValid() || x < 0 || x >= img.getWidth())
+                return false;
+            const float baseLum = juce::Colour (0xff0a0710).getPerceivedBrightness();
+            float maxLum = 0.0f;
+            int yMax = -1;
+            for (int y = 0; y < img.getHeight(); ++y)
+            {
+                const float lum = img.getPixelAt (x, y).getPerceivedBrightness();
+                if (lum > maxLum) { maxLum = lum; yMax = y; }
+            }
+            if (yMax < 0 || maxLum <= baseLum)
+                return false;
+            // Measure the point core (the current partial), not the long
+            // connector: weight only the brightest row's ±2-row neighbourhood.
+            double sum = 0.0, weight = 0.0;
+            for (int y = juce::jmax (0, yMax - 2); y <= juce::jmin (img.getHeight() - 1, yMax + 2); ++y)
+            {
+                const float w = juce::jmax (0.0f, img.getPixelAt (x, y).getPerceivedBrightness() - baseLum);
+                sum += (double) w * ((double) y + 0.5);   // pixel-row centre
+                weight += (double) w;
+            }
+            if (weight <= 1.0e-6)
+                return false;
+            centroid = (float) (sum / weight);
+            return true;
+        };
+
+        // ---- 38/a: a static 1 kHz tone is one flat sub-pixel line. ----------
+        spec->clearTrail();
+        const int kStaticTicks = 20;
+        for (int i = 0; i < kStaticTicks; ++i)
+            spec->pushTestColumn ({ { 1000.0f, 0.5f } });
+        paintToImage (*spec);
+        const float yStatic = spec->rowForHzFloat (1000.0);
+        const int nStatic = juce::jmin (spec->getTrailWidth(), kStaticTicks * 2);
+        float minC = 1.0e9f, maxC = -1.0e9f, maxErrStatic = 0.0f;
+        int nC = 0;
+        for (int x = spec->getTrailWidth() - nStatic; x < spec->getTrailWidth(); ++x)
+        {
+            float c = 0.0f;
+            if (! columnCentroid (x, c))
+                continue;
+            minC = juce::jmin (minC, c);
+            maxC = juce::jmax (maxC, c);
+            maxErrStatic = juce::jmax (maxErrStatic, std::abs (c - yStatic));
+            ++nC;
+        }
+        std::printf ("info : task38/2 static 1 kHz: y %.2f, centroid %.2f..%.2f, "
+                     "max err %.2f px over %d columns\n",
+                     (double) yStatic, (double) minC, (double) maxC,
+                     (double) maxErrStatic, nC);
+        check (nC >= nStatic - 2 && maxC - minC <= 0.20f && maxErrStatic <= 0.35f,
+               "task38/2: a static 1 kHz tone is a flat sub-pixel line (centroid spread "
+                   + juce::String (maxC - minC, 2) + " px, max row error "
+                   + juce::String (maxErrStatic, 2) + " px)");
+
+        // ---- 38/b: a slow sine is a smooth sub-pixel curve (no staircase). --
+        spec->clearTrail();
+        const int kSlowTicks = 40;
+        std::vector<float> expectedY;
+        expectedY.reserve ((size_t) (kSlowTicks * 2));
+        for (int i = 0; i < kSlowTicks; ++i)
+        {
+            const double hz = 1000.0 * std::exp2 (2.0 / 12.0
+                * std::sin (juce::MathConstants<double>::twoPi * 0.12 * (double) i));
+            spec->pushTestColumn ({ { (float) hz, 0.5f } });
+            expectedY.push_back (spec->rowForHzFloat (hz));
+            expectedY.push_back (spec->rowForHzFloat (hz));   // 2x pushes two columns/tick
+        }
+        paintToImage (*spec);
+        const int nSlow = juce::jmin (spec->getTrailWidth(), (int) expectedY.size());
+        double sumErrSlow = 0.0;
+        float maxErrSlow = 0.0f;
+        int nSlowC = 0, moved = 0;
+        float prevC = 0.0f;
+        bool havePrevC = false;
+        for (int x = spec->getTrailWidth() - nSlow; x < spec->getTrailWidth(); ++x)
+        {
+            float c = 0.0f;
+            if (! columnCentroid (x, c))
+                continue;
+            const size_t idx = expectedY.size() - (size_t) (spec->getTrailWidth() - x);
+            const float e = std::abs (c - expectedY[juce::jmin (idx, expectedY.size() - 1)]);
+            sumErrSlow += (double) e;
+            maxErrSlow = juce::jmax (maxErrSlow, e);
+            if (havePrevC && std::abs (c - prevC) > 0.05f)
+                ++moved;
+            prevC = c;
+            havePrevC = true;
+            ++nSlowC;
+        }
+        const double meanErrSlow = nSlowC > 0 ? sumErrSlow / (double) nSlowC : 1.0e9;
+        std::printf ("info : task38/2 slow sine: mean err %.2f px, max %.2f px, "
+                     "%d/%d columns move > 0.05 px\n",
+                     meanErrSlow, (double) maxErrSlow, moved, nSlowC);
+        check (nSlowC >= nSlow - 2 && meanErrSlow <= 0.45 && maxErrSlow <= 0.90f
+                   && moved >= (nSlowC * 3) / 5,
+               "task38/2: a slow sine is a smooth sub-pixel curve (mean row error "
+                   + juce::String (meanErrSlow, 2) + " px, max "
+                   + juce::String (maxErrSlow, 2) + " px, " + juce::String (moved) + "/"
+                   + juce::String (nSlowC) + " columns move)");
+
+        // ---- 38/c: births/deaths are not bridged by vertical bars. ---------
+        auto maxRunAndSpan = [&] (int x, int& maxRun, int& span)
+        {
+            const auto& img = spec->getTrailImage();
+            maxRun = 0; span = 0;
+            if (! img.isValid() || x < 0 || x >= img.getWidth())
+                return;
+            int top = -1, bottom = -1, run = 0;
+            for (int y = 0; y < img.getHeight(); ++y)
+            {
+                const bool lit = maxChannelDifference (img.getPixelAt (x, y), baseColour) > 2;
+                if (lit)
+                {
+                    if (top < 0) top = y;
+                    bottom = y;
+                    ++run;
+                    maxRun = juce::jmax (maxRun, run);
+                }
+                else
+                {
+                    run = 0;
+                }
+            }
+            span = top >= 0 ? bottom - top + 1 : 0;
+        };
+
+        for (int interp = 0; interp < 2; ++interp)
+        {
+            setInterpTo (interp);
+            paintToImage (*spec);
+            spec->clearTrail();
+            for (int i = 0; i < 6; ++i)
+                spec->pushIdentifiedColumn ({ { 500.0f, 0.5f, 1 } });
+            for (int i = 0; i < 6; ++i)
+                spec->pushIdentifiedColumn ({ { 4000.0f, 0.5f, 2 } });
+            for (int i = 0; i < 6; ++i)
+                spec->pushIdentifiedColumn ({ { 500.0f, 0.5f, 1 }, { 4000.0f, 0.5f, 2 } });
+            paintToImage (*spec);
+
+            const int nBirth = juce::jmin (spec->getTrailWidth(), 36);
+            int worstRun = 0, worstSpan = 0;
+            for (int x = spec->getTrailWidth() - nBirth; x < spec->getTrailWidth(); ++x)
+            {
+                int run = 0, span = 0;
+                maxRunAndSpan (x, run, span);
+                worstRun = juce::jmax (worstRun, run);
+                worstSpan = juce::jmax (worstSpan, span);
+            }
+            std::printf ("info : task38/2 birth/death interp %d: worst lit run %d rows, "
+                         "span %d rows (two simultaneous lines are legitimate)\n",
+                         interp, worstRun, worstSpan);
+            check (worstRun <= 26,
+                   "task38/2: a birth/death (new identity 3 octaves away) draws no vertical "
+                   "bar (interp " + juce::String (interp) + ", worst run "
+                       + juce::String (worstRun) + " rows)");
+        }
+
+        // A gap (death, then a re-birth 3 octaves away) also ends the line.
+        {
+            setInterpTo (1);
+            paintToImage (*spec);
+            spec->clearTrail();
+            for (int i = 0; i < 5; ++i)
+                spec->pushIdentifiedColumn ({ { 500.0f, 0.5f, 1 } });
+            for (int i = 0; i < 4; ++i)
+                spec->pushIdentifiedColumn ({});
+            for (int i = 0; i < 5; ++i)
+                spec->pushIdentifiedColumn ({ { 4000.0f, 0.5f, 1 } });
+            paintToImage (*spec);
+            const int nGap = juce::jmin (spec->getTrailWidth(), 28);
+            int worstRun = 0, worstSpan = 0;
+            for (int x = spec->getTrailWidth() - nGap; x < spec->getTrailWidth(); ++x)
+            {
+                int run = 0, span = 0;
+                maxRunAndSpan (x, run, span);
+                worstRun = juce::jmax (worstRun, run);
+                worstSpan = juce::jmax (worstSpan, span);
+            }
+            check (worstRun <= 26 && worstSpan <= 40,
+                   "task38/2: a death + re-birth after a gap is not bridged (worst run "
+                       + juce::String (worstRun) + " rows)");
+        }
+
+        // The SAME identity still connects: a moving partial is one continuous
+        // trace (this is what the identity match is for).
+        {
+            setInterpTo (1);
+            paintToImage (*spec);
+            spec->clearTrail();
+            for (int i = 0; i < 8; ++i)
+                spec->pushIdentifiedColumn ({ { 500.0f, 0.5f, 1 } });
+            for (int i = 0; i < 8; ++i)
+                spec->pushIdentifiedColumn ({ { 700.0f, 0.5f, 1 } });
+            paintToImage (*spec);
+            const int nSame = juce::jmin (spec->getTrailWidth(), 32);
+            check (countSeparatedColumns (nSame) == 0,
+                   "task38/2: the same identity stays connected across a frequency move ("
+                       + juce::String (countSeparatedColumns (nSame)) + " separated columns)");
+        }
+
+        // ---- 38/d: the engine's read-only identity is stable per partial and
+        //      a reused slot gets a new birth generation. -------------------
+        {
+            setInterpTo (1);
+            proc.prepareToPlay (kTestSampleRate, kTestBlock);
+            processSine (440.0, 1.0, 0.30, 0);
+            auto strongestIdentity = [&] (int& slotOut, juce::uint32& birthOut) -> bool
+            {
+                const auto view = proc.getEngineSpectrumView();
+                float best = -1.0f;
+                slotOut = -1; birthOut = 0;
+                for (const auto& ch : view.channels)
+                    for (const auto& p : ch.partials)
+                        if (p.amp > best) { best = p.amp; slotOut = p.slot; birthOut = p.birth; }
+                return best > 0.0f && slotOut >= 0 && birthOut >= 1;
+            };
+            int slot1 = -1; juce::uint32 birth1 = 0;
+            const bool id1 = strongestIdentity (slot1, birth1);
+            processSine (440.0, 0.20, 0.30, 0);
+            int slot2 = -1; juce::uint32 birth2 = 0;
+            const bool id2 = strongestIdentity (slot2, birth2);
+            check (id1 && id2 && slot1 == slot2 && birth1 == birth2,
+                   "task38/2: a continuing partial keeps its (slot, birth) identity ("
+                       + juce::String (slot1) + "/" + juce::String ((int) birth1) + " -> "
+                       + juce::String (slot2) + "/" + juce::String ((int) birth2) + ")");
+
+            processSine (440.0, 0.60, 0.0, 0);     // let the slot die
+            processSine (2000.0, 1.0, 0.30, 0);    // re-birth (reuses the free slot)
+            int slot3 = -1; juce::uint32 birth3 = 0;
+            const bool id3 = strongestIdentity (slot3, birth3);
+            check (id3 && slot3 == slot1 && birth3 > birth1,
+                   "task38/2: a reused bank slot gets a new birth generation ("
+                       + juce::String (slot1) + "/" + juce::String ((int) birth1) + " -> "
+                       + juce::String (slot3) + "/" + juce::String ((int) birth3) + ")");
+        }
+
+        setInterpTo (1);
+        restoreDefaults();
+        editor->setSize (1120, 640);
+        paintToImage (*spec);
     }
 
     //======================================================================
@@ -3830,7 +4143,7 @@ int main()
         restoreDefaults();
         setTiltTo (0.0f);
         setBiasTo (0.0f);
-        setSpeedTo (2);
+        setSpeedTo (1);
         const int fillTicks = spec->getTrailWidth() / 2 + 2;
 
         // (a) Slow vibrato: a smooth, connected sine trace.
@@ -3929,7 +4242,7 @@ int main()
             setInterpTo (1);
             setTiltTo (0.0f);
             setBiasTo (0.0f);
-            setSpeedTo (2);
+            setSpeedTo (1);
             paintToImage (*spec);                       // allocate the trail at this size
             const int ticks = spec->getTrailWidth() / 2 + 2;
             const double secs = (double) ticks * 0.05;
@@ -3947,7 +4260,9 @@ int main()
             // end), so the engine produces no partial there.
             int empty = 0;
             const int x0 = juce::jmax (0, spec->getTrailWidth()
-                                              - ticks * spec->getScrollSpeed() + 40);
+                                              - (int) std::lround ((double) ticks
+                                                                   * spec->getScrollSpeed())
+                                              + 40);
             for (int x = x0; x < spec->getTrailWidth(); ++x)
             {
                 int top = -1, bottom = -1, runs = 0;
@@ -3960,6 +4275,44 @@ int main()
             writeSnapshot ("editor_" + juce::String (size.w) + "x" + juce::String (size.h)
                                + "_stress.png",
                            renderToImage (*editor, size.w, size.h));
+
+            // (task 38) The same stress at the other two scroll modes.
+            auto snapStressAt = [&] (int mode, int st)
+            {
+                setSpeedTo (mode);
+                paintToImage (*spec);
+                spec->clearTrail();
+                proc.prepareToPlay (kTestSampleRate, kTestBlock);
+                sweepClock = 0.0;
+                for (int i = 0; i < st; ++i)
+                {
+                    processSweepChunk (0.05, 3.0f, 0.5f, (double) st * 0.05);
+                    spec->advanceTrail();
+                }
+                paintToImage (*spec);
+                const double sp = spec->getScrollSpeed();
+                const int n = juce::jmin (spec->getTrailWidth(),
+                                          (int) std::lround ((double) st * sp));
+                const int skip = juce::jmin (n / 2, 40);
+                int empty = 0;
+                for (int x = spec->getTrailWidth() - n + skip; x < spec->getTrailWidth(); ++x)
+                {
+                    int top = -1, bottom = -1, runs = 0;
+                    if (! columnProfile (x, top, bottom, runs)) ++empty;
+                }
+                check (empty == 0,
+                       "snapshot: the " + juce::String (size.w) + "x"
+                           + juce::String (size.h) + " stress trace is gap-free at "
+                           + juce::String (sp) + "x");
+                writeSnapshot ("editor_" + juce::String (size.w) + "x" + juce::String (size.h)
+                                   + "_stress_" + (mode == 0 ? juce::String ("0.25x")
+                                                              : juce::String ("10x")) + ".png",
+                               renderToImage (*editor, size.w, size.h));
+            };
+            snapStressAt (0, 160);
+            snapStressAt (2, 30);
+            setSpeedTo (1);
+            paintToImage (*spec);
 
             fillTrail (1000.0, 0.5f, ticks);
             writeSnapshot ("editor_" + juce::String (size.w) + "x" + juce::String (size.h)
@@ -3978,8 +4331,47 @@ int main()
             writeSnapshot ("editor_" + juce::String (size.w) + "x" + juce::String (size.h)
                                + "_low.png",
                            renderToImage (*editor, size.w, size.h));
+
+            // (task 38) A dense start/stop pattern (the amen-break shape: groups
+            // of partials born and dying) must show honest gaps, never vertical
+            // bars. Synthetic identities make the birth/death explicit.
+            {
+                setSpeedTo (1);
+                paintToImage (*spec);
+                spec->clearTrail();
+                for (int rep = 0; rep < 3; ++rep)
+                {
+                    for (int i = 0; i < 6; ++i)
+                        spec->pushIdentifiedColumn ({ { 300.0f, 0.5f, 1 }, { 900.0f, 0.4f, 2 },
+                                                      { 2500.0f, 0.45f, 3 }, { 6000.0f, 0.35f, 4 } });
+                    for (int i = 0; i < 3; ++i)
+                        spec->pushIdentifiedColumn ({ { 300.0f, 0.3f, 1 }, { 2500.0f, 0.4f, 3 } });
+                    for (int i = 0; i < 3; ++i)
+                        spec->pushIdentifiedColumn ({});
+                }
+                paintToImage (*spec);
+                int worstRun = 0;
+                for (int x = 0; x < spec->getTrailWidth(); ++x)
+                {
+                    const auto& img = spec->getTrailImage();
+                    int run = 0;
+                    for (int y = 0; y < img.getHeight(); ++y)
+                    {
+                        const bool lit = maxChannelDifference (img.getPixelAt (x, y), baseColour) > 2;
+                        run = lit ? run + 1 : 0;
+                        worstRun = juce::jmax (worstRun, run);
+                    }
+                }
+                check (worstRun <= 30,
+                       "snapshot: the " + juce::String (size.w) + "x" + juce::String (size.h)
+                           + " birth/death pattern draws no vertical bars (worst run "
+                           + juce::String (worstRun) + " rows)");
+                writeSnapshot ("editor_" + juce::String (size.w) + "x" + juce::String (size.h)
+                                   + "_birth_death.png",
+                               renderToImage (*editor, size.w, size.h));
+            }
         }
-        setSpeedTo (2);
+        setSpeedTo (1);
         restoreDefaults();
         editor->setSize (1120, 640);
         paintToImage (*spec);
