@@ -7,7 +7,7 @@ a **hard gate** on every platform.
 
 The canonical repository is **https://github.com/kaiartikkas/SpectralStretch**, branch
 `main`. This v7 fork is an **internal pre-alpha**; the **public build remains v1**.
-Prebuilt unsigned downloads are attached to the **`v0.1` (beta) GitHub pre-release** at
+Prebuilt unsigned downloads are attached to the **`v0.2` (beta) GitHub pre-release** at
 <https://github.com/kaiartikkas/SpectralStretch/releases> (`v*` tags). The pre-release flag
 keeps a preview tag out of GitHub's "latest stable release" slot; the normal workflow only
 publishes when the maintainer explicitly pushes a `v*` tag.
@@ -85,12 +85,12 @@ ctest --test-dir build -C Release --output-on-failure
 Package (zip + unsigned Inno Setup installer; requires Inno Setup 6):
 
 ```powershell
-.\packaging\windows\package.ps1 -BuildDir build -Config Release -OutDir dist -Version 0.1.0
+.\packaging\windows\package.ps1 -BuildDir build -Config Release -OutDir dist -Version 0.2.0
 ```
 
 Outputs:
-- `dist\SpectralStretch-0.1.0-windows-x64.zip` — the `.vst3` bundle and the standalone `.exe`
-- `dist\SpectralStretch-0.1.0-windows-x64-setup.exe` — unsigned installer
+- `dist\SpectralStretch-0.2.0-windows-x64.zip` — the `.vst3` bundle and the standalone `.exe`
+- `dist\SpectralStretch-0.2.0-windows-x64-setup.exe` — unsigned installer
   (`{commonpf}\VST3\SpectralStretch.vst3`, `{autopf}\SpectralStretch\SpectralStretch.exe`)
 
 ### macOS universal (arm64 + x86_64)
@@ -106,10 +106,10 @@ ctest --test-dir build --output-on-failure
 Package (unsigned universal `.pkg`):
 
 ```bash
-bash packaging/macos/package.sh build dist 0.1.0
+bash packaging/macos/package.sh build dist 0.2.0
 ```
 
-Output: `dist/SpectralStretch-0.1.0-macos-universal.pkg`, containing
+Output: `dist/SpectralStretch-0.2.0-macos-universal.pkg`, containing
 `/Applications/SpectralStretch.app` and
 `/Library/Audio/Plug-Ins/VST3/SpectralStretch.vst3`. The script runs `lipo -archs` on both
 binaries and fails if either slice is missing.
@@ -183,7 +183,7 @@ creates/updates a GitHub Release with `softprops/action-gh-release` using the bu
 `GITHUB_TOKEN`, with `prerelease: true` so v7 previews never claim the stable "latest"
 slot. The first such tag, **`v7.0.0-prealpha`** (cut from the validated `7a1defe`), published
 the Linux tarball, the Windows zip/installer and the macOS universal `.pkg`; the current
-beta release is **`v0.1`** (product version 0.1.0). Normal work on
+beta release is **`v0.2`** (product version 0.2.0). Normal work on
 this fork never tags or publishes anything: it is an **internal pre-alpha** and the public
 build remains **v1**. No signing secrets are used and no artifact is signed.
 
@@ -198,7 +198,7 @@ number of users). Everything published is unsigned:
   double-click. Either right-click the `.pkg` (or the installed app) → **Open**, or clear
   the quarantine attribute:
   ```bash
-  xattr -dr com.apple.quarantine ~/Downloads/SpectralStretch-0.1.0-macos-universal.pkg
+  xattr -dr com.apple.quarantine ~/Downloads/SpectralStretch-0.2.0-macos-universal.pkg
   # after installing, if the app is still quarantined:
   xattr -dr com.apple.quarantine /Applications/SpectralStretch.app
   ```
