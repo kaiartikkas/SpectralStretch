@@ -252,7 +252,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout SpectralStretchAudioProcesso
     // (latency = M + hop), applied by the message-thread timer like an FFT-size change.
     params.push_back (std::make_unique<juce::AudioParameterChoice> (
         juce::ParameterID { "hopSize", 1 }, "Hop Size",
-        juce::StringArray { "Fine (N/64)", "Normal (N/32)", "Coarse (N/16)" }, 1));
+        juce::StringArray { "Fine", "Normal", "Coarse" }, 1));
 
     // (task 45) The ID stays `interpolationMode` for preset compatibility, but the control is
     // now the per-partial PITCH GLIDE. Index 1 is the pre-task-45 behaviour ("each hop holds
@@ -261,8 +261,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout SpectralStretchAudioProcesso
     // user-facing: processBlock always passes Interp::cubic to the engine.
     params.push_back (std::make_unique<juce::AudioParameterChoice> (
         juce::ParameterID { "interpolationMode", 1 }, "Pitch Glide",
-        juce::StringArray { "Step (per hop)", "Hold (hop midpoint)",
-                            "Glide (linear)", "Smooth (cubic)" }, 1));
+        juce::StringArray { "Step", "Hold (mid)", "Glide", "Smooth" }, 1));
 
     params.push_back (std::make_unique<juce::AudioParameterFloat> (
         juce::ParameterID { "release", 1 }, "Partial Release",

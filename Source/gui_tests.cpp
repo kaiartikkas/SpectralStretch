@@ -472,8 +472,8 @@ int main (int argc, char* argv[])
 
     check (textOf ("pluckCurve") == "Plucked 1/h",
            "pluck curve: default choice text is 'Plucked 1/h'");
-    check (textOf ("hopSize") == "Normal (N/32)",
-           "hop size: default choice text is 'Normal (N/32)'");
+    check (textOf ("hopSize") == "Normal",
+           "hop size: default choice text is 'Normal'");
 
     //======================================================================
     // 4c. Every interactive control carries a one-line ASCII tooltip.
@@ -3972,10 +3972,10 @@ int main (int argc, char* argv[])
         if (combo != nullptr && choice != nullptr)
         {
             check (combo->getNumItems() == 4
-                       && combo->getItemText (0) == "Step (per hop)"
-                       && combo->getItemText (1) == "Hold (hop midpoint)"
-                       && combo->getItemText (2) == "Glide (linear)"
-                       && combo->getItemText (3) == "Smooth (cubic)",
+                       && combo->getItemText (0) == "Step"
+                       && combo->getItemText (1) == "Hold (mid)"
+                       && combo->getItemText (2) == "Glide"
+                       && combo->getItemText (3) == "Smooth",
                    "task45: Pitch Glide offers Step / Hold / Glide / Smooth in that order");
             restoreDefaults();
             pump();
@@ -4072,9 +4072,9 @@ int main (int argc, char* argv[])
         if (combo != nullptr && choice != nullptr && group != nullptr)
         {
             check (combo->getNumItems() == 3
-                       && combo->getItemText (0) == "Fine (N/64)"
-                       && combo->getItemText (1) == "Normal (N/32)"
-                       && combo->getItemText (2) == "Coarse (N/16)",
+                       && combo->getItemText (0) == "Fine"
+                       && combo->getItemText (1) == "Normal"
+                       && combo->getItemText (2) == "Coarse",
                    "task46: Hop Size offers Fine / Normal / Coarse in that order");
             bool ascii = true;
             for (int i = 0; i < combo->getNumItems(); ++i)

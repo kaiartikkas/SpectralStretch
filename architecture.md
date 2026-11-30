@@ -891,14 +891,15 @@ it shapes an existing release, it does not create one.
 `fftSize` choices are `1024/2048/4096/8192/Auto/16384/32768` (default **Auto**, index 4, so
 saved states keep their meaning: 0–3 fixed sizes, 4 Auto, 5 = 16384, 6 = 32768 — task 05b
 appended the two large sizes **after** Auto for exactly that reason). **Task 45** repurposed
-the old `interpolationMode` choice as the per-partial **Pitch Glide**: its items are
-`Step (per hop)` / `Hold (hop midpoint)` / `Glide (linear)` / `Smooth (cubic)`, default
-**Hold** (index 1, exactly the pre-task-45 partial motion, so saved presets that left it
+the old `interpolationMode` choice as the per-partial **Pitch Glide**: its closed-box items
+are `Step` / `Hold (mid)` / `Glide` / `Smooth` (the full technical names -- Step (per hop),
+Hold (hop midpoint), Glide (linear), Smooth (cubic) -- are in the help text and tooltip),
+default **Hold** (index 1, exactly the pre-task-45 partial motion, so saved presets that left it
 alone render identically). The analysis-frame resampling is no longer user-facing (the
 plugin always passes `Interp::cubic`), and the spectrograph no longer reads the parameter:
 its trace is always cubic (`getInterpolationModeIndex()` is a legacy read-only view).
-**Hop size (task 46):** `hopSize` is "Hop Size" choice `Fine (N/64)` / `Normal (N/32)` /
-`Coarse (N/16)`, default index 1 = Normal. It is block-rate (like `fftSize`) and maps to the
+**Hop size (task 46):** `hopSize` is "Hop Size" choice `Fine` / `Normal` / `Coarse`
+(the help text spells out N/64, N/32, N/16), default index 1 = Normal. It is block-rate (like `fftSize`) and maps to the
 engine's `prepare(..., hopDivisor)`; the engine keeps `kHopDivisor = 32` as its default. The
 hop sets the analysis cadence and CPU, the reported latency `M + hop`, the per-hop ramps, the
 comb phase step, the partial tap stride (`round(hopRate/250)`, always >= 1) and the low-band
@@ -977,8 +978,9 @@ from small UI modules and adds no engine code:
   SPECTRAL `Cutoff / Balance / Tilt / Limiter`, TONAL `Formant / Refractor / Release /
   Pluck / Curve`, CLONE `Amount / Shift / Spread`, TEXTURE `Residual / Phase Decorr`,
   ENGINE `Bank / FFT / Hop / Pitch Glide / Seed`, OUTPUT `Enabled / Mix / Gain / Free Run`; the tooltips keep the
-  full parameter names. The combos keep their full choice strings (`Plucked 1/h`,
-  `Bloom linear`, `Step (per hop)`, `Smooth (cubic)`, …).
+  full parameter names. The combos keep their full choice strings where they fit (`Plucked 1/h`,
+  `Bloom linear`); the ENGINE combos use short closed-box labels (`Step`, `Hold (mid)`,
+  `Fine`, `Normal`, …) and keep the full technical names in the help text and tooltip.
 * **Units and tooltips (task 19).** The value line uses the parameter's own
   `getCurrentValueAsText()` (display-only `withStringFromValueFunction` lambdas, no
   range/default/ID/behaviour change): semitones read `0.0 st` / `+12.0 st`, Release reads
