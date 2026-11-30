@@ -73,25 +73,31 @@ Three things worth knowing before you touch anything:
 - **Every feature is off or neutral at its default**, so the plugin starts transparent.
 - The displays are read-only: the waveform shows the last 30 seconds of input and the wet
   signal, and the strip on the right is a scrolling spectrograph. The whole UI repaints on a
-  steady **60 Hz** display tick while the engine data is sampled at **20 Hz** (the 30-second
-  history is never copied at 60 Hz), so the cursor and traces move smoothly without
-  recomputing the waveform envelope on every frame. The waveform's **FOLLOW**
-  button zooms to a live 10 ms window centred on the analysis playhead (the input trace stays
-  visible even when the playhead is deep inside the 30 s history); **A/B WET** overlays the
-  resynthesised output on the input. The traces are drawn as solid filled bands with a 2 px
-  outline, the playhead is **always white** (including over a bright fill), and the
-  full-buffer view scrolls one column at a time, so it stays legible and steady.
+  steady **60 Hz** display tick. The 30-second waveform history is copied at **20 Hz**; the
+  playhead and window move every 60 Hz frame, and the spectrograph reads a small
+  **hop-rate** partial tap (~250 Hz) on every frame, so the traces and cursor stay smooth
+  without recomputing the whole history. The waveform's **FOLLOW** button zooms to a live
+  10 ms window centred on the analysis playhead (the input trace stays visible even when the
+  playhead is deep inside the 30 s history); **A/B WET** overlays the resynthesised output on
+  the input. The full-buffer trace is a plain **filled** envelope (no thick outline), the
+  playhead is **always white**, and the full-buffer view scrolls one column at a time. In
+  the non-follow view, hovering shows a faint **ghost playhead**; a left click moves the
+  playhead there audibly when **FREE RUN** is on (the wet fades in from silence). With
+  FREE RUN off the host owns the transport, so the click shows a short warning instead of
+  seeking.
 - The spectrograph's three header controls are display-only and never change the sound:
-  **TILT** (-12 ... +12 dB/oct) is a brightness slope around 1 kHz; **BIAS** (-24 ... +24 st)
-  shifts the frequency axis, so the content *and* the 100 Hz / 1 kHz / 10 kHz labels move
-  together; **SPEED** is exactly **0.25x / 2x / 10x** (default 2x) and sets the scroll as a
-  fractional columns/second rate (0.25x shows eight times the 2x time span, 10x one fifth of
-  it). The rate is defined per second, so the 60 Hz display tick does not change it.
-  Changing any of them recolours or moves the history already on screen - it never
-  resets it. On the strip, 0 dB is white, mid-level is magenta and the noise floor is black;
-  every partial is a **float-coordinate antialiased line with a 2 px core and a soft glow**
-  (low partials keep a wider, dimmer glow instead of a solid bar), so a static tone is a flat
-  sub-pixel line and a slow sine is a smooth curve - never a row staircase. Successive ticks
+  **TILT** (-12 ... +12 dB/oct) is a brightness slope around 1 kHz; **AXIS** blends the
+  frequency mapping between **LOG** and **LINEAR** (no offset: the content and the
+  100 Hz / 1 kHz / 10 kHz labels move together); **SPEED** is exactly **0.25x / 2x / 10x**
+  (default 2x) and sets the scroll as a fractional columns/second rate (0.25x shows eight
+  times the 2x time span, 10x one fifth of it). The rate is defined per second, so the 60 Hz
+  display tick does not change it. Changing any of them recolours or moves the history
+  already on screen - it never resets it. On the strip, 0 dB is white, mid-level is magenta
+  and the noise floor is black; every partial is a **float-coordinate antialiased line with
+  a 2 px core and a soft glow** (low partials keep a wider, dimmer glow instead of a solid
+  bar), so a static tone is a flat sub-pixel line and a slow sine is a smooth curve - never
+  a row staircase. The columns are interpolated from the hop-rate tap at their own content
+  time, so even 10x is real motion, not ten copies of one 20 Hz snapshot. Successive columns
   are joined into **continuously connected traces** only for the **same partial**: a birth
   starts a new line and a death ends it, so a partial starting or stopping (an amen break at
   2 % speed) is an honest gap, never a vertical bar. The connection follows the engine's
@@ -248,7 +254,7 @@ Limiter (-10 dB) gives a dense, saturated spectral tone that still holds its pit
 | **Enabled** | Master switch for the engine. When off, the plugin fades the wet signal out and passes the (latency-aligned) dry input. | On / Off | On |
 | **Mix** | Dry/wet. 0 % is the input, 100 % is the full resynthesis. | 0 ... 100 % | 100 % |
 | **Gain** | Output trim. | -24 ... +24 dB | 0 dB |
-| **FREE RUN** | Ignore the host transport and free-run through the input history (default off). With it off, starting playback or locating snaps the wet playhead to the latest input, and once playback has started, pausing/stopping fades the wet to silence (the dry path is unchanged); with it on the engine keeps running exactly as it did before transport follow existed. | Off / On | Off |
+| **FREE RUN** | Ignore the host transport and free-run through the input history (default off). With it off, starting playback or locating snaps the wet playhead to the latest input, and once playback has started, pausing/stopping fades the wet to silence (the dry path is unchanged); with it on the engine keeps running exactly as it did before transport follow existed, and a click on the non-follow waveform seeks audibly (with it off the click shows a short "FREE RUN only" warning instead). | Off / On | Off |
 
 **HELP mode.** The **HELP** toggle at the right of the header is a UI-only switch: it is not
 an audio parameter, so it is never automated and never changes the sound. With it on, every

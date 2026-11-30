@@ -222,6 +222,14 @@ void UiSpectrograph::ensureTrail()
                 g.drawImage (trail, dstX, 0, cw, h, srcX, 0, cw, oldH);
             }
         }
+        else if (hadValid && heightChanged)
+        {
+            // (task 41) Cheap placeholder during a live resize: scale the old image
+            // into the new height. The crisp data-backed redraw is deferred until the
+            // drag settles (or runs immediately for a headless paint).
+            g.setImageResamplingQuality (juce::Graphics::lowResamplingQuality);
+            g.drawImage (trail, 0, 0, w, h, 0, 0, oldW, oldH);
+        }
     }
 
     // Keep the per-column display data aligned with the image: widening pads
@@ -237,7 +245,18 @@ void UiSpectrograph::ensureTrail()
     trailH = h;
 
     if (hadValid && heightChanged)
-        rerenderHistory();   // crisp, data-backed redraw at the new row scale
+    {
+        // (task 41) Live resize: keep the cheap scaled placeholder and defer the
+        // crisp re-render until the drag has been quiet for ~120 ms. Headless tests
+        // (no peer) still get the exact re-render immediately.
+        if (getPeer() == nullptr)
+            rerenderHistory();
+        else
+        {
+            resizeDirty = true;
+            resizeSettleMs = juce::Time::getMillisecondCounterHiRes() + 120.0;
+        }
+    }
     // A pending display re-render (trailDirty) stays pending.
 }
 
@@ -551,4 +570,5 @@ void UiSpectrograph::rerenderHistory()
     g.fillAll (trailBase());
     drawHistoryRange (g, 0, (int) history.size(), trailH);
     trailDirty = false;
+    resizeDirty = false;
 }

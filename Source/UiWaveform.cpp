@@ -280,12 +280,32 @@ void UiWaveform::refreshIfNeededForPaint()
     const bool headless = getPeer() == nullptr;
     if (headless)
     {
-        if (geometryChanged || proc.getUiDataRevision() != lastDataRevision)
+        if (proc.getUiDataRevision() != lastDataRevision)
             refresh();
+        else if (geometryChanged || neverComputed)
+        {
+            // (task 41) A resize only remaps the existing snapshot; do not copy the
+            // whole history again. The 20 Hz data tick still owns the snapshot copy.
+            if (! snap.inMin.empty())
+            {
+                computeColumns();
+                lastComputeWidth = w;
+                lastComputeHeight = h;
+            }
+            else
+                refresh();
+        }
     }
     else if (geometryChanged || neverComputed)
     {
-        refresh();
+        if (snap.sampleRate > 0.0)
+        {
+            computeColumns();
+            lastComputeWidth = w;
+            lastComputeHeight = h;
+        }
+        else
+            refresh();
     }
 }
 

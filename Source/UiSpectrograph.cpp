@@ -266,6 +266,13 @@ void UiSpectrograph::paint (juce::Graphics& g)
     plotBounds = calculatePlotBounds();
     ensureTrail();
 
+    // (task 41) After a live height resize, run one crisp data-backed re-render once
+    // the drag has settled (headless tests re-render immediately).
+    if (resizeDirty
+        && (getPeer() == nullptr
+            || juce::Time::getMillisecondCounterHiRes() >= resizeSettleMs))
+        rerenderHistory();
+
     const auto r = getLocalBounds();
     g.setColour (UiTheme::panel);
     g.fillRect (r);

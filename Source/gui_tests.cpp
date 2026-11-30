@@ -4188,6 +4188,29 @@ int main()
         restoreDefaults();
     }
 
+    //----------------------------------------------------------------------
+    // (task 41) The fixed 658x305 dial layout is computed once. Repeated resizes must
+    // keep every control's dial-zone-relative bounds (the controls move with the zone).
+    {
+        editor->setSize (1120, 640);
+        paintToImage (*editor);
+        auto* speedControl = findControl ("speed");
+        const auto speedBefore = speedControl != nullptr ? speedControl->getBounds()
+                                                         : juce::Rectangle<int>();
+        const double t0 = juce::Time::getMillisecondCounterHiRes();
+        for (int i = 0; i < 40; ++i)
+            editor->setSize (1000 + (i % 2) * 120, 600 + (i % 2) * 40);
+        const double avgMs = (juce::Time::getMillisecondCounterHiRes() - t0) / 40.0;
+        auto* speedAfterControl = findControl ("speed");
+        const auto speedAfter = speedAfterControl != nullptr ? speedAfterControl->getBounds()
+                                                             : juce::Rectangle<int>();
+        std::printf ("info : task41 resize average %.2f ms over 40 resizes\n", avgMs);
+        check (speedBefore == speedAfter,
+               "task41: repeated resizes keep the fixed dial-zone control bounds");
+        editor->setSize (1120, 640);
+        restoreDefaults();
+    }
+
     // steady non-stationary signal (the AM tone), one 512-sample block per
     // frame: the quantised window means consecutive frames are identical until
     // a column boundary is crossed, then they differ by exactly one column.

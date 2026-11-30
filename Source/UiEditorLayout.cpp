@@ -16,6 +16,15 @@ namespace
     constexpr int kToggleHeight = 22;
     constexpr int kComboMax     = 24;
 
+    // (task 41) The fixed 800x450 baseline and the derived 658x305 dial zone are
+    // shared by resized() and layoutDialZone() (the latter is computed once).
+    constexpr int kBaseW       = 800, kBaseH = 450;
+    constexpr int kHeaderH     = 24;
+    constexpr int kWaveBaseH   = 99;                 // 22 % of 450
+    constexpr int kSpecBaseW   = 120;                // 15 % of 800
+    constexpr int kDialW       = kBaseW - 2 * kPad - kSpecBaseW - kGap;   // 658
+    constexpr int kDialH       = kBaseH - 2 * kPad - kHeaderH - kWaveBaseH - kGap; // 305
+
     // (task 21 refinement, task 31 three tiers) FIXED dial zone: the tier
     // diameters 96 / 62 / 48 are used at every window size (small = hero / 2
     // exactly). Resizing never enlarges the dials; the extra window space
@@ -140,6 +149,7 @@ int SpectralStretchEditor::comboTallHeight() const
 
 void SpectralStretchEditor::buildLayout()
 {
+    dialLayoutValid = false;
     for (const auto& def : kGroupDefs)
     {
         auto* card = groupCards.add (new UiGroupCard (def.id, def.title));
@@ -377,13 +387,6 @@ void SpectralStretchEditor::resized()
     // absorbed by the two displays: the waveform above the dials and the
     // spectrograph on the right. The dials never grow and no dead space is
     // left inside or beside the zone.
-    constexpr int kBaseW       = 800, kBaseH = 450;
-    constexpr int kHeaderH     = 24;
-    constexpr int kWaveBaseH   = 99;                 // 22 % of 450
-    constexpr int kSpecBaseW   = 120;                // 15 % of 800
-    constexpr int kDialW       = kBaseW - 2 * kPad - kSpecBaseW - kGap;   // 658
-    constexpr int kDialH       = kBaseH - 2 * kPad - kHeaderH - kWaveBaseH - kGap; // 305
-
     const int W = getWidth();
     const int H = getHeight();
     const int leftX = kPad;
@@ -420,6 +423,20 @@ void SpectralStretchEditor::resized()
     if (helpMode)
         hideHelpDialog();
 
+    if (groups.empty())
+        return;
+
+    // (task 41) The dial zone is fixed 658x305, so its internal card/control
+    // layout is computed ONCE. Resizing only moves the top-level displays and
+    // the dialZone container; the children move with it.
+    if (! dialLayoutValid)
+        layoutDialZone();
+    if (helpMode)
+        refreshHelpHighlights();
+}
+
+void SpectralStretchEditor::layoutDialZone()
+{
     if (groups.empty())
         return;
 
@@ -537,4 +554,5 @@ void SpectralStretchEditor::resized()
     // (task 34) The cell/control bounds moved: refresh the highlight rings.
     if (helpMode)
         refreshHelpHighlights();
+    dialLayoutValid = true;
 }

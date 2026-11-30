@@ -265,9 +265,9 @@ host (or its plugin host process) before replacing the `.so`.
 | `Source/UiGroupCard.{h,cpp}` | one bordered functional-group card + header strip |
 | `Source/UiHelp.{h,cpp}`, `UiHelpText.h` | task-34 help overlay + dialog components and the per-parameter musician text map |
 | `Source/UiHistory.h` | UI-only lock-free input/wet history: decimated 30 s envelope + 10 ms Follow ring |
-| `Source/UiWaveform.{h,cpp}` | full-buffer waveform, antialiased envelope, always-white playhead, buffer-relative readout, 10 ms Follow, A/B overlay + legend, WARMING UP |
-| `Source/UiWaveformEnvelope.cpp` | sub-column envelope sampling, dry/wet/overlap region split, filled envelope Paths |
-| `Source/UiSpectrograph.{h,cpp}` | narrow right colour spectrogram strip: control/host half (layout, 20 Hz data tick, display-only tilt/bias/speed, 60 Hz paint) |
+| `Source/UiWaveform.{h,cpp}` | full-buffer waveform, antialiased envelope, always-white playhead, buffer-relative readout, 10 ms Follow, A/B overlay + Difference legend, WARMING UP, 60 Hz playhead remap, FREE RUN-only hover/seek |
+| `Source/UiWaveformEnvelope.cpp` | sub-column envelope sampling, dry/wet/Difference-overlap region split, filled envelope Paths (fill-only full buffer, 1 px Follow core) |
+| `Source/UiSpectrograph.{h,cpp}` | narrow right colour spectrogram strip: control/host half (layout, 60 Hz hop-rate tap tick, display-only tilt/axis/speed, cached paint) |
 | `Source/UiSpectroTrail.cpp` | spectrogram trail data: per-column history, resize-safe image, scroll accumulator, test seams, log-frequency mapping |
 | `Source/UiSpectroTrailDraw.cpp` | task-38 float-coordinate antialiased trace + identity connector drawing |
 | `Source/UiSpectroTrace.h` | internal display constants + colour/mapping primitives shared by the three spectrograph TUs |

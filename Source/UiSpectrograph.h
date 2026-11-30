@@ -254,6 +254,8 @@ private:
     int trailW = 0, trailH = 0;
     bool trailValid = false;
     bool trailDirty = false;          // re-render the stored history on next paint
+    bool resizeDirty = false;         // (task 41) height changed: crisp re-render after settle
+    double resizeSettleMs = 0.0;
     bool syntheticHead = false;       // head came from pushTestColumn (test seam)
     ss::SpectrumView lastView;
 

@@ -106,6 +106,8 @@ private:
     };
 
     void buildLayout();
+    void layoutDialZone();   // (task 41) fixed 658x305 layout, computed once
+    bool dialLayoutValid = false;
     Cell buildControl (const juce::String& paramID, juce::Component& parent);
     void layoutCell (Cell&, juce::Rectangle<int>);
     void layoutGroup (Group&, juce::Rectangle<int> cardBounds);
