@@ -177,15 +177,15 @@ int SpectralEngine::pickPeaks()
         const __m256 geR = _mm256_cmp_ps (mid, right, _CMP_GE_OQ);
         const __m256 gtG = _mm256_cmp_ps (mid, gateV, _CMP_GT_OQ);
         const __m256 ok = _mm256_and_ps (_mm256_and_ps (gtL, geR), gtG);
-        unsigned mask = static_cast<unsigned> (_mm256_movemask_ps (ok));
-        while (mask != 0u)
+        unsigned slotMask = static_cast<unsigned> (_mm256_movemask_ps (ok));
+        while (slotMask != 0u)
         {
-            const int b = countTrailingZeros (mask);
+            const int b = countTrailingZeros (slotMask);
             const int kk = k + b;
             candBin[static_cast<size_t> (nc)] = kk;
             candMag[static_cast<size_t> (nc)] = std::sqrt (P[kk]);
             ++nc;
-            mask &= mask - 1u;
+            slotMask &= slotMask - 1u;
         }
     }
 #endif
@@ -653,7 +653,7 @@ void SpectralEngine::coupleStereoFrequencies (Channel& a, Channel& b, [[maybe_un
 // render is bit-identical; deliberate channel divergence; decorrelated input). Pitch/
 // formant/gate/... act identically on both channels and keep working (q still carries the
 // image).
-void SpectralEngine::lockStereoImage (Channel& ref, Channel& dst, const Params& p)
+void SpectralEngine::lockStereoImage (Channel& ref, Channel& dst, const Params&)
 {
     // (task 16) Called only from renderSample's two-pass branch (stereoFixApplies() is checked
     // there once per hop; the correlation is the expensive part).
@@ -897,15 +897,15 @@ void SpectralEngine::updateRotors (Channel& ch, int np, const Params& p)
         // (task 11) reverse playback conjugates the rotor rotation; negate the batched
         // sin values (exact sign flip) before both the predicted state and pass C use them.
         if (rev)
-            for (int j = 0; j < np; ++j)
+            for (int rj = 0; rj < np; ++rj)
             {
-                rotSw[static_cast<size_t> (j)] = -rotSw[static_cast<size_t> (j)];
-                rotSp[static_cast<size_t> (j)] = -rotSp[static_cast<size_t> (j)];
+                rotSw[static_cast<size_t> (rj)] = -rotSw[static_cast<size_t> (rj)];
+                rotSp[static_cast<size_t> (rj)] = -rotSp[static_cast<size_t> (rj)];
             }
         // phase-error operands for the non-born peaks, then one atan2 batch
-        for (int j = 0; j < np; ++j)
+        for (int pj = 0; pj < np; ++pj)
         {
-            const size_t sj = static_cast<size_t> (j);
+            const size_t sj = static_cast<size_t> (pj);
             const int s = pkSlot[sj];
             if (s < 0 || pkBorn[sj] != 0) { rotDr[sj] = 0.0f; rotDi[sj] = 0.0f; continue; }
             const float zr = bank.zr[static_cast<size_t> (s)];

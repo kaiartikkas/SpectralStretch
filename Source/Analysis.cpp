@@ -260,6 +260,7 @@ void SpectralEngine::updateNoise (Channel& ch, int np, double center, double nCe
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wfloat-equal"
 #endif
+    // Host-supplied APVTS values where exactly 0.0 means "transform off / no-op".
     const bool pitchOn = (p.pitchSemis != 0.0f);
     const bool formantOn = (p.formantSemis != 0.0f);
 #if defined(__GNUC__)

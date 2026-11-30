@@ -35,16 +35,24 @@ namespace
     int textWidth (const juce::Font& font, const juce::String& text)
     {
         // Font::getStringWidth is deprecated in JUCE 8 in favour of the text
-        // layout classes; the width is only used to size the compact group
-        // cells, so keep the simple metric (warning scoped like the
-        // -Wfloat-equal guards).
+        // layout classes. Replacing it with GlyphArrangement would change this
+        // display-only fit metric (and therefore the compact card cells), and
+        // this cleanup task must not change the layout, so keep the simple
+        // metric. The deprecation is scoped to this one call on every compiler
+        // that warns about it (GCC/Clang -Wdeprecated-declarations, MSVC
+        // C4996), like the -Wfloat-equal guards.
 #if defined (__GNUC__)
    #pragma GCC diagnostic push
    #pragma GCC diagnostic ignored "-Wdeprecated-declarations"
+#elif defined (_MSC_VER)
+   #pragma warning (push)
+   #pragma warning (disable: 4996)
 #endif
         return juce::roundToInt (font.getStringWidth (text));
 #if defined (__GNUC__)
    #pragma GCC diagnostic pop
+#elif defined (_MSC_VER)
+   #pragma warning (pop)
 #endif
     }
 
@@ -207,9 +215,8 @@ int SpectralStretchEditor::cellWidthFor (const Cell& cell) const
 {
     const auto font = juce::Font (juce::FontOptions (11.0f));
 
-    if (auto* combo = dynamic_cast<juce::ComboBox*> (cell.control))
+    if (dynamic_cast<juce::ComboBox*> (cell.control) != nullptr)
     {
-        juce::ignoreUnused (combo);
         // Keep the selected text readable at the 800x450 minimum; the popup
         // always shows the full choice list, so a long non-selected item can
         // be ellipsised in the closed box. Pluck Curve's default 'Plucked

@@ -75,6 +75,9 @@ target_sources(SpectralStretch
         Source/UiWaveformEnvelope.cpp
         Source/UiSpectrograph.h
         Source/UiSpectrograph.cpp
+        Source/UiSpectroTrace.h
+        Source/UiSpectroTrail.cpp
+        Source/UiSpectroTrailDraw.cpp
         Source/UiGroupCard.h
         Source/UiGroupCard.cpp
         Source/UiHelpText.h
@@ -216,6 +219,9 @@ if(SPECTRALSTRETCH_BUILD_TESTS)
         Source/UiWaveformEnvelope.cpp
         Source/UiSpectrograph.h
         Source/UiSpectrograph.cpp
+        Source/UiSpectroTrace.h
+        Source/UiSpectroTrail.cpp
+        Source/UiSpectroTrailDraw.cpp
         Source/UiGroupCard.h
         Source/UiGroupCard.cpp
         Source/UiHelpText.h
@@ -276,6 +282,9 @@ if(SPECTRALSTRETCH_BUILD_TESTS)
         Source/UiWaveformEnvelope.cpp
         Source/UiSpectrograph.h
         Source/UiSpectrograph.cpp
+        Source/UiSpectroTrace.h
+        Source/UiSpectroTrail.cpp
+        Source/UiSpectroTrailDraw.cpp
         Source/UiGroupCard.h
         Source/UiGroupCard.cpp
         Source/UiHelpText.h

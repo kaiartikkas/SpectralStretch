@@ -4286,7 +4286,7 @@ int main()
         const int markerBefore = spec->getMarkerRow (1);
         setBiasTo (9.0f);
         paintToImage (*spec);
-        check (spec->getDisplayBias() == 9.0f && spec->getMarkerRow (1) < markerBefore,
+        check (std::abs (spec->getDisplayBias() - 9.0f) < 1.0e-6f && spec->getMarkerRow (1) < markerBefore,
                "snapshot: the bias snapshot has a non-zero frequency bias (+9 st) with the "
                "1 kHz marker moved up (" + juce::String (markerBefore) + " -> "
                    + juce::String (spec->getMarkerRow (1)) + " px)");
@@ -4381,13 +4381,13 @@ int main()
                 const int n = juce::jmin (spec->getTrailWidth(),
                                           (int) std::lround ((double) st * sp));
                 const int skip = juce::jmin (n / 2, 40);
-                int empty = 0;
+                int colEmpty = 0;
                 for (int x = spec->getTrailWidth() - n + skip; x < spec->getTrailWidth(); ++x)
                 {
                     int top = -1, bottom = -1, runs = 0;
-                    if (! columnProfile (x, top, bottom, runs)) ++empty;
+                    if (! columnProfile (x, top, bottom, runs)) ++colEmpty;
                 }
-                check (empty == 0,
+                check (colEmpty == 0,
                        "snapshot: the " + juce::String (size.w) + "x"
                            + juce::String (size.h) + " stress trace is gap-free at "
                            + juce::String (sp) + "x");

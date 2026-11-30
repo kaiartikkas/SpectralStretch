@@ -154,7 +154,7 @@ Expected: **3/3**
    drawn edge is a sub-column-interpolated continuous curve (max step < 3 px, no run of an
    identical value), Follow is exactly `round(fs·0.010)` = 480 samples / `FOLLOW 10 ms`
    with the playhead centred, the readout is the clamped buffer position and matches the
-   drawn playhead fraction, the playhead is black across a bright fill and white on a quiet
+   drawn playhead fraction, the playhead is white across both a bright fill and a quiet
    trace, the dry/wet envelopes correlate at lag 0 (and a deliberate +250 ms mis-tag moves
    the peak), the legend and the pixels show the four defined opaque colours (dry / wet /
    mixed overlap / playhead) with no legacy translucent composite, the waveform is the
@@ -169,6 +169,26 @@ Expected: **3/3**
    spectrograph).
 
 The battery prints `PASS` / `FAIL` / `KNOWN-ISSUE` lines; only `FAIL` fails the run.
+
+### Warning audit (project sources)
+
+A normal build enables JUCE's recommended warning set on the plugin, `vst3smoke` and
+`gui_tests`. To surface **our** warnings with the full local set (GCC/Clang: `-Wall -Wextra
+-Wshadow -Wunused-parameter -Wpedantic -Wfloat-equal`; MSVC: `/W4`), build a separate tree
+with the flags on the compiler and grep only `Source/`:
+
+```bash
+cmake -S . -B build-warn -DCMAKE_BUILD_TYPE=Release -DSPECTRALSTRETCH_BUILD_TESTS=ON \
+      -DSPECTRALSTRETCH_COPY_PLUGIN_AFTER_BUILD=OFF \
+      -DCMAKE_CXX_FLAGS="-Wall -Wextra -Wshadow -Wunused-parameter -Wpedantic -Wfloat-equal"
+cmake --build build-warn -j 2>&1 | grep 'warning:' | grep 'SpectralStretch/Source/'
+```
+
+Expected: **no output** (task 36 made `Source/` warning-free under that set). Two families of
+warnings are intentional and are **not** fixed: JUCE/third-party warnings (including the
+`lto-wrapper` serial-compilation note) and the frozen `tests/SpectralEngineOLD.h` v4 CLI
+reference, which is a verbatim copy kept only for the manual WAV A/B. Do not add a blanket
+`-Werror` across the JUCE targets.
 
 ---
 
@@ -239,11 +259,18 @@ host (or its plugin host process) before replacing the `.so`.
 | `Source/PluginProcessor.{h,cpp}` | JUCE processor, parameter layout, real editor factory |
 | `Source/UiControlSpec.h` | display metadata: hero tiers, labels, arc floors |
 | `Source/UiLookAndFeel.{h,cpp}` | dark flat theme, circular rotary knobs, arc floors + hero style |
-| `Source/UiEditor.{h,cpp}` | horizontal editor, hero block + compact 10-column bound-control grid |
+| `Source/UiEditor.{h,cpp}` | horizontal editor (header + waveform + spectrograph + fixed dial zone), one HELP toggle and one bound control per APVTS parameter |
+| `Source/UiEditorLayout.cpp` | fixed 658x305 dial-zone packing: four card columns, three dial tiers 96/62/48 |
+| `Source/UiEditorHelp.cpp` | task-34 help-mode behaviour: hover hit-testing, ring refresh, nearby dialog placement |
+| `Source/UiGroupCard.{h,cpp}` | one bordered functional-group card + header strip |
+| `Source/UiHelp.{h,cpp}`, `UiHelpText.h` | task-34 help overlay + dialog components and the per-parameter musician text map |
 | `Source/UiHistory.h` | UI-only lock-free input/wet history: decimated 30 s envelope + 10 ms Follow ring |
-| `Source/UiWaveform.{h,cpp}` | full-buffer waveform, antialiased envelope, contrast playhead, buffer-relative readout, 10 ms Follow, A/B overlay + legend, WARMING UP |
+| `Source/UiWaveform.{h,cpp}` | full-buffer waveform, antialiased envelope, always-white playhead, buffer-relative readout, 10 ms Follow, A/B overlay + legend, WARMING UP |
 | `Source/UiWaveformEnvelope.cpp` | sub-column envelope sampling, dry/wet/overlap region split, filled envelope Paths |
-| `Source/UiSpectrograph.{h,cpp}` | narrow right colour spectrogram strip (width-sized trail capped at 2208 px, history kept across resizes, mono, sub-row + bilinear, `renderFreq`) with display-only tilt |
+| `Source/UiSpectrograph.{h,cpp}` | narrow right colour spectrogram strip: control/host half (layout, 20 Hz data tick, display-only tilt/bias/speed, 60 Hz paint) |
+| `Source/UiSpectroTrail.cpp` | spectrogram trail data: per-column history, resize-safe image, scroll accumulator, test seams, log-frequency mapping |
+| `Source/UiSpectroTrailDraw.cpp` | task-38 float-coordinate antialiased trace + identity connector drawing |
+| `Source/UiSpectroTrace.h` | internal display constants + colour/mapping primitives shared by the three spectrograph TUs |
 | `Source/run_tests.cpp` | the offline oracle / WAV renderer |
 | `Source/vst3smoke.cpp` | headless VST3 host harness (real editor) |
 | `Source/gui_tests.cpp` | headless GUI contract + advisory snapshots |

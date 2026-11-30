@@ -46,19 +46,23 @@
 > **Task numbering (read before cross-referencing).** This doc carries **two** task
 > number series: the inherited **specfreeze5-era** numbers (01 = UI-blank fix, 07 =
 > sub-bin bias, 08 parked, 13–18 UI, 20 = VST3 crash — see Appendix §5 and §9) and the
-> **fork's restarted** queue. Fork status (2026-11-29): **done** — 00 fork setup, 01/01b
+> **fork's restarted** queue. Fork status (2026-11-30): **done** — 00 fork setup, 01/01b
 > sine limiter, 02/02b formant, 03 harmonic cloning, 05 spectral comb, 05b spectral gate,
 > 07 harmonic blur, 08 pluck, 10 performance (build flags / split re-prepare / live-slot
-> render — §7b/§9), 16 stereo image, 17 blur tension, 18–24 UI (24 = waveform
+> render — §7b/§9), 13 leakage-corrected re-estimation, 14 AVX2 FFT, 16 stereo image,
+> 17 blur tension, 18–24 UI (24 = waveform
 > envelope/colours/10 ms/readout/alignment + spectrograph history/resolution/mono/pitch),
 > 23 pitch-LFO click + view
-> `renderFreq` + playhead getters (§3 step 8, §4b, §9), 32/38 spectrograph traces,
-> **33 low-frequency support** (5 Hz scan cut + dedicated sub-cut path + 5 Hz display floor),
-> **35 GUI frame rate + white playhead** (one 60 Hz display tick, 20 Hz data, cached
-> waveform envelope, columns/second scroll unchanged);
+> `renderFreq` + playhead getters (§3 step 8, §4b, §9), 25 cross-platform builds/packaging/CI,
+> 26 README, 27 waveform fixes, 28 spectrograph fixes, 29 comb + limiter depth,
+> 30 host transport follow / FREE RUN (§4c), 31 three dial tiers + pre-alpha, 32/38
+> spectrograph traces, **33 low-frequency support** (5 Hz scan cut + dedicated sub-cut path +
+> 5 Hz display floor), **34 help mode**, **35 GUI frame rate + white playhead** (one 60 Hz
+> display tick, 20 Hz data, cached waveform envelope, columns/second scroll unchanged),
+> **36 code review** (warnings/float-equal audit/stale-code cull/module split/doc audit),
+> **37 flat sine limiter** (one global makeup, true per-partial ceiling);
 > **withdrawn** — 04 partial FM;
-> **dropped** — 06 noise shimmer, 09 stereo unison; **queued** — 13 improve reconstruction,
-> 14 CPU. The two series are independent: the fork's
+> **dropped** — 06 noise shimmer, 09 stereo unison. The two series are independent: the fork's
 > **task 01 (sine limiter strength)** is not the specfreeze5-era **task 01 (UI blank)**.
 > Context disambiguates each mention.
 
@@ -97,8 +101,8 @@ prints `max|diff vs v4|` for a manual A/B; ctest does not.
 (exit code of the `engine_tests` test). `KNOWN-ISSUE` lines (`checkKnown`) are documented,
 task-owned engine limitations: they print but never fail the suite, and the owning brief must
 promote them to real `check`s (passing) when the limitation is resolved. Observed state
-(oracle v2.1 + tasks 11/12/05b/05/07/08/10/18/37): **156 PASS, 0 FAIL, 0 KNOWN-ISSUE**,
-`ctest` 3/3 in **~15 s** on this machine (engine battery ~9.1 s + vst3smoke 0.13 s + gui_tests 5.6 s; it was
+(oracle v2.1 + tasks 11/12/05b/05/07/08/10/18/37): **167 PASS, 0 FAIL, 0 KNOWN-ISSUE**,
+`ctest` 3/3 in **~24 s** on this machine (engine battery ~10.6 s + vst3smoke 0.13 s + gui_tests ~13 s; it was
 ~36 s before task 10's -O3 build, so the wall time also follows the build flags — it is
 machine-dependent, not a contract) — task 11
 fixed the reverse-playback asymmetry on impulse material (§3c/§9) and promoted the suite's
@@ -137,12 +141,21 @@ are the test tools):
 | `UiEditorHelp.cpp` | (task 34) help-mode behaviour | mode state, hover hit-testing, highlight-ring refresh, nearby dialog placement (above/below/left/right inside the dial zone, never over the hovered cell), tooltip suppression, mouse-exit/click dismissal |
 | `UiHistory.h` | (task 22; follow copy task 27) UI-only waveform history, lock-free | 4096-bucket min/max envelope over the engine's 30 s horizon + 4096-sample high-resolution recent rings; task 27 adds `followStart` / `followMono`, a ~2048-sample read-only copy of the engine's real history around the playhead (filled by `SpectralEngine::copyHistoryAt`) that the Follow window draws A from; audio thread is the only writer, every value is a relaxed/acquire-release `std::atomic` (no audio-thread lock); `getSnapshot` copies for the message thread |
 | `UiWaveform.{h,cpp}`, `UiWaveformEnvelope.cpp` | (task 22, reworked 24, 27, 35) input history + playhead + A/B + Follow | whole used buffer mapped to width (no zoom), one fixed **10 ms** `followPlayhead` window, buffer-relative readout `t <pos> s / <30 s>`, `showWet` A/B overlay drawn as one antialiased envelope in four opaque colours (dry A / wet B / a real 50/50 mixed overlap / an **always-white** playhead), a solid 2-px outline + 2-px minimum band (task 27), a quantised whole-column full-buffer scroll (task 27), faint ASCII `WARMING UP` until the 30 s history is full; **(task 35)** the editor's 20 Hz data tick (`sampleData()`) copies the snapshot and rebuilds the columns, while 60 Hz `paint()` draws the cache (no recompute on an unchanged snapshot; headless paints use the cheap `getUiDataRevision()` only). `UiWaveformEnvelope.cpp` holds the sub-column envelope sampling, the dry/wet/overlap split and the filled/stroked envelope Paths |
-| `UiSpectrograph.{h,cpp}` | (task 22, reworked 24, 28, 32, 33, 35 and 38) colour spectrogram strip | rolling trail with **per-column display data** (frequency + pre-tilt level + read-only partial identity) so display changes re-render the stored history; **scroll modes 0.25x / 2x / 10x (default 2x)** with a fractional columns/second accumulator fed by the 20 Hz data tick (`onDisplayDataTick()`), repainting at 60 Hz from the cached trail; width resizes copy columns 1:1 (nearest) and height resizes re-render from the data (no bilinear blur); **absolute-bandwidth band** as a float-coordinate antialiased `juce::Path` (2 px full-level core + soft glow, fat lows, thin highs); **(task 32/38)** every column is joined to its neighbours by a real interpolated path between the **same partial identity** (channel + bank slot + birth generation) whose shape follows the engine's `interpolationMode`: Linear straight / Cubic Catmull-Rom / Off (stepped, hold only) — a birth/death has no neighbour line, so no vertical bar is ever drawn; level map **black -90 dB / magenta -45 dB / white 0 dB**; display-only `displayTilt` (±12 dB/oct), `displayBias` (±24 st) and `displaySpeed` (0.25x/2x/10x) controls; never writes an audio parameter |
+| `UiSpectrograph.{h,cpp}`, `UiSpectroTrail.cpp`, `UiSpectroTrailDraw.cpp`, `UiSpectroTrace.h` | (task 22, reworked 24, 28, 32, 33, 35 and 38; split by task 36) colour spectrogram strip | rolling trail with **per-column display data** (frequency + pre-tilt level + read-only partial identity) so display changes re-render the stored history; **scroll modes 0.25x / 2x / 10x (default 2x)** with a fractional columns/second accumulator fed by the 20 Hz data tick (`onDisplayDataTick()`), repainting at 60 Hz from the cached trail; width resizes copy columns 1:1 (nearest) and height resizes re-render from the data (no bilinear blur); **absolute-bandwidth band** as a float-coordinate antialiased `juce::Path` (2 px full-level core + soft glow, fat lows, thin highs); **(task 32/38)** every column is joined to its neighbours by a real interpolated path between the **same partial identity** (channel + bank slot + birth generation) whose shape follows the engine's `interpolationMode`: Linear straight / Cubic Catmull-Rom / Off (stepped, hold only) — a birth/death has no neighbour line, so no vertical bar is ever drawn; level map **black -90 dB / magenta -45 dB / white 0 dB**; display-only `displayTilt` (±12 dB/oct), `displayBias` (±24 st) and `displaySpeed` (0.25x/2x/10x) controls; never writes an audio parameter. **(task 36)** one class in three cohesive TUs: `UiSpectrograph.cpp` (control/host: ctor, layout, 20 Hz tick, nudges, 60 Hz paint, getters), `UiSpectroTrail.cpp` (trail data/history/scroll/test seams/mapping), `UiSpectroTrailDraw.cpp` (task-38 column/trace drawing), with the display constants/colour/mapping primitives in the internal `UiSpectroTrace.h` |
 | `gui_tests.cpp` | (task 18/19/20/21/22/24/27/28/30/32/33/34/35/38) headless GUI contract | editor/params/types/combo-sync/tooltips/hierarchy/arcs/hero style/units/displays/**groups + containment**/geometry/no-zoom/ASCII + **spectrograph colour + display-tilt pixels (audio param unchanged) + waveform warming/playhead/follow-centre/A-B blend** + **task 24 items 1–12** (FFT-change envelope/A+B, sub-column continuity, 10 ms window, clamped readout vs drawn playhead, always-white playhead (task 35), lag-0 A/B alignment + injected mis-tag, four colours, trail history across resizes + width cap, continuous partial line, mono image, `renderFreq` octave, vibrato trace correlation) + **task 27 items 1–3** (mid-history Follow A from the engine copy + its amplitude at readPos, dense-Follow filled band / >= 2 px thickness, quantised monotone full-buffer scroll with zero translation residual) + **task 28 items 1–3c, 4–6** (crisp resize marker + data re-render, scroll speed modes (task 38: 0.25x/2x/10x)/default 2x/no audio write, fixed markers under tilt + bias moving content and markers, history preserved on tilt/bias/speed, frequency-scaled band thickness, gap-free vibrato, 0 dB white / -45 dB magenta / floor black level map) + **task 30 transport follow** (mock `AudioPlayHead`: default false, start/locate snap, pause fade, restart, FREE RUN ignores events, null playhead free-runs) + **task 32 trace continuity** (20 Hz -> 20 kHz / 1 Hz vibrato sweep gap-free and following `renderFreq`; static-tone thin 1-2 px core inside a glow; Linear/Cubic/Off connection shapes differ and Off is stepped; the mode is read from the APVTS without writing it; 40 Hz reach and the then-20 Hz floor; **task 33** 5 Hz floor and a steady 10 Hz trace) + **task 38 trace fidelity/speeds** (static tone sub-pixel centroid, slow-sine row error / movement, identity-based birth/death has no vertical bar, same identity stays connected, engine `slot`+birth identity stable and a reused slot gets a new generation; stress gap-free and following `renderFreq` at 0.25x/2x/10x; exactly three speed modes, 8x / 1/5 time spans, fractional columns/second accumulator, no audio write) + **task 34 help mode** (header `helpMode` toggle exists/default off/not an APVTS parameter; no APVTS value changes; all 30 bound controls report the highlight; hovering Speed/Pitch/Cutoff/Mix/Seed shows a visible dialog with the map text inside the editor, beside and never over the control; mouse exit, click-elsewhere and mode-off dismiss it; normal mode has no highlight/dialog and restores the standard tooltip) + **task 35 frame rate/playhead** (one 60 Hz editor timer and no per-component timers; measured 55-65 Hz display, ~20 Hz data and ~40 columns/s at default 2x; waveform envelope rebuild counter unchanged on an unchanged repaint and incremented on new data; editor paint average < 8 ms/frame; spectrograph spans still `trailW/(20*speed)`; white playhead over both a bright fill and a quiet trace at 800x450 / 1120x640 / 1600x900) + advisory PNG snapshots (incl. a 1120x640 overlay, mid-history Follow, vibrato, 0 dB tone, frequency bias, task 32's stress/tone/low strips, task 38's stress at 0.25x/10x plus birth/death at 800x450 / 1120x640 / 1600x900, and task 34's help mode with Speed hovered at 800x450 / 1120x640) |
 
 The fork now **has** the fresh `Ui*` files above. The frozen specfreeze5 UI
 (`UiTheme`, `UiControls`, `UiEditor`, `UiSpectrum`, `UiPlayhead`) remains reference only and
 its documentation is in Appendix §5.
+
+**Outside `Source/`.** `CMakeLists.txt` builds the VST3 + Standalone (`SpS7`, v7.0.0), the
+offline `SpectralStretchTests` (no JUCE) and the `vst3smoke`/`gui_tests` ctest harnesses;
+`CMakePresets.json` carries the Linux/Windows/macOS-universal presets. `packaging/` holds the
+unsigned Linux (`linux/package.sh`), Windows (`windows/package.ps1`, Inno Setup) and macOS
+(`macos/package.sh`) installers. `.github/workflows/build.yml` (task 25) builds and gates the
+tests on all three platforms and publishes the unsigned `v*` release artifacts. `dist/` is
+the local package output. Source is licensed under the **GNU AGPL v3** (`LICENSE`,
+task 26); the README states the internal pre-alpha / public-v1 split.
 
 The per-hop pipeline is **one method per step**; the header comment in `Partials.cpp` is
 canonical — reproduced here:
@@ -3028,17 +3041,21 @@ that size (~0.2–0.5 s @ 48 kHz for a 2–4 s signal), not ~20 s.
   on-screen @560×760) + headless snapshot PNGs render the full UI (pre-fix snapshot =
   uniform bg + 18×18 grip = the user's screenshot). Full walkthrough: Appendix §5
   "Rendering & resize (task 01)".
-* **Five intentional `-Wfloat-equal` comparisons** — the `!= 0.0f` fast-path guards in
-  `Shaping.cpp::refinePeaks` (`formantSemis`, `spectralTilt`, `blurAmount`, `blurTension` —
-  the last is task 17's symmetric-kernel guard) and
-  `Partials.cpp::updateRotors` (`pitchSemis`/`refractor`/`cloneSpread` `needRatio` guard).
-  They pick the exact no-op code path; **do not "fix" them** (AGENTS.md). Each site keeps
-  its scoped `-Wfloat-equal` pragma.
-* **Test-suite timing (machine-dependent, and it follows the build flags):** after task 10
-  (-O3) ctest is **~8.6 s** on this machine (engine battery 138 PASS / 0 FAIL /
-  0 KNOWN-ISSUE, ~8.4 s; `vst3smoke` 0.11 s; `gui_tests` 0.10 s). At the old -O0 build it was ~36 s (the suite
-  had one check fewer before task 10's stall check). Re-measure rather than quoting these
-  elsewhere.
+* **Intentional `-Wfloat-equal` comparisons** — the `!= 0.0f` / `> 0.0f` fast-path guards:
+  `Shaping.cpp::refinePeaks` (`formantSemis`, `blurAmount`, `blurTension` — task 17's
+  symmetric-kernel guard — and `spectralTilt`), `Partials.cpp::updateRotors`
+  (`pitchSemis`/`refractor`/`cloneSpread` `needRatio` guard plus `pluckAmount`) and
+  `Partials.cpp::stereoFixApplies` (`refractor`/`phaseDecorrelation`/`cloneSpread`
+  divergence test), and `Analysis.cpp::updateNoise` (`pitchSemis`/`formantSemis`). They are
+  host/APVTS-supplied values where exactly 0 means "feature off", and they pick the exact
+  no-op code path; **do not "fix" them** (AGENTS.md). Each site keeps its scoped
+  `-Wfloat-equal` pragma, declared outside the `#if defined(__GNUC__)` guard so the
+  declarations are always visible. (task 36) The test tool's bit-exact determinism checks
+  go through one documented `bitIdentical()` helper instead of raw `== 0.0` literals.
+* **Test-suite timing (machine-dependent, and it follows the build flags):** after task 37
+  ctest is **~24 s** on this machine (engine battery **167 PASS** / 0 FAIL /
+  0 KNOWN-ISSUE, ~10.6 s; `vst3smoke` ~0.13 s; `gui_tests` ~13 s / **463 ok**). At the old -O0
+  build it was ~36 s. Re-measure rather than quoting these elsewhere.
 
 ## 10. Build & run quick reference
 
@@ -3046,7 +3063,7 @@ that size (~0.2–0.5 s @ 48 kHz for a 2–4 s signal), not ~20 s.
 cd SpectralStretch
 cmake -S . -B build -DSPECTRALSTRETCH_BUILD_TESTS=ON  # one-time configure (JUCE via FetchContent; tests default OFF)
 cmake --build build --target SpectralStretchTests -j  # offline engine + tests (no JUCE)
-ctest --test-dir build --output-on-failure             # 3 tests: engine_tests (140 PASS, 0 FAIL, 0 KNOWN-ISSUE) + vst3smoke (host load, 1 s render, real-editor contract) + gui_tests (headless GUI contract)
+ctest --test-dir build --output-on-failure             # 3 tests: engine_tests (167 PASS, 0 FAIL, 0 KNOWN-ISSUE) + vst3smoke (host load, 1 s render, real-editor contract) + gui_tests (463 headless GUI gates)
 cmake --build build --target SpectralStretch_All -j   # JUCE plugin (VST3 + Standalone) and install to ~/.vst3
 ```
 
@@ -3061,7 +3078,8 @@ cmake --build build --target SpectralStretch_All -j   # JUCE plugin (VST3 + Stan
   AppleClang-clean: the exact double-precision π is `ss::kPiDouble` in `SpectralMath.h`
   (MSVC does not define `M_PI`), the AVX2 peak scan uses `ss::countTrailingZeros()`
   (`_BitScanForward` on MSVC, `__builtin_ctz` on GCC/Clang), and every
-  `#pragma GCC diagnostic` block is wrapped in `#if defined(__GNUC__)`. The SIMD arithmetic
+  `#pragma GCC diagnostic` block is wrapped in `#if defined(__GNUC__)` (task 36 also guards
+  the one deprecated-`Font::getStringWidth` call with `#elif defined(_MSC_VER)` C4996). The SIMD arithmetic
   and the per-hop pipeline are untouched; on Linux the golden baseline and the raw WAV
   renders are byte-identical to the pre-task-25 build.
   CMake now applies one shared architecture-flag set to the plugin and all three test

@@ -30,6 +30,9 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+// <functional>/<memory>/<random> are required by the frozen v4 header below; keep them
+// even though this file does not use those facilities directly (removing them makes the
+// v4 include pull standard headers into namespace ss_v4).
 #include <functional>
 #include <map>
 #include <memory>
@@ -197,31 +200,31 @@ namespace
 
     double renderNew (const Audio& in, const Settings& s, Audio& wet)
     {
-        return renderWith<ss::SpectralEngine> (in, s, wet, [] (ss::SpectralEngine& e, const Settings& s, float* w)
+        return renderWith<ss::SpectralEngine> (in, s, wet, [] (ss::SpectralEngine& e, const Settings& rs, float* w)
         {
             ss::Params p;
-            p.speed = s.speed;
-            p.pitchSemis = s.pitch;
-            p.formantSemis = s.formant;
-            p.cloneAmount = s.cloneAmount;
-            p.cloneShift = s.cloneShift;
-            p.cloneSpread = s.cloneSpread;
-            p.refractor = s.refractor;
-            p.release = s.release;
-            p.pluckAmount = s.pluckAmount;
-            p.pluckCurve = s.pluckCurve;
-            p.cutoff = s.cutoff;
-            p.balance = s.balance;
-            p.spectralTilt = s.spectralTilt;
-            p.phaseDecorrelation = s.phaseDecorrelation;
-            p.sineLimiterThreshold = s.sineLimiter;
-            p.combSweep = s.combSweep;
-            p.combNotches = s.combNotches;
-            p.combRate = s.combRate;
-            p.blurAmount = s.blurAmount;
-            p.blurWidth = s.blurWidth;
-            p.blurTension = s.blurTension;
-            p.interpolation = s.interp;
+            p.speed = rs.speed;
+            p.pitchSemis = rs.pitch;
+            p.formantSemis = rs.formant;
+            p.cloneAmount = rs.cloneAmount;
+            p.cloneShift = rs.cloneShift;
+            p.cloneSpread = rs.cloneSpread;
+            p.refractor = rs.refractor;
+            p.release = rs.release;
+            p.pluckAmount = rs.pluckAmount;
+            p.pluckCurve = rs.pluckCurve;
+            p.cutoff = rs.cutoff;
+            p.balance = rs.balance;
+            p.spectralTilt = rs.spectralTilt;
+            p.phaseDecorrelation = rs.phaseDecorrelation;
+            p.sineLimiterThreshold = rs.sineLimiter;
+            p.combSweep = rs.combSweep;
+            p.combNotches = rs.combNotches;
+            p.combRate = rs.combRate;
+            p.blurAmount = rs.blurAmount;
+            p.blurWidth = rs.blurWidth;
+            p.blurTension = rs.blurTension;
+            p.interpolation = rs.interp;
             e.renderSample (p, w);
         });
     }
@@ -277,9 +280,9 @@ namespace
 
     double renderOld (const Audio& in, const Settings& s, Audio& wet)
     {
-        return renderWith<ss_v4::ss::SpectralEngine> (in, s, wet, [] (ss_v4::ss::SpectralEngine& e, const Settings& s, float* w)
+        return renderWith<ss_v4::ss::SpectralEngine> (in, s, wet, [] (ss_v4::ss::SpectralEngine& e, const Settings& rs, float* w)
         {
-            e.renderSample (s.speed, s.pitch, s.refractor, w);
+            e.renderSample (rs.speed, rs.pitch, rs.refractor, w);
         });
     }
 
@@ -312,7 +315,13 @@ namespace
                                   o.s.balance, o.s.spectralTilt, o.s.phaseDecorrelation, o.s.sineLimiter,
                                   o.s.cloneAmount, o.s.cloneShift, o.s.cloneSpread, o.s.combSweep, o.s.combRate,
                                   o.s.blurAmount, o.s.blurTension, o.s.pluckAmount };
-            for (int i = 0; i < 19; ++i) if (f[i] != g[i]) return f[i] < g[i];
+            // Lexicographic compare without a float != (a host-supplied value compare would
+            // be exact anyway, but Settings fields are plain floats: order by <, twice).
+            for (int i = 0; i < 19; ++i)
+            {
+                if (f[i] < g[i]) return true;
+                if (g[i] < f[i]) return false;
+            }
             if (s.combNotches != o.s.combNotches) return s.combNotches < o.s.combNotches;
             if (s.blurWidth != o.s.blurWidth) return s.blurWidth < o.s.blurWidth;
             if (s.pluckCurve != o.s.pluckCurve) return s.pluckCurve < o.s.pluckCurve;
@@ -352,7 +361,7 @@ namespace
             int slot = -1;
             bool execute = true;
             if (auto it = g_cache.find (k); it != g_cache.end ()) { slot = it->second; execute = false; }
-            else if (auto it = pending.find (k); it != pending.end ()) { slot = it->second; execute = false; }
+            else if (auto pit = pending.find (k); pit != pending.end ()) { slot = pit->second; execute = false; }
             if (slot < 0)
             {
                 slot = static_cast<int> (g_entries.size ());
@@ -430,6 +439,25 @@ namespace
     {
         for (size_t i = 0; i < a.l.size(); ++i) if (!std::isfinite (a.l[i]) || !std::isfinite (a.r[i])) return false;
         return true;
+    }
+
+    // Bit-exact determinism/symmetry assertion helper. AGENTS.md keeps exact
+    // identity for reproducibility contracts (two renders of the same settings/
+    // seed, L == R at zero spread), so "the measured max|diff| is exactly zero"
+    // is intentional, not a tolerance test. One scoped suppression keeps the
+    // test tool free of -Wfloat-equal noise; it never touches the audio path.
+    bool bitIdentical (double maxAbs)
+    {
+        bool same = false;
+#if defined(__GNUC__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wfloat-equal"
+#endif
+        same = (maxAbs == 0.0);
+#if defined(__GNUC__)
+#pragma GCC diagnostic pop
+#endif
+        return same;
     }
 
     // broadband RMS level (dB re full scale) of the wet signal between [from, to):
@@ -1340,7 +1368,7 @@ int main (int argc, char** argv)
                 const double f = sweep[s];
                 const Audio in = tone (f, 3.0, 0.5);
                 const LfProbe pr = probeLowTone (in, n, f);
-                if (pr.tracked && lowest == 0.0) lowest = f;
+                if (pr.tracked && lowest <= 0.0) lowest = f;   // 0 = "unset" sentinel; tones are > 0
                 if (s == 1) { track10 = pr.tracked; snr10 = pr.snr; }
                 if (s == 3) { track20 = pr.tracked; snr20 = pr.snr; }
                 if (s == 4) track30 = pr.tracked;
@@ -1623,7 +1651,7 @@ int main (int argc, char** argv)
         Audio& wd = res ().wet;
         double maxAbs, relDb; diffStats (wd, base, maxAbs, relDb);
         std::snprintf (buf, sizeof buf, "(max|diff| fresh default render vs cached default: %.3g)", maxAbs);
-        check (maxAbs == 0.0, "default render is deterministic (fresh render reproduces the cached default)", buf);
+        check (bitIdentical (maxAbs), "default render is deterministic (fresh render reproduces the cached default)", buf);
     }
 
     { // Auto FFT size = the rate-based mapping (the sizes themselves are in section 1b)
@@ -1821,7 +1849,7 @@ int main (int argc, char** argv)
         diffStats (w1, base, m1, r1);
         std::snprintf (buf, sizeof buf, "(cutoff 0: balance 0 vs default max|diff| %.3g; balance 1 vs default max|diff| %.3g)",
                        m0, m1);
-        check (m0 == 0.0 && m1 == 0.0,
+        check (bitIdentical (m0) && bitIdentical (m1),
                "spectral gate cutoff 0: exact no-op and balance inert (bit-identical to the default render)", buf);
     }
     { // with the residual layer at 50% the gate still gates: the layer is gated per bin too
@@ -1990,7 +2018,7 @@ int main (int argc, char** argv)
       //  decorrelation 50% / clone 100% at -24 st with 100% spread (task 03)
       //  / formant +12 (task 02b envelope-warp extreme))
         bool ok = true;
-        for (auto& t : tests) { Audio& w = res ().wet; ok = ok && allFinite (w); }
+        for ([[maybe_unused]] auto& t : tests) { Audio& w = res ().wet; ok = ok && allFinite (w); }
         check (ok, "all controls extreme at once: output finite on every test signal (incl. cloning, formant, comb, blur)", "");
     }
     // ---- (task 05b) smooth / smeared gate: the core fix --------------------------------
@@ -2244,13 +2272,13 @@ int main (int argc, char** argv)
         diffStats (wCombF0, wComb, d0, e0);
         diffStats (wCombF1, wCombRate, d1, e1);
         std::snprintf (buf, sizeof buf, "(fresh re-render max|diff|: Rate 0 %.3g, Rate 1 Hz %.3g)", d0, d1);
-        check (d0 == 0.0 && d1 == 0.0, "comb renders are deterministic (pure function of hop count)", buf);
+        check (bitIdentical (d0) && bitIdentical (d1), "comb renders are deterministic (pure function of hop count)", buf);
 
         // Sweep 0 is an exact no-op: Notches/Rate must be inert at the default (comb off).
         double dOff, eOff;
         diffStats (wCombOff, base, dOff, eOff);
         std::snprintf (buf, sizeof buf, "(Sweep 0 with Notches 7 / Rate 10 Hz vs default: max|diff| %.3g)", dOff);
-        check (dOff == 0.0, "comb Sweep 0 is an exact no-op (Notches/Rate inert)", buf);
+        check (bitIdentical (dOff), "comb Sweep 0 is an exact no-op (Notches/Rate inert)", buf);
     }
     { // (task 29) multi-partial notch probe: five tones on/next to the law's Notches-4 comb.
       // Notches 4: 959 Hz and 1919 Hz are notches, 622/1759 Hz are peaks, 1299 Hz is mid-slope.
@@ -2328,7 +2356,7 @@ int main (int argc, char** argv)
         double dN4, eN4;
         diffStats (wN4F, wN4, dN4, eN4);
         std::snprintf (buf, sizeof buf, "(fresh re-render max|diff|: %.3g)", dN4);
-        check (dN4 == 0.0, "comb notch probe render is deterministic (fresh re-render bit-identical)", buf);
+        check (bitIdentical (dN4), "comb notch probe render is deterministic (fresh re-render bit-identical)", buf);
 
         // (task 29) The attenuation is visible in takeSpectrumView (the UI spectrograph reads it):
         // render the same probe directly and compare the live partial amplitudes with comb off.
@@ -2420,7 +2448,7 @@ int main (int argc, char** argv)
         double dBlur, eBlur;
         diffStats (wBlurF, wBlur, dBlur, eBlur);
         std::snprintf (buf, sizeof buf, "(fresh re-render max|diff|: %.3g)", dBlur);
-        check (dBlur == 0.0, "blur render is deterministic (fresh re-render bit-identical)", buf);
+        check (bitIdentical (dBlur), "blur render is deterministic (fresh re-render bit-identical)", buf);
 
         const double twoBaseRms = rmsDb (base, from, to);
         const double twoBlurRms = rmsDb (wTwo, from, to);
@@ -2438,7 +2466,7 @@ int main (int argc, char** argv)
         double dNoOp, eNoOp;
         diffStats (wOff, base, dNoOp, eNoOp);
         std::snprintf (buf, sizeof buf, "(Blur 0 %% with Width 7 / Tension +1 vs default: max|diff| %.3g)", dNoOp);
-        check (dNoOp == 0.0, "blur Amount 0 is an exact no-op (Width/Tension inert)", buf);
+        check (bitIdentical (dNoOp), "blur Amount 0 is an exact no-op (Width/Tension inert)", buf);
 
         // (task 17) sparse 3-4 partial probe: with only a handful of destinations the
         // directional smear must move the power centroid a long way (not just a dense-
@@ -2506,7 +2534,7 @@ int main (int argc, char** argv)
         // +0.2 dB of the pluck-0 render (the gate's "a decay can only remove energy").
         double worstP = -1.0e9, worstB = -1.0e9;
         bool finiteAll = true;
-        for (auto& t : tests)
+        for ([[maybe_unused]] auto& t : tests)
         {
             Audio& rq  = res ().wet;   // release 0.5, pluck 0
             Audio& rqp = res ().wet;   // ... Plucked 50 %
@@ -2530,7 +2558,7 @@ int main (int argc, char** argv)
             "(max|diff|: fresh Plucked re-render %.3g; release 0 + pluck 50 vs release 0 %.3g; "
             "amount 0 curve Bloom vs amount 0 %.3g)",
             dPf, dR0, dOff);
-        check (dPf == 0.0 && dR0 == 0.0 && dOff == 0.0,
+        check (bitIdentical (dPf) && bitIdentical (dR0) && bitIdentical (dOff),
                "pluck: deterministic; release 0 disables it; amount 0 is an exact no-op", pb);
     }
 
@@ -2550,25 +2578,25 @@ int main (int argc, char** argv)
     const Audio tone220 = makeSig (fs, 4.0, [&] (size_t i, float& l, float& r)
     { l = r = 0.5f * static_cast<float> (std::sin (2 * kPi * 220.0 * static_cast<double> (i) / fs)); });
     {
-        std::vector<Job> jobs;
-        auto addJob = [&] (const Audio& in, const Settings& s, int engine)
+        std::vector<Job> jobsPhase;
+        auto addPhaseJob = [&] (const Audio& in, const Settings& s, int engine)
         {
             Job j; j.in = &in; j.s = s; j.engine = engine;
-            jobs.push_back (j);
+            jobsPhase.push_back (j);
         };
-        { Settings s; s.speed = 0.5f; addJob (tone220, s, 0); }                       // cubic (default)
-        { Settings s; s.speed = 0.5f; s.interp = ss::Interp::linear; addJob (tone220, s, 0); }
-        { Settings s; s.speed = 0.5f; s.interp = ss::Interp::off;    addJob (tone220, s, 0); }
-        addJob (tone220, Settings (), 0);                                             // 1.0x (control)
-        runJobs (jobs);
-        size_t ji = 0;
-        const auto res = [&] () -> RenderEntry& { return g_entries [jobs[ji++].slot]; };
+        { Settings s; s.speed = 0.5f; addPhaseJob (tone220, s, 0); }                       // cubic (default)
+        { Settings s; s.speed = 0.5f; s.interp = ss::Interp::linear; addPhaseJob (tone220, s, 0); }
+        { Settings s; s.speed = 0.5f; s.interp = ss::Interp::off;    addPhaseJob (tone220, s, 0); }
+        addPhaseJob (tone220, Settings (), 0);                                             // 1.0x (control)
+        runJobs (jobsPhase);
+        size_t pji = 0;
+        const auto resPhase = [&] () -> RenderEntry& { return g_entries [jobsPhase[pji++].slot]; };
 
         const size_t skip = static_cast<size_t> (fs * 0.3);
-        RenderEntry& wCub  = res ();
-        RenderEntry& wLin  = res ();
-        RenderEntry& wOff  = res ();
-        RenderEntry& wCub1 = res ();
+        RenderEntry& wCub  = resPhase ();
+        RenderEntry& wLin  = resPhase ();
+        RenderEntry& wOff  = resPhase ();
+        RenderEntry& wCub1 = resPhase ();
 
         double snrC, levC, snrL, levL, snrO, levO, snr1, lev1;
         compare (tone220, wCub.wet,  snrC, levC, skip);
@@ -2748,16 +2776,16 @@ int main (int argc, char** argv)
             Audio sig; sig.fs = fs;
             sig.l.assign (tests[3].a.l.begin(), tests[3].a.l.begin() + static_cast<long> (n));
             sig.r = sig.l;
-            Audio base, delayed, din;
-            renderNew (sig, Settings (), base);
+            Audio baseRender, delayed, din;
+            renderNew (sig, Settings (), baseRender);
             din.fs = fs; din.l.assign (n, 0.0f); din.r.assign (n, 0.0f);
             for (size_t i = D; i < n; ++i) { din.l[i] = sig.l[i - D]; din.r[i] = sig.r[i - D]; }
             renderNew (din, Settings (), delayed);
-            // compare delayed[i] with base[i-D]
+            // compare delayed[i] with baseRender[i-D]
             double eD = 0.0, eE = 0.0;
             for (size_t i = D + skip; i + 4096 < n; ++i)
             {
-                const double a = base.l[i - D], b = delayed.l[i];
+                const double a = baseRender.l[i - D], b = delayed.l[i];
                 eD += a * a; eE += (b - a) * (b - a);
             }
             const double snr = 10.0 * std::log10 ((eD + 1e-30) / (eE + 1e-30));
@@ -2778,10 +2806,10 @@ int main (int argc, char** argv)
             }
             Audio sw = st;
             std::swap (sw.l, sw.r);
-            Audio base, swapped;
-            renderNew (st, Settings (), base);
+            Audio baseRender, swapped;
+            renderNew (st, Settings (), baseRender);
             renderNew (sw, Settings (), swapped);
-            Audio baseSwap; baseSwap.fs = fs; baseSwap.l = base.r; baseSwap.r = base.l;
+            Audio baseSwap; baseSwap.fs = fs; baseSwap.l = baseRender.r; baseSwap.r = baseRender.l;
             double maxAbs, relDb; diffStats (baseSwap, swapped, maxAbs, relDb);
             char d[180];
             std::snprintf (d, sizeof d, "(max|L/R swap difference| %.3g)", maxAbs);
@@ -2799,10 +2827,10 @@ int main (int argc, char** argv)
             }
             Audio xh = x;
             for (size_t i = 0; i < n; ++i) { xh.l[i] *= 0.5f; xh.r[i] *= 0.5f; }   // -26 dBFS
-            Audio base, half;
-            renderNew (x, Settings (), base);
+            Audio baseRender, half;
+            renderNew (x, Settings (), baseRender);
             renderNew (xh, Settings (), half);
-            Audio expected = base;
+            Audio expected = baseRender;
             for (size_t i = 0; i < n; ++i) { expected.l[i] *= 0.5f; expected.r[i] *= 0.5f; }
             const double snr = snrVs (expected, half, skip);
             char d[200];
@@ -2969,12 +2997,12 @@ int main (int argc, char** argv)
         Audio amen;
         const std::string wav = std::string (TEST_DATA_DIR) + "/prog-amen-8a.wav";
         struct ImageStats { double med, agg, corr, h1, h2; };
-        auto imageStats = [] (const Audio& a, size_t from, size_t to)
+        auto imageStats = [] (const Audio& a, size_t beginSample, size_t endSample)
         {
             const size_t W = 4096;
             std::vector<double> sm, co;
             double sumS = 0.0, sumM = 0.0;
-            for (size_t s = from; s + W <= to; s += W)
+            for (size_t s = beginSample; s + W <= endSample; s += W)
             {
                 double em = 0.0, es = 0.0, el = 0.0, er = 0.0, elr = 0.0;
                 for (size_t i = s; i < s + W; ++i)
@@ -3005,13 +3033,13 @@ int main (int argc, char** argv)
                 }
                 return h.empty() ? -300.0 : medianOf (h);
             };
-            const size_t mid = from + (to - from) / 2;
+            const size_t mid = beginSample + (endSample - beginSample) / 2;
             ImageStats r;
             r.med = sm.empty() ? -300.0 : medianOf (sm);
             r.agg = 10.0 * std::log10 ((sumS + 1e-30) / (sumM + 1e-30));
             r.corr = co.empty() ? 0.0 : medianOf (co);
-            r.h1 = medOver (from, mid);
-            r.h2 = medOver (mid, to);
+            r.h1 = medOver (beginSample, mid);
+            r.h2 = medOver (mid, endSample);
             return r;
         };
         if (!readWav (wav, amen) || amen.l.size() < static_cast<size_t> (amen.fs * 5.0))
@@ -3158,9 +3186,9 @@ int main (int argc, char** argv)
     std::printf ("\n== 3g. pitch modulation: zero-crossing clicks + rendered frequency (task 23) ==\n");
     {
         const size_t n = static_cast<size_t> (fs * 4.0);
-        Audio tone; tone.fs = fs; tone.l.assign (n, 0.0f); tone.r.assign (n, 0.0f);
+        Audio lfoTone; lfoTone.fs = fs; lfoTone.l.assign (n, 0.0f); lfoTone.r.assign (n, 0.0f);
         for (size_t i = 0; i < n; ++i)
-            tone.l[i] = tone.r[i] = static_cast<float> (0.5 * std::sin (2.0 * kPi * 440.0
+            lfoTone.l[i] = lfoTone.r[i] = static_cast<float> (0.5 * std::sin (2.0 * kPi * 440.0
                                                                      * static_cast<double> (i) / fs));
         // +-2 st at 3 Hz: zero crossings at t = k/6 s = k * 8000 samples. 8000 is a whole number
         // of 64-sample hops, so every crossing lands exactly on a hop (the worst case: a
@@ -3175,7 +3203,7 @@ int main (int argc, char** argv)
         Audio wet; wet.fs = fs; wet.l.assign (n, 0.0f); wet.r.assign (n, 0.0f);
         for (size_t i = 0; i < n + lat; ++i)
         {
-            const float fr[2] = { i < n ? tone.l[i] : 0.0f, i < n ? tone.r[i] : 0.0f };
+            const float fr[2] = { i < n ? lfoTone.l[i] : 0.0f, i < n ? lfoTone.r[i] : 0.0f };
             e.writeFrame (fr);
             if (i == 0) e.resetSynth();
             ss::Params p;
@@ -3299,7 +3327,7 @@ int main (int argc, char** argv)
         double maxAbs = 0.0, relDb = 0.0;
         diffStats (wA, wB, maxAbs, relDb);
         std::snprintf (buf, sizeof buf, "(max|diff| between two runs: %.3g)", maxAbs);
-        check (maxAbs == 0.0, "phase decorrelation is deterministic (same seed -> bit-identical wet)", buf);
+        check (bitIdentical (maxAbs), "phase decorrelation is deterministic (same seed -> bit-identical wet)", buf);
     }
     { // (b) L/R decorrelation: mono input (L == R) decorrelates the two channels at depth > 0
         // input is tests[0].a (440 Hz sine, L == R) - submitted to the pool above
@@ -3324,10 +3352,10 @@ int main (int argc, char** argv)
         {
             Audio& wD = res4 ().wet;
             Audio& wX = res4 ().wet;
-            double snrD, levD, snrX, levX;
-            compare (t.a, wD, snrD, levD, skipSet);
+            double snrDef, levDef, snrX, levX;
+            compare (t.a, wD, snrDef, levDef, skipSet);
             compare (t.a, wX, snrX, levX, skipSet);
-            const double dev = std::fabs (levX - levD);
+            const double dev = std::fabs (levX - levDef);
             if (dev > worstDev) { worstDev = dev; worstName = t.name; }
             if (!(allFinite (wX) && dev < 1.0)) ok = false;
         }
@@ -3402,7 +3430,7 @@ int main (int argc, char** argv)
                            "(SNR/level delta vs defaults %.3f/%.3f dB; two forced 0-st runs max|diff| %.3g)",
                            dSnr, dLev, mAB);
             check (q, "formant 0 is a no-op in quality (matches the default render within 0.25 dB)", buf5);
-            check (mAB == 0.0, "formant 0 is deterministic (two forced renders reproduce)", buf5);
+            check (bitIdentical (mAB), "formant 0 is deterministic (two forced renders reproduce)", buf5);
         }
         { // (2) pitch independence: formant +12 keeps the fundamental at 220 Hz and moves
           // the 660 Hz bump up an octave (toneDb at 660 drops, at 1320 rises)
@@ -3487,7 +3515,7 @@ int main (int argc, char** argv)
             double mAB = 0.0, rAB = 0.0;
             diffStats (wA, wB, mAB, rAB);
             std::snprintf (buf5, sizeof buf5, "(max|diff| between the two +12 st runs: %.3g)", mAB);
-            check (mAB == 0.0,
+            check (bitIdentical (mAB),
                    "formant +12 is deterministic (two consecutive renders -> bit-identical wet)", buf5);
         }
     }
@@ -3560,20 +3588,20 @@ int main (int argc, char** argv)
                            "(SNR/level delta vs defaults %.3f/%.3f dB; two forced Clone 0 runs max|diff| %.3g)",
                            dSnr, dLev, m2);
             check (q, "Clone 0 % is a no-op in quality (matches defaults within 0.25 dB)", buf6);
-            check (m2 == 0.0, "Clone 0 % is deterministic (two forced renders reproduce)", buf6);
+            check (bitIdentical (m2), "Clone 0 % is deterministic (two forced renders reproduce)", buf6);
         }
         { // (3) 440 Hz, Clone 50 %, Shift +12 st: 880 Hz at ~50 % of the source, source within 1 dB
             Audio& w = res6 ().wet;
             Audio& wDef = g_entries[jobs6[0].slot].wet;
-            const double base440 = toneDb (wDef, 440.0, from, to);
+            const double ref440 = toneDb (wDef, 440.0, from, to);
             const double orig = toneDb (w, 440.0, from, to);
             const double g880 = toneDb (w, 880.0, from, to);
             const double half = 20.0 * std::log10 (0.5);
             std::snprintf (buf6, sizeof buf6,
                            "(440 Hz %.2f [no-clone %.2f, dev %+.2f] | 880 Hz %.2f, %.2f dB re source "
                            "[50%% = %.2f, dev %+.2f])",
-                           orig, base440, orig - base440, g880, g880 - orig, half, (g880 - orig) - half);
-            check (allFinite (w) && std::fabs (orig - base440) < 1.0
+                           orig, ref440, orig - ref440, g880, g880 - orig, half, (g880 - orig) - half);
+            check (allFinite (w) && std::fabs (orig - ref440) < 1.0
                    && std::fabs ((g880 - orig) - half) < 3.0 && g880 > -60.0,
                    "Clone 50 % +12 st on 440 Hz: clone at 880 Hz ~50 % of source, source within 1 dB", buf6);
         }
@@ -3600,7 +3628,7 @@ int main (int argc, char** argv)
             double mAB = 0.0, rAB = 0.0;
             diffStats (wA, wB, mAB, rAB);
             std::snprintf (buf6, sizeof buf6, "(max|diff| between two runs: %.3g)", mAB);
-            check (mAB == 0.0, "harmonic cloning is deterministic (same seed -> bit-identical wet)", buf6);
+            check (bitIdentical (mAB), "harmonic cloning is deterministic (same seed -> bit-identical wet)", buf6);
         }
         { // (4) no starvation: 40-harmonic saw, Clone 50 % -> originals kept, no level stealing.
           // Spot checks: the fundamental, two strong uppers (110/550/990 Hz) and the 3rd
