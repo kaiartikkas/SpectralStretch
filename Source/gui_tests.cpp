@@ -32,7 +32,7 @@
        plus a 1120x640 A+B overlay snapshot (its three colours are gated)
    14. task 24 display gates (items 1-12): FFT-change A/B/envelope survival,
        the far-clamp wet dropout, sub-column envelope continuity + painted
-       edge match, the exact 10 ms Follow window, the clamped buffer readout
+       edge match, the live adaptive Follow window, the clamped buffer readout
        vs the drawn playhead, the contrast playhead, lag-0 A/B alignment (and
        a deliberate +250 ms mis-tag), the four opaque colours, trail history
        across resizes + the width cap, the continuous partial line / pitch
@@ -1444,10 +1444,12 @@ int main (int argc, char* argv[])
         paintToImage (*wave);
         check (wave->getFollowState() != wasFollowing,
                "waveform: Follow toggles");
-        check (wave->getFollowWindowSamples() == 480,
-               "waveform: Follow uses the fixed 10 ms window ("
+        const int expectFollow = ss::waveformFollowWindowSamples (
+            kTestSampleRate, proc.getPlaybackInfo().effSpeed);
+        check (wave->getFollowWindowSamples() == expectFollow,
+               "waveform: Follow uses the live adaptive window ("
                    + juce::String (wave->getFollowWindowSamples())
-                   + " samples at 48 kHz)");
+                   + " samples at 48 kHz, expected " + juce::String (expectFollow) + ")");
         const int centre = wavePlot.getX() + wavePlot.getWidth() / 2;
         check (std::abs (wave->getPlayheadX() - centre) <= 1,
                "waveform: Follow keeps the playhead centred (" + juce::String (wave->getPlayheadX())
@@ -1992,7 +1994,7 @@ int main (int argc, char* argv[])
 
     //----------------------------------------------------------------------
     // Item 2 (+3): the envelope is a continuous antialiased curve, not 1-px
-    // sticks; the Follow window is exactly round(fs * 10 ms).
+    // sticks; the Follow window is the live adaptive span (task 43).
     setWet (false);
     setFollow (true);
     proc.prepareToPlay (kTestSampleRate, kTestBlock);
@@ -2060,15 +2062,20 @@ int main (int argc, char* argv[])
                "task24/2: every painted column's top edge matches the model envelope ("
                    + juce::String (matched) + "/" + juce::String (checked) + " columns)");
 
-        // Item 3: exactly round(fs * 0.010) samples, playhead centred, label.
-        const int expectFollow = juce::roundToInt (kTestSampleRate * 0.010);
+        // Item 3 (task 43): the live adaptive span (>= 2 display frames of playhead
+        // motion, 10-150 ms), playhead centred, and the real value in the footer.
+        const int expectFollow = ss::waveformFollowWindowSamples (
+            kTestSampleRate, proc.getPlaybackInfo().effSpeed);
         check (wave->getFollowWindowSamples() == expectFollow,
-               "task24/3: the Follow window is exactly round(fs * 10 ms) = "
+               "task24/3: the Follow window is the live adaptive span = "
                    + juce::String (expectFollow) + " samples ("
                    + juce::String (wave->getFollowWindowSamples()) + ")");
-        check (wave->getModeText() == "FOLLOW 10 ms",
-               "task24/3: the mode label reads 'FOLLOW 10 ms' (actual '"
-                   + wave->getModeText() + "')");
+        const juce::String expectMode = "FOLLOW "
+            + juce::String (juce::roundToInt (1000.0 * (double) expectFollow / kTestSampleRate))
+            + " ms";
+        check (wave->getModeText() == expectMode,
+               "task24/3: the mode label shows the real span '" + expectMode
+                   + "' (actual '" + wave->getModeText() + "')");
         const int centre = plot.getX() + plot.getWidth() / 2;
         check (std::abs (wave->getPlayheadX() - centre) <= 1,
                "task24/3: the playhead stays centred within 1 px ("
@@ -4573,6 +4580,125 @@ int main (int argc, char* argv[])
                "task27/2: even a nearly flat low-frequency Follow trace is at least "
                "2 px thick (minimum " + juce::String (minThickness) + " px, "
                    + juce::String (columns) + " columns)");
+    }
+
+    //----------------------------------------------------------------------
+    // (task 43) Live 60 Hz Follow window: 90 display frames at 1x / 2x / 10x.
+    // A must be present in EVERY column of EVERY frame (the old 20 Hz copy left
+    // the live window after one frame -> flash), the playhead must map to
+    // readPos and stay centred, and the span must exceed the per-frame advance.
+    {
+        const double twoPi = juce::MathConstants<double>::twoPi;
+        const double inc = twoPi * 220.0 / kTestSampleRate;
+        auto feedFrame = [&] ()
+        {
+            constexpr int kFrame = 800;   // exactly 1/60 s at 48 kHz
+            juce::AudioBuffer<float> buf (2, kFrame);
+            juce::MidiBuffer midi;
+            for (int i = 0; i < kFrame; ++i)
+            {
+                const double v = std::sin (phase + inc * (double) i);
+                buf.setSample (0, i, (float) v);
+                buf.setSample (1, i, (float) v);
+            }
+            phase = std::fmod (phase + inc * (double) kFrame, twoPi);
+            proc.processBlock (buf, midi);
+        };
+
+        const int speeds[] = { 100, 200, 1000 };
+        const char* names[] = { "1x", "2x", "10x" };
+        for (int si = 0; si < 3; ++si)
+        {
+            restoreDefaults();
+            editor->setSize (1120, 640);
+            setWet (true);
+            setFollow (false);
+            setValue ("speed", (float) speeds[si]);
+            proc.prepareToPlay (kTestSampleRate, kTestBlock);
+            processTone (220.0, 1.0, 0.35);      // move away from the buffer start
+            setFollow (true);
+            wave->sampleData();
+            paintToImage (*wave);
+
+            const auto plot = wave->getPlotBounds();
+            const int w = plot.getWidth();
+            const int centre = plot.getX() + w / 2;
+            int missingFrames = 0, worstAlignPx = 0, worstSampleErr = 0;
+            double worstMargin = 1.0e9;         // min(span - advance)
+            double prevRead = proc.getPlaybackInfo().readPos;
+            double worstAdvance = 0.0;
+            for (int frame = 0; frame < 90; ++frame)
+            {
+                feedFrame();
+                wave->onDisplayTick();
+
+                int missing = 0;
+                for (int x = 0; x < w; ++x)
+                    if (! wave->columnHasA (x))
+                        ++missing;
+                if (missing > 0)
+                    ++missingFrames;
+
+                const auto info = proc.getPlaybackInfo();
+                worstAlignPx = juce::jmax (worstAlignPx,
+                                           std::abs (wave->getPlayheadX() - centre));
+                const int64_t at = wave->getSampleAtX (wave->getPlayheadX());
+                worstSampleErr = juce::jmax (worstSampleErr,
+                                             (int) std::abs (at
+                                                 - (int64_t) std::llround (info.readPos)));
+                const double advance = info.readPos - prevRead;
+                prevRead = info.readPos;
+                if (frame > 0)
+                {
+                    worstAdvance = juce::jmax (worstAdvance, advance);
+                    worstMargin = juce::jmin (worstMargin,
+                                              (double) wave->getFollowWindowSamples() - advance);
+                }
+            }
+
+            const auto info = proc.getPlaybackInfo();
+            const int expectedSpan = ss::waveformFollowWindowSamples (
+                kTestSampleRate, info.effSpeed);
+            const juce::String expectedMode = "FOLLOW "
+                + juce::String (juce::roundToInt (1000.0 * (double) expectedSpan
+                                                 / kTestSampleRate))
+                + " ms";
+            std::printf ("info : task43 %s: A missing frames %d/90, playhead-centre %d px, "
+                         "sample error %d, span %d vs advance %.1f (min margin %.1f), "
+                         "footer '%s'\n",
+                         names[si], missingFrames, worstAlignPx, worstSampleErr,
+                         wave->getFollowWindowSamples(), worstAdvance, worstMargin,
+                         wave->getModeText().toRawUTF8());
+
+            check (missingFrames == 0,
+                   juce::String ("task43: ") + names[si]
+                       + " Follow shows A in every column of every frame (missing in "
+                       + juce::String (missingFrames) + "/90 frames)");
+            check (worstAlignPx <= 1,
+                   juce::String ("task43: ") + names[si]
+                       + " playhead stays centred within 1 px (worst "
+                       + juce::String (worstAlignPx) + " px)");
+            check (worstSampleErr <= 1,
+                   juce::String ("task43: ") + names[si]
+                       + " playhead maps to readPos within 1 sample (worst "
+                       + juce::String (worstSampleErr) + ")");
+            check (worstMargin > 0.0,
+                   juce::String ("task43: ") + names[si]
+                       + " window spans more than one frame of playhead motion ("
+                       + juce::String (wave->getFollowWindowSamples())
+                       + " vs advance " + juce::String (worstAdvance, 1) + ")");
+            check (wave->getFollowWindowSamples() == expectedSpan,
+                   juce::String ("task43: ") + names[si]
+                       + " getFollowWindowSamples() reports the live span ("
+                       + juce::String (wave->getFollowWindowSamples())
+                       + " vs " + juce::String (expectedSpan) + ")");
+            check (wave->getModeText() == expectedMode,
+                   juce::String ("task43: ") + names[si]
+                       + " footer shows the real span '" + expectedMode
+                       + "' (actual '" + wave->getModeText() + "')");
+        }
+        setFollow (false);
+        restoreDefaults();
     }
 
     //----------------------------------------------------------------------

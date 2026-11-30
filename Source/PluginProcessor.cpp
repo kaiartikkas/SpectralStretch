@@ -397,6 +397,7 @@ void SpectralStretchAudioProcessor::prepareToPlay (double sampleRate, int)
     const int fftSize = fftSizeForIndex (fftIndex);   // 0 == "Auto"
     {
         juce::ScopedLock lock (engineLock);
+        preparedSampleRate = sampleRate;
         engine.prepare (sampleRate, preparedChannels, fftSize, kEngineMaxZoneSeconds);
         partialFrameCursor = 0;
         partialEpochSeen = 0;
@@ -857,6 +858,29 @@ ss::PlaybackInfo SpectralStretchAudioProcessor::getPlaybackInfo() const
     ss::SpectrumView meta;
     engine.extendWithPlayhead (meta, 0);
     return ss::PlaybackInfo { meta.readPos, meta.writeCount, meta.effSpeed };
+}
+
+ss::FollowWindowInfo SpectralStretchAudioProcessor::getFollowWindow (std::vector<float>& monoOut) const
+{
+    // (task 43) The 60 Hz live Follow read. readPos, the live span and the history
+    // copy all come from ONE lock, so the copy is centred on exactly the playhead the
+    // UI draws (the old 20 Hz snapshot copy was up to 50 ms behind, which both
+    // misaligned the trace and let it leave the copy after one frame).
+    juce::ScopedLock lock (engineLock);
+    ss::SpectrumView meta;
+    engine.extendWithPlayhead (meta, 0);
+
+    ss::FollowWindowInfo fw;
+    fw.readPos = meta.readPos;
+    fw.writeCount = meta.writeCount;
+    fw.effSpeed = meta.effSpeed;
+    fw.samples = ss::waveformFollowWindowSamples (preparedSampleRate, meta.effSpeed);
+
+    const int copy = ss::waveformFollowCopySamples (fw.samples);
+    const int64_t centre = (int64_t) std::llround (meta.readPos);
+    fw.start = centre - (int64_t) (copy / 2);
+    engine.copyHistoryAt (fw.start, copy, monoOut);   // const pure read, zero-fills edges
+    return fw;
 }
 
 bool SpectralStretchAudioProcessor::isFreeRunning() const noexcept

@@ -9,14 +9,16 @@
 //   * a DECIMATED min/max envelope over the whole 30 s horizon, in a small
 //     ring of ~4096 buckets (a few thousand columns), and
 //   * a HIGH-RESOLUTION recent ring of 4096 samples per signal, used by the
-//     10 ms Follow window's wet trace (B, tagged at the playhead).
+//     live Follow window's wet trace (B, tagged at the playhead).
 //
-// (task 27) A third, tiny source feeds the Follow window's input (A): a
-// read-only 2048-sample copy of the engine's REAL 30 s history around the
-// analysis playhead (`SpectralEngine::copyHistoryAt`), because the hi-res
-// ring only holds the newest samples and A vanished whenever the playhead was
-// far behind them. The wet (B) is generated at the playhead, so its tags are
-// always around it and B keeps using the hi-res ring.
+// (task 27; task 43) A third, tiny source feeds the Follow window's input (A):
+// a read-only copy of the engine's REAL 30 s history around the analysis
+// playhead (`SpectralEngine::copyHistoryAt`), because the hi-res ring only
+// holds the newest samples and A vanished whenever the playhead was far behind
+// them. Task 43 takes that copy live at 60 Hz (one lock with readPos, span +
+// 25 %) so A is present every frame; the 20 Hz snapshot copy remains a
+// headless-paint fallback. The wet (B) is generated at the playhead, so its
+// tags are always around it and B keeps using the hi-res ring.
 //
 // The input (A) comes from the decimated ring, the high-resolution ring or the
 // playhead copy above; the wet output (B) is not in the engine at all, so
@@ -31,6 +33,7 @@
 // A torn cross-value view is harmless for a display (the next frame corrects
 // it); individual values are always well-defined.
 
+#include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <cstdint>
@@ -40,9 +43,40 @@
 namespace ss
 {
 // (task 27) Samples copied from the engine's real input history around the
-// analysis playhead for the 10 ms Follow window. 2048 covers a 10 ms window
-// (480 samples at 48 kHz, 1920 at 192 kHz) several times over.
+// analysis playhead for the Follow window. 2048 covers the old fixed 10 ms
+// window (480 samples at 48 kHz, 1920 at 192 kHz) several times over; task 43
+// keeps the snapshot copy as a fallback and takes a live window-sized copy at
+// 60 Hz through getFollowWindow().
 constexpr int kWaveformFollowCopySamples = 2048;
+
+// (task 43) The Follow window is at least 10 ms and at least two display
+// frames of the playhead's live motion. At 1x that is 33 ms (1600 samples at
+// 48 kHz) so consecutive frames overlap instead of jumping by more than their
+// own width. The window is capped at 150 ms (the copy margin below keeps the
+// drawn span fully inside the live mono copy).
+constexpr double kWaveformFollowMinSeconds  = 0.010;
+constexpr double kWaveformFollowMaxSeconds  = 0.150;
+constexpr double kWaveformFollowCopyMargin  = 0.25;
+
+// Live Follow span from the engine's actual per-sample playhead step. effSpeed
+// is the readPos advance per sample (the engine clamps forward speeds > 1 to
+// the newest recorded input, so the live value is the honest motion).
+inline int waveformFollowWindowSamples (double sampleRate, double effSpeed) noexcept
+{
+    if (sampleRate <= 0.0)
+        return 480;
+    const double motion = 2.0 * std::abs (effSpeed) * sampleRate / 60.0;
+    const double lo = kWaveformFollowMinSeconds * sampleRate;
+    const double hi = kWaveformFollowMaxSeconds * sampleRate;
+    return std::max (2, (int) std::llround (std::min (hi, std::max (lo, motion))));
+}
+
+// The copy covers the drawn span plus 25 %, so the window never leaves it.
+inline int waveformFollowCopySamples (int windowSamples) noexcept
+{
+    return std::max (2, (int) std::llround ((double) windowSamples
+                                            * (1.0 + kWaveformFollowCopyMargin)));
+}
 
 // (task 40) Cheap 60 Hz playhead metadata for the waveform. No arrays are copied:
 // the editor's 60 Hz tick uses this so the follow window and the full-buffer scroll
@@ -52,6 +86,17 @@ struct PlaybackInfo
     double readPos = 0.0;
     int64_t writeCount = 0;
     double effSpeed = 1.0;
+};
+
+// (task 43) One-lock live Follow read: the playhead metadata plus the span the
+// UI should draw and the absolute history start of the caller's mono copy.
+struct FollowWindowInfo
+{
+    double readPos = 0.0;
+    int64_t writeCount = 0;
+    double effSpeed = 1.0;
+    int samples = 480;     // live drawn span, from waveformFollowWindowSamples()
+    int64_t start = 0;     // absolute input sample of monoOut[0]
 };
 
 struct WaveSnapshot

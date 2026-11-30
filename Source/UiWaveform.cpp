@@ -41,7 +41,7 @@ UiWaveform::UiWaveform (SpectralStretchAudioProcessor& p)
 
     followButton.setComponentID ("followPlayhead");
     followButton.setButtonText ("FOLLOW");
-    followButton.setTooltip ("Toggle the fixed 10 ms Follow window centred on the playhead.");
+    followButton.setTooltip ("Toggle the live Follow window centred on the playhead.");
     followButton.onClick = [this]
     {
         followPlayhead = ! followPlayhead;
@@ -124,14 +124,18 @@ void UiWaveform::sampleData()
 
 void UiWaveform::onDisplayTick()
 {
-    // (task 40) 60 Hz remap: the snapshot/large copy stays at 20 Hz; only the
-    // playhead metadata (three scalars) and the column mapping move every frame.
+    // (task 43) 60 Hz live Follow window: one processor lock reads readPos AND copies
+    // the mono history centred on that same readPos, so A is present every frame and
+    // the trace matches the playhead. The span follows the live playhead motion.
     if (snap.sampleRate <= 0.0 || plotBounds.getWidth() <= 0)
         return;
-    const auto info = proc.getPlaybackInfo();
-    playReadPos = info.readPos;
-    playWriteCount = info.writeCount;
-    playEffSpeed = info.effSpeed;
+    const ss::FollowWindowInfo fw = proc.getFollowWindow (liveFollowMono);
+    playReadPos = fw.readPos;
+    playWriteCount = fw.writeCount;
+    playEffSpeed = fw.effSpeed;
+    followSamples = fw.samples;
+    liveFollowStart = fw.start;
+    updateModeText();
     computeColumns();
 }
 
@@ -219,14 +223,15 @@ void UiWaveform::refresh()
     snap = proc.getWaveformSnapshot();
     ++dataSamples;
     ++envelopeComputes;   // (task 35/40) one rebuild per 20 Hz data change
-    playReadPos = snap.readPos;
-    playWriteCount = snap.writeCount;
-    playEffSpeed = snap.effSpeed;
 
-    if (snap.sampleRate > 0.0)
-        followSamples = juce::jmax (2, juce::roundToInt (snap.sampleRate * kWaveformFollowSeconds));
-    else
-        followSamples = 480;
+    // (task 43) The live copy is refreshed here too so a headless paint (no 60 Hz
+    // tick) still renders a current frame centred on the playhead it draws.
+    const ss::FollowWindowInfo fw = proc.getFollowWindow (liveFollowMono);
+    playReadPos = fw.readPos;
+    playWriteCount = fw.writeCount;
+    playEffSpeed = fw.effSpeed;
+    followSamples = fw.samples;
+    liveFollowStart = fw.start;
 
     const int64_t written = juce::jmax<int64_t> (0, snap.writeCount);
     capacitySamples = snap.lagMax > 0.0
@@ -254,7 +259,7 @@ void UiWaveform::refresh()
 
     timeText = "t " + juce::String (playheadSeconds, 2) + " s / "
              + juce::String (capacitySeconds, 2) + " s";
-    modeText = followPlayhead ? juce::String ("FOLLOW 10 ms") : juce::String ("FULL BUFFER");
+    updateModeText();
 
     computeColumns();
 
@@ -263,6 +268,18 @@ void UiWaveform::refresh()
     lastDataRevision = proc.getUiDataRevision();
     lastComputeWidth = plotBounds.getWidth();
     lastComputeHeight = plotBounds.getHeight();
+}
+
+void UiWaveform::updateModeText()
+{
+    if (! followPlayhead)
+    {
+        modeText = "FULL BUFFER";
+        return;
+    }
+    const double fs = snap.sampleRate > 0.0 ? snap.sampleRate : 48000.0;
+    const int ms = juce::jmax (1, juce::roundToInt (1000.0 * (double) followSamples / fs));
+    modeText = "FOLLOW " + juce::String (ms) + " ms";
 }
 
 void UiWaveform::refreshIfNeededForPaint()

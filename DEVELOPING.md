@@ -131,7 +131,7 @@ check (the fresh SpectralStretch editor opens).
 ctest --test-dir build --output-on-failure
 ```
 
-Expected: **3/3** — `engine_tests` **167 PASS / 0 FAIL** and `gui_tests` **515 `ok`** lines.
+Expected: **3/3** — `engine_tests` **167 PASS / 0 FAIL** and `gui_tests` **533 `ok`** lines.
 
 1. `engine_tests` — the engine battery: absolute wet-vs-dry reconstruction against
    `tests/reconstruction-baseline.txt`, per-FFT-size rows, multi-rate, structural invariants,
@@ -152,8 +152,8 @@ Expected: **3/3** — `engine_tests` **167 PASS / 0 FAIL** and `gui_tests` **515
    mixed A/B overlay pixel. Task 24 adds twelve hard display gates: the waveform keeps A+B
    and its envelope across a mid-playback FFT change (and after a far-clamp reset), the
    drawn edge is a sub-column-interpolated continuous curve (max step < 3 px, no run of an
-   identical value), Follow is exactly `round(fs·0.010)` = 480 samples / `FOLLOW 10 ms`
-   with the playhead centred, the readout is the clamped buffer position and matches the
+   identical value), Follow uses the live adaptive span with the playhead centred and the
+   footer showing the real value, the readout is the clamped buffer position and matches the
    drawn playhead fraction, the playhead is white across both a bright fill and a quiet
    trace, the dry/wet envelopes correlate at lag 0 (and a deliberate +250 ms mis-tag moves
    the peak), the legend and the pixels show the four defined opaque colours (dry / wet /
@@ -264,8 +264,8 @@ host (or its plugin host process) before replacing the `.so`.
 | `Source/UiEditorHelp.cpp` | task-34 help-mode behaviour: hover hit-testing, ring refresh, nearby dialog placement |
 | `Source/UiGroupCard.{h,cpp}` | one bordered functional-group card + header strip |
 | `Source/UiHelp.{h,cpp}`, `UiHelpText.h` | task-34 help overlay + dialog components and the per-parameter musician text map |
-| `Source/UiHistory.h` | UI-only lock-free input/wet history: decimated 30 s envelope + 10 ms Follow ring |
-| `Source/UiWaveform.{h,cpp}` | full-buffer waveform, antialiased envelope, always-white playhead, buffer-relative readout, 10 ms Follow, A/B overlay + Difference legend, WARMING UP, 60 Hz playhead remap, FREE RUN-only hover/seek |
+| `Source/UiHistory.h` | UI-only lock-free input/wet history: decimated 30 s envelope + live adaptive Follow copy |
+| `Source/UiWaveform.{h,cpp}` | full-buffer waveform, antialiased envelope, always-white playhead, buffer-relative readout, adaptive live Follow, A/B overlay + Difference legend, WARMING UP, 60 Hz playhead remap, FREE RUN-only hover/seek |
 | `Source/UiWaveformEnvelope.cpp` | sub-column envelope sampling, dry/wet/Difference-overlap region split, filled envelope Paths (fill-only full buffer, 1 px Follow core) |
 | `Source/UiSpectrograph.{h,cpp}` | narrow right colour spectrogram strip: control/host half (layout, 60 Hz hop-rate tap tick, display-only tilt/axis/speed, cached paint) |
 | `Source/UiSpectroTrail.cpp` | spectrogram trail data: per-column history, resize-safe image, scroll accumulator, test seams, log-frequency mapping |

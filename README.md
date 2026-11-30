@@ -75,8 +75,9 @@ Three things worth knowing before you touch anything:
   playhead and window move every 60 Hz frame, and the spectrograph reads a small
   **hop-rate** partial tap (~250 Hz) on every frame, so the traces and cursor stay smooth
   without recomputing the whole history. The waveform's **FOLLOW** button zooms to a live
-  10 ms window centred on the analysis playhead (the input trace stays visible even when the
-  playhead is deep inside the 30 s history); **A/B WET** overlays the resynthesised output on
+  adaptive window (10–150 ms, at least two display frames of playhead motion) centred on
+  the analysis playhead (the input trace stays visible even when the playhead is deep
+  inside the 30 s history, and the footer shows the real span, e.g. `FOLLOW 33 ms`); **A/B WET** overlays the resynthesised output on
   the input. The full-buffer trace is a plain **filled** envelope (no thick outline), the
   playhead is **always white**, and the full-buffer view scrolls one column at a time. In
   the non-follow view, hovering shows a faint **ghost playhead**; a left click moves the
@@ -312,7 +313,7 @@ resynthesiser**:
   floor, never lower one. Structural invariants (channel swap, gain linearity, seed
   independence, true mono) and diagnostics (per-band SNR, AM envelope, gap/echo, IMD) run
   alongside. The current suite is **167 PASS / 0 FAIL** in `engine_tests` plus
-  **515 `ok`** lines in `gui_tests` (3/3 `ctest`).
+  **533 `ok`** lines in `gui_tests` (3/3 `ctest`).
 - **The fast path.** AVX2/FMA on x86-64, with a scalar fallback. It is built at `-O3` with
   `-ffp-contract=off` and **without** fast-math, so the optimised build reproduces the
   unoptimised one bit for bit and the golden floors stay meaningful.

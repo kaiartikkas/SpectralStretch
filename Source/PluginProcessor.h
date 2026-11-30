@@ -76,7 +76,7 @@ public:
 
     // (task 22) UI-only waveform history: the decimated input/wet envelopes
     // over the whole 30 s horizon plus the recent high-resolution rings used
-    // by the 10 ms Follow window. Filled from processBlock without changing
+    // by the live Follow window. Filled from processBlock without changing
     // the audio output; read by UiWaveform on the message thread. The playhead
     // / writeCount fields are taken from the engine (cheap metadata read, no
     // history copy). Never blocks the audio thread.
@@ -86,6 +86,13 @@ public:
     // waveform can move its follow window and full-buffer scroll every display tick while
     // the full snapshot stays on the 20 Hz data tick.
     ss::PlaybackInfo getPlaybackInfo() const;
+
+    // (task 43) Live 60 Hz Follow window: under ONE engine lock, read the playhead
+    // metadata and copy the mono input history centred on that same readPos. The copy
+    // covers the returned live span plus 25 %, so the drawn window never leaves it.
+    // `monoOut` is reused by the caller (no per-tick allocation of the output vector).
+    // Const pure read: copyHistoryAt() is a const read, no DSP state is touched.
+    ss::FollowWindowInfo getFollowWindow (std::vector<float>& monoOut) const;
 
     // (task 40) FREE RUN is the only mode where a manual locate is meaningful (when the
     // host transport is following, the host owns the playhead). The waveform checks this
@@ -156,6 +163,7 @@ private:
 
     ss::SpectralEngine engine;
     int preparedChannels = 2;
+    double preparedSampleRate = 48000.0;   // (task 43) live Follow span sizing
     bool synthRunning = false;
 
     // (task 22) UI-side wet/input history (see UiHistory.h). The wet sample is

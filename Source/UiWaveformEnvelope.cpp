@@ -6,8 +6,8 @@
 #include <cmath>
 
 // UiWaveformEnvelope — the data half of UiWaveform (task 24): sub-column
-// envelope sampling (decimated buckets for the whole buffer, the
-// high-resolution ring for the 10 ms Follow window), the per-column
+// envelope sampling (decimated buckets for the whole buffer, the live
+// 60 Hz history copy for the adaptive Follow window), the per-column
 // dry/wet/overlap split, and the antialiased envelope Paths. Kept in its own
 // translation unit so UiWaveform.cpp stays the paint/state half.
 
@@ -120,27 +120,35 @@ UiWaveform::Envelope UiWaveform::envelopeAt (double pos, bool wet) const
     if (followPlayhead)
     {
         // (task 27, bug 1) A comes from the engine's REAL 30 s history around
-        // the playhead (a read-only ~2048-sample mono copy filled by the
-        // processor). The hi-res rings only hold the newest ~4096 samples, so
-        // at a mid-history playhead they had no A at all and the dry trace
-        // vanished (the user's FOLLOW 10 ms / t 9.05 s / 30.00 s screenshot).
+        // the playhead. (task 43) That copy is now refreshed at 60 Hz in the
+        // SAME lock as readPos (liveFollowMono), so it always covers the live
+        // window and is aligned with the drawn playhead. The 20 Hz snapshot copy
+        // remains a fallback for a headless paint before any tick.
         // The wet (B) is generated AT the playhead, so its tags are always
         // around it and B deliberately stays on the tag path.
-        if (! wet && ! snap.followMono.empty())
+        if (! wet)
         {
-            const double rel = pos - (double) snap.followStart;
-            if (rel >= 0.0 && rel <= (double) (snap.followMono.size() - 1))
+            const auto sampleCopy = [&] (const std::vector<float>& mono, int64_t start) -> bool
             {
+                if (mono.empty())
+                    return false;
+                const double rel = pos - (double) start;
+                if (rel < 0.0 || rel > (double) (mono.size() - 1))
+                    return false;
                 const int64_t i0 = (int64_t) std::floor (rel);
-                const int64_t i1 = juce::jmin (i0 + 1, (int64_t) snap.followMono.size() - 1);
+                const int64_t i1 = juce::jmin (i0 + 1, (int64_t) mono.size() - 1);
                 const float f = (float) (rel - (double) i0);
-                const float v0 = snap.followMono[(size_t) i0];
-                const float v1 = snap.followMono[(size_t) i1];
+                const float v0 = mono[(size_t) i0];
+                const float v1 = mono[(size_t) i1];
                 e.lo = e.hi = v0 + f * (v1 - v0);
                 e.has = true;
+                return true;
+            };
+            if (sampleCopy (liveFollowMono, liveFollowStart))
                 return e;
-            }
-            // Outside the copy (only possible at the buffer edges): fall back
+            if (sampleCopy (snap.followMono, snap.followStart))
+                return e;
+            // Outside both copies (only possible at the buffer edges): fall back
             // to the high-resolution ring below.
         }
 
@@ -433,10 +441,10 @@ void UiWaveform::drawEnvelopes (juce::Graphics& g) const
         addRegion (pathMix, r0.mix, r1.mix, x0, x1);
     }
 
-    // (task 27/40) Fill only in the full-buffer view: the 2-px minimum band is already
-    // legible, and the old 2-px outline doubled every trace to 4+ px. In Follow the
-    // 10 ms window can make a sub-pixel diagonal ribbon, so a THIN 1-px core keeps it
-    // visible without the old 4-px block.
+    // (task 27/40; task 43 adaptive span) Fill only in the full-buffer view: the
+    // 2-px minimum band is already legible, and the old 2-px outline doubled every
+    // trace to 4+ px. In Follow the window can make a sub-pixel diagonal ribbon,
+    // so a THIN 1-px core keeps it visible without the old 4-px block.
     g.setColour (inputColour());
     g.fillPath (pathA);
     if (showWet)
