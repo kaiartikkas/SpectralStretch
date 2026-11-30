@@ -7,9 +7,10 @@ a **hard gate** on every platform.
 
 The canonical repository is **https://github.com/kaiartikkas/SpectralStretch**, branch
 `main`. This v7 fork is an **internal pre-alpha**; the **public build remains v1**.
-Prebuilt unsigned downloads would be attached to the tag releases at
-<https://github.com/kaiartikkas/SpectralStretch/releases> (`v*` tags), but nothing is
-tagged or published from this tree until the maintainer explicitly decides to.
+Prebuilt unsigned downloads are attached to the `v7.0.0-prealpha` **GitHub pre-release** at
+<https://github.com/kaiartikkas/SpectralStretch/releases> (`v*` tags). The pre-release flag
+keeps a preview tag out of GitHub's "latest stable release" slot; the normal workflow only
+publishes when the maintainer explicitly pushes a `v*` tag.
 
 > **This fork's engine diverges from `specfreeze6` since task 23** (pitch-LFO zero-crossing
 > fix and the exposed render frequency / playhead). Do not assume the `specfreeze6` engine
@@ -176,11 +177,13 @@ the pinned 8.0.4) → configure with `-DSPECTRALSTRETCH_BUILD_TESTS=ON` and
 `-DSPECTRALSTRETCH_COPY_PLUGIN_AFTER_BUILD=OFF` → build → `ctest` → package → upload
 artifacts.
 
-**Tag releases (dormant).** The `release` job **is present but dormant**: it only runs
-when the maintainer explicitly creates and pushes a `v*` tag (after the three platform
-jobs pass), and then it downloads all artifacts and creates/updates a GitHub Release with
-`softprops/action-gh-release` using the built-in `GITHUB_TOKEN`. Normal work on this v7
-fork never tags or publishes anything: it is an **internal pre-alpha** and the public
+**Tag releases.** The `release` job runs only when the maintainer explicitly creates and
+pushes a `v*` tag (after the three platform jobs pass). It downloads all artifacts and
+creates/updates a GitHub Release with `softprops/action-gh-release` using the built-in
+`GITHUB_TOKEN`, with `prerelease: true` so v7 previews never claim the stable "latest"
+slot. The first such tag, **`v7.0.0-prealpha`** (cut from the validated `7a1defe`), published
+the Linux tarball, the Windows zip/installer and the macOS universal `.pkg`. Normal work on
+this fork never tags or publishes anything: it is an **internal pre-alpha** and the public
 build remains **v1**. No signing secrets are used and no artifact is signed.
 
 ---
@@ -207,23 +210,36 @@ number of users). Everything published is unsigned:
 
 ---
 
-## 6. Repository, branch and first push
+## 6. Repository, branch and cutting a release
 
 The GitHub repository is **https://github.com/kaiartikkas/SpectralStretch** (branch
-`main`). Its current `main` is an "Initial commit" with **no common ancestor** with this
-local history, so the first push must replace it:
+`main`), and it carries this fork's full history. `main` is the integration branch; every
+push runs the three-platform CI matrix with `ctest` as a hard gate.
 
 ```bash
 git remote add github https://github.com/kaiartikkas/SpectralStretch.git   # if missing
-git push --force github main        # user action; this task cannot push
-# Only when the maintainer decides to cut a pre-alpha release (never automatic):
-git tag v7.0.0 && git push github v7.0.0
+git push github main
 ```
 
-A tag push is what would build and attach release artifacts for the README's "Releases
-page" link. The `v*` job stays dormant until then; this v7 fork is an internal pre-alpha
-and nothing is tagged by the normal workflow. Force-pushing `main` after every local
-rebase would drop the previous GitHub history; do it deliberately.
+To cut a v7 pre-alpha release:
+
+```bash
+# 1. Validate locally and push the exact tree you want to release.
+ctest --test-dir build --output-on-failure
+git push github main
+# 2. Wait for the Linux/Windows/macOS matrix to pass, then tag that commit.
+git tag -a v7.0.1-prealpha -m "SpectralStretch v7.0.1 pre-alpha (unsigned)"
+git push github v7.0.1-prealpha
+```
+
+The tag push triggers the `release` job, which rebuilds all three platforms from the tag,
+runs the tests again, packages the unsigned artifacts and publishes them as a **GitHub
+pre-release** (the README's "Releases page" link). The first release, `v7.0.0-prealpha`, was
+cut this way from `7a1defe`. This v7 fork is an internal pre-alpha and the public build
+remains **v1**, so the `prerelease: true` flag is deliberate: preview builds stay out of
+GitHub's stable "latest release" slot. Force-pushing `main` after a local rebase would drop
+GitHub history; do it deliberately and re-point any existing tag if you rewrite a released
+commit.
 
 ---
 

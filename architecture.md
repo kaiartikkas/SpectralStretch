@@ -3095,7 +3095,8 @@ cmake --build build --target SpectralStretch_All -j   # JUCE plugin (VST3 + Stan
   `BUILDING.md`, `.github/workflows/build.yml` and `packaging/{linux,windows,macos}/`
   define the local and CI builds: GitHub Actions builds Linux (GCC + Ninja), Windows
   (MSVC x64) and macOS (universal) with ctest as a hard gate, packages **unsigned**
-  artifacts/installers, and on a `v*` tag publishes them as a GitHub Release. No code
+  artifacts/installers, and on a `v*` tag publishes them as a GitHub **pre-release**
+  (`prerelease: true`, so preview tags stay out of the stable "latest" slot). No code
   signing or notarization is performed. The fork's engine also diverges from `specfreeze6`
   since task 23 (pitch-LFO zero-crossing fix, `renderFreq`/playhead), so the engine
   reference is no longer byte-identical to this tree.
