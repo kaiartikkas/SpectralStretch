@@ -43,6 +43,7 @@ namespace UiHelpText
         { "sineLimiterThreshold",    "Caps every partial to the same level and restores the total, for a dense, flat, saturated tone. 0 dB is off." },
         { "bankSize",                "How many sine partials the engine tracks. More is more detailed; fewer is cheaper and softer." },
         { "fftSize",                 "The analysis window. Bigger hears finer detail but reacts slower and adds latency; Auto follows the sample rate." },
+        { "hopSize",                 "How often the analysis runs inside the window. Fine (N/64) is smoother with the shortest latency but more CPU, Normal (N/32) is the default, Coarse (N/16) is lighter with a longer latency." },
         { "interpolationMode",       "How the partials glide between analysis hops. Step (per hop): each hop uses its own measurement. Hold (hop midpoint): each hop holds the average of the two bracketing measurements (the mid-hop value). Glide (linear): a linear ramp between them. Smooth (cubic): a continuous cubic through the last three measurements." },
         { "seed",                    "Fixes the randomness used by Spread and Phase Decorr, so the same settings give the same result every time." },
         { "freeRunning",             "Ignores the host transport and keeps running through the input history; off follows play, pause and locate. In FREE RUN a click on the waveform seeks." },

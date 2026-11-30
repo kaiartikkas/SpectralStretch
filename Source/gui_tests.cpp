@@ -310,7 +310,7 @@ int main (int argc, char* argv[])
         check (s != nullptr && isRotary (*s),
                juce::String ("control type: '") + id + "' is a rotary Slider");
     }
-    for (const char* id : { "bankSize", "fftSize", "interpolationMode", "pluckCurve" })
+    for (const char* id : { "bankSize", "fftSize", "hopSize", "interpolationMode", "pluckCurve" })
     {
         auto* c = findControl (id);
         check (dynamic_cast<juce::ComboBox*> (c) != nullptr,
@@ -336,7 +336,7 @@ int main (int argc, char* argv[])
         pump();
     };
 
-    for (const char* id : { "bankSize", "fftSize", "interpolationMode", "pluckCurve" })
+    for (const char* id : { "bankSize", "fftSize", "hopSize", "interpolationMode", "pluckCurve" })
     {
         auto* combo = dynamic_cast<juce::ComboBox*> (findControl (id));
         auto* choice = dynamic_cast<juce::AudioParameterChoice*> (
@@ -472,6 +472,8 @@ int main (int argc, char* argv[])
 
     check (textOf ("pluckCurve") == "Plucked 1/h",
            "pluck curve: default choice text is 'Plucked 1/h'");
+    check (textOf ("hopSize") == "Normal (N/32)",
+           "hop size: default choice text is 'Normal (N/32)'");
 
     //======================================================================
     // 4c. Every interactive control carries a one-line ASCII tooltip.
@@ -781,8 +783,8 @@ int main (int argc, char* argv[])
         { "group_blur",     "BLUR",     { "blurAmount", "blurWidth", "blurTension" } },
         { "group_spectral", "SPECTRAL", { "cutoff", "balance", "spectralTilt",
                                           "sineLimiterThreshold" } },
-        { "group_engine",   "ENGINE",   { "bankSize", "fftSize", "interpolationMode",
-                                          "seed" } },
+        { "group_engine",   "ENGINE",   { "bankSize", "fftSize", "hopSize",
+                                          "interpolationMode", "seed" } },
         { "group_output",   "OUTPUT",   { "enabled", "mix", "gain", "freeRunning" } },
     };
 
@@ -4056,6 +4058,80 @@ int main (int argc, char* argv[])
         check (spec->getTraceInterpolation() == 1,
                "task45: switching Pitch Glide still leaves the cubic trace unchanged ("
                    + juce::String (spec->getTraceInterpolation()) + ")");
+    }
+
+    // ---- 46: the analysis hop is a divisor choice in ENGINE; changing it goes
+    //      through the processor's real timer path and reports the new hop/latency. ----
+    {
+        auto* combo = dynamic_cast<juce::ComboBox*> (findControl ("hopSize"));
+        auto* choice = dynamic_cast<juce::AudioParameterChoice*> (
+            proc.apvts.getParameter ("hopSize"));
+        auto* group = findById (all, "group_engine");
+        check (combo != nullptr && choice != nullptr && group != nullptr,
+               "task46: 'hopSize' is a choice parameter with a ComboBox in ENGINE");
+        if (combo != nullptr && choice != nullptr && group != nullptr)
+        {
+            check (combo->getNumItems() == 3
+                       && combo->getItemText (0) == "Fine (N/64)"
+                       && combo->getItemText (1) == "Normal (N/32)"
+                       && combo->getItemText (2) == "Coarse (N/16)",
+                   "task46: Hop Size offers Fine / Normal / Coarse in that order");
+            bool ascii = true;
+            for (int i = 0; i < combo->getNumItems(); ++i)
+                ascii = ascii && isAscii (combo->getItemText (i));
+            check (ascii, "task46: the Hop Size items are ASCII-only");
+            check (group->isParentOf (combo)
+                       && group->getLocalBounds().contains (combo->getBounds()),
+                   "task46: the Hop combo stays inside the ENGINE group card");
+
+            restoreDefaults();
+            pump();
+            check (combo->getSelectedItemIndex() == 1,
+                   "task46: Hop Size defaults to Normal (N/32), today's hop");
+
+            proc.prepareToPlay (kTestSampleRate, kTestBlock);
+            const int fftSize = proc.getAppliedFFTSize();
+            auto expectedHop = [fftSize] (int divisor) { return juce::jmax (16, fftSize / divisor); };
+            check (proc.getAppliedHopIndex() == 1
+                       && proc.getEngineHop() == expectedHop (32)
+                       && proc.getEngineLatencySamples() == fftSize / 2 + expectedHop (32),
+                   "task46: engine starts at N/32 (hop " + juce::String (proc.getEngineHop())
+                       + ", latency " + juce::String (proc.getEngineLatencySamples()) + ")");
+
+            auto applyHop = [&] (int index)
+            {
+                const int before = proc.getAppliedHopIndex();
+                const float norm = (float) index / (float) (choice->choices.size() - 1);
+                choice->setValueNotifyingHost (norm);
+                for (int tries = 0; tries < 8 && proc.getAppliedHopIndex() == before; ++tries)
+                {
+                    juce::Thread::sleep (40);
+                    juce::Timer::callPendingTimersSynchronously();
+                    pump();
+                }
+            };
+
+            applyHop (0);
+            const int fineHop = expectedHop (64);
+            check (proc.getAppliedHopIndex() == 0
+                       && proc.getEngineHop() == fineHop
+                       && proc.getEngineLatencySamples() == fftSize / 2 + fineHop,
+                   "task46: Fine rebuilds the engine at N/64 (hop " + juce::String (proc.getEngineHop())
+                       + ", latency " + juce::String (proc.getEngineLatencySamples()) + ")");
+
+            applyHop (2);
+            const int coarseHop = expectedHop (16);
+            check (proc.getAppliedHopIndex() == 2
+                       && proc.getEngineHop() == coarseHop
+                       && proc.getEngineLatencySamples() == fftSize / 2 + coarseHop,
+                   "task46: Coarse rebuilds the engine at N/16 (hop " + juce::String (proc.getEngineHop())
+                       + ", latency " + juce::String (proc.getEngineLatencySamples()) + ")");
+
+            restoreDefaults();
+            applyHop (1);   // the default is restored through the same timer path
+            check (proc.getAppliedHopIndex() == 1 && proc.getEngineHop() == expectedHop (32),
+                   "task46: returning to Normal rebuilds the engine at N/32");
+        }
     }
 
     // ---- 32/3: a static tone is a thin 1-2 px core with a soft glow, not a

@@ -32,6 +32,12 @@ namespace ss
 void SpectralEngine::prepareLowBand()
 {
     lowN = 0;
+    // (task 46) Keep the sub-cut update cadence at the SAME wall-clock time across hop divisors:
+    // at the default 32 the cadence is the historical 16 hops (bit-identical); Fine doubles the
+    // hop rate so it updates every 8 hops, Coarse halves it so it updates every 32 hops.
+    lowUpdateHops = std::max (1, static_cast<int> (std::lround (
+        static_cast<double> (kLowBandUpdateHops) * static_cast<double> (kHopDivisor)
+        / static_cast<double> (std::max (1, hopDivisor)))));
     const float mainCut = static_cast<float> (kLo) * binHz;
     if (! (mainCut > 8.0f)) return;   // large FFT: the lowered main cut already reaches the band
 
@@ -71,8 +77,8 @@ int SpectralEngine::appendLowPeak (Channel& ch, int np, float& ePart, double cen
     // peak can inherit one from a shifted slot.
     for (int j = 0; j < np; ++j) pkLow[static_cast<size_t> (j)] = 0;
 
-    // ---- 1. measure (once every kLowBandUpdateHops hops) ---------------------------------
-    if ((ch.lowTick++ % kLowBandUpdateHops) == 0)
+    // ---- 1. measure (once every lowUpdateHops hops; task 46 scales it with the hop) ------
+    if ((ch.lowTick++ % std::max (1, lowUpdateHops)) == 0)
     {
         const double centerLow = center + 0.5 * static_cast<double> (N - lowN);
         const double startLow = centerLow - 0.5 * static_cast<double> (lowN);
@@ -207,7 +213,7 @@ int SpectralEngine::appendLowPeak (Channel& ch, int np, float& ePart, double cen
             {
                 ch.lowStable = 0;
                 // Hold a confirmed line through a few missed updates (its phase keeps
-                // free-running from the last measurement); drop it after ~kLowBandUpdateHops*4.
+                // free-running from the last measurement); drop it after ~4 update intervals.
                 if (ch.lowValid && ++ch.lowMiss > 4) ch.lowValid = false;
             }
         }

@@ -37,7 +37,9 @@ void SpectralEngine::allocate (int fftSize)
     N = 1 << order;
     M = N / 2;
 
-    hop = std::max (16, N / kHopDivisor);
+    // (task 46) The divisor is a member set by prepare(); the default 32 is the pre-task-46
+    // constant, so the default hop (and latency) is bit-identical.
+    hop = std::max (16, N / std::max (1, hopDivisor));
     latency = M + hop;
     fft.init (order);
 
@@ -197,12 +199,14 @@ void SpectralEngine::allocate (int fftSize)
     }
 }
 
-void SpectralEngine::prepare (double sampleRate, int numChannels, int fftSize, double maxZone)
+void SpectralEngine::prepare (double sampleRate, int numChannels, int fftSize, double maxZone,
+                              int newHopDivisor)
 {
     pending.reset();   // (task 10) a full re-prepare discards any uncommitted FFT-size change
     fs = sampleRate > 0.0 ? sampleRate : 48000.0;
     nCh = std::max (1, std::min (kMaxChannels, numChannels));
     maxZoneSeconds = maxZone > 0.0 ? maxZone : 30.0;
+    hopDivisor = newHopDivisor > 0 ? newHopDivisor : kHopDivisor;   // (task 46)
     detune.assign (kMaxPartials, 0.0f);
     setSeed (seed, true);
     if (fftSize <= 0) fftSize = autoFFTSize (fs);   // 0 (or negative) == "Auto"
@@ -219,10 +223,21 @@ void SpectralEngine::prepare (double sampleRate, int numChannels, int fftSize, d
 // single-threaded convenience form (prepare + commit) used by the offline tests.
 void SpectralEngine::buildFftChange (int fftSize)
 {
-    buildFftChange (fftSize, bankSize, residual, seed);   // single-threaded callers only
+    buildFftChange (fftSize, bankSize, residual, seed, hopDivisor);   // single-threaded callers only
+}
+
+void SpectralEngine::buildFftChange (int fftSize, int newHopDivisor)
+{
+    buildFftChange (fftSize, bankSize, residual, seed, newHopDivisor);
 }
 
 void SpectralEngine::buildFftChange (int fftSize, int newBankSize, float newResidual, int newSeed)
+{
+    buildFftChange (fftSize, newBankSize, newResidual, newSeed, hopDivisor);
+}
+
+void SpectralEngine::buildFftChange (int fftSize, int newBankSize, float newResidual, int newSeed,
+                                     int newHopDivisor)
 {
     // Nothing the audio thread reads is modified here: no lock is needed (or wanted - the
     // whole point is that the calibration table / FFT tables / buffers are built off the
@@ -235,7 +250,8 @@ void SpectralEngine::buildFftChange (int fftSize, int newBankSize, float newResi
     next->seed = newSeed;
     next->bankSize = newBankSize;
     next->residual = newResidual;
-    next->prepare (fs, nCh, fftSize, maxZoneSeconds);
+    next->hopDivisor = newHopDivisor > 0 ? newHopDivisor : kHopDivisor;   // (task 46)
+    next->prepare (fs, nCh, fftSize, maxZoneSeconds, next->hopDivisor);
     pending = std::move (next);
 }
 

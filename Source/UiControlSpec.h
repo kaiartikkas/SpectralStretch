@@ -47,6 +47,7 @@ namespace UiControlSpec
         if (id == "sineLimiterThreshold") return "Limiter";
         if (id == "bankSize")            return "Bank";
         if (id == "fftSize")             return "FFT";
+        if (id == "hopSize")             return "Hop";
         if (id == "interpolationMode")   return "Pitch Glide";
         if (id == "seed")                return "Seed";
         if (id == "enabled")             return "Enabled";

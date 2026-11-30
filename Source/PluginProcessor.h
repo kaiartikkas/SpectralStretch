@@ -53,6 +53,9 @@ public:
     int getEngineHop() const;              // engine.getHopSize()
     int getEngineLatencySamples() const;   // engine.getLatencySamples()
     int getBankSize() const;               // configured partial count (2..512, the `bankSize` choice)
+    // (task 46) The hop divisor choice index (0 = Fine N/64, 1 = Normal N/32, 2 = Coarse N/16)
+    // the engine is currently prepared with. Message-thread readout/seam, like appliedFftIndex.
+    int getAppliedHopIndex() const noexcept { return appliedHopIndex; }
 
     // (task 32, reworked task 45) Read-only view of the `interpolationMode` choice, now the
     // per-partial Pitch Glide: 0 = Step, 1 = Hold (default), 2 = Glide, 3 = Smooth. The
@@ -145,6 +148,7 @@ private:
     std::atomic<float>* gainParam      = nullptr;
     std::atomic<float>* residualParam  = nullptr;
     std::atomic<float>* fftSizeParam     = nullptr;
+    std::atomic<float>* hopSizeParam     = nullptr;   // (task 46) N/64, N/32, N/16
     std::atomic<float>* interpolationModeParam = nullptr;
     std::atomic<float>* releaseParam     = nullptr;
     std::atomic<float>* pluckAmountParam = nullptr;   // (task 08) pluck depth
@@ -195,6 +199,7 @@ private:
     void timerCallback() override;
     juce::CriticalSection engineLock;   // excludes the audio thread while the engine is re-prepared
     int appliedFftIndex = -1;           // fftSize choice index the engine is currently prepared with
+    int appliedHopIndex = -1;           // (task 46) hopSize choice index the engine is currently prepared with
     bool prepared = false;
 
     static const juce::StringArray bankSizeChoices;

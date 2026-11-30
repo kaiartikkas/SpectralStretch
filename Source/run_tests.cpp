@@ -2168,6 +2168,65 @@ int main (int argc, char** argv)
         check (e3.getFFTSize() == 32768 && commitMs < 10.0,
                "FFT-size change: audio-thread stall (commit) is < 10 ms (was the full 67-69 ms)", buf);
     }
+    { // (task 46) Analysis hop divisor: Fine N/64 / Normal N/32 (the default) / Coarse N/16.
+      // The hop sets the reported latency (M + hop) and is applied through the same
+      // buildFftChange/commitFftChange path as an FFT-size change (a host PDC jump).
+        const int divisors[3] = { 64, 32, 16 };
+        const int fftSize = 2048;
+        const int M = fftSize / 2;
+        const size_t n = static_cast<size_t> (fs);   // 1 s tone
+        Audio toneIn; toneIn.fs = fs;
+        toneIn.l.assign (n, 0.0f); toneIn.r = toneIn.l;
+        for (size_t i = 0; i < n; ++i)
+            toneIn.l[i] = toneIn.r[i] = 0.5f * static_cast<float> (
+                std::sin (2.0 * kPi * 440.0 * static_cast<double> (i) / fs));
+        const ss::Params pp;
+        char hopBuf[200], renderBuf[200];
+        for (int d : divisors)
+        {
+            ss::SpectralEngine e;
+            e.prepare (fs, 2, fftSize, 30.0, d);
+            const int expHop = std::max (16, fftSize / d);
+            const int lat = e.getLatencySamples();
+            std::snprintf (hopBuf, sizeof hopBuf,
+                           "(N=%d divisor %d: hop %d [expected %d], latency %d [expected %d])",
+                           fftSize, d, e.getHopSize(), expHop, lat, M + expHop);
+            check (e.getHopDivisor() == d && e.getHopSize() == expHop && lat == M + expHop,
+                   "hop divisor: each choice sets hop = max(16, N/d) and latency = M + hop", hopBuf);
+
+            Audio w; w.fs = fs; w.l.assign (n, 0.0f); w.r.assign (n, 0.0f);
+            for (size_t i = 0; i < n + static_cast<size_t> (lat); ++i)
+            {
+                const float fr[2] = { i < n ? toneIn.l[i] : 0.0f, i < n ? toneIn.r[i] : 0.0f };
+                e.writeFrame (fr);
+                float out[2];
+                e.renderSample (pp, out);
+                if (i >= static_cast<size_t> (lat))
+                {
+                    w.l[i - static_cast<size_t> (lat)] = out[0];
+                    w.r[i - static_cast<size_t> (lat)] = out[1];
+                }
+            }
+            double snr, lev;
+            compare (toneIn, w, snr, lev, static_cast<size_t> (fs * 0.5));
+            std::snprintf (renderBuf, sizeof renderBuf,
+                           "(divisor %d: 440 Hz render SNR %.1f dB, level %+.2f dB)", d, snr, lev);
+            check (allFinite (w) && snr > 15.0 && std::fabs (lev) < 1.0,
+                   "hop divisor: each choice renders a finite, correct 440 Hz tone", renderBuf);
+        }
+
+        // A hop change is carried by the existing off-lock build / under-lock commit path.
+        ss::SpectralEngine e;
+        e.prepare (fs, 2, 2048, 30.0, 32);
+        e.buildFftChange (4096, 64);
+        e.commitFftChange();
+        std::snprintf (hopBuf, sizeof hopBuf,
+                       "(build+commit to N=4096 divisor 64: N %d, divisor %d, hop %d, latency %d)",
+                       e.getFFTSize(), e.getHopDivisor(), e.getHopSize(), e.getLatencySamples());
+        check (e.getFFTSize() == 4096 && e.getHopDivisor() == 64
+                   && e.getHopSize() == 64 && e.getLatencySamples() == 2048 + 64,
+               "hop divisor: buildFftChange/commitFftChange carry the divisor through a rebuild", hopBuf);
+    }
     { // fractional-speed broadband, phase-invariant (the saw probe added above).      // At speed != 1 the phase lock is intentionally released, so sample-aligned SNR is a
       // metric artifact. The saw's job is timbre: its 40-harmonic envelope must survive. This
       // replaces the old "compare against cubic/v4" proxy with an absolute, phase-invariant

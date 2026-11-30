@@ -246,6 +246,7 @@ Limiter (-10 dB) gives a dense, saturated spectral tone that still holds its pit
 |---|---|---|---|
 | **Bank** | How many sine partials the engine tracks. More is more detailed and more expensive; fewer is cheaper and more smeared. | 2 ... 512 | 512 |
 | **FFT** | The analysis window. Bigger hears finer frequency detail but responds more slowly and adds latency. **Auto** follows the sample rate (2048 at 44.1/48 kHz, 4096 at 88.2/96 kHz, 8192 at 192 kHz). | 1024, 2048, 4096, 8192, 16384, 32768, Auto | Auto |
+| **Hop** | How often the analysis runs inside the window. **Fine** (N/64) is the smoothest and has the shortest latency but costs the most CPU; **Normal** (N/32) is the original behaviour; **Coarse** (N/16) is lightest but has the longest latency. A change is a host latency (PDC) jump. | Fine (N/64) / Normal (N/32) / Coarse (N/16) | Normal (N/32) |
 | **Pitch Glide** | How the partials move in pitch *inside* each analysis hop. **Step** uses each hop's own measurement; **Hold** (the default) holds the average of the two bracketing measurements (the mid-hop value); **Glide** ramps linearly between them; **Smooth** follows a continuous cubic through the last three measurements. | Step / Hold / Glide / Smooth | Hold |
 | **Seed** | Fixes the randomness used by Spread and Phase Decorr, so the same settings always give the same result. Change it for a different "take". | 0 ... 999999 | 42 |
 
@@ -284,8 +285,9 @@ resynthesiser**:
   are all just playhead arithmetic. The host transport snaps the playhead to the latest
   input on start/locate and fades the wet path out while the host is paused or stopped
   (FREE RUN in OUTPUT turns that off and keeps the old continuous free-run).
-- **Analysis.** Per channel, a Hann-windowed STFT of 1024 to 32768 points (hop = N/32,
-  Auto picks 2048 at 44.1/48 kHz and doubles with the sample rate). Peaks are picked per
+- **Analysis.** Per channel, a Hann-windowed STFT of 1024 to 32768 points (hop = N/32 by
+  default; Hop offers N/64 / N/32 / N/16. Auto picks 2048 at 44.1/48 kHz and doubles with the
+  sample rate). Peaks are picked per
   frame, corrected for the window's leakage, and then *tracked* from hop to hop: each live
   partial carries a frequency, an amplitude and a phase, smoothed over time. Sub-20 Hz tones
   get a dedicated longer analysis window (about 0.17 s) at the small FFT sizes, because a
@@ -313,8 +315,8 @@ resynthesiser**:
   the committed golden floors in `tests/reconstruction-baseline.txt`; a change may raise a
   floor, never lower one. Structural invariants (channel swap, gain linearity, seed
   independence, true mono) and diagnostics (per-band SNR, AM envelope, gap/echo, IMD) run
-  alongside. The current suite is **174 PASS / 0 FAIL** in `engine_tests` plus
-  **590 `ok`** lines in `gui_tests` (3/3 `ctest`).
+  alongside. The current suite is **181 PASS / 0 FAIL** in `engine_tests` plus
+  **605 `ok`** lines in `gui_tests` (3/3 `ctest`).
 - **The fast path.** AVX2/FMA on x86-64, with a scalar fallback. It is built at `-O3` with
   `-ffp-contract=off` and **without** fast-math, so the optimised build reproduces the
   unoptimised one bit for bit and the golden floors stay meaningful.

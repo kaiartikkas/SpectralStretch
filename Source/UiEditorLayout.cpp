@@ -82,8 +82,11 @@ namespace
     const std::array<GroupDef, 9> kGroupDefs {{
         { "group_motion", "MOTION",
           { { "speed" }, { "pitch" } } },
+        // (task 46) Hop joins the Bank/FFT combo column: three 25 px combo cells still fit
+        // under this group's existing second-column height (Pitch Glide combo + Seed knob),
+        // so the fixed 658x305 zone and the card packing are unchanged.
         { "group_engine", "ENGINE",
-          { { "bankSize", "fftSize" }, { "interpolationMode", "seed" } } },
+          { { "bankSize", "fftSize", "hopSize" }, { "interpolationMode", "seed" } } },
         { "group_comb", "COMB",
           { { "combSweep" }, { "combNotches" }, { "combRate" } } },
 

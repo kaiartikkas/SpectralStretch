@@ -145,7 +145,7 @@ prints `max|diff vs v4|` for a manual A/B; ctest does not.
 (exit code of the `engine_tests` test). `KNOWN-ISSUE` lines (`checkKnown`) are documented,
 task-owned engine limitations: they print but never fail the suite, and the owning brief must
 promote them to real `check`s (passing) when the limitation is resolved. Observed state
-(oracle v2.1 + tasks 11/12/05b/05/07/08/10/18/37/45): **174 PASS, 0 FAIL, 0 KNOWN-ISSUE**,
+(oracle v2.1 + tasks 11/12/05b/05/07/08/10/18/37/45/46): **181 PASS, 0 FAIL, 0 KNOWN-ISSUE**,
 `ctest` 3/3 in **~26 s** on this machine (engine battery ~10.8 s + vst3smoke 0.13 s + gui_tests ~15.2 s; it was
 ~36 s before task 10's -O3 build, so the wall time also follows the build flags — it is
 machine-dependent, not a contract) — task 11
@@ -226,8 +226,9 @@ plus one ring sample per channel.
 
 ## 3. Per-hop pipeline walkthrough
 
-Per channel, each hop (`hop = max(16, N/32)` samples; at the default N = 2048: hop 64,
-latency `M + hop` = 1088):
+Per channel, each hop (`hop = max(16, N/hopDivisor)` samples, where the task-46 divisor is
+64/32/16 and defaults to 32; at the default N = 2048: hop 64, latency `M + hop` = 1088; Fine
+N/64 gives hop 32 / latency 1056, Coarse N/16 gives hop 128 / latency 1152):
 
 1. **Frame + FFT** — `analyseAndPrepare` loads a centred periodic-Hann frame of length N via
    `loadFrameN`, runs `RealFFT::forward`, forms power `P[k]`. The analysis centre is
@@ -852,6 +853,7 @@ asserts the expected behaviour.
 | `freeRunning` (bool, plugin-only; task 30) | **false** = follow the host transport: start/locate snaps the engine playhead to `writeCount-1-latency`, pause/stop fades only the wet path to silence over 50 ms; **true** = ignore the transport and keep the old continuous free-run (defaults are the transport-follow path, but a missing playhead is also free-run) | `processBlock` (`PluginProcessor.cpp`): `getPlayHead()->getPosition()` + start/locate detection; `engine.resetSynth()` for the snap; `wetGateSmoothed` ramp on the wet mix only | `gui_tests` §11 (task 30) mock `AudioPlayHead`: start/locate snap within a sample, pause fade to < 1e-5 within ~150 ms, restart restores, `freeRunning=true` ignores events, default false, null playhead free-runs; the engine oracle stays host-free |
 | `interpolation` (`enum Interp`) | `cubic` (= v4 behaviour) | `loadFrameN` (`EngineCore.cpp`); also `shortBandPower` (`Analysis.cpp`). **Not user-facing since task 45**: the plugin always passes `cubic`; the offline tests keep the enum | §3 "linear… runs", "stepped runs / differs / == at 100%" |
 | `pitchGlide` (`enum PitchGlide`) | `hold` (today's partial motion; control index 1) | `updateRotors` step 8 (`Partials.cpp`) + the sub-block boundary install in `renderSample` (`EngineCore.cpp`) | §3h four-mode instantaneous-frequency gate: Step/Hold plateaus, Linear/Cubic continuous, Cubic continuous slope, equal means |
+| `hopSize` (choice: Fine `N/64` / Normal `N/32` / Coarse `N/16`; task 46) | index 1 = **Normal `N/32`**, exactly the pre-task-46 `kHopDivisor` (golden baseline unchanged) | plugin maps the choice to `prepare(..., hopDivisor)`; `allocate` sets `hop = max(16, N/divisor)` and `latency = M + hop`; `timerCallback` rebuilds on a change through `buildFftChange`/`commitFftChange` | §7 hop-divisor checks (per divisor: hop and latency, 1 s tone finite/correct level; build+commit carries the divisor); §1/§1b default rows and the golden file unchanged |
 | engine `setBankSize` | 512 (`kMaxPartials`) | `pickPeaks` step 3 + `trackPartials` slot limit | §6 slot budget (bank 6); §7 sample benchmark (banks 32/64/128/256/512) |
 | engine `setResidual` | 0.0 (exact no-op: early return, bit-identical default) | `updateNoise` step 9 (measured residual, amplitude `√residual`; task 12: follows pitch/formant with an energy match; task 05b: gated per bin) + `applySpectralGate` (1−residual) compensation | §3 "spectral gate with residual 50%"; §7 sample benchmark (512 never worse, 32 +7.5 dB, CPU/SNR crossover) + task-12 transform checks |
 | engine `setSeed` | 42 | `detune` table (`setSeed`) + per-channel `phaseRng` (`allocate`) | §4 (a) "deterministic (same seed → bit-identical wet)" |
@@ -895,6 +897,18 @@ the old `interpolationMode` choice as the per-partial **Pitch Glide**: its items
 alone render identically). The analysis-frame resampling is no longer user-facing (the
 plugin always passes `Interp::cubic`), and the spectrograph no longer reads the parameter:
 its trace is always cubic (`getInterpolationModeIndex()` is a legacy read-only view).
+**Hop size (task 46):** `hopSize` is "Hop Size" choice `Fine (N/64)` / `Normal (N/32)` /
+`Coarse (N/16)`, default index 1 = Normal. It is block-rate (like `fftSize`) and maps to the
+engine's `prepare(..., hopDivisor)`; the engine keeps `kHopDivisor = 32` as its default. The
+hop sets the analysis cadence and CPU, the reported latency `M + hop`, the per-hop ramps, the
+comb phase step, the partial tap stride (`round(hopRate/250)`, always >= 1) and the low-band
+update cadence. A hop change is therefore a **host PDC jump exactly like an FFT-size change**
+and is applied by the same message-thread `timerCallback` path: build off-lock, commit under
+`engineLock`, then `setLatencySamples(engine.getLatencySamples())` — never inside
+`processBlock`. At the default `N/32` every existing render and the golden baseline are
+bit-identical (the divisor is the old constant). Fine doubles the analysis/tap rate (shorter
+latency, more CPU) and scales the low-band update interval down to keep the same wall-clock
+cadence; Coarse halves the rate (longer latency, lighter CPU) and scales it up.
 All parameter changes are smoothed before reaching the engine — 20 ms (`kSmoothSeconds`)
 for every value except `enabled`, which uses a 15 ms fade (`kEnableFadeSeconds`);
 `mix`/`gain`/`enabled` live only in the plugin (dry is `engine.delayedDry`, delayed by
@@ -925,7 +939,7 @@ from small UI modules and adds no engine code:
 * **Controls.** Every APVTS parameter has exactly one bound control and
   `setComponentID(paramID)` on it. Continuous parameters (including **Phase
   Decorrelation**, **Residual** and **Release**) are `Slider`s with a rotary style and no
-  text box; Bank Size / FFT Size / Pitch Glide / Pluck Curve are `ComboBox`es populated
+  text box; Bank Size / FFT Size / Hop Size / Pitch Glide / Pluck Curve are `ComboBox`es populated
   from the choice parameter and bound with `ComboBoxAttachment`; `enabled` and
   `freeRunning` (task 30) are `ToggleButton`s with `ButtonAttachment`, placed inside
   OUTPUT (not the header); a toggle carries its own button text, so it has no separate
@@ -962,7 +976,7 @@ from small UI modules and adds no engine code:
   for context: COMB shows `Sweep / Notches / Rate`, BLUR `Amount / Width / Tension`,
   SPECTRAL `Cutoff / Balance / Tilt / Limiter`, TONAL `Formant / Refractor / Release /
   Pluck / Curve`, CLONE `Amount / Shift / Spread`, TEXTURE `Residual / Phase Decorr`,
-  ENGINE `Bank / FFT / Pitch Glide / Seed`, OUTPUT `Enabled / Mix / Gain / Free Run`; the tooltips keep the
+  ENGINE `Bank / FFT / Hop / Pitch Glide / Seed`, OUTPUT `Enabled / Mix / Gain / Free Run`; the tooltips keep the
   full parameter names. The combos keep their full choice strings (`Plucked 1/h`,
   `Bloom linear`, `Step (per hop)`, `Smooth (cubic)`, …).
 * **Units and tooltips (task 19).** The value line uses the parameter's own
@@ -1918,7 +1932,12 @@ plugin (VST3 + Standalone) builds clean.
   (~`kWindowSeconds` = 0.0426 s) constant in time, so N scales with the rate (order 8–13,
   i.e. 256–8192): **44.1/48 kHz → 2048, 88.2/96 kHz → 4096, 176.4/192 kHz → 8192**.
   `prepare(..., fftSize)` with `fftSize ≤ 0` means "Auto"; the plugin's default choice is
-  Auto. `hop = max(16, N/32)`, `latency = M + hop`.
+  Auto. **(task 46)** `prepare` also takes `hopDivisor` (default `kHopDivisor = 32`, so every
+  existing render is unchanged): `hop = max(16, N/hopDivisor)`, `latency = M + hop`. The UI
+  choice is Fine N/64 / Normal N/32 / Coarse N/16. Fine doubles the analysis and tap rate and
+  shortens the latency (at N = 2048: hop 32 / latency 1056) at more CPU; Coarse halves it
+  (hop 128 / latency 1152) at less CPU. The low-band update cadence is kept at the same
+  wall-clock interval by scaling its hop count with the divisor (16 hops at N/32).
   **(task 05b) explicit 16384/32768 are now selectable** (`allocate` snaps to a power of two
   in [256, 32768]; 32768 is the reference SpectralSuite's maximum stable size — above it that
   engine reduces the overlap to 2 and marks the size unstable, so it is not offered). Auto is
@@ -1956,8 +1975,10 @@ plugin (VST3 + Standalone) builds clean.
     A plain `prepare()` would zero the write count and go silent (the Phase-4 trap the
     reprepare test guards against).
 * In the plugin this is **deferred to the message thread**: `processBlock` never re-prepares;
-  a 50 ms timer (`timerCallback`) polls the `fftSize` parameter and, when the index changed,
-  builds off-lock and then commits under `engineLock`, and updates the reported latency.
+  a 50 ms timer (`timerCallback`) polls the `fftSize` **and `hopSize`** parameters and, when
+  either applied index changed, builds off-lock and then commits under `engineLock`, and
+  updates the reported latency. A hop change is a host PDC jump (latency = M + hop), exactly
+  like an FFT-size change.
   `processBlock` itself still holds `engineLock` for the whole rendered block (so a commit
   waits for at most one block, and the audio thread is never blocked by the build).
 * **`loadFrameN`** (also the frame loader for the short window and every window size) reads
@@ -3375,9 +3396,9 @@ that size (~0.2–0.5 s @ 48 kHz for a 2–4 s signal), not ~20 s.
   `-Wfloat-equal` pragma, declared outside the `#if defined(__GNUC__)` guard so the
   declarations are always visible. (task 36) The test tool's bit-exact determinism checks
   go through one documented `bitIdentical()` helper instead of raw `== 0.0` literals.
-* **Test-suite timing (machine-dependent, and it follows the build flags):** after task 45
-  ctest is **~34 s** on this machine (engine battery **174 PASS** / 0 FAIL /
-  0 KNOWN-ISSUE, ~10.8 s; `vst3smoke` ~0.14 s; `gui_tests` ~15.2 s / **590 ok**). At the old -O0
+* **Test-suite timing (machine-dependent, and it follows the build flags):** after task 46
+  ctest is **~27 s** on this machine (engine battery **181 PASS** / 0 FAIL /
+  0 KNOWN-ISSUE, ~10.9 s; `vst3smoke` ~0.14 s; `gui_tests` ~15.4 s / **605 ok**). At the old -O0
   build it was ~36 s. Re-measure rather than quoting these elsewhere.
 
 ## 10. Build & run quick reference

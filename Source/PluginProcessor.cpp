@@ -39,6 +39,16 @@ namespace
         return (index >= 0 && index < kFftChoiceCount) ? kFftSizes[index] : 0;
     }
 
+    // (task 46) Hop divisor choice: Fine N/64, Normal N/32 (the engine default), Coarse N/16.
+    constexpr int kHopDivisors[] = { 64, 32, 16 };
+    constexpr int kHopChoiceCount = static_cast<int> (sizeof (kHopDivisors) / sizeof (kHopDivisors[0]));
+
+    inline int hopDivisorForIndex (int index)
+    {
+        return (index >= 0 && index < kHopChoiceCount) ? kHopDivisors[index]
+                                                        : ss::SpectralEngine::kHopDivisor;
+    }
+
     // (task 19) Display-only value formatting. These lambdas only feed
     // AudioProcessorParameter::getText()/getCurrentValueAsText(); they never
     // touch the value, range, default, or the engine. Trailing zeros are
@@ -126,6 +136,7 @@ SpectralStretchAudioProcessor::SpectralStretchAudioProcessor()
     gainParam      = apvts.getRawParameterValue ("gain");
     residualParam  = apvts.getRawParameterValue ("residual");
     fftSizeParam     = apvts.getRawParameterValue ("fftSize");
+    hopSizeParam     = apvts.getRawParameterValue ("hopSize");
     interpolationModeParam   = apvts.getRawParameterValue ("interpolationMode");
     releaseParam     = apvts.getRawParameterValue ("release");
     pluckAmountParam = apvts.getRawParameterValue ("pluckAmount");
@@ -234,6 +245,14 @@ juce::AudioProcessorValueTreeState::ParameterLayout SpectralStretchAudioProcesso
     params.push_back (std::make_unique<juce::AudioParameterChoice> (
         juce::ParameterID { "fftSize", 1 }, "FFT Size",
         juce::StringArray { "1024", "2048", "4096", "8192", "Auto", "16384", "32768" }, 4));
+
+    // (task 46) Analysis hop divisor. Normal (N/32) is index 1 and is exactly the pre-task-46
+    // hop, so the default render and the golden baseline are unchanged. Fine analyses twice
+    // as often (shorter latency, more CPU); Coarse half as often. A change is a host PDC jump
+    // (latency = M + hop), applied by the message-thread timer like an FFT-size change.
+    params.push_back (std::make_unique<juce::AudioParameterChoice> (
+        juce::ParameterID { "hopSize", 1 }, "Hop Size",
+        juce::StringArray { "Fine (N/64)", "Normal (N/32)", "Coarse (N/16)" }, 1));
 
     // (task 45) The ID stays `interpolationMode` for preset compatibility, but the control is
     // now the per-partial PITCH GLIDE. Index 1 is the pre-task-45 behaviour ("each hop holds
@@ -384,6 +403,7 @@ juce::String SpectralStretchAudioProcessor::getParameterTooltip (const juce::Str
     if (parameterID == "sineLimiterThreshold")   return "Sine limiter depth in dB; 0 dB = off, deeper flattens partials within a band.";
     if (parameterID == "bankSize")               return "Number of sine partials (bank size).";
     if (parameterID == "fftSize")                return "Analysis FFT size (Auto follows the sample rate).";
+    if (parameterID == "hopSize")                return "Analysis hop divisor: Fine N/64 (smoothest motion, shortest PDC, most CPU), Normal N/32 (default), Coarse N/16 (longest PDC, lightest CPU).";
     if (parameterID == "interpolationMode")      return "Pitch glide between analysis hops: Step (per hop) = each hop uses its own measurement; Hold (hop midpoint) = each hop holds the average of the two bracketing measurements (the mid-hop value); Glide (linear) = linear ramp between them; Smooth (cubic) = C1 cubic through the last three measurements.";
     if (parameterID == "seed")                   return "Determinism seed for clone spread and decorrelation.";
     if (parameterID == "freeRunning")            return "Ignore the host transport and free-run through the input history (default off).";
@@ -399,14 +419,18 @@ void SpectralStretchAudioProcessor::prepareToPlay (double sampleRate, int)
 
     const int fftIndex = static_cast<int> (fftSizeParam->load() + 0.5f);
     const int fftSize = fftSizeForIndex (fftIndex);   // 0 == "Auto"
+    const int hopIndex = juce::jlimit (0, kHopChoiceCount - 1,
+                                       static_cast<int> (hopSizeParam->load() + 0.5f));
     {
         juce::ScopedLock lock (engineLock);
         preparedSampleRate = sampleRate;
-        engine.prepare (sampleRate, preparedChannels, fftSize, kEngineMaxZoneSeconds);
+        engine.prepare (sampleRate, preparedChannels, fftSize, kEngineMaxZoneSeconds,
+                        hopDivisorForIndex (hopIndex));
         partialFrameCursor = 0;
         partialEpochSeen = 0;
     }
     appliedFftIndex = juce::jlimit (0, kFftChoiceCount - 1, fftIndex);
+    appliedHopIndex = hopIndex;
     setLatencySamples (engine.getLatencySamples());
     prepared = true;
     startTimer (50);   // message-thread watch for mid-playback FFT-size changes
@@ -490,7 +514,16 @@ void SpectralStretchAudioProcessor::timerCallback()
         return;
 
     const int index = static_cast<int> (fftSizeParam->load() + 0.5f);
-    if (index < 0 || index >= kFftChoiceCount || index == appliedFftIndex)
+    if (index < 0 || index >= kFftChoiceCount)
+        return;
+    const int hopIndex = juce::jlimit (0, kHopChoiceCount - 1,
+                                       static_cast<int> (hopSizeParam->load() + 0.5f));
+
+    // (task 46) Rebuild when the APPLIED FFT size OR hop divisor differs from the parameters.
+    // A hop change is a host PDC jump exactly like an FFT-size change (latency = M + hop).
+    const bool fftChanged = index != appliedFftIndex;
+    const bool hopChanged = hopIndex != appliedHopIndex;
+    if (! fftChanged && ! hopChanged)
         return;
 
     const int fftSize = fftSizeForIndex (index);   // 0 == "Auto"
@@ -500,12 +533,14 @@ void SpectralStretchAudioProcessor::timerCallback()
     const int bankSize = 2 << juce::jlimit (0, 8, static_cast<int> (bankSizeParam->load() + 0.5f));
     const float residual = residualParam->load() * 0.01f;
     const int seed = static_cast<int> (seedParam->load() + 0.5f);
-    engine.buildFftChange (fftSize, bankSize, residual, seed);   // message thread, no audio lock
+    engine.buildFftChange (fftSize, bankSize, residual, seed,
+                           hopDivisorForIndex (hopIndex));   // message thread, no audio lock
     {
         juce::ScopedLock lock (engineLock);
         engine.commitFftChange();                  // brief critical section: the only pause
     }
     appliedFftIndex = index;
+    appliedHopIndex = hopIndex;
     setLatencySamples (engine.getLatencySamples());
 }
 

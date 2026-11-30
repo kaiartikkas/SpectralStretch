@@ -218,7 +218,10 @@ public:
     static constexpr int    kPitchGlideSegments = 8;
     static constexpr int    kMaxChannels   = 2;
     static constexpr double kWindowSeconds = 0.0426;  // long analysis window (frequency resolution)
-    static constexpr int    kHopDivisor    = 32;      // hop = window / 32 (smoother amplitude ramps)
+    static constexpr int    kHopDivisor    = 32;      // (task 46) default hop = window / 32
+    // (task 46) The analysis hop is a divisor choice: Fine N/64, Normal N/32 (the default above,
+    // so existing renders are bit-identical), Coarse N/16. It drives the analysis cadence, CPU,
+    // the reported latency (M + hop), the tap stride and the low-band update cadence.
     static constexpr double kShortSeconds  = 0.0053;  // short analysis window (time resolution)
     static constexpr float  kEnvDeadDb     = 0.25f;   // short/long energy mismatch ignored below this (hysteresis)
     static constexpr float  kEnvMaxBoostDb = 15.0f;   // max boost applied on a detected attack
@@ -308,7 +311,10 @@ public:
     static constexpr float  kCombRefHz = 311.0f;
 
     // ------------------------------------------------------------------ setup
-    void prepare (double sampleRate, int numChannels, int fftSize, double maxZoneSeconds = 30.0);
+    // (task 46) hopDivisor is 64 (Fine), 32 (Normal, the default) or 16 (Coarse). The default
+    // keeps the pre-task-46 hop exactly: hop = max(16, N / kHopDivisor), latency = M + hop.
+    void prepare (double sampleRate, int numChannels, int fftSize, double maxZoneSeconds = 30.0,
+                  int hopDivisor = kHopDivisor);
 
     // Re-select the FFT size mid-playback WITHOUT wiping the input history or losing the
     // playhead (a plain prepare() would zero writeCount and recreate the channel buffers).
@@ -330,8 +336,13 @@ public:
     // otherwise writes from the audio thread (bank size / residual / seed), so building
     // off-lock never reads a field the audio thread is writing; the 1-argument form uses the
     // engine's own current settings (single-threaded callers only).
+    // (task 46) buildFftChange also carries the hop divisor: a hop change is applied through
+    // the same off-lock build / under-lock commit path as an FFT-size change (and, like it, is
+    // a host PDC jump because latency = M + hop changes).
     void buildFftChange (int fftSize);
+    void buildFftChange (int fftSize, int hopDivisor);
     void buildFftChange (int fftSize, int newBankSize, float newResidual, int newSeed);
+    void buildFftChange (int fftSize, int newBankSize, float newResidual, int newSeed, int hopDivisor);
     void commitFftChange();
     bool hasPendingFftChange() const noexcept { return pending != nullptr; }
 
@@ -353,6 +364,7 @@ public:
     int getLatencySamples() const noexcept { return latency; }
     int getFFTSize() const noexcept { return N; }
     int getHopSize() const noexcept { return hop; }
+    int getHopDivisor() const noexcept { return hopDivisor; }   // (task 46) 64 / 32 / 16
     // (task 23 addendum) Pure reads of the analysis playhead for the UI: the processor tags
     // each wet sample with the engine's ACTUAL analysis position instead of mirroring it (the
     // mirror drifts and is not reset by resetSynth(), e.g. after a mid-playback FFT change).
@@ -566,6 +578,7 @@ private:
     double fs = 48000.0;
     int nCh = 2;
     int N = 2048, M = 1024, hop = 64, latency = 1088;
+    int hopDivisor = kHopDivisor;   // (task 46) active analysis hop divisor (64 / 32 / 16)
     float binHz = 23.4375f;
     int kLo = 1, kHi = 1000;
     // (task 33) The step-5 frame-energy reference keeps its original 20 Hz low bound even
@@ -620,6 +633,9 @@ private:
     std::vector<uint8_t> pkLow;
 
     // (task 33) optional sub-cut low-band analyser (see prepareLowBand/LowBand.cpp)
+    // (task 46) The update cadence is kept at a constant TIME (kLowBandUpdateHops hops at the
+    // default divisor): Fine analyses twice as often, Coarse half as often in hops.
+    int lowUpdateHops = kLowBandUpdateHops;
     int lowN = 0, lowM = 0;
     float lowBinHz = 0.0f;
     int lowKLo = 1, lowKHi = 0;
