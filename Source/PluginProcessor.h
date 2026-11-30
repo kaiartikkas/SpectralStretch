@@ -54,9 +54,9 @@ public:
     int getEngineLatencySamples() const;   // engine.getLatencySamples()
     int getBankSize() const;               // configured partial count (2..512, the `bankSize` choice)
 
-    // (task 32) The engine's frame-interpolation choice, 0 = Linear, 1 = Cubic,
-    // 2 = Off (stepped). DISPLAY-ONLY reads use it to draw the spectrograph
-    // trace with the same interpolation; nothing writes the parameter.
+    // (task 32, reworked task 45) Read-only view of the `interpolationMode` choice, now the
+    // per-partial Pitch Glide: 0 = Step, 1 = Hold (default), 2 = Glide, 3 = Smooth. The
+    // spectrograph always draws cubic and no longer reads this; nothing writes the parameter.
     int getInterpolationModeIndex() const;
 
     // (task 19) One-line ASCII tooltip for a parameter ID (display metadata

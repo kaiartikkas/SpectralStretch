@@ -102,9 +102,9 @@ Three things worth knowing before you touch anything:
   flat treads when the tap arrives in a host-block batch. Successive columns
   are joined into **continuously connected traces** only for the **same partial**: a birth
   starts a new line and a death ends it, so a partial starting or stopping (an amen break at
-  2 % speed) is an honest gap, never a vertical bar. The connection follows the engine's
-  **Interp** setting: **Linear** draws straight chords, **Cubic** a smooth Catmull-Rom curve,
-  and **Off (stepped)** holds each value (no diagonal join). The frequency axis starts at
+  2 % speed) is an honest gap, never a vertical bar. The connection is always a smooth
+  Catmull-Rom curve (it no longer follows an audio setting; the old **Interp** control is now
+  the partial **Pitch Glide**). The frequency axis starts at
   **5 Hz** (was 20 Hz), so sub-20 Hz content is visible; a steady 10 Hz tone is a steady line
   just above the floor, not an intermittent block at the bottom edge. The engine tracks such
   a tone with a dedicated longer analysis window, so it is a real partial even at Auto.
@@ -246,7 +246,7 @@ Limiter (-10 dB) gives a dense, saturated spectral tone that still holds its pit
 |---|---|---|---|
 | **Bank** | How many sine partials the engine tracks. More is more detailed and more expensive; fewer is cheaper and more smeared. | 2 ... 512 | 512 |
 | **FFT** | The analysis window. Bigger hears finer frequency detail but responds more slowly and adds latency. **Auto** follows the sample rate (2048 at 44.1/48 kHz, 4096 at 88.2/96 kHz, 8192 at 192 kHz). | 1024, 2048, 4096, 8192, 16384, 32768, Auto | Auto |
-| **Interp** | How analysis frames are interpolated between hops: **Linear**, **Cubic** (the default) or **Off (stepped)**. | Linear / Cubic / Off (stepped) | Cubic |
+| **Pitch Glide** | How the partials move in pitch *inside* each analysis hop. **Step** uses each hop's own measurement; **Hold** (the default) holds the average of the two bracketing measurements (the mid-hop value); **Glide** ramps linearly between them; **Smooth** follows a continuous cubic through the last three measurements. | Step / Hold / Glide / Smooth | Hold |
 | **Seed** | Fixes the randomness used by Spread and Phase Decorr, so the same settings always give the same result. Change it for a different "take". | 0 ... 999999 | 42 |
 
 ### OUTPUT
@@ -313,8 +313,8 @@ resynthesiser**:
   the committed golden floors in `tests/reconstruction-baseline.txt`; a change may raise a
   floor, never lower one. Structural invariants (channel swap, gain linearity, seed
   independence, true mono) and diagnostics (per-band SNR, AM envelope, gap/echo, IMD) run
-  alongside. The current suite is **167 PASS / 0 FAIL** in `engine_tests` plus
-  **586 `ok`** lines in `gui_tests` (3/3 `ctest`).
+  alongside. The current suite is **174 PASS / 0 FAIL** in `engine_tests` plus
+  **590 `ok`** lines in `gui_tests` (3/3 `ctest`).
 - **The fast path.** AVX2/FMA on x86-64, with a scalar fallback. It is built at `-O3` with
   `-ffp-contract=off` and **without** fast-math, so the optimised build reproduces the
   unoptimised one bit for bit and the golden floors stay meaningful.

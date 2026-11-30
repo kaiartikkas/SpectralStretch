@@ -336,14 +336,11 @@ void UiSpectrograph::nudgeSpeed (int delta)
 
 void UiSpectrograph::syncTraceInterpolation()
 {
-    // (task 32) Read the engine's interpolation choice (display only). A
-    // change re-renders the stored history, exactly like tilt/axis/speed.
-    const int mode = proc.getInterpolationModeIndex();
-    if (mode == traceInterp)
-        return;
-    traceInterp = mode;
-    requestRerender();
-    repaint();
+    // (task 45) The connector is always cubic (Catmull-Rom through the neighbouring
+    // points). The `interpolationMode` APVTS entry is now the per-partial Pitch Glide and
+    // must not touch the display, so this no longer reads any parameter and never
+    // re-renders. Kept as a named invariant for the tests and the call sites.
+    traceInterp = 1;
 }
 
 void UiSpectrograph::paint (juce::Graphics& g)

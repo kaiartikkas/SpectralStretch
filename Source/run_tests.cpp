@@ -10,6 +10,8 @@
 //                                      3. sanity checks of the artistic controls
 //                                      3b. fractional-speed stationary tone + phase-invariant probes
 //                                      3c. reverse-playback symmetry (1.0x vs -100%, output reversed)
+//                                      3g. pitch modulation: zero-crossing clicks + renderFreq view
+//                                      3h. pitch glide modes: Step/Hold/Glide/Smooth wet frequency
 //                                      4-6. phase decorrelation / formant / harmonic cloning
 //                                      7. real-material benchmark (task 05a): tests/data/prog-amen-8a.wav,
 //                                         residual 0 vs 1 at bank 512 / low bank, plus the CPU/SNR
@@ -168,6 +170,7 @@ namespace
         float blurAmount = 0.0f, blurTension = 0.0f;           // (task 07) 0 = off / symmetric
         int   blurWidth = 2;                                   // (task 07) 1..8
         ss::Interp interp = ss::Interp::cubic;                 // default = v4 behaviour
+        ss::PitchGlide glide = ss::PitchGlide::hold;           // (task 45) default = today's partial motion
     };
 
     // Renders `in` through an engine (v4 or v5). Returns the wet signal aligned with the input.
@@ -225,6 +228,7 @@ namespace
             p.blurWidth = rs.blurWidth;
             p.blurTension = rs.blurTension;
             p.interpolation = rs.interp;
+            p.pitchGlide = rs.glide;
             e.renderSample (p, w);
         });
     }
@@ -261,6 +265,7 @@ namespace
         p.blurWidth = s.blurWidth;
         p.blurTension = s.blurTension;
         p.interpolation = s.interp;
+        p.pitchGlide = s.glide;
 
         const size_t lat = static_cast<size_t> (e.getLatencySamples());
         const size_t n = in.l.size(), total = n + lat;
@@ -325,7 +330,8 @@ namespace
             if (s.combNotches != o.s.combNotches) return s.combNotches < o.s.combNotches;
             if (s.blurWidth != o.s.blurWidth) return s.blurWidth < o.s.blurWidth;
             if (s.pluckCurve != o.s.pluckCurve) return s.pluckCurve < o.s.pluckCurve;
-            return static_cast<int> (s.interp) < static_cast<int> (o.s.interp);
+            if (s.interp != o.s.interp) return static_cast<int> (s.interp) < static_cast<int> (o.s.interp);
+            return static_cast<int> (s.glide) < static_cast<int> (o.s.glide);
         }
     };
 
@@ -984,6 +990,7 @@ namespace
         p.blurWidth = s.blurWidth;
         p.blurTension = s.blurTension;
         p.interpolation = s.interp;
+        p.pitchGlide = s.glide;
         const size_t lat = static_cast<size_t> (e.getLatencySamples());
         const size_t n = in.l.size();
         wet.fs = in.fs; wet.l.assign (n, 0.0f); wet.r.assign (n, 0.0f);
@@ -3287,6 +3294,208 @@ int main (int argc, char** argv)
                  && std::fabs (meas - 440.0) < 0.03 * 440.0,
                "spectrum view: renderFreq follows +12 st (880 Hz) while freq stays the measured 440 Hz",
                cbuf);
+    }
+
+    // ---- 3h. task 45: per-partial pitch glide modes --------------------------------------
+    // A slow vibrato (440 Hz, +/-6 st at 2 Hz) is rendered in each of the four Pitch Glide
+    // modes. The wet's instantaneous frequency is measured at sub-hop resolution from the
+    // analytic signal (FFT Hilbert transform, phase unwrap, phase increment over each
+    // 1/8-hop sub-block). Step/Hold are constant inside a hop; Linear/Cubic ramp, and Cubic
+    // additionally has a continuous slope across hop boundaries. All four integrate to the
+    // same mean frequency.
+    std::printf ("\n== 3h. pitch glide modes (task 45) ==\n");
+    {
+        const size_t n = static_cast<size_t> (fs * 4.0);
+        Audio vib; vib.fs = fs; vib.l.assign (n, 0.0f); vib.r.assign (n, 0.0f);
+        for (size_t i = 0; i < n; ++i)
+            vib.l[i] = vib.r[i] = static_cast<float> (0.5 * std::sin (2.0 * kPi * 440.0
+                                                                     * static_cast<double> (i) / fs));
+
+        // Render one mode. The engine is the same for all four; only Params::pitchGlide changes.
+        auto renderMode = [&] (ss::PitchGlide mode, Audio& wet)
+        {
+            ss::SpectralEngine e;
+            e.prepare (fs, 2, 32768);   // hop 1024: a sub-hop slope change is resolvable at 2 Hz
+            e.setBankSize (512);
+            e.setResidual (0.0f);
+            const size_t lat = static_cast<size_t> (e.getLatencySamples());
+            wet.fs = fs; wet.l.assign (n, 0.0f); wet.r.assign (n, 0.0f);
+            for (size_t i = 0; i < n + lat; ++i)
+            {
+                const float fr[2] = { i < n ? vib.l[i] : 0.0f, i < n ? vib.r[i] : 0.0f };
+                e.writeFrame (fr);
+                if (i == 0) e.resetSynth();
+                ss::Params p;
+                // A slow +/-6 st, 2 Hz pitch vibrato. Unlike an input-frequency vibrato, this
+                // releases the hard phase lock (|pitch| > 0.02 st) for almost the whole cycle,
+                // so Step/Hold really render their own per-hop measurement instead of both
+                // being pulled onto the measured hop-average by the lock.
+                p.pitchSemis = 6.0f * static_cast<float> (std::sin (2.0 * kPi * 2.0
+                                                                    * static_cast<double> (i) / fs));
+                p.pitchGlide = mode;
+                float w[2];
+                e.renderSample (p, w);
+                if (i >= lat) { wet.l[i - lat] = w[0]; wet.r[i - lat] = w[1]; }
+            }
+        };
+
+        // Analytic-signal phase -> mean frequency over each 1/S hop sub-block.
+        auto segmentFreqs = [&] (const Audio& wet, int hop, int S, std::vector<double>& out)
+        {
+            const size_t len = wet.l.size();
+            int order = 8;
+            while ((1 << order) < static_cast<int> (len)) ++order;
+            ss::RealFFT fft; fft.init (order);
+            const int N = fft.size(), M = N / 2;
+            std::vector<float> x (static_cast<size_t> (N), 0.0f);
+            std::vector<float> re (static_cast<size_t> (M + 1)), im (static_cast<size_t> (M + 1));
+            std::vector<float> hr (static_cast<size_t> (M + 1)), hi (static_cast<size_t> (M + 1));
+            std::vector<float> hil (static_cast<size_t> (N), 0.0f);
+            for (size_t i = 0; i < len; ++i) x[i] = wet.l[i];
+            fft.forward (x.data(), re.data(), im.data());
+            // H[k] = -i X[k] for k > 0 (the Hilbert transform's half spectrum).
+            hr[0] = hi[0] = 0.0f;
+            hr[static_cast<size_t> (M)] = hi[static_cast<size_t> (M)] = 0.0f;
+            for (int k = 1; k < M; ++k)
+            {
+                hr[static_cast<size_t> (k)] = im[static_cast<size_t> (k)];
+                hi[static_cast<size_t> (k)] = -re[static_cast<size_t> (k)];
+            }
+            fft.inverse (hr.data(), hi.data(), hil.data());
+
+            std::vector<double> ph (len, 0.0);
+            double prev = std::atan2 (static_cast<double> (hil[0]), static_cast<double> (x[0]));
+            double unwrapped = prev;
+            ph[0] = unwrapped;
+            for (size_t i = 1; i < len; ++i)
+            {
+                const double a = std::atan2 (static_cast<double> (hil[i]), static_cast<double> (x[i]));
+                double d = a - prev;
+                while (d > kPi) d -= 2.0 * kPi;
+                while (d < -kPi) d += 2.0 * kPi;
+                unwrapped += d;
+                ph[i] = unwrapped;
+                prev = a;
+            }
+
+            // The wet is delayed by `latency`, which for this engine is M + hop (a whole
+            // number of hops), so hop boundaries land on multiples of `hop` in wet time.
+            const size_t skip = static_cast<size_t> (fs * 0.25 / static_cast<double> (hop))
+                              * static_cast<size_t> (hop);
+            const size_t end = len > skip ? len - skip : skip;
+            out.clear();
+            for (size_t start = skip; start + static_cast<size_t> (hop) <= end;
+                 start += static_cast<size_t> (hop))
+                for (int k = 0; k < S; ++k)
+                {
+                    const size_t j0 = start + static_cast<size_t> (k) * static_cast<size_t> (hop) / static_cast<size_t> (S);
+                    const size_t j1 = start + static_cast<size_t> (k + 1) * static_cast<size_t> (hop) / static_cast<size_t> (S);
+                    out.push_back ((ph[j1] - ph[j0]) * fs
+                                   / (2.0 * kPi * static_cast<double> (j1 - j0)));
+                }
+        };
+
+        const ss::PitchGlide modes[4] = { ss::PitchGlide::step, ss::PitchGlide::hold,
+                                          ss::PitchGlide::linear, ss::PitchGlide::cubic };
+        const char* names[4] = { "step", "hold", "linear", "cubic" };
+        constexpr int S = ss::SpectralEngine::kPitchGlideSegments;
+        // Use the same hop the engine used (N = 32768 -> hop = N/32 = 1024).
+        const int hop = 1024;
+
+        std::vector<double> seg[4];
+        double mean[4] = { 0, 0, 0, 0 };
+        double within[4] = { 0, 0, 0, 0 }, boundary[4] = { 0, 0, 0, 0 };
+        double slopeJump[4] = { 0, 0, 0, 0 };
+        for (int m = 0; m < 4; ++m)
+        {
+            Audio wet; renderMode (modes[m], wet);
+            segmentFreqs (wet, hop, S, seg[m]);
+            const size_t hops = seg[m].size() / static_cast<size_t> (S);
+            double sum = 0.0, wsum = 0.0, bsum = 0.0, jsum = 0.0;
+            size_t wcount = 0, bcount = 0, jcount = 0;
+            for (size_t h = 0; h < hops; ++h)
+                for (int k = 0; k < S; ++k)
+                    sum += seg[m][h * static_cast<size_t> (S) + static_cast<size_t> (k)];
+            mean[m] = sum / static_cast<double> (seg[m].size());
+            for (size_t h = 0; h < hops; ++h)
+                for (int k = 1; k < S; ++k)
+                {
+                    wsum += std::fabs (seg[m][h * static_cast<size_t> (S) + static_cast<size_t> (k)]
+                                       - seg[m][h * static_cast<size_t> (S) + static_cast<size_t> (k - 1)]);
+                    ++wcount;
+                }
+            for (size_t h = 1; h < hops; ++h)
+            {
+                bsum += std::fabs (seg[m][h * static_cast<size_t> (S)]
+                                   - seg[m][(h - 1) * static_cast<size_t> (S) + static_cast<size_t> (S - 1)]);
+                ++bcount;
+                const double dL = seg[m][(h - 1) * static_cast<size_t> (S) + static_cast<size_t> (S - 1)]
+                                - seg[m][(h - 1) * static_cast<size_t> (S) + static_cast<size_t> (S - 2)];
+                const double dR = seg[m][h * static_cast<size_t> (S) + 1]
+                                - seg[m][h * static_cast<size_t> (S)];
+                jsum += std::fabs (dR - dL);
+                ++jcount;
+            }
+            within[m] = wcount ? wsum / static_cast<double> (wcount) : 0.0;
+            boundary[m] = bcount ? bsum / static_cast<double> (bcount) : 0.0;
+            slopeJump[m] = jcount ? jsum / static_cast<double> (jcount) : 0.0;
+            std::printf ("info : task45 %-6s mean %.2f Hz, within-hop step %.3f Hz, "
+                         "hop-boundary step %.3f Hz, slope jump %.3f Hz\n",
+                         names[m], mean[m], within[m], boundary[m], slopeJump[m]);
+        }
+
+        // Step/Hold are piecewise constant inside a hop, so their hop-boundary step dwarfs the
+        // (essentially zero) intra-hop change. Step vs Hold differ by half a hop's change.
+        for (int m = 0; m < 2; ++m)
+        {
+            char d[220];
+            std::snprintf (d, sizeof d, "(%s: within %.3f Hz, boundary %.3f Hz)",
+                           names[m], within[m], boundary[m]);
+            check (within[m] < 0.20 * boundary[m] && boundary[m] > 0.25,
+                   (std::string ("task45: ") + names[m] + " holds a plateau inside each hop").c_str(), d);
+        }
+        {
+            // The raw step and the midpoint hold differ by half a hop's frequency change.
+            double diff = 0.0;
+            const size_t hops = std::min (seg[0].size(), seg[1].size()) / static_cast<size_t> (S);
+            for (size_t h = 0; h < hops; ++h)
+                diff += std::fabs (seg[0][h * static_cast<size_t> (S)] - seg[1][h * static_cast<size_t> (S)]);
+            diff /= static_cast<double> (hops ? hops : 1);
+            char d[220];
+            std::snprintf (d, sizeof d, "(step-hold plateau difference %.3f Hz, step boundary %.3f Hz)",
+                           diff, boundary[0]);
+            check (diff > 0.25 * boundary[0] && diff < 0.75 * boundary[0],
+                   "task45: step uses the raw measurement, hold the mid-hop average (half a hop apart)", d);
+        }
+
+        // Linear and Cubic are continuous at hop boundaries: the boundary change is the same
+        // order as the ordinary sub-block step, not a full-hop plateau jump.
+        for (int m = 2; m < 4; ++m)
+        {
+            char d[220];
+            std::snprintf (d, sizeof d, "(%s: within %.3f Hz, boundary %.3f Hz)",
+                           names[m], within[m], boundary[m]);
+            check (within[m] > 0.0 && boundary[m] < 2.5 * within[m],
+                   (std::string ("task45: ") + names[m] + " is continuous at hop boundaries").c_str(), d);
+        }
+        // Cubic additionally keeps the slope continuous, unlike the piecewise-linear glide.
+        {
+            char d[260];
+            std::snprintf (d, sizeof d, "(linear slope jump %.3f Hz, cubic slope jump %.3f Hz)",
+                           slopeJump[2], slopeJump[3]);
+            check (slopeJump[3] < 0.5 * slopeJump[2],
+                   "task45: Smooth (cubic) has a continuous slope at hop boundaries", d);
+        }
+
+        // All four modes integrate to the same mean frequency (same phase path on average).
+        {
+            double lo = mean[0], hi = mean[0];
+            for (int m = 1; m < 4; ++m) { lo = std::min (lo, mean[m]); hi = std::max (hi, mean[m]); }
+            char d[220];
+            std::snprintf (d, sizeof d, "(mean step %.2f / hold %.2f / linear %.2f / cubic %.2f Hz)",
+                           mean[0], mean[1], mean[2], mean[3]);
+            check (hi - lo <= 0.5, "task45: all four pitch-glide modes share the same mean frequency", d);
+        }
     }
 
     // ---- 4. phase decorrelation (task 04) -------------------------------------------------

@@ -33,9 +33,9 @@ class SpectralStretchAudioProcessor;
 //   * every column is joined to its neighbours by a REAL antialiased line
 //     between the matched partial rows (nearest log-frequency, up to 4
 //     octaves), not by a 0.5-octave-gated vertical segment at one column;
-//   * the trace follows the engine's interpolation mode: Linear = straight
-//     chord, Cubic = Catmull-Rom through the neighbour points, Off (stepped)
-//     = hold-only, no diagonal connector;
+//   * the connector is always a Catmull-Rom curve through the neighbour points
+//     (task 45: the old engine-interpolation choice is now the per-partial
+//     Pitch Glide and is no longer display-facing);
 //   * a partial is a thin 1-2 px full-level core plus a soft low-alpha glow
 //     that keeps the absolute-bandwidth low-end thickness, instead of a solid
 //     fat block.
@@ -83,7 +83,7 @@ class SpectralStretchAudioProcessor;
 //     the block landed). Every column now advances by one uniform step, the playhead's
 //     real content rate divided by the nominal column rate; if the tap has not reached
 //     that time yet the column holds (a stopped/clamped playhead legitimately repeats,
-//     it is never extrapolated). The step is independent of `interpolationMode`.
+//     it is never extrapolated). The step is independent of any audio parameter.
 //
 // task 44 (instant seek, trail kept):
 //   * a FREE RUN waveform seek is already instant in the engine, but the tap epoch bump
@@ -109,8 +109,8 @@ class SpectralStretchAudioProcessor;
 //   `getTrailWidth()` expose the trail, `rowForHz()`/`rowForHzFloat()` and
 //   `getLastDrawnRow()` the drawn mapping; `getMarkerRow()` the axis marker
 //   positions; `getDisplayTilt/AxisBlend/ScrollSpeed()` and `getSpeedMode()` the
-//   display-only controls; `getTraceInterpolation()` the mode the trace was last
-//   drawn with; `pushTestColumn()` / `pushIdentifiedColumn()` build synthetic
+//   display-only controls; `getTraceInterpolation()` the connector mode (always 1 = cubic
+//   since task 45); `pushTestColumn()` / `pushIdentifiedColumn()` build synthetic
 //   histories; (task 42) `getHistorySize()`/`getHistoryTime()`/`getHistoryLineCount()`
 //   /`getHistoryHz()`/`getHistoryAmp()` read the stored per-column data without
 //   touching the engine. (task 48) `hasPendingRerender()`/`getPendingRerenderColumns()`
@@ -142,8 +142,8 @@ public:
     double getScrollSpeed() const noexcept;
     int   getSpeedMode() const noexcept { return speedMode; }          // 0 / 1 / 2
     static constexpr int kSpeedModeCount = 3;
-    // (task 32) The interpolation mode the trail was last drawn with:
-    // 0 = Linear, 1 = Cubic, 2 = Off (stepped). Read from the APVTS choice.
+    // (task 32, reworked task 45) The connector mode the trail is drawn with. Always 1
+    // (cubic); kept as a read-only test seam so the display-independence gate can assert it.
     int   getTraceInterpolation() const noexcept { return traceInterp; }
     juce::Rectangle<int> getPlotBounds() const noexcept { return plotBounds; }
 
@@ -175,8 +175,8 @@ public:
     void setBulkFeed (bool shouldBeOn) noexcept { bulkFeed = shouldBeOn; }
     void repaintTrail();
 
-    // (task 48) Display changes (AXIS / TILT / interpolation, and the settled height
-    // resize) mark the stored history for a full re-render. On screen that pass is
+    // (task 48) Display changes (AXIS / TILT, and the settled height resize) mark the
+    // stored history for a full re-render. On screen that pass is
     // time-sliced over the 60 Hz ticks with a fixed budget, newest columns first, so
     // no message-thread call stalls; the columns not yet redone keep the old image and
     // every axis/tilt change coalesces into this one pending pass. A headless component
@@ -378,7 +378,7 @@ private:
     int   speedMode = 1;              // (task 38) 0 = 0.25x, 1 = 2x, 2 = 10x
     double columnCarry = 0.0;         // fractional columns pending
     long long pushedColumns = 0;      // total columns pushed (test seam)
-    int   traceInterp = 1;            // 0 Linear / 1 Cubic / 2 Off (task 32)
+    int   traceInterp = 1;            // (task 45) always 1 = cubic; no parameter dependence
     juce::Rectangle<int> plotBounds;
     int markerRows[3] = { -1, -1, -1 };
 

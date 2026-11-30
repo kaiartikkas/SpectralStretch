@@ -156,6 +156,12 @@ void SpectralEngine::allocate (int fftSize)
         ch->trkFreq.assign (kMaxPartials, 0.0f);
         ch->renderFreq.assign (kMaxPartials, 0.0f);   // (task 23) rendered Hz view field
         ch->prevEffC.assign (kMaxPartials, 0.0f);
+        ch->prevEffC2.assign (kMaxPartials, 0.0f);   // (task 45) cubic glide history
+        ch->glideAng.assign (static_cast<size_t> (kMaxPartials * kPitchGlideSegments), 0.0f);
+        ch->glideRr.assign (static_cast<size_t> (kMaxPartials * kPitchGlideSegments), 1.0f);
+        ch->glideRi.assign (static_cast<size_t> (kMaxPartials * kPitchGlideSegments), 0.0f);
+        ch->glideSlots.assign (kMaxPartials, 0);
+        ch->glideCount = 0;
         ch->alive.assign (kMaxPartials, 0);
         ch->matched.assign (kMaxPartials, 0);
         ch->birthGen.assign (kMaxPartials, 0u);   // (task 38) UI identity only
@@ -291,6 +297,11 @@ void SpectralEngine::resetSynth()
         // generation makes the UI treat any later partial as a new identity.
         for (auto& g : ch.birthGen) ++g;
         std::fill (ch.prevEffC.begin(), ch.prevEffC.end(), 0.0f);
+        std::fill (ch.prevEffC2.begin(), ch.prevEffC2.end(), 0.0f);   // (task 45)
+        std::fill (ch.glideRr.begin(), ch.glideRr.end(), 1.0f);       // (task 45)
+        std::fill (ch.glideRi.begin(), ch.glideRi.end(), 0.0f);
+        std::fill (ch.glideAng.begin(), ch.glideAng.end(), 0.0f);
+        ch.glideCount = 0;
         std::fill (ch.trkFreq.begin(), ch.trkFreq.end(), 0.0f);
         std::fill (ch.renderFreq.begin(), ch.renderFreq.end(), 0.0f);   // (task 23)
         ch.lockPSmooth = 1.0f;   // (task 23) re-seed the smoothed pitch-lock factor
@@ -443,6 +454,33 @@ void SpectralEngine::renderSample (const Params& p, float* wetOut)
         hopCounter = 0;
     }
     ++hopCounter;
+
+    // (task 45) Glide / Smooth: the rotor increment changes at the sub-block boundaries of
+    // the hop, while the rotor state itself stays continuous (only the increment changes).
+    // `hopCounter - 1` is the sample index inside the hop; updateRotors installed segment 0
+    // in bank.rr/ri, so segment k (k >= 1) is installed just before sample index k*hop/S.
+    // step/hold never touch this path (the default hold render is bit-identical).
+    const bool glideOn = p.pitchGlide == PitchGlide::linear || p.pitchGlide == PitchGlide::cubic;
+    if (glideOn && hopCounter > 1)
+    {
+        const int idx = hopCounter - 1;
+        if (idx % (hop / kPitchGlideSegments) == 0)
+        {
+            const int k = idx / (hop / kPitchGlideSegments);
+            if (k > 0 && k < kPitchGlideSegments)
+                for (int c = 0; c < nCh; ++c)
+                {
+                    auto& ch = *chan[static_cast<size_t> (c)];
+                    for (int gi = 0; gi < ch.glideCount; ++gi)
+                    {
+                        const int sl = ch.glideSlots[static_cast<size_t> (gi)];
+                        const size_t at = static_cast<size_t> (sl * kPitchGlideSegments + k);
+                        ch.bank.rr[static_cast<size_t> (sl)] = ch.glideRr[at];
+                        ch.bank.ri[static_cast<size_t> (sl)] = ch.glideRi[at];
+                    }
+                }
+        }
+    }
 
     for (int c = 0; c < nCh; ++c)
     {

@@ -7,7 +7,7 @@
     1. editor contract (non-null, resizable, 1120x640 default, 800x450 min)
     2. every APVTS parameter has exactly one bound control
     3. control types (Phase Decorrelation / Residual / Release rotary;
-       Bank / FFT / Interpolation / Pluck Curve ComboBox)
+       Bank / FFT / Pitch Glide / Pluck Curve ComboBox)
     4. combo selection sync for every choice value (incl. bank 512 and
        FFT 32768) — the reported highlight bug
     5. tooltips (every interactive control has a one-line ASCII tooltip)
@@ -3169,8 +3169,9 @@ int main (int argc, char* argv[])
     //======================================================================
     // 9c. Task 32 — spectrograph trace continuity (Harmor-style traces).
     //     Display only: a fast swept vibrato must be one connected thin trace
-    //     that follows renderFreq, the engine's interpolation mode must be
-    //     honoured, and nothing here writes an audio parameter.
+    //     that follows renderFreq, the trace is always cubic (task 45: the old
+    //     interpolation choice is the audio Pitch Glide now), and nothing here
+    //     writes an audio parameter.
     restoreDefaults();
     editor->setSize (1120, 640);
     setTiltTo (0.0f);
@@ -3930,13 +3931,15 @@ int main (int argc, char* argv[])
         restoreDefaults();
     }
 
-    // ---- 32/2: the interpolation mode is honoured. Synthetic display ticks
-    //      (no engine leakage) make the trace shape itself the gate. ---------
-    auto pushSineVibrato = [&] (int interpIndex, int ticks, double baseHz,
+    // ---- 45: "Interpolation" is now Pitch Glide (per-partial pitch motion).
+    //      The spectrograph connector no longer follows it: it is always cubic.
+    //      Synthetic display ticks (no engine leakage) make the trace shape the gate. ----
+    auto pushSineVibrato = [&] (int glideIndex, int ticks, double baseHz,
                                 double depthSt, double cyclesPerTick, juce::Image& imageOut)
     {
-        setInterpTo (interpIndex);
-        paintToImage (*spec);              // sync the mode and re-render the history
+        setInterpTo (glideIndex);
+        spec->clearTrail();               // same empty start and scroll phase for every setting
+        paintToImage (*spec);             // refresh the live head at this setting
         for (int i = 0; i < ticks; ++i)
         {
             const double hz = baseHz * std::exp2 ((double) depthSt / 12.0
@@ -3946,9 +3949,10 @@ int main (int argc, char* argv[])
         paintToImage (*spec);
         imageOut = spec->getTrailImage().createCopy();
     };
-    auto pushTwoPointVibrato = [&] (int interpIndex, int ticks, juce::Image& imageOut)
+    auto pushTwoPointVibrato = [&] (int glideIndex, int ticks, juce::Image& imageOut)
     {
-        setInterpTo (interpIndex);
+        setInterpTo (glideIndex);
+        spec->clearTrail();
         paintToImage (*spec);
         for (int i = 0; i < ticks; ++i)
             spec->pushTestColumn ({ { i % 2 == 0 ? 440.0f : 880.0f, 0.5f } });
@@ -3956,51 +3960,83 @@ int main (int argc, char* argv[])
         imageOut = spec->getTrailImage().createCopy();
     };
 
+    // Control shape: four technical items, default Hold (today's behaviour), technical help.
+    {
+        auto* combo = dynamic_cast<juce::ComboBox*> (findControl ("interpolationMode"));
+        auto* choice = dynamic_cast<juce::AudioParameterChoice*> (
+            proc.apvts.getParameter ("interpolationMode"));
+        check (combo != nullptr && choice != nullptr,
+               "task45: 'interpolationMode' is a choice parameter with a ComboBox");
+        if (combo != nullptr && choice != nullptr)
+        {
+            check (combo->getNumItems() == 4
+                       && combo->getItemText (0) == "Step (per hop)"
+                       && combo->getItemText (1) == "Hold (hop midpoint)"
+                       && combo->getItemText (2) == "Glide (linear)"
+                       && combo->getItemText (3) == "Smooth (cubic)",
+                   "task45: Pitch Glide offers Step / Hold / Glide / Smooth in that order");
+            restoreDefaults();
+            pump();
+            check (combo->getSelectedItemIndex() == 1,
+                   "task45: Pitch Glide defaults to Hold (hop midpoint), today's partial motion");
+            const auto help = UiHelpText::forParameter ("interpolationMode");
+            check (help.contains ("Step (per hop)") && help.contains ("Hold (hop midpoint)")
+                       && help.contains ("Glide (linear)") && help.contains ("Smooth (cubic)")
+                       && help.contains ("own measurement")
+                       && help.contains ("average of the two bracketing")
+                       && help.contains ("linear ramp") && help.contains ("cubic"),
+                   "task45: the help text describes the four modes technically");
+            check (isAscii (help), "task45: the Pitch Glide help text is ASCII-only");
+        }
+    }
+
     const int kModeTicks = 40;
     setSpeedTo (1);
     paintToImage (*spec);
     const int nModeCols = (int) std::lround ((double) kModeTicks * spec->getScrollSpeed());
-    juce::Image imgLinear, imgCubic, imgOff;
-    pushSineVibrato (0, kModeTicks, 4000.0, 6.0, 0.12, imgLinear);
-    const int separatedLinear = countSeparatedColumns (nModeCols);
-    pushSineVibrato (1, kModeTicks, 4000.0, 6.0, 0.12, imgCubic);
-    const int separatedCubic = countSeparatedColumns (nModeCols);
-    pushSineVibrato (2, kModeTicks, 4000.0, 6.0, 0.12, imgOff);
-    const int separatedOffSine = countSeparatedColumns (nModeCols);
+    juce::Image imgStep, imgHold, imgGlide, imgSmooth;
+    pushSineVibrato (0, kModeTicks, 4000.0, 6.0, 0.12, imgStep);
+    const int separatedStep = countSeparatedColumns (nModeCols);
+    pushSineVibrato (1, kModeTicks, 4000.0, 6.0, 0.12, imgHold);
+    const int separatedHold = countSeparatedColumns (nModeCols);
+    pushSineVibrato (2, kModeTicks, 4000.0, 6.0, 0.12, imgGlide);
+    const int separatedGlide = countSeparatedColumns (nModeCols);
+    pushSineVibrato (3, kModeTicks, 4000.0, 6.0, 0.12, imgSmooth);
+    const int separatedSmooth = countSeparatedColumns (nModeCols);
 
-    juce::Image stepLinear, stepCubic, stepOff;
-    pushTwoPointVibrato (0, kModeTicks, stepLinear);
-    const int stepSeparatedLinear = countSeparatedColumns (nModeCols);
-    pushTwoPointVibrato (1, kModeTicks, stepCubic);
-    const int stepSeparatedCubic = countSeparatedColumns (nModeCols);
-    pushTwoPointVibrato (2, kModeTicks, stepOff);
-    const int stepSeparatedOff = countSeparatedColumns (nModeCols);
+    juce::Image stepStep, stepHold, stepGlide, stepSmooth;
+    pushTwoPointVibrato (0, kModeTicks, stepStep);
+    const int stepSeparatedStep = countSeparatedColumns (nModeCols);
+    pushTwoPointVibrato (1, kModeTicks, stepHold);
+    const int stepSeparatedHold = countSeparatedColumns (nModeCols);
+    pushTwoPointVibrato (2, kModeTicks, stepGlide);
+    const int stepSeparatedGlide = countSeparatedColumns (nModeCols);
+    pushTwoPointVibrato (3, kModeTicks, stepSmooth);
+    const int stepSeparatedSmooth = countSeparatedColumns (nModeCols);
 
     const int nVibCols = nModeCols;
-    const int diffLinearCubic = juce::jmax (imageDifference (imgLinear, imgCubic, nVibCols),
-                                            imageDifference (stepLinear, stepCubic, nVibCols));
-    const int diffLinearOff = juce::jmax (imageDifference (imgLinear, imgOff, nVibCols),
-                                          imageDifference (stepLinear, stepOff, nVibCols));
-    const int diffCubicOff = juce::jmax (imageDifference (imgCubic, imgOff, nVibCols),
-                                         imageDifference (stepCubic, stepOff, nVibCols));
-    std::printf ("info : task32/2 modes: sine vibrato separated columns linear %d / cubic %d / "
-                 "off %d; two-point one-octave linear %d / cubic %d / off %d; "
-                 "pixel diffs L-C %d, L-O %d, C-O %d\n",
-                 separatedLinear, separatedCubic, separatedOffSine,
-                 stepSeparatedLinear, stepSeparatedCubic, stepSeparatedOff,
-                 diffLinearCubic, diffLinearOff, diffCubicOff);
-    check (separatedLinear == 0 && separatedCubic == 0 && stepSeparatedLinear == 0
-               && stepSeparatedCubic == 0,
-           "task32/2: Linear and Cubic traces stay connected through the fast vibrato and a "
-           "one-octave jump (0 separated columns)");
-    check (separatedOffSine > 0 && stepSeparatedOff > 0,
-           "task32/2: Off (stepped) holds its samples and leaves visible steps ("
-               + juce::String (separatedOffSine) + " / "
-               + juce::String (stepSeparatedOff) + " separated columns) - distinct semantics");
-    check (diffLinearCubic > 200 && diffLinearOff > 200 && diffCubicOff > 200,
-           "task32/2: Linear, Cubic and Off render visibly different connections (L-C "
-               + juce::String (diffLinearCubic) + ", L-O " + juce::String (diffLinearOff)
-               + ", C-O " + juce::String (diffCubicOff) + " differing pixels)");
+    const int diffStepHold = juce::jmax (imageDifference (imgStep, imgHold, nVibCols),
+                                         imageDifference (stepStep, stepHold, nVibCols));
+    const int diffHoldGlide = juce::jmax (imageDifference (imgHold, imgGlide, nVibCols),
+                                          imageDifference (stepHold, stepGlide, nVibCols));
+    const int diffGlideSmooth = juce::jmax (imageDifference (imgGlide, imgSmooth, nVibCols),
+                                            imageDifference (stepGlide, stepSmooth, nVibCols));
+    const int diffStepSmooth = juce::jmax (imageDifference (imgStep, imgSmooth, nVibCols),
+                                           imageDifference (stepStep, stepSmooth, nVibCols));
+    std::printf ("info : task45 trace: sine vibrato separated columns step %d / hold %d / "
+                 "glide %d / smooth %d; two-point step %d / hold %d / glide %d / smooth %d; "
+                 "pixel diffs S-H %d, H-G %d, G-M %d, S-M %d\n",
+                 separatedStep, separatedHold, separatedGlide, separatedSmooth,
+                 stepSeparatedStep, stepSeparatedHold, stepSeparatedGlide, stepSeparatedSmooth,
+                 diffStepHold, diffHoldGlide, diffGlideSmooth, diffStepSmooth);
+    check (separatedStep == 0 && separatedHold == 0 && separatedGlide == 0 && separatedSmooth == 0
+               && stepSeparatedStep == 0 && stepSeparatedHold == 0
+               && stepSeparatedGlide == 0 && stepSeparatedSmooth == 0,
+           "task45: the always-cubic trace stays connected through the fast vibrato and a "
+           "one-octave jump (0 separated columns in every Pitch Glide setting)");
+    check (diffStepHold == 0 && diffHoldGlide == 0 && diffGlideSmooth == 0 && diffStepSmooth == 0,
+           "task45: the Pitch Glide choice does NOT change the spectrograph trace ("
+               + juce::String (diffStepSmooth) + " differing pixels)");
 
     {
         setInterpTo (0);
@@ -4010,15 +4046,15 @@ int main (int argc, char* argv[])
         spec->advanceTrail();
         paintToImage (*spec);
         const auto audioAfter = audioParamSignature();
-        check (spec->getTraceInterpolation() == 0,
-               "task32/2: the trail reads the engine interpolation mode (Linear -> "
+        check (spec->getTraceInterpolation() == 1,
+               "task45: the trail is always cubic regardless of the Pitch Glide choice ("
                    + juce::String (spec->getTraceInterpolation()) + ")");
         check (sameSignature (audioBefore, audioAfter),
-               "task32/2: drawing / advancing the trail does NOT write any audio parameter");
+               "task45: drawing / advancing the trail does NOT write any audio parameter");
         setInterpTo (1);
         paintToImage (*spec);
         check (spec->getTraceInterpolation() == 1,
-               "task32/2: switching to Cubic re-renders the stored history with the mode ("
+               "task45: switching Pitch Glide still leaves the cubic trace unchanged ("
                    + juce::String (spec->getTraceInterpolation()) + ")");
     }
 

@@ -736,6 +736,7 @@ void SpectralEngine::updateRotors (Channel& ch, int np, const Params& p)
     auto& bank = ch.bank;
     float* amp = bank.amp.data();
     float* step = bank.step.data();
+    ch.glideCount = 0;   // (task 45) linear/cubic refill this pass list; step/hold leave it empty
 
     // (task 11) Reverse playback is the time-mirror of forward playback, so the rotor is
     // mirrored as well. Walking the playhead backwards traverses every analysis frame in
@@ -774,6 +775,9 @@ void SpectralEngine::updateRotors (Channel& ch, int np, const Params& p)
     // fixed time constant (kGateSmearSeconds), so a crossing fades over ~the analysis window
     // instead of stepping in one hop. cutoff == 0 is the exact no-op path (no read, no write).
     const bool gateOn = p.cutoff > 0.0f;
+    // (task 45) Ramped pitch modes install sub-block increments; step/hold keep the single
+    // per-hop increment path above untouched.
+    const bool glideOn = p.pitchGlide == PitchGlide::linear || p.pitchGlide == PitchGlide::cubic;
     const float gateSmooth = gateOn
         ? 1.0f - std::exp (-static_cast<float> (hop) / (kGateSmearSeconds * static_cast<float> (fs)))
         : 0.0f;
@@ -836,14 +840,90 @@ void SpectralEngine::updateRotors (Channel& ch, int np, const Params& p)
         const bool born = pkBorn[sj] != 0;
         if (!born && !ghost)
             anyLockable = true;   // (task 23) this hop's lock weight is actually applied
-        const float fAvgC = born ? fEffC : 0.5f * (ch.prevEffC[static_cast<size_t> (s)] + fEffC);
+        const float prev = ch.prevEffC[static_cast<size_t> (s)];
+        const float prev2 = ch.prevEffC2[static_cast<size_t> (s)];
         ch.prevEffC[static_cast<size_t> (s)] = fEffC;
+        // (task 45) A born slot has no older measurement: clamp the cubic history to the
+        // new measurement, exactly like prevEffC (whose born path is fAvgC = fEffC).
+        ch.prevEffC2[static_cast<size_t> (s)] = born ? fEffC : prev;
         ch.trkFreq[static_cast<size_t> (s)] = f;
         ch.renderFreq[static_cast<size_t> (s)] = fEff;   // (task 23) UI view: the rendered Hz
 
+        // (task 45) Per-hop pitch path. `cyc` is the total phase advance over the hop in
+        // cycles: the phase lock predicts with frac(cyc), so for the ramped modes it must be
+        // the INTEGRAL of the path (not the endpoint or the mid-point only). Hold is the
+        // pre-task-45 path verbatim (bit-identical default); step uses the raw measurement.
+        float fAvgC;
+        double cyc;
+        if (p.pitchGlide == PitchGlide::step)
+        {
+            fAvgC = fEffC;
+            cyc = static_cast<double> (fEffC) * hop;
+        }
+        else if (p.pitchGlide == PitchGlide::hold)
+        {
+            fAvgC = born ? fEffC : 0.5f * (prev + fEffC);
+            cyc = static_cast<double> (fAvgC) * hop;
+        }
+        else   // linear / cubic
+        {
+            constexpr int S = kPitchGlideSegments;
+            const float a = born ? fEffC : prev;   // start of the hop
+            const float b = fEffC;                 // end of the hop
+            float segF[S];
+            float integral;                        // mean cycles/sample over the hop
+            if (born)
+            {
+                for (int k = 0; k < S; ++k) segF[k] = fEffC;
+                integral = fEffC;
+            }
+            else if (p.pitchGlide == PitchGlide::linear)
+            {
+                integral = 0.5f * (a + b);
+                for (int k = 0; k < S; ++k)
+                {
+                    const float t = (static_cast<float> (k) + 0.5f) / static_cast<float> (S);
+                    segF[k] = a + (b - a) * t;
+                }
+            }
+            else
+            {
+                // (task 45) C1 cubic Hermite through the last three measurements. The
+                // tangents are the backward differences at the two knots (a - prev2 and
+                // b - a): both are already known, and the same knot tangent is reused by the
+                // next hop, so value AND slope stay continuous across hop boundaries.
+                const float m0 = a - prev2;   // per-hop slope at the start knot
+                const float m1 = b - a;       // per-hop slope at the end knot
+                integral = 0.5f * (a + b) + (m0 - m1) * (1.0f / 12.0f);
+                float sum = 0.0f;
+                for (int k = 0; k < S; ++k)
+                {
+                    const float t = (static_cast<float> (k) + 0.5f) / static_cast<float> (S);
+                    const float t2 = t * t, t3 = t2 * t;
+                    const float h00 = 2.0f * t3 - 3.0f * t2 + 1.0f;
+                    const float h10 = t3 - 2.0f * t2 + t;
+                    const float h01 = -2.0f * t3 + 3.0f * t2;
+                    const float h11 = t3 - t2;
+                    segF[k] = h00 * a + h10 * m0 + h01 * b + h11 * m1;
+                    sum += segF[k];
+                }
+                // The constant sub-block increments must sum to the exact path integral at
+                // a whole number of periods, otherwise the rotor would gain a per-hop phase
+                // error and the lock error would creep. The midpoint rule is already exact
+                // for linear; this small shared correction makes it exact for cubic as well.
+                const float corr = integral - sum / static_cast<float> (S);
+                for (int k = 0; k < S; ++k) segF[k] += corr;
+            }
+            fAvgC = integral;
+            cyc = static_cast<double> (integral) * hop;
+            for (int k = 0; k < S; ++k)
+                ch.glideAng[static_cast<size_t> (s * S + k)] = kTwoPi * segF[k];
+            if (ch.glideCount < kMaxPartials)
+                ch.glideSlots[static_cast<size_t> (ch.glideCount++)] = s;
+        }
+
         rotEff[sj] = fEff;
         rotAng[sj] = kTwoPi * fAvgC;
-        const double cyc = static_cast<double> (fAvgC) * hop;
         const float frac = static_cast<float> (cyc - std::floor (cyc));
         rotHop[sj] = kTwoPi * frac;
 
@@ -974,6 +1054,7 @@ void SpectralEngine::updateRotors (Channel& ch, int np, const Params& p)
         const float ci = pkCi[sj];
 
         float rr, ri;
+        float delta = 0.0f;
         if (born)
         {
             // start so that the state at the END of the hop equals the measured phase
@@ -987,11 +1068,30 @@ void SpectralEngine::updateRotors (Channel& ch, int np, const Params& p)
 
             // (task 03) ghosts free-run: no phase correction (their "measured phase" is the
             // source's, which advances at the wrong rate and would pull the clone off-pitch).
-            const float delta = ghost ? 0.0f : lockW * e * invHop;
+            delta = ghost ? 0.0f : lockW * e * invHop;
             const float cd = 1.0f - 0.5f * delta * delta;
             const float sd = delta * (1.0f - delta * delta * (1.0f / 6.0f));
             rr = cw * cd - sw * sd;
             ri = cw * sd + sw * cd;
+        }
+        if (glideOn)
+        {
+            // (task 45) One unit increment per sub-block. The phase-lock correction is the
+            // same constant per-sample delta as the hold path, so its total over the hop
+            // (delta * hop) is unchanged; the ramp's integral went into rotHop above.
+            constexpr int S = kPitchGlideSegments;
+            const float cd = 1.0f - 0.5f * delta * delta;
+            const float sd = delta * (1.0f - delta * delta * (1.0f / 6.0f));
+            const size_t base = static_cast<size_t> (s * S);
+            for (int k = 0; k < S; ++k)
+            {
+                float sn, cs;
+                fastSinCos (ch.glideAng[base + static_cast<size_t> (k)], sn, cs);
+                ch.glideRr[base + static_cast<size_t> (k)] = cs * cd - sn * sd;
+                ch.glideRi[base + static_cast<size_t> (k)] = cs * sd + sn * cd;
+            }
+            rr = ch.glideRr[base];
+            ri = ch.glideRi[base];
         }
         bank.rr[static_cast<size_t> (s)] = rr;
         bank.ri[static_cast<size_t> (s)] = ri;

@@ -30,7 +30,7 @@ class SpectralStretchAudioProcessor;
 //   COMB     Comb Sweep, Comb Notches, Comb Rate
 //   BLUR     Blur (hero), Blur Width, Blur Tension
 //   SPECTRAL Cutoff (hero), Weak/Strong, Spectral Tilt, Sine Limiter
-//   ENGINE   Bank Size, FFT Size, Interpolation, Seed
+//   ENGINE   Bank Size, FFT Size, Pitch Glide, Seed
 //   OUTPUT   Enabled, Mix, Gain, Free Run
 //
 // The cards are stacked in columns (left -> right):

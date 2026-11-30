@@ -235,11 +235,15 @@ juce::AudioProcessorValueTreeState::ParameterLayout SpectralStretchAudioProcesso
         juce::ParameterID { "fftSize", 1 }, "FFT Size",
         juce::StringArray { "1024", "2048", "4096", "8192", "Auto", "16384", "32768" }, 4));
 
-    // Choices ordered so saved states from the old bool parameter keep their meaning:
-    // old 0.0 -> Linear, old 1.0 -> Cubic. "Off (stepped)" is new, at index 2. Default = Cubic.
+    // (task 45) The ID stays `interpolationMode` for preset compatibility, but the control is
+    // now the per-partial PITCH GLIDE. Index 1 is the pre-task-45 behaviour ("each hop holds
+    // the average of the two bracketing measurements"), so every saved preset that left the
+    // old default alone renders exactly as before. The analysis-frame resampling is no longer
+    // user-facing: processBlock always passes Interp::cubic to the engine.
     params.push_back (std::make_unique<juce::AudioParameterChoice> (
-        juce::ParameterID { "interpolationMode", 1 }, "Interpolation",
-        juce::StringArray { "Linear", "Cubic", "Off (stepped)" }, 1));
+        juce::ParameterID { "interpolationMode", 1 }, "Pitch Glide",
+        juce::StringArray { "Step (per hop)", "Hold (hop midpoint)",
+                            "Glide (linear)", "Smooth (cubic)" }, 1));
 
     params.push_back (std::make_unique<juce::AudioParameterFloat> (
         juce::ParameterID { "release", 1 }, "Partial Release",
@@ -380,7 +384,7 @@ juce::String SpectralStretchAudioProcessor::getParameterTooltip (const juce::Str
     if (parameterID == "sineLimiterThreshold")   return "Sine limiter depth in dB; 0 dB = off, deeper flattens partials within a band.";
     if (parameterID == "bankSize")               return "Number of sine partials (bank size).";
     if (parameterID == "fftSize")                return "Analysis FFT size (Auto follows the sample rate).";
-    if (parameterID == "interpolationMode")      return "Frame interpolation mode.";
+    if (parameterID == "interpolationMode")      return "Pitch glide between analysis hops: Step (per hop) = each hop uses its own measurement; Hold (hop midpoint) = each hop holds the average of the two bracketing measurements (the mid-hop value); Glide (linear) = linear ramp between them; Smooth (cubic) = C1 cubic through the last three measurements.";
     if (parameterID == "seed")                   return "Determinism seed for clone spread and decorrelation.";
     if (parameterID == "freeRunning")            return "Ignore the host transport and free-run through the input history (default off).";
     if (parameterID == "mix")                    return "Dry/wet mix (%).";
@@ -635,10 +639,11 @@ void SpectralStretchAudioProcessor::processBlock (juce::AudioBuffer<float>& buff
     engine.setBankSize (2 << juce::jlimit (0, 8, static_cast<int> (bankSizeParam->load() + 0.5f)));
     engine.setResidual (residualParam->load() * 0.01f);
 
-    const int interpIndex = juce::jlimit (0, 2, static_cast<int> (interpolationModeParam->load() + 0.5f));
-    const ss::Interp interp = interpIndex == 0 ? ss::Interp::linear
-                          : interpIndex == 1 ? ss::Interp::cubic
-                                             : ss::Interp::off;
+    // (task 45) The visible combo is the per-partial Pitch Glide; the analysis-frame
+    // resampling is an internal detail and is always cubic (the engine API keeps Interp for
+    // the offline tests).
+    const int glideIndex = juce::jlimit (0, 3, static_cast<int> (interpolationModeParam->load() + 0.5f));
+    const ss::PitchGlide glide = static_cast<ss::PitchGlide> (glideIndex);
     const int combNotches = juce::jlimit (1, 16, static_cast<int> (combNotchesParam->load() + 0.5f));
     const int blurWidth = juce::jlimit (1, 8, static_cast<int> (blurWidthParam->load() + 0.5f));
 
@@ -699,7 +704,8 @@ void SpectralStretchAudioProcessor::processBlock (juce::AudioBuffer<float>& buff
             p.spectralTilt = spectralTiltSmoothed.getNextValue();
             p.phaseDecorrelation = phaseDecorrelationSmoothed.getNextValue();
             p.sineLimiterThreshold = sineLimiterThresholdSmoothed.getNextValue();
-            p.interpolation = interp;
+            p.interpolation = ss::Interp::cubic;   // (task 45) internal analysis resampling
+            p.pitchGlide = glide;
 
             // (task 24) The wet sample is tagged with the engine's ACTUAL analysis
             // position for THIS sample, read BEFORE renderSample(): renderSample()
@@ -774,12 +780,12 @@ int SpectralStretchAudioProcessor::getBankSize() const
 
 int SpectralStretchAudioProcessor::getInterpolationModeIndex() const
 {
-    // (task 32) Read-only display view of the choice parameter (0 Linear,
-    // 1 Cubic, 2 Off), the SAME mapping processBlock applies to the engine.
-    // Never writes the parameter; no audio-state involvement.
+    // (task 32, reworked task 45) Read-only view of the choice parameter. Despite the
+    // historical name it is now the Pitch Glide index (0 Step, 1 Hold, 2 Glide,
+    // 3 Smooth); the spectrograph no longer reads it. Never writes the parameter.
     if (interpolationModeParam == nullptr)
         return 1;
-    return juce::jlimit (0, 2, static_cast<int> (interpolationModeParam->load() + 0.5f));
+    return juce::jlimit (0, 3, static_cast<int> (interpolationModeParam->load() + 0.5f));
 }
 
 ss::SpectrumView SpectralStretchAudioProcessor::getEngineSpectrumView() const

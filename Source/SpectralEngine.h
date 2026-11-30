@@ -131,6 +131,15 @@ struct SpectrumView
 };
 
 enum class Interp { off, linear, cubic };
+// (task 45) Per-partial pitch motion *within* an analysis hop. The analysis-frame resampling
+// (Interp, above) is a separate, offline/test-only concern: the plugin always renders cubic
+// frames and exposes this enum as the visible "Pitch Glide" control instead.
+//   step   - each hop renders at its own measurement (no averaging; the sharpest stairs)
+//   hold   - constant per hop at the midpoint of the two bracketing measurements (today's
+//            behaviour; index 1 in the control, so old presets that left it alone are identical)
+//   linear - the rendered frequency ramps linearly across the hop from the previous measurement
+//   cubic  - a C1 cubic Hermite path through the last three measurements (continuous value/slope)
+enum class PitchGlide { step, hold, linear, cubic };
 struct Params
 {
     float speed = 1.0f;
@@ -192,6 +201,7 @@ struct Params
     int   blurWidth = 2;           // 1..8; Gaussian σ = blurWidth · f_j
     float blurTension = 0.0f;      // -1..+1; 0 = symmetric, > 0 = top-biased
     Interp interpolation = Interp::cubic;
+    PitchGlide pitchGlide = PitchGlide::hold;   // (task 45) per-hop partial pitch motion
 };
 
 // ============================================================================
@@ -202,6 +212,10 @@ class SpectralEngine
 public:
     // ---- tuning constants -------------------------------------------------
     static constexpr int    kMaxPartials   = 512;
+    // (task 45) Glide/smooth split every analysis hop into this many constant-increment
+    // sub-blocks. Every supported hop is N/32 with N a power of two >= 512, so hop is always
+    // a multiple of 8; the boundary check in renderSample is exact.
+    static constexpr int    kPitchGlideSegments = 8;
     static constexpr int    kMaxChannels   = 2;
     static constexpr double kWindowSeconds = 0.0426;  // long analysis window (frequency resolution)
     static constexpr int    kHopDivisor    = 32;      // hop = window / 32 (smoother amplitude ramps)
@@ -417,6 +431,16 @@ private:
         std::vector<float> trkFreq;     // last measured Hz of each slot
         std::vector<float> renderFreq; // (task 23) last RENDERED Hz of each slot (fEff)
         std::vector<float> prevEffC;    // last effective cycles/sample of each slot
+        // (task 45) Cubic pitch glide history: the measurement two hops ago, clamped at
+        // births/resets exactly like prevEffC (a born slot seeds both to its own fEffC).
+        std::vector<float> prevEffC2;
+        // (task 45) Per-slot constant rotor increments for the kPitchGlideSegments sub-blocks
+        // of the current hop (linear/cubic only; step/hold never write/read these). The
+        // angles are the sub-block mean frequencies, and glideRr/glideRi are the unit rotor
+        // increments including the hop's phase-lock correction.
+        std::vector<float> glideAng, glideRr, glideRi;
+        std::vector<int>   glideSlots;   // slots updated this hop (linear/cubic)
+        int                glideCount = 0;
         std::vector<uint8_t> alive, matched;
         // (task 38) Per-slot birth generation for the read-only UI identity. Incremented when
         // a free slot is re-born (step 7) and bumped on resetSynth so an old trace never
