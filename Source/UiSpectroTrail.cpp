@@ -145,6 +145,7 @@ void UiSpectrograph::clearTrail()
     g.fillAll (trailBase());
     trailValid = true;
     trailDirty = false;
+    rerenderNext = -1;
     syntheticHead = false;
     columnCarry = 0.0;
     lastColumnTime = 0.0;
@@ -188,6 +189,17 @@ void UiSpectrograph::pushColumn (const DisplayColumn& column, int steps)
         while ((int) history.size() > trailW)
             history.pop_front();
         ++pushedColumns;
+    }
+    // (task 48) The image and history scrolled left, so a running sliced re-render
+    // boundary scrolls with them; once the last old column leaves, the pass is done.
+    if (trailDirty)
+    {
+        rerenderNext -= steps;
+        if (rerenderNext < 0)
+        {
+            trailDirty = false;
+            rerenderNext = -1;
+        }
     }
     // The new columns + the previous columns whose successor just changed.
     const int tail = juce::jmin (steps + 3, trailW);
@@ -252,6 +264,25 @@ void UiSpectrograph::ensureTrail()
     trailW = w;
     trailH = h;
 
+    // (task 48) Keep a running sliced pass aligned with the image: a width resize
+    // copies the columns right-aligned (so the boundary moves by the width delta);
+    // a height resize scales the placeholder, so the whole history must be redone.
+    if (trailDirty || resizeDirty)
+    {
+        if (rerenderNext < 0 || ! hadValid || heightChanged)
+            rerenderNext = w - 1;
+        else
+            rerenderNext += w - oldW;
+        rerenderNext = juce::jlimit (-1, w - 1, rerenderNext);
+        if (rerenderNext < 0)
+        {
+            // The last old column was narrowed/scrolled off the strip: every visible
+            // column now shows the new display state.
+            trailDirty = false;
+            rerenderNext = -1;
+        }
+    }
+
     if (hadValid && heightChanged)
     {
         // (task 41) Live resize: keep the cheap scaled placeholder and defer the
@@ -265,7 +296,7 @@ void UiSpectrograph::ensureTrail()
             resizeSettleMs = juce::Time::getMillisecondCounterHiRes() + 120.0;
         }
     }
-    // A pending display re-render (trailDirty) stays pending.
+    // A pending display re-render (trailDirty) stays pending and is sliced on screen.
 }
 
 void UiSpectrograph::buildColumnIndex (DisplayColumn& column) const
@@ -564,6 +595,7 @@ void UiSpectrograph::fillTrail (const ss::SpectrumView& view)
     g.fillAll (trailBase());
     drawHistoryRange (g, 0, (int) history.size(), trailH);
     trailDirty = false;
+    rerenderNext = -1;
     trailValid = true;
     updateLastDrawn (column);
 }
@@ -618,6 +650,18 @@ void UiSpectrograph::scrollAndPush (int steps, double stepContent, double conten
         ++pushedColumns;
     }
 
+    // (task 48) See pushColumn(): a running sliced pass scrolls with the image and
+    // finishes once the last not-yet-redone column has left the strip.
+    if (trailDirty)
+    {
+        rerenderNext -= steps;
+        if (rerenderNext < 0)
+        {
+            trailDirty = false;
+            rerenderNext = -1;
+        }
+    }
+
     // (task 47 performance) The snapshot fixture feeds thousands of columns; the
     // final image is rendered once by repaintTrail(), so skip the per-step tail
     // rasterisation while bulk-feeding. The stored columns are identical either way.
@@ -633,7 +677,79 @@ void UiSpectrograph::scrollAndPush (int steps, double stepContent, double conten
 
 void UiSpectrograph::repaintTrail()
 {
+    // (task 47) Exact synchronous history rasterisation (snapshot fixture).
     rerenderHistory();
+}
+
+// (task 48) A display change requests ONE pending re-render. If a pass is already
+// running, resetting to the newest column coalesces the new value into that same
+// pass; the next ticks repaint from the right with the latest display state.
+void UiSpectrograph::requestRerender()
+{
+    trailDirty = true;
+    rerenderNext = trailW > 0 ? trailW - 1 : -1;
+    resizeDirty = false;
+}
+
+int UiSpectrograph::getPendingRerenderColumns() const noexcept
+{
+    if (! trailDirty || trailW <= 0)
+        return 0;
+    return juce::jlimit (0, trailW, rerenderNext + 1);
+}
+
+// Redraw the not-yet-done columns from the newest end until the fixed budget is
+// spent. The already-redone (right) columns show the new display state, the rest
+// keep the previous image; each column fills its own pixels so there is no wipe.
+bool UiSpectrograph::slicePendingRerender (double budgetMs)
+{
+    if (! trailDirty || ! trail.isValid() || trailH <= 0 || trailW <= 0
+        || history.empty())
+    {
+        trailDirty = false;
+        rerenderNext = -1;
+        return true;
+    }
+
+    rerenderNext = juce::jmin (rerenderNext, (int) history.size() - 1);
+    if (rerenderNext < 0)
+        rerenderNext = (int) history.size() - 1;
+
+    const double start = juce::Time::getMillisecondCounterHiRes();
+    juce::Graphics g (trail);
+    while (rerenderNext >= 0)
+    {
+        const int x = rerenderNext;
+        const DisplayColumn* prev  = x > 0     ? &history[(size_t) x - 1] : nullptr;
+        const DisplayColumn* next  = x + 1 < (int) history.size()
+                                          ? &history[(size_t) x + 1] : nullptr;
+        const DisplayColumn* prev2 = x > 1     ? &history[(size_t) x - 2] : nullptr;
+        const DisplayColumn* next2 = x + 2 < (int) history.size()
+                                          ? &history[(size_t) x + 2] : nullptr;
+        drawColumn (g, x, 1, trailH, history[(size_t) x], prev, next, prev2, next2);
+        --rerenderNext;
+        if (juce::Time::getMillisecondCounterHiRes() - start >= budgetMs)
+            break;
+    }
+
+    if (rerenderNext < 0)
+    {
+        trailDirty = false;
+        resizeDirty = false;
+        return true;
+    }
+    return false;
+}
+
+bool UiSpectrograph::runRerenderSlice (double budgetMs)
+{
+    return slicePendingRerender (budgetMs);
+}
+
+void UiSpectrograph::flushPendingRerender()
+{
+    if (trailDirty)
+        rerenderHistory();
 }
 
 void UiSpectrograph::rerenderHistory()
@@ -642,10 +758,15 @@ void UiSpectrograph::rerenderHistory()
     // history from its stored per-column data; columns are never refilled
     // from the newest frame, so the old time span survives.
     if (! trail.isValid() || trailH <= 0)
+    {
+        trailDirty = false;
+        rerenderNext = -1;
         return;
+    }
     juce::Graphics g (trail);
     g.fillAll (trailBase());
     drawHistoryRange (g, 0, (int) history.size(), trailH);
     trailDirty = false;
+    rerenderNext = -1;
     resizeDirty = false;
 }

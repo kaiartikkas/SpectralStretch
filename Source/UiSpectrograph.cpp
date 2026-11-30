@@ -127,6 +127,17 @@ void UiSpectrograph::onDisplayTick()
     // advances its fixed content-time column grid by 1/60 s; the engine's hop-rate
     // partial tap supplies the data, so the 10x trace is not a duplicated 20 Hz stamp.
     advanceTrail (1.0 / 60.0);
+
+    // (task 48) A display change re-renders the stored history with a fixed
+    // per-tick budget so no message-thread call blocks: the rightmost (newest)
+    // columns get the new state first and the rest keep the old image.
+    if (trailDirty)
+    {
+        if (usesSlicedRerender())
+            slicePendingRerender (kRerenderBudgetMs);
+        else
+            rerenderHistory();
+    }
 }
 
 void UiSpectrograph::advanceTrail (double dtSeconds)
@@ -158,6 +169,8 @@ void UiSpectrograph::advanceTrail (double dtSeconds)
             lastRateSign = 0;
             trailValid = false;
             seekResyncPending = false;
+            trailDirty = false;
+            rerenderNext = -1;
         }
         else
         {
@@ -294,8 +307,9 @@ void UiSpectrograph::nudgeTilt (float delta)
     updateTiltLabel();
     // Re-render the STORED history with the new display gain. This never
     // touches spectralTilt or any audio parameter, and it never refills the
-    // trail from the current frame.
-    trailDirty = true;
+    // trail from the current frame. (task 48) The re-render is requested here and
+    // time-sliced by the display tick; the label and the markers update at once.
+    requestRerender();
     repaint();
 }
 
@@ -303,7 +317,7 @@ void UiSpectrograph::nudgeAxis (float delta)
 {
     axisBlend = juce::jlimit (0.0f, 1.0f, axisBlend + delta);
     updateAxisLabel();
-    trailDirty = true;   // the stored columns are re-mapped onto the new axis; no refill
+    requestRerender();   // the stored columns are re-mapped onto the new axis; no refill
     repaint();
 }
 
@@ -328,7 +342,7 @@ void UiSpectrograph::syncTraceInterpolation()
     if (mode == traceInterp)
         return;
     traceInterp = mode;
-    trailDirty = true;
+    requestRerender();
     repaint();
 }
 
@@ -338,11 +352,17 @@ void UiSpectrograph::paint (juce::Graphics& g)
     ensureTrail();
 
     // (task 41) After a live height resize, run one crisp data-backed re-render once
-    // the drag has settled (headless tests re-render immediately).
+    // the drag has settled. (task 48) On screen that pass is time-sliced on the 60 Hz
+    // ticks; the headless path re-renders immediately and exactly.
     if (resizeDirty
         && (getPeer() == nullptr
             || juce::Time::getMillisecondCounterHiRes() >= resizeSettleMs))
-        rerenderHistory();
+    {
+        if (getPeer() == nullptr)
+            rerenderHistory();
+        else
+            requestRerender();
+    }
 
     const auto r = getLocalBounds();
     g.setColour (UiTheme::panel);
@@ -380,7 +400,10 @@ void UiSpectrograph::paint (juce::Graphics& g)
     }
 
     syncTraceInterpolation();
-    if (trailDirty)
+    // (task 48) The synchronous exact path is the headless/test one; on screen the
+    // pending pass is driven by onDisplayTick() within its fixed budget, so paint
+    // never stalls (it shows the old image for the columns not redone yet).
+    if (trailDirty && ! usesSlicedRerender())
         rerenderHistory();
 
     const auto plot = plotBounds;

@@ -131,7 +131,7 @@ check (the fresh SpectralStretch editor opens).
 ctest --test-dir build --output-on-failure
 ```
 
-Expected: **3/3** — `engine_tests` **167 PASS / 0 FAIL** and `gui_tests` **547 `ok`** lines.
+Expected: **3/3** — `engine_tests` **167 PASS / 0 FAIL** and `gui_tests` **586 `ok`** lines.
 
 1. `engine_tests` — the engine battery: absolute wet-vs-dry reconstruction against
    `tests/reconstruction-baseline.txt`, per-FFT-size rows, multi-rate, structural invariants,
@@ -268,8 +268,8 @@ host (or its plugin host process) before replacing the `.so`.
 | `Source/UiWaveform.{h,cpp}` | full-buffer waveform, antialiased envelope, always-white playhead, buffer-relative readout, adaptive live Follow, A/B overlay + Difference legend, WARMING UP, 60 Hz playhead remap, FREE RUN-only hover/seek |
 | `Source/UiWaveformEnvelope.cpp` | sub-column envelope sampling, dry/wet/Difference-overlap region split, filled envelope Paths (fill-only full buffer, 1 px Follow core) |
 | `Source/UiSpectrograph.{h,cpp}` | narrow right colour spectrogram strip: control/host half (layout, 60 Hz hop-rate tap tick, display-only tilt/axis/speed, cached paint) |
-| `Source/UiSpectroTrail.cpp` | spectrogram trail data: per-column history, resize-safe image, scroll accumulator, test seams, log-frequency mapping |
-| `Source/UiSpectroTrailDraw.cpp` | task-38 float-coordinate antialiased trace + identity connector drawing |
+| `Source/UiSpectroTrail.cpp` | spectrogram trail data: per-column history, resize-safe image, scroll accumulator, test seams, log-frequency mapping, task-48 pending/sliced AXIS/TILT re-render |
+| `Source/UiSpectroTrailDraw.cpp` | task-38 float-coordinate antialiased trace + identity connector drawing, batched per level bucket in a 1-column local image (task 48) |
 | `Source/UiSpectroTrace.h` | internal display constants + colour/mapping primitives shared by the three spectrograph TUs |
 | `Source/run_tests.cpp` | the offline oracle / WAV renderer |
 | `Source/vst3smoke.cpp` | headless VST3 host harness (real editor) |

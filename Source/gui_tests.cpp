@@ -64,6 +64,12 @@
         and their content times unchanged), and the newest columns contain the NEW
         position's data (the pre-seek position is silent, the target is a tone; a second
         seek into the silent region still re-anchors the grid).
+    20. task 48 AXIS/TILT re-render: the full history is recoloured in colour buckets
+        (measured total/ms-per-column at 1120x640 and 1600x900, 16 and 64 lines/column),
+        on-screen the pass is sliced over the 60 Hz ticks (a burst of AXIS changes
+        coalesces into one pending pass; worst slice <= 6 ms and worst editor paint
+        < 8 ms; history length unchanged), and both the finished sliced history and
+        the live tail are pixel-identical to an exact synchronous re-render.
 
   Exit code 0 = all hard gates pass. The PNGs are written to
   build/gui-snapshots/ for the user, never compared pixel-by-pixel (only the
@@ -83,6 +89,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <utility>
 #include <vector>
 
 #ifndef GUI_SNAPSHOT_DIR
@@ -6385,6 +6392,292 @@ int main (int argc, char* argv[])
         }
         restoreDefaults();
         editor->setSize (1120, 640);
+    }
+
+    //======================================================================
+    // 20. Task 48 — AXIS / TILT re-render without a freeze. The stored history is
+    //     recoloured in colour-bucket batches (core 16 / glow 6 / connector 8
+    //     levels), and on screen the pass is time-sliced over the 60 Hz ticks:
+    //     the newest columns update first, the rest keep the old image, and a
+    //     burst of changes coalesces into one pending pass. The headless path
+    //     (no peer) still re-renders synchronously and exactly for the pixel gates.
+    {
+        const bool isCi = std::getenv ("CI") != nullptr;
+        auto nowMs = [] { return juce::Time::getMillisecondCounterHiRes(); };
+
+        auto* axisUp    = dynamic_cast<juce::Button*> (findControl ("displayAxisUp"));
+        auto* axisDown  = dynamic_cast<juce::Button*> (findControl ("displayAxisDown"));
+        auto* dispTiltUp   = dynamic_cast<juce::Button*> (findControl ("displayTiltUp"));
+        auto* dispTiltDown = dynamic_cast<juce::Button*> (findControl ("displayTiltDown"));
+        auto* speedUp   = dynamic_cast<juce::Button*> (findControl ("displaySpeedUp"));
+        auto* speedDown = dynamic_cast<juce::Button*> (findControl ("displaySpeedDown"));
+        check (axisUp != nullptr && axisDown != nullptr && dispTiltUp != nullptr
+                   && dispTiltDown != nullptr && speedUp != nullptr && speedDown != nullptr,
+               "task48: the axis/tilt/speed display controls are available");
+
+        auto setAxis = [&] (float v)
+        {
+            for (int guard = 0; guard < 40; ++guard)
+            {
+                if (spec->getAxisBlend() < v - 0.01f && axisUp != nullptr) axisUp->onClick();
+                else if (spec->getAxisBlend() > v + 0.01f && axisDown != nullptr) axisDown->onClick();
+                else break;
+            }
+        };
+        auto setTilt = [&] (float v)
+        {
+            for (int guard = 0; guard < 40; ++guard)
+            {
+                if (spec->getDisplayTilt() < v - 0.01f && dispTiltUp != nullptr) dispTiltUp->onClick();
+                else if (spec->getDisplayTilt() > v + 0.01f && dispTiltDown != nullptr) dispTiltDown->onClick();
+                else break;
+            }
+        };
+        auto setSpeed2x = [&] ()
+        {
+            for (int guard = 0; guard < 20; ++guard)
+            {
+                if (spec->getSpeedMode() > 1 && speedDown != nullptr) speedDown->onClick();
+                else if (spec->getSpeedMode() < 1 && speedUp != nullptr) speedUp->onClick();
+                else break;
+            }
+        };
+
+        auto fillSynthetic = [&] (int lineCount, bool rasteriseEachPush)
+        {
+            spec->setBulkFeed (! rasteriseEachPush);
+            spec->clearTrail();
+            const long long before = spec->getPushedColumnCount();
+            const int want = spec->getTrailWidth();
+            std::vector<UiSpectrograph::TestTraceLine> lines ((size_t) lineCount);
+            int guard = 0;
+            while ((int) (spec->getPushedColumnCount() - before) < want && guard++ < 4000)
+            {
+                const int c = (int) (spec->getPushedColumnCount() - before);
+                for (int i = 0; i < lineCount; ++i)
+                {
+                    const double u = (double) i / (double) juce::jmax (1, lineCount - 1);
+                    lines[(size_t) i].hz = (float) (40.0 * std::pow (15000.0 / 40.0, u)
+                                                    * (1.0 + 0.02 * std::sin (0.07 * c + i)));
+                    lines[(size_t) i].amp = (float) (0.002 + 0.6 * std::pow (1.0 - u, 2.0));
+                    lines[(size_t) i].id = i;
+                }
+                spec->pushIdentifiedColumn (lines);
+            }
+            spec->setBulkFeed (false);
+        };
+        auto countLit = [&] ()
+        {
+            const auto& img = spec->getTrailImage();
+            int lit = 0;
+            for (int x = 0; x < img.getWidth(); ++x)
+                for (int y = 0; y < img.getHeight(); y += 3)
+                    if (maxChannelDifference (img.getPixelAt (x, y), baseColour) > 2)
+                        ++lit;
+            return lit;
+        };
+        auto measureSync = [&] (int w, int h, int lineCount, const juce::String& label)
+        {
+            editor->setSize (w, h);
+            paintToImage (*spec);
+            fillSynthetic (lineCount, false);
+            double best = 1.0e9;
+            for (int rep = 0; rep < 2; ++rep)
+            {
+                const double t = nowMs();
+                spec->repaintTrail();
+                best = juce::jmin (best, nowMs() - t);
+            }
+            const int cols = spec->getTrailWidth();
+            const double perColumn = best / (double) juce::jmax (1, cols);
+            std::printf ("info : task48 %s rerender: %d columns x %d lines, %.2f ms total, "
+                         "%.4f ms/column\n",
+                         label.toRawUTF8(), cols, lineCount, best, perColumn);
+            check (! spec->hasPendingRerender() && countLit() > 0,
+                   "task48 " + label + ": the headless synchronous re-render finishes ("
+                       + juce::String (cols) + " columns, " + juce::String (best, 2) + " ms)");
+            if (! isCi)
+                check (perColumn < 0.5,
+                       "task48 " + label + ": the batched renderer is below 0.5 ms/column ("
+                           + juce::String (perColumn, 4) + " ms/column)");
+        };
+
+        restoreDefaults();
+        setAxis (0.0f);
+        setTilt (0.0f);
+        setSpeed2x();
+        measureSync (1120, 640, 16, juce::String ("1120x640"));
+        measureSync (1600, 900, 16, juce::String ("1600x900"));
+        measureSync (1120, 640, 64, juce::String ("1120x640 dense"));
+        measureSync (1600, 900, 64, juce::String ("1600x900 dense"));
+
+        // On-screen (sliced) path: full 916-column history, 64 lines/column.
+        editor->setSize (1600, 900);
+        paintToImage (*spec);
+        setAxis (0.0f);
+        setTilt (0.0f);
+        setSpeed2x();
+        fillSynthetic (64, false);
+        spec->repaintTrail();
+        spec->setSlicedRerenderForTest (true);
+
+        const int historyBefore = spec->getHistorySize();
+        double worstSlice = 0.0, worstPaint = 0.0, worstNudge = 0.0;
+        int totalTicks = 0, passCount = 0;
+        auto nudge = [&] (juce::Button* b)
+        {
+            const double t = nowMs();
+            if (b != nullptr)
+                b->onClick();
+            worstNudge = juce::jmax (worstNudge, nowMs() - t);
+        };
+        auto drive = [&] (const juce::String& what)
+        {
+            int ticks = 0;
+            while (spec->hasPendingRerender() && ticks < 500)
+            {
+                const double a = nowMs();
+                spec->runRerenderSlice();
+                const double sliceMs = nowMs() - a;
+                const double b = nowMs();
+                paintToImage (*spec);
+                const double paintMs = nowMs() - b;
+                worstSlice = juce::jmax (worstSlice, sliceMs);
+                worstPaint = juce::jmax (worstPaint, paintMs);
+                ++ticks;
+                ++totalTicks;
+            }
+            ++passCount;
+            check (ticks < 500,
+                   "task48: the sliced re-render finishes (" + what + ", " + juce::String (ticks)
+                       + " display ticks)");
+            return ticks;
+        };
+
+        // A burst of four AXIS clicks must coalesce into ONE pending full pass.
+        auto* axisLabel = dynamic_cast<juce::Label*> (findControl ("displayAxis"));
+        const int markerBefore = spec->getMarkerRow (1);
+        for (int i = 0; i < 4; ++i)
+            nudge (axisUp);
+        const int coalescedPending = spec->getPendingRerenderColumns();
+        check (spec->hasPendingRerender() && coalescedPending == spec->getHistorySize(),
+               "task48: four AXIS changes coalesce into one full pending re-render ("
+                   + juce::String (coalescedPending) + "/" + juce::String (spec->getHistorySize())
+                   + " columns)");
+        paintToImage (*spec);   // the markers/label update now; the trail stays pending
+        const int markerAfter = spec->getMarkerRow (1);
+        check (axisLabel != nullptr && axisLabel->getText() == "LINEAR"
+                   && markerAfter != markerBefore && spec->getPendingRerenderColumns() > 0,
+               "task48: the AXIS label/marker update on the event while the trail is pending ("
+                   + (axisLabel != nullptr ? axisLabel->getText() : juce::String ("<none>"))
+                   + ", marker row " + juce::String (markerBefore) + " -> "
+                   + juce::String (markerAfter) + ", "
+                   + juce::String (spec->getPendingRerenderColumns()) + " columns queued)");
+        const int axisTicks = drive ("AXIS 0 -> LINEAR");
+
+        check (spec->getHistorySize() == historyBefore && historyBefore >= 900,
+               "task48: the re-render keeps the whole history ("
+                   + juce::String (historyBefore) + " -> " + juce::String (spec->getHistorySize())
+                   + " columns)");
+
+        // (task 28 contract) The finished sliced image equals an exact synchronous
+        // re-render of the same stored data.
+        auto copyTrail = [&] ()
+        {
+            juce::Image img (juce::Image::ARGB, spec->getTrailWidth(), spec->getTrailHeight(), true);
+            juce::Graphics g (img);
+            g.drawImageAt (spec->getTrailImage(), 0, 0);
+            return img;
+        };
+        auto compareImages = [] (const juce::Image& a, const juce::Image& b)
+        {
+            int diff = 0, worst = 0;
+            for (int y = 0; y < a.getHeight(); ++y)
+                for (int x = 0; x < a.getWidth(); ++x)
+                {
+                    const auto p = a.getPixelAt (x, y);
+                    const auto q = b.getPixelAt (x, y);
+                    const int d = juce::jmax (std::abs ((int) p.getRed() - (int) q.getRed()),
+                                              std::abs ((int) p.getGreen() - (int) q.getGreen()),
+                                              std::abs ((int) p.getBlue() - (int) q.getBlue()));
+                    if (d != 0) ++diff;
+                    worst = juce::jmax (worst, d);
+                }
+            return std::pair<int, int> (diff, worst);
+        };
+
+        const juce::Image sliced = copyTrail();
+        spec->setSlicedRerenderForTest (false);
+        spec->repaintTrail();
+        const auto slicedDiff = compareImages (sliced, spec->getTrailImage());
+        check (slicedDiff.first == 0 && slicedDiff.second == 0,
+               "task48: the final sliced history is pixel-identical to an exact re-render ("
+                   + juce::String (slicedDiff.first) + " pixels differ, max delta "
+                   + juce::String (slicedDiff.second) + ")");
+
+        // The rest of the AXIS range and the whole TILT range, at the default size with
+        // 16 lines/column: one change per pass, tracking the same worst-frame budgets.
+        editor->setSize (1120, 640);
+        paintToImage (*spec);
+        fillSynthetic (16, false);
+        spec->repaintTrail();
+        spec->setSlicedRerenderForTest (true);
+        for (int i = 0; i < 4; ++i) { nudge (axisDown); drive ("AXIS step down"); }
+        for (int i = 0; i < 4; ++i) { nudge (dispTiltUp);   drive ("TILT step up"); }
+        for (int i = 0; i < 8; ++i) { nudge (dispTiltDown); drive ("TILT step down"); }
+        for (int i = 0; i < 4; ++i) { nudge (dispTiltUp);   drive ("TILT step up"); }
+
+        const double passWallMs = (double) axisTicks / 60.0 * 1000.0;
+        std::printf ("info : task48 on-screen path: %d passes, %d ticks, worst slice %.2f ms, "
+                     "worst paint %.2f ms, worst nudge/call %.2f ms; AXIS pass %d ticks (~%.0f ms)\n",
+                     passCount, totalTicks, worstSlice, worstPaint, worstNudge, axisTicks,
+                     passWallMs);
+        if (! isCi)
+        {
+            check (worstSlice <= 6.0,
+                   "task48: no sliced display tick exceeds 6 ms (worst "
+                       + juce::String (worstSlice, 2) + " ms, budget "
+                       + juce::String (UiSpectrograph::kRerenderBudgetMs, 1) + " ms)");
+            check (worstPaint < 8.0,
+                   "task48: the editor paint stays under 8 ms during AXIS/TILT changes (worst "
+                       + juce::String (worstPaint, 2) + " ms over " + juce::String (totalTicks)
+                       + " frames)");
+            check (worstNudge < 8.0,
+                   "task48: no AXIS/TILT control call blocks (worst "
+                       + juce::String (worstNudge, 3) + " ms)");
+            check (axisTicks <= 45,
+                   "task48: a full AXIS pass finishes within ~0.75 s at 60 Hz ("
+                       + juce::String (axisTicks) + " ticks, ~"
+                       + juce::String (passWallMs, 0) + " ms)");
+        }
+        else
+            std::printf ("info : task48 wall-clock frame budgets advisory on CI "
+                         "(slice budget %g ms is hard by construction)\n",
+                         UiSpectrograph::kRerenderBudgetMs);
+
+        // The live tail and a later full re-render of the same data stay identical.
+        editor->setSize (1120, 640);
+        paintToImage (*spec);
+        fillSynthetic (16, true);
+        const int liveLit = countLit();
+        const int liveLength = spec->getHistorySize();
+        const juce::Image live = copyTrail();
+        spec->repaintTrail();
+        const auto liveDiff = compareImages (live, spec->getTrailImage());
+        check (liveDiff.first == 0 && liveDiff.second == 0 && liveLit > 0
+                   && spec->getHistorySize() == liveLength,
+               "task48: the full re-render matches the live tail pixel for pixel ("
+                   + juce::String (liveDiff.first) + " pixels differ, max delta "
+                   + juce::String (liveDiff.second) + ", " + juce::String (liveLength)
+                   + " columns)");
+
+        spec->setSlicedRerenderForTest (false);
+        restoreDefaults();
+        setAxis (0.0f);
+        setTilt (0.0f);
+        setSpeed2x();
+        editor->setSize (1120, 640);
+        paintToImage (*spec);
     }
 
     std::printf ("info : gui_tests total wall time %.2f s\n",

@@ -93,6 +93,16 @@ class SpectralStretchAudioProcessor;
 //     grid is re-anchored on the first post-seek frame. Only a prepare / FFT change
 //     still clears the trace.
 //
+// task 48 (AXIS/TILT re-render without a freeze):
+//   * a display change recolours the stored history in colour-bucket batches: one
+//     strokePath per level bucket and part instead of six per partial, inside a
+//     1-column local image that is blitted into place (exact live-tail identity);
+//   * on screen the pass is time-sliced over the 60 Hz ticks with a 4 ms budget: the
+//     newest columns update first, the rest keep the old image, and a burst of AXIS /
+//     TILT changes coalesces into one pending pass. The label and markers update at once;
+//   * a headless component (no peer), repaintTrail() and flushPendingRerender() keep
+//     the synchronous exact path so the pixel gates stay strict.
+//
 // Test seams (read-only display state; no audio involvement):
 //   `advanceTrail()` advances the content-time columns by a supplied dt (default
 //   1/20) — the headless tests call it to build a time history; `getTrailImage()`/
@@ -103,7 +113,10 @@ class SpectralStretchAudioProcessor;
 //   drawn with; `pushTestColumn()` / `pushIdentifiedColumn()` build synthetic
 //   histories; (task 42) `getHistorySize()`/`getHistoryTime()`/`getHistoryLineCount()`
 //   /`getHistoryHz()`/`getHistoryAmp()` read the stored per-column data without
-//   touching the engine.
+//   touching the engine. (task 48) `hasPendingRerender()`/`getPendingRerenderColumns()`
+//   report the sliced pass, `runRerenderSlice()` drives one budgeted slice, and
+//   `flushPendingRerender()`/`settleForTest()` finish it exactly; `setSlicedRerenderForTest()`
+//   makes the headless test behave like the on-screen (peer-attached) path.
 //
 // The controls are DISPLAY-ONLY and never write an audio parameter.
 class UiSpectrograph : public juce::Component
@@ -161,6 +174,25 @@ public:
     // fixture; the live 60 Hz path never enables it.
     void setBulkFeed (bool shouldBeOn) noexcept { bulkFeed = shouldBeOn; }
     void repaintTrail();
+
+    // (task 48) Display changes (AXIS / TILT / interpolation, and the settled height
+    // resize) mark the stored history for a full re-render. On screen that pass is
+    // time-sliced over the 60 Hz ticks with a fixed budget, newest columns first, so
+    // no message-thread call stalls; the columns not yet redone keep the old image and
+    // every axis/tilt change coalesces into this one pending pass. A headless component
+    // (no peer) and repaintTrail()/flushPendingRerender() still re-render synchronously
+    // and exactly, so the pixel gates stay strict.
+    static constexpr double kRerenderBudgetMs = 4.0;   // per display tick (gate <= 6 ms)
+    bool hasPendingRerender() const noexcept { return trailDirty; }
+    int  getPendingRerenderColumns() const noexcept;   // stored columns not yet redone
+    // One budgeted slice of the pending pass; returns true when the pass is finished.
+    bool runRerenderSlice (double budgetMs = kRerenderBudgetMs);
+    // Exact synchronous finish (headless paint / settle / snapshot fixture).
+    void flushPendingRerender();
+    void settleForTest() { flushPendingRerender(); }
+    // (task 48) Tests may behave as if a peer were attached: paint() and onDisplayTick()
+    // then take the time-sliced on-screen path instead of the synchronous headless one.
+    void setSlicedRerenderForTest (bool shouldBeOn) noexcept { slicedRerenderForTest = shouldBeOn; }
 
     // (task 24/28) Trail state for the hard gates.
     static constexpr int kTrailMax = 2208;   // 57.5 % of a 3840-wide window
@@ -277,6 +309,16 @@ private:
     void pushColumn (const DisplayColumn& column, int steps);   // synthetic seams
     int  pendingColumns (double seconds);   // consume columns/s accumulator (task 38/35)
     void rerenderHistory();
+    // (task 48) Mark the whole stored history for an exact re-render. On screen the
+    // pass is sliced by runRerenderSlice(); calling it again restarts/coalesces to one
+    // pending pass at the latest display values.
+    void requestRerender();
+    // Redraw pending columns from the right (newest) until budgetMs elapsed.
+    bool slicePendingRerender (double budgetMs);
+    bool usesSlicedRerender() const noexcept
+    {
+        return getPeer() != nullptr || slicedRerenderForTest;
+    }
     float bandHalfWidthRows (double hz, int height) const;
     void updateTiltLabel();
     void updateAxisLabel();
@@ -297,7 +339,9 @@ private:
     juce::Image trail;
     int trailW = 0, trailH = 0;
     bool trailValid = false;
-    bool trailDirty = false;          // re-render the stored history on next paint
+    bool trailDirty = false;          // (task 48) a full re-render pass is pending/running
+    int  rerenderNext = -1;           // next trail column to redraw (right -> left)
+    bool slicedRerenderForTest = false;   // (task 48) simulate an on-screen peer in tests
     bool bulkFeed = false;            // (task 47) suppress per-step drawing while bulk-feeding
     bool resizeDirty = false;         // (task 41) height changed: crisp re-render after settle
     double resizeSettleMs = 0.0;
