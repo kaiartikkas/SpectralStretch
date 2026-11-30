@@ -81,9 +81,10 @@ Three things worth knowing before you touch anything:
   the input. The full-buffer trace is a plain **filled** envelope (no thick outline), the
   playhead is **always white**, and the full-buffer view scrolls one column at a time. In
   the non-follow view, hovering shows a faint **ghost playhead**; a left click moves the
-  playhead there audibly when **FREE RUN** is on (the wet fades in from silence). With
-  FREE RUN off the host owns the transport, so the click shows a short warning instead of
-  seeking.
+  playhead there audibly when **FREE RUN** is on (the wet fades in from silence, and the
+  seek is instant: the spectrograph keeps its history and simply continues from the new
+  position). With FREE RUN off the host owns the transport, so the click shows a short
+  warning instead of seeking.
 - The spectrograph's three header controls are display-only and never change the sound:
   **TILT** (-12 ... +12 dB/oct) is a brightness slope around 1 kHz; **AXIS** blends the
   frequency mapping between **LOG** and **LINEAR** (no offset: the content and the
@@ -255,7 +256,7 @@ Limiter (-10 dB) gives a dense, saturated spectral tone that still holds its pit
 | **Enabled** | Master switch for the engine. When off, the plugin fades the wet signal out and passes the (latency-aligned) dry input. | On / Off | On |
 | **Mix** | Dry/wet. 0 % is the input, 100 % is the full resynthesis. | 0 ... 100 % | 100 % |
 | **Gain** | Output trim. | -24 ... +24 dB | 0 dB |
-| **FREE RUN** | Ignore the host transport and free-run through the input history (default off). With it off, starting playback or locating snaps the wet playhead to the latest input, and once playback has started, pausing/stopping fades the wet to silence (the dry path is unchanged); with it on the engine keeps running exactly as it did before transport follow existed, and a click on the non-follow waveform seeks audibly (with it off the click shows a short "FREE RUN only" warning instead). | Off / On | Off |
+| **FREE RUN** | Ignore the host transport and free-run through the input history (default off). With it off, starting playback or locating snaps the wet playhead to the latest input, and once playback has started, pausing/stopping fades the wet to silence (the dry path is unchanged); with it on the engine keeps running exactly as it did before transport follow existed, and a click on the non-follow waveform seeks audibly and instantly, keeping the spectrograph history (with it off the click shows a short "FREE RUN only" warning instead). | Off / On | Off |
 
 **HELP mode.** The **HELP** toggle at the right of the header is a UI-only switch: it is not
 an audio parameter, so it is never automated and never changes the sound. With it on, every
@@ -313,7 +314,7 @@ resynthesiser**:
   floor, never lower one. Structural invariants (channel swap, gain linearity, seed
   independence, true mono) and diagnostics (per-band SNR, AM envelope, gap/echo, IMD) run
   alongside. The current suite is **167 PASS / 0 FAIL** in `engine_tests` plus
-  **533 `ok`** lines in `gui_tests` (3/3 `ctest`).
+  **547 `ok`** lines in `gui_tests` (3/3 `ctest`).
 - **The fast path.** AVX2/FMA on x86-64, with a scalar fallback. It is built at `-O3` with
   `-ffp-contract=off` and **without** fast-math, so the optimised build reproduces the
   unoptimised one bit for bit and the golden floors stay meaningful.

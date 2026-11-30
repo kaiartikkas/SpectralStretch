@@ -136,26 +136,40 @@ void UiSpectrograph::advanceTrail (double dtSeconds)
 
     // Drain only the new hop-rate frames every tick; the copy is small (the engine
     // publishes at ~250 Hz and the audio thread holds the same lock while writing).
-    const bool epochChanged = proc.collectPartialFrames (frameScratch);
+    bool seekEpoch = false;
+    const bool epochChanged = proc.collectPartialFrames (frameScratch, &seekEpoch);
     if (epochChanged)
     {
-        // Prepare / FFT change restarts the engine. Drop the stored traces so a
-        // reused identity can never bridge across the change.
-        if (trailValid && trailW > 0)
+        if (! seekEpoch)
         {
-            history.assign ((size_t) trailW, DisplayColumn {});
-            juce::Graphics g (trail);
-            g.fillAll (trailBase());
+            // Prepare / FFT change restarts the engine. Drop the stored traces so a
+            // reused identity can never bridge across the change.
+            if (trailValid && trailW > 0)
+            {
+                history.assign ((size_t) trailW, DisplayColumn {});
+                juce::Graphics g (trail);
+                g.fillAll (trailBase());
+            }
+            recentFrames.clear();
+            lastColumnTime = 0.0;
+            lastContentTime = 0.0;
+            haveNewestFrame = false;
+            newestFrameTime = 0.0;
+            lastRateSign = 0;
+            trailValid = false;
+            seekResyncPending = false;
         }
-        recentFrames.clear();
-        lastColumnTime = 0.0;
-        lastContentTime = 0.0;
-        haveNewestFrame = false;
-        newestFrameTime = 0.0;
-        lastRateSign = 0;
-        trailValid = false;
+        else
+        {
+            // (task 44) A seek KEEPS the trace: the user chose a time jump to read as a
+            // break in the history, never as a wipe. The epoch bump only stops the reader
+            // replaying pre-seek ring frames (collectPartialFrames moved the cursor to the
+            // post-seek write); re-anchor the column grid on the first post-seek frame so
+            // the new columns really are the new position's data.
+            seekResyncPending = true;
+        }
     }
-    appendRecentFrames (frameScratch);
+    appendRecentFrames (frameScratch, seekResyncPending);
 
     // (task 49) Refresh the playhead's content rate at the full 60 Hz from the cheap
     // metadata read (readPos / effSpeed only). The old code used lastView.effSpeed, which is
@@ -175,6 +189,22 @@ void UiSpectrograph::advanceTrail (double dtSeconds)
     {
         fillTrail (lastView);
         return;
+    }
+
+    // (task 44) After a seek, wait at most one tick for a post-seek hop-rate frame and
+    // then restart the uniform column grid at its content time. Until it arrives, the
+    // stored history is simply frozen for this tick: no columns and, above all, no wipe.
+    if (seekResyncPending)
+    {
+        if (frameScratch.empty())
+        {
+            if (! history.empty())
+                updateLastDrawn (history.back());
+            return;
+        }
+        lastColumnTime = haveNewestFrame ? newestFrameTime : lastColumnTime;
+        lastContentTime = lastColumnTime;
+        seekResyncPending = false;
     }
 
     const int steps = pendingColumns (dtSeconds);

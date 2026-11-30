@@ -85,6 +85,14 @@ class SpectralStretchAudioProcessor;
 //     that time yet the column holds (a stopped/clamped playhead legitimately repeats,
 //     it is never extrapolated). The step is independent of `interpolationMode`.
 //
+// task 44 (instant seek, trail kept):
+//   * a FREE RUN waveform seek is already instant in the engine, but the tap epoch bump
+//     used to make this component wipe the whole trace and redraw it column by column
+//     (measured up to hundreds of ms). A seek now KEEPS `history` and `recentFrames`;
+//     only the reader cursor is advanced past the pre-seek ring frames, and the column
+//     grid is re-anchored on the first post-seek frame. Only a prepare / FFT change
+//     still clears the trace.
+//
 // Test seams (read-only display state; no audio involvement):
 //   `advanceTrail()` advances the content-time columns by a supplied dt (default
 //   1/20) — the headless tests call it to build a time history; `getTrailImage()`/
@@ -241,7 +249,8 @@ private:
     // (task 39) Interpolate the recent hop-rate frames at a content time (seconds).
     DisplayColumn makeColumnAt (double time) const;
     void buildColumnIndex (DisplayColumn& column) const;
-    void appendRecentFrames (const std::vector<ss::PartialLineView>& lines);
+    void appendRecentFrames (const std::vector<ss::PartialLineView>& lines,
+                             bool keepEmptyFrames = false);
     void pruneRecentFrames();
     void updateLastDrawn (const DisplayColumn& newest);
     // Draw one display column: its antialiased float-coordinate core + glow,
@@ -312,6 +321,9 @@ private:
     double contentRate = 1.0;
     int lastRateSign = 0;              // (task 49) +1 forward / -1 reverse, for the flip resync
     int lastViewPhase = 0;
+    // (task 44) A seek bumped the tap epoch but must NOT clear the stored trace. Wait for
+    // the first post-seek hop-rate frame, then restart the content-time column grid there.
+    bool seekResyncPending = false;
 
     // (task 24) What the last drawn column used (for the display gates).
     std::vector<std::vector<int>> lastRow;

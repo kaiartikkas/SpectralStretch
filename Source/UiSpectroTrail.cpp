@@ -154,6 +154,7 @@ void UiSpectrograph::clearTrail()
     newestFrameTime = 0.0;
     contentRate = 1.0;   // pre-play default; the next 60 Hz tick replaces it
     lastRateSign = 0;
+    seekResyncPending = false;   // (task 44) a fresh trail has no seek to re-anchor
 }
 
 int UiSpectrograph::pendingColumns (double seconds)
@@ -311,7 +312,8 @@ UiSpectrograph::DisplayColumn UiSpectrograph::makeColumn (const ss::SpectrumView
 // lines are sorted by identity key so makeColumnAt() can binary-search the bracketing
 // frame. Frames are dropped once they are outside the current content-time window
 // (the image itself keeps the long history).
-void UiSpectrograph::appendRecentFrames (const std::vector<ss::PartialLineView>& lines)
+void UiSpectrograph::appendRecentFrames (const std::vector<ss::PartialLineView>& lines,
+                                         bool keepEmptyFrames)
 {
     if (lines.empty())
         return;
@@ -338,6 +340,13 @@ void UiSpectrograph::appendRecentFrames (const std::vector<ss::PartialLineView>&
 
     for (const auto& l : lines)
     {
+        // (task 44) The tap publishes a zero-amplitude time marker for a frame with no
+        // partials. It is accepted only while a seek needs to re-anchor the column grid;
+        // in normal playback the pre-task-44 behaviour (drop empty frames) is kept, so a
+        // momentary all-empty analysis hop does not open a hole in a continuous trace.
+        if (! keepEmptyFrames && l.key == 0 && l.hz <= 0.0f && l.amp <= 0.0f)
+            continue;
+
         if (! have)
         {
             have = true;

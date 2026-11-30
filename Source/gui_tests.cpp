@@ -58,6 +58,12 @@
         at 0.25x / 2x / 10x with a large (4096-sample) host block has no flat treads
         (no 3+ identical per-column drawn rows), no vertical cliff (max dy <= 4 x p90)
         and tracks the analytic frequency within 1 px.
+    19. task 44 instant seek: through the real processor + editor at N = 8192 and
+        32768, requestSeekToSample() plus the next display tick stay under 5 ms (16 ms
+        frame), the 916-column spectrograph history survives a seek (old stored columns
+        and their content times unchanged), and the newest columns contain the NEW
+        position's data (the pre-seek position is silent, the target is a tone; a second
+        seek into the silent region still re-anchors the grid).
 
   Exit code 0 = all hard gates pass. The PNGs are written to
   build/gui-snapshots/ for the user, never compared pixel-by-pixel (only the
@@ -6215,6 +6221,168 @@ int main (int argc, char* argv[])
                          "(configured 60 Hz/20 Hz schedule + deterministic spans are gated)\n");
         }
 
+        restoreDefaults();
+        editor->setSize (1120, 640);
+    }
+
+    //======================================================================
+    // (task 44) FREE RUN waveform seek is instant and keeps the spectrograph trail.
+    // Reproduced through the real processor + editor at N = 8192 and 32768 with a
+    // 1600x900 window (916 stored columns). The pre-seek position (31 s) is silent and
+    // the seek target (5 s) sits inside the 110 Hz tone, so the newest data can be
+    // proven to belong to the NEW position while an old, deep column must survive.
+    {
+        auto nowMs = [] { return juce::Time::getMillisecondCounterHiRes(); };
+        const int fftIndices[2] = { 3, 6 };          // choice indices for 8192 / 32768
+        const char* fftNames[2] = { "8192", "32768" };
+        constexpr int kFeedBlock = 800;              // 1/60 s at 48 kHz
+        for (int k = 0; k < 2; ++k)
+        {
+            restoreDefaults();
+            setValue ("fftSize", (float) fftIndices[k]);
+            setValue ("freeRunning", 1.0f);
+            editor->setSize (1600, 900);
+            proc.prepareToPlay (kTestSampleRate, kTestBlock);
+            spec->clearTrail();
+
+            juce::AudioBuffer<float> chunk (2, kFeedBlock);
+            juce::MidiBuffer midi;
+            const double twoPi = juce::MathConstants<double>::twoPi;
+            double tonePhase = 0.0;
+            auto feed = [&] (bool tone, double seconds)
+            {
+                const int ticks = (int) std::llround (seconds * 60.0);
+                for (int t = 0; t < ticks; ++t)
+                {
+                    for (int i = 0; i < kFeedBlock; ++i)
+                    {
+                        float s = 0.0f;
+                        if (tone)
+                        {
+                            double v = 0.0;
+                            for (int h = 1; h <= 8; ++h)
+                                v += std::sin ((double) h
+                                               * (tonePhase + twoPi * 110.0
+                                                  / kTestSampleRate * (double) i)) / (double) h;
+                            s = 0.30f * (float) v;
+                        }
+                        chunk.setSample (0, i, s);
+                        chunk.setSample (1, i, s);
+                    }
+                    tonePhase = std::fmod (tonePhase + twoPi * 110.0 / kTestSampleRate
+                                                      * (double) kFeedBlock, twoPi);
+                    proc.processBlock (chunk, midi);
+                    spec->onDisplayTick();
+                    if (t % 3 == 0)
+                        wave->sampleData();
+                    wave->onDisplayTick();
+                }
+            };
+
+            feed (true, 12.0);      // the old position (31 s) is silent ...
+            feed (false, 19.0);     // ... while the seek target (5 s) is inside the tone
+
+            paintToImage (*spec);
+            const int lenBefore = spec->getHistorySize();
+            const long long pushedBefore = spec->getPushedColumnCount();
+            const int probeBack = 200;   // a deep column the post-seek pushes cannot evict
+            const double probeTimeBefore = spec->getHistoryTime (probeBack);
+            const int newestLinesBefore = spec->getHistoryLineCount (0);
+
+            const int64_t target = (int64_t) (5.0 * kTestSampleRate);
+            const double tSeek = nowMs();
+            const bool seekOk = proc.requestSeekToSample (target);
+            const double seekMs = nowMs() - tSeek;
+
+            // The next display tick; one audio block publishes the post-seek tap frame.
+            proc.processBlock (chunk, midi);
+            const double tSpec = nowMs(); spec->onDisplayTick();
+            const double specTickMs = nowMs() - tSpec;
+            const double tWave = nowMs(); wave->onDisplayTick();
+            const double waveTickMs = nowMs() - tWave;
+            const double tPaint = nowMs(); paintToImage (*spec);
+            const double specPaintMs = nowMs() - tPaint;
+            const int lenAfter = spec->getHistorySize();
+
+            // ~2 s of live playback + 60 Hz ticks: the worst tick must stay instant too.
+            double worstSpecMs = 0.0, worstWaveMs = 0.0, sumSpecMs = 0.0;
+            constexpr int kPostTicks = 120;
+            for (int t = 0; t < kPostTicks; ++t)
+            {
+                proc.processBlock (chunk, midi);
+                const double a = nowMs(); spec->onDisplayTick();
+                const double d = nowMs() - a;
+                const double b = nowMs(); wave->onDisplayTick();
+                const double e = nowMs() - b;
+                if (t % 3 == 0)
+                    wave->sampleData();
+                worstSpecMs = juce::jmax (worstSpecMs, d);
+                worstWaveMs = juce::jmax (worstWaveMs, e);
+                sumSpecMs += d;
+            }
+            const long long pushedAfter = spec->getPushedColumnCount();
+            const int pushed = (int) juce::jlimit<long long> (0, 100000, pushedAfter - pushedBefore);
+            const int probeBackAfter = probeBack + pushed;
+            const double probeTimeAfter = probeBackAfter < lenAfter
+                                        ? spec->getHistoryTime (probeBackAfter) : -1.0;
+            const double newestTime = spec->getHistoryTime (0);
+            const int newestLines = spec->getHistoryLineCount (0);
+            const double firstUiMs = seekMs + specTickMs + waveTickMs;
+            const double worstUiMs = worstSpecMs + worstWaveMs;
+
+            std::printf ("info : task44 fft %s (trail %d): seek %.3f ms | next tick spec %.2f + wave %.2f"
+                         " = %.2f ms | paint %.2f ms | 2 s worst spec %.2f + wave %.2f = %.2f ms,"
+                         " mean spec %.2f ms | history %d -> %d, probe %.3f -> %.3f s, newest"
+                         " %.3f s / %d lines (before newest %d lines)\n",
+                         fftNames[k], spec->getTrailWidth(), seekMs, specTickMs, waveTickMs, firstUiMs,
+                         specPaintMs, worstSpecMs, worstWaveMs, worstUiMs, sumSpecMs / kPostTicks,
+                         lenBefore, lenAfter, probeTimeBefore, probeTimeAfter, newestTime, newestLines,
+                         newestLinesBefore);
+
+            check (seekOk, juce::String ("task44: FREE RUN seek succeeds at N=") + fftNames[k]);
+            check (firstUiMs < 5.0,
+                   juce::String ("task44: seek + next display tick < 5 ms at N=") + fftNames[k]
+                       + " (" + juce::String (seekMs, 3) + " + "
+                       + juce::String (specTickMs + waveTickMs, 2) + " = "
+                       + juce::String (firstUiMs, 2) + " ms; 16 ms frame budget)");
+            check (worstUiMs < 5.0,
+                   juce::String ("task44: no post-seek tick exceeds 5 ms at N=") + fftNames[k]
+                       + " (worst " + juce::String (worstUiMs, 2) + " ms over 2 s)");
+            check (lenAfter >= lenBefore,
+                   juce::String ("task44: the spectrograph history is not wiped at N=") + fftNames[k]
+                       + " (" + juce::String (lenBefore) + " -> " + juce::String (lenAfter)
+                       + " columns)");
+            check (probeBackAfter < lenAfter
+                       && std::abs (probeTimeAfter - probeTimeBefore) < 1.0e-9,
+                   juce::String ("task44: old stored columns survive the seek at N=") + fftNames[k]
+                       + " (probe " + juce::String (probeTimeBefore, 3) + " -> "
+                       + juce::String (probeTimeAfter, 3) + " s)");
+            check (newestLines > 0 && newestTime > 6.0 && newestTime < 8.0,
+                   juce::String ("task44: the newest columns hold the new position's data at N=")
+                       + fftNames[k] + " (newest " + juce::String (newestTime, 3) + " s, "
+                       + juce::String (newestLines) + " lines; before seek "
+                       + juce::String (newestLinesBefore) + " lines at the silent old position)");
+
+            // A second seek into silence proves the empty post-seek tap frames still
+            // re-anchor the grid (the frame TIME is published even with zero lines).
+            const int64_t silentTarget = (int64_t) (20.0 * kTestSampleRate);
+            const bool silentSeekOk = proc.requestSeekToSample (silentTarget);
+            for (int t = 0; t < 61; ++t)
+            {
+                proc.processBlock (chunk, midi);
+                spec->onDisplayTick();
+            }
+            const double silentNewest = spec->getHistoryTime (0);
+            const int silentLines = spec->getHistoryLineCount (0);
+            std::printf ("info : task44 fft %s silent seek: history %d, newest %.3f s / %d lines\n",
+                         fftNames[k], spec->getHistorySize(), silentNewest, silentLines);
+            check (silentSeekOk && spec->getHistorySize() >= lenAfter
+                       && silentLines == 0 && silentNewest > 20.0 && silentNewest < 20.5,
+                   juce::String ("task44: a seek into silence still re-anchors and keeps the history at N=")
+                       + fftNames[k] + " (newest " + juce::String (silentNewest, 3) + " s, "
+                       + juce::String (silentLines) + " lines, history "
+                       + juce::String (spec->getHistorySize()) + " columns)");
+        }
         restoreDefaults();
         editor->setSize (1120, 640);
     }

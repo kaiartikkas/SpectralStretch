@@ -530,6 +530,15 @@ void SpectralEngine::drainPartialFrames (uint64_t& cursor,
     for (uint64_t i = cursor; i < w; ++i)
     {
         const PartialFrame& f = partialFrames[i % cap];
+        // (task 44) Always publish the frame's TIME, even when the analysis found no
+        // partials (a seek into silence). The UI keeps a recent-frame window and, after a
+        // seek, needs a post-seek frame time to re-anchor its column grid; a zero-amplitude
+        // marker carries the time and is ignored by the line builders (amp/hz == 0).
+        if (f.count == 0)
+        {
+            out.push_back (PartialLineView { f.time, 0, 0.0f, 0.0f });
+            continue;
+        }
         for (int j = 0; j < f.count; ++j)
         {
             const auto& l = f.lines[static_cast<size_t> (j)];

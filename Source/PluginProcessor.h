@@ -103,11 +103,12 @@ public:
     bool requestSeekToSample (int64_t sample);
 
     // (task 39) Drain the engine's hop-rate partial tap into `out` (appends; the caller
-    // reuses/clears the vector). Returns true when the engine epoch changed (prepare /
-    // FFT change), so the spectrograph clears its stored history. Takes engineLock; the
-    // audio thread holds it during a render block, so this is the same safe read as
-    // getEngineSpectrumView() but copies only the new partial frames.
-    bool collectPartialFrames (std::vector<ss::PartialLineView>& out);
+    // reuses/clears the vector). Returns true when the engine epoch changed. `isSeek`, when
+    // supplied, is set to true for a seek epoch (keep the stored history) and false for a
+    // prepare / FFT change (clear it). Takes engineLock; the audio thread holds it during a
+    // render block, so this is the same safe read as getEngineSpectrumView() but copies only
+    // the new partial frames.
+    bool collectPartialFrames (std::vector<ss::PartialLineView>& out, bool* isSeek = nullptr);
 
     // (task 35) Cheap UI data revision: bumped once per processBlock (and on
     // prepare), so the displays can decide whether their cached snapshot is

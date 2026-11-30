@@ -795,11 +795,14 @@ ss::SpectrumView SpectralStretchAudioProcessor::getEngineSpectrumView() const
     return v;
 }
 
-bool SpectralStretchAudioProcessor::collectPartialFrames (std::vector<ss::PartialLineView>& out)
+bool SpectralStretchAudioProcessor::collectPartialFrames (std::vector<ss::PartialLineView>& out,
+                                                           bool* isSeek)
 {
     // (task 39) Read-only hop-rate tap drain. The audio thread holds engineLock
     // for the whole render block, so this copy never races the ring writer.
     out.clear();
+    if (isSeek != nullptr)
+        *isSeek = false;
     juce::ScopedLock lock (engineLock);
 
     bool reset = false;
@@ -807,10 +810,13 @@ bool SpectralStretchAudioProcessor::collectPartialFrames (std::vector<ss::Partia
     if (epoch != partialEpochSeen)
     {
         partialEpochSeen = epoch;
-        // A prepare resets the ring (write 0) so drain from the start; a seek keeps the
-        // ring but must not replay pre-seek frames into the cleared UI history.
-        partialFrameCursor = engine.getPartialEpochIsSeek()
-                           ? engine.getPartialFrameWrite() : 0;
+        // (task 44) A prepare resets the ring (write 0) so drain from the start; a seek
+        // keeps the ring but must not replay pre-seek frames into the kept UI history.
+        // The caller distinguishes the two through `isSeek`: a seek keeps the trace.
+        const bool seek = engine.getPartialEpochIsSeek();
+        partialFrameCursor = seek ? engine.getPartialFrameWrite() : 0;
+        if (isSeek != nullptr)
+            *isSeek = seek;
         reset = true;
     }
     engine.drainPartialFrames (partialFrameCursor, out);
