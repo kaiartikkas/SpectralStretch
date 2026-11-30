@@ -4614,6 +4614,7 @@ int main (int argc, char* argv[])
     editor->setSize (1600, 900);
     paintToImage (*spec);                       // allocate the trail at this size
     restoreDefaults();
+    setSpeedTo (2);                             // (task 47 follow-up) README snapshots at 10x
     proc.prepareToPlay (kTestSampleRate, kTestBlock);
     spec->onDisplayTick();                      // consume the prepare epoch
     spec->clearTrail();                         // the user snapshot starts empty
@@ -4755,6 +4756,12 @@ int main (int argc, char* argv[])
                                            + juce::String (size.h) + ".png"), img);
     }
 
+    // (task 47 follow-up) The README loop ran at 10x; restore the 2x default before
+    // any later gate so nothing sees a changed display state.
+    setSpeedTo (1);
+    check (spec->getSpeedMode() == 1 && std::abs (spec->getScrollSpeed() - 2.0) < 1.0e-9,
+           "task47: the 2x display default is restored after the 10x README snapshots");
+
     // Extra snapshots (task 28): a continuous vibrato trace, a 0 dB (white)
     // tone, and a non-zero frequency bias. The scroll-speed control is visible
     // in the strip header of every snapshot.
@@ -4778,22 +4785,85 @@ int main (int argc, char* argv[])
         setSpeedTo (1);
         const int fillTicks = spec->getTrailWidth() / 2 + 2;
 
-        // (a) Slow vibrato: a smooth, connected sine trace.
-        proc.prepareToPlay (kTestSampleRate, kTestBlock);
-        for (int i = 0; i < fillTicks; ++i)
+        // (a) (task 47 follow-up) The real task-42 signal: a 60 Hz -> 4 kHz sweep
+        // with a 1 Hz +/-0.25-octave vibrato, fed at 10x from a cleared trail with
+        // the actual block time as the column dt (not the nominal 1/60 s).
+        restoreDefaults();
+        setTiltTo (0.0f);
+        setAxisTo (0.0f);
+        setSpeedTo (2);                 // 10x
+        proc.prepareToPlay (kTestSampleRate, 1024);
+        spec->clearTrail();
+
+        const double twoPi = juce::MathConstants<double>::twoPi;
+        constexpr double kSweepSeconds = 2.0;
+        constexpr int kVibBlock = 1024; // dt = samples / fs
+        double vibT = 0.0, vibPhase = 0.0;
+        juce::AudioBuffer<float> vibBuf (2, kVibBlock);
+        juce::MidiBuffer vibMidi;
+        const double vibDt = (double) kVibBlock / kTestSampleRate;
+        const int vibTicks = juce::jmax (8, (int) std::ceil ((double) spec->getTrailWidth()
+                                                           / (20.0 * 10.0 * vibDt)));
+        for (int tick = 0; tick < vibTicks; ++tick)
         {
-            const float pitch = 3.0f * (float) std::sin (juce::MathConstants<double>::twoPi
-                                                          * 2.0 * 0.02 * (double) i);
-            setValue ("pitch", pitch);
-            processSine (440.0, 0.02, 0.35, 0);
-            spec->advanceTrail();
+            for (int n = 0; n < kVibBlock; ++n)
+            {
+                const double u = juce::jlimit (0.0, 1.0, vibT / kSweepSeconds);
+                const double hz = 60.0 * std::pow (4000.0 / 60.0, u)
+                                * std::exp2 (0.25 * std::sin (twoPi * vibT));
+                vibPhase += twoPi * hz / kTestSampleRate;
+                const float s = 0.35f * (float) std::sin (vibPhase);
+                vibBuf.setSample (0, n, s);
+                vibBuf.setSample (1, n, s);
+                vibT += 1.0 / kTestSampleRate;
+            }
+            proc.processBlock (vibBuf, vibMidi);
+            spec->advanceTrail (vibDt);
         }
-        setValue ("pitch", 0.0f);
         paintToImage (*spec);
         {
+            int top = -1, bottom = -1;
+            const auto& trail = spec->getTrailImage();
+            for (int y = 0; y < trail.getHeight(); ++y)
+            {
+                bool lit = false;
+                for (int x = 0; x < trail.getWidth() && ! lit; ++x)
+                    lit = maxChannelDifference (trail.getPixelAt (x, y), baseColour) > 2;
+                if (lit)
+                {
+                    if (top < 0) top = y;
+                    bottom = y;
+                }
+            }
+            const int row100 = spec->rowForHz (100.0);
+            const int row1k = spec->rowForHz (1000.0);
+            std::vector<double> times;
+            for (int back = 0; back < spec->getHistorySize() && (int) times.size() < 120; ++back)
+                if (spec->getHistoryLineCount (back) > 0)
+                    times.push_back (spec->getHistoryTime (back));
+            std::reverse (times.begin(), times.end());
+            int advancing = 0;
+            for (size_t i = 1; i < times.size(); ++i)
+                if (times[i] > times[i - 1] + 1.0e-9)
+                    ++advancing;
+            const int steps = juce::jmax (0, (int) times.size() - 1);
+            std::printf ("info : task47 vibrato: lit rows %d..%d vs 100 Hz row %d / 1 kHz row %d, "
+                         "%d/%d column steps advance\n",
+                         top, bottom, row100, row1k, advancing, steps);
+            check (top >= 0 && row1k >= 0 && top < row1k,
+                   "task47: the vibrato sweep reaches ABOVE the 1 kHz marker (top lit row "
+                       + juce::String (top) + " < marker " + juce::String (row1k) + ")");
+            check (bottom >= 0 && row100 >= 0 && bottom > row100,
+                   "task47: the vibrato sweep reaches BELOW the 100 Hz marker (bottom lit row "
+                       + juce::String (bottom) + " > marker " + juce::String (row100) + ")");
+            check ((int) times.size() >= 60 && advancing >= steps - 4,
+                   "task47: the vibrato columns advance without repeats ("
+                       + juce::String (advancing) + "/" + juce::String (steps)
+                       + " column steps advance)");
             const auto img = renderToImage (*editor, 1120, 640);
             writeSnapshot ("editor_1120x640_vibrato.png", img);
         }
+        setSpeedTo (1);
 
         // (b) A 0 dB (full-scale) 1 kHz tone: the trace is white.
         restoreDefaults();

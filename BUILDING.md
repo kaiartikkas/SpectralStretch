@@ -154,7 +154,7 @@ Expected: **3/3**
    invariants, feature checks, and the real-material benchmark. Only `FAIL` fails the run.
 2. `vst3smoke` — headless in-process VST3 host load: discover, instantiate, parameters,
    1 s render, real editor created/sized/painted.
-3. `gui_tests` — headless GUI contract (489 `ok` lines plus advisory PNG snapshots).
+3. `gui_tests` — headless GUI contract (508 `ok` lines plus advisory PNG snapshots).
 
 The golden baseline is monotone and must never regress: a change that lowers a §1/§1b row
 is a failure, not a baseline update.

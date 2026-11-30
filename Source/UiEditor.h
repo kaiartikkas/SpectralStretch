@@ -130,6 +130,10 @@ private:
     int groupContentHeight (const Group&) const;
     int groupCardHeight (const Group&) const;
 
+    // (task 47) Split so paint() can refresh the parameter value labels without
+    // taking the engine lock; the header status line stays on the 20 Hz data phase.
+    void updateValueReadouts();
+    void updateStatusReadout();
     void updateReadouts();
     void timerCallback() override;
 
