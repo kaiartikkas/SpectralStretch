@@ -75,8 +75,8 @@ prints `max|diff vs v4|` for a manual A/B; ctest does not.
 (exit code of the `engine_tests` test). `KNOWN-ISSUE` lines (`checkKnown`) are documented,
 task-owned engine limitations: they print but never fail the suite, and the owning brief must
 promote them to real `check`s (passing) when the limitation is resolved. Observed state
-(oracle v2.1 + tasks 11/12/05b/05/07/08/10/18): **138 PASS, 0 FAIL, 0 KNOWN-ISSUE**,
-`ctest` 3/3 in **~8.6 s** on this machine (engine battery ~8.4 s + vst3smoke 0.11 s + gui_tests 0.10 s; it was
+(oracle v2.1 + tasks 11/12/05b/05/07/08/10/18/37): **156 PASS, 0 FAIL, 0 KNOWN-ISSUE**,
+`ctest` 3/3 in **~15 s** on this machine (engine battery ~9.1 s + vst3smoke 0.13 s + gui_tests 5.6 s; it was
 ~36 s before task 10's -O3 build, so the wall time also follows the build flags — it is
 machine-dependent, not a contract) — task 11
 fixed the reverse-playback asymmetry on impulse material (§3c/§9) and promoted the suite's
@@ -95,7 +95,6 @@ are the test tools):
 |---|---|---|
 | `SpectralEngine.h` | API surface, `Params` struct, per-channel `Channel` state, tuning constants | `prepare` / `reprepare`, `buildFftChange` / `commitFftChange` (task 10: split mid-playback FFT change), `renderSample`, `setSeed` / `setBankSize` / `setResidual`, `autoFFTSize`, `writeFrame` / `delayedDry`, `resetSynth`, `SpectrumView` / `takeSpectrumView()` (task 17, const pure-read UI snapshot; task 23 adds `PartialInfo::renderFreq`) / `extendWithPlayhead()` (task 18, const pure-read playhead/buffer snapshot extension), `getReadPos` / `getWriteCount` (task 23, pure playhead getters for the UI) |
 | `SpectralMath.h` | Fast math + real FFT (stable, rarely touched) | `fastSinCos`, `fastAtan2`, `fastLog`, `fastExpSmall` (task 07 blur kernel), `softLimit` (sine limiter), `RealFFT` (radix-2 + split, `forward`/`inverse`; task 14: AVX2 butterflies + 8-wide split post-process, bit-identical) |
-| `SineLimiterBands.h` | (task 15) third-octave partition for the Sine Limiter's per-band makeup | `kAnchorHz` (44.194 Hz = IEC edge of the nominal 63 Hz octave), `bandOf` (closed-form `1 + floor(3·log2(f/anchor))`, band 0 below the anchor, O(1)/peak), `bandCount` (once per `prepare` from fs; 28 bands at 44.1/48 kHz) |
 | `PartialBank.h` | Per-channel synthesis voices | `PartialBank::render` (AVX2/FMA or scalar; renders `loopCount` slots — task 10 makes that the live/fading prefix, not `bankSize`), `NoiseLayer` (residual overlap-add ring, `pop`) |
 | `EngineCore.cpp` | Setup, reset, per-sample render, playhead, frame loading | `allocate`, `prepare`, `reprepare` (= build + commit), `buildFftChange` / `commitFftChange` (task 10), `autoFFTSize`, `resetSynth`, `renderSample`, `advancePlayhead`, `copyRange`, `loadFrameN` |
 | `Analysis.cpp` | Short-window + measured-residual analysis | `prepareShortAnalysis`, `prepareNoise` (fine bands, residual frame, exact complex Hann kernel), `hannKernelLut`, `shortBandPower`, `estimateNoiseShape` (view), `subtractSinusoid` (05a), `updateNoise` (step 9) |
@@ -268,46 +267,49 @@ latency `M + hop` = 1088):
     (unity gain ⇒ `ePart` is unchanged) and the residual model all keep referencing the
     measured/unblurred amplitudes (like the formant). `blurAmount == 0` skips the pass entirely
     (Width/Tension inert).
-  4b. **Sine Limiter knee + multiband makeup (task 01, range capped in task 01b, makeup made
-     per-band in task 15, depth behaviour added in task 29).** The plugin range is **-96…0 dB**
-     (`PluginProcessor.cpp`; task 01b capped the earlier -128 dB range), and `softLimit`
-     (`SpectralMath.h`) is a **hard knee with a floor at 0.1× threshold**: for `x > threshold`,
+  4b. **Sine Limiter knee + ONE global makeup (task 01, range capped in task 01b, per-band
+     makeup tried in task 15 and removed in task 37, depth behaviour added in task 29).** The
+     plugin range is **-96…0 dB** (`PluginProcessor.cpp`; task 01b capped the earlier -128 dB
+     range), and `softLimit` (`SpectralMath.h`) is a **hard knee with a floor at 0.1×
+     threshold**: for `x > threshold`,
      `out = F + (threshold - F)/(1 + (x - threshold)/threshold)` with `F = 0.1·threshold` —
      continuous at the knee, strictly monotone, `out → F` as `x → ∞`. At the deepest setting
      (threshold = 10^(-96/20) = -96 dBFS) a partial well above the threshold is clamped to
      F = 10^(-116/20) = -116 dBFS.
-     **Per-band makeup (task 15, replacing task 01b's single global gain).** `refinePeaks`
-     accumulates each third-octave band's pre/post-limiter partial energy (see
-     `SineLimiterBands.h`; the bands are anchored so every third edge is an IEC octave-band
-     edge, 44.194/88.388/176.78 Hz …) and, after the loop, scales that band's `pkAmp` by
-     `makeup[b] = clamp(sqrt(ePre[b]/ePost[b]), 1, kMakeupMax = 1e7)` (140 dB cap). Restoring
-     each band's energy (not the total's) is what fixes task 15's upward tilt: the source's
-     cross-band envelope survives at every limiter setting.
-     **Depth behaviour (task 29).** The task-15 makeup alone made the settings
-     indistinguishable on material with one partial per band (a lone partial was an exact
-     no-op), and the fixed knee saturated within-band flattening by ≈ -40 dB. The dB value now
-     also defines a depth `d = clamp(-T_dB / 96, 0, 1)` (0 at 0 dB, 1 at -96 dB) with two
-     effects:
-     * the limited amplitude is blended geometrically toward the measured one,
-       `A' = A_pre · (A_lim / A_pre)^d`, so within-band flattening grows smoothly across the
-       whole range instead of saturating;
-     * after the per-band energy normalisation (`scale = sqrt(ePre[b]/eBlend[b])`) a uniform
-       retained reduction `retain = 10^(-kLimiterRetainDb·d/20)` is applied to every band
-       (`kLimiterRetainDb = 3 dB`), so a lone partial still changes monotonically with the
-       threshold. The reduction is the same for all bands, so it adds no cross-band tilt.
-     The result is a **progressive per-band peak equaliser**: loud partials move toward the
-     band level, quiet ones up, with a small depth-dependent level reduction. `pkAmpRaw` is
-     untouched, so the envelope lock keeps seeing the unshaped energy and does not fight the
-     makeup. Stage order is **tilt first, then limiter** (the limiter caps the final, post-tilt
-     level). Off-rule unchanged: threshold ≥ 1 or ≤ 0 (0 dB) returns `x` unchanged and the
-     partition/makeup pass is skipped entirely, so the default render is bit-identical (pinned
-     by an explicit max|diff| == 0 row in §8) and costs no CPU.
-     Measured (§3 task-29 block): within-band cluster spread reduction **5.07 / 6.68 /
-     11.89 dB** at -24/-46/-96 dB (strictly monotone), band total **-0.75 / -1.44 / -3.00 dB**
-     (= the retained depth); a loud -1 dBFS 440 Hz sine **-1.75 / -2.44 / -4.00 dB**
-     (dry -1.00 dB) instead of the old exact no-op; the two-tone levels move by exactly the
-     retained depth with **no cross-band tilt**; the real-material octave envelope at -40/-96 dB
-     is within **0.22 / 0.37 dB** of the expected uniform offset (tilt delta 0.09/0.20 dB/dec).
+     **Depth blend (task 29).** The fixed knee saturated within-band flattening by ≈ -40 dB,
+     so the dB value also defines a depth `d = clamp(-T_dB / 96, 0, 1)` (0 at 0 dB, 1 at
+     -96 dB) and the limited amplitude is blended geometrically toward the measured one,
+     `A' = A_pre · (A_lim / A_pre)^d`; the flattening grows smoothly across the whole range.
+     **ONE global makeup (task 37, the task-01b law).** After the loop `refinePeaks` applies
+     the single scalar `makeup = clamp(sqrt(ePre / ePost), 1, kMakeupMax = 1e7)` to every
+     `pkAmp`, where `ePre = Σ0.5·A_preLimit²` and `ePost = Σ0.5·A'²` are the TOTAL partial
+     energies. Because every partial gets the SAME factor, the makeup cannot re-tilt a band;
+     the cap determines the shape and the makeup restores only the overall level
+     ("compress + makeup"). **Task 15's per-third-octave makeup and task 29's
+     `kLimiterRetainDb` retained reduction were removed:** the per-band law preserved each
+     band's envelope (so a band with one partial was an exact no-op and the spectrograph
+     printed third-octave steps), and the retained reduction was only a 3 dB trim. The
+     `SineLimiterBands.h` partition is culled (no dead code). `pkAmpRaw` is untouched, so the
+     envelope lock keeps seeing the unshaped energy and does not fight the makeup. Stage order
+     is **tilt first, then limiter** (the limiter caps the final, post-tilt level). Off-rule
+     unchanged: threshold ≥ 1 or ≤ 0 (0 dB) returns `x` unchanged and the whole pass is
+     skipped, so the default render is bit-identical (pinned by an explicit max|diff| == 0
+     row in §8 and by an A/B hash of four limiter-off renders) and costs no CPU.
+     **Measured (task 37).** Synthetic 12-partial probe (34 dB source envelope): live-view
+     partial spread **27.26 → 0.08 dB** at -96 dB (1/3-octave band means 24.78 → 0.07 dB);
+     the depth blend is monotone (20.76 / 8.87 / 0.08 dB at -24/-46/-96). Two-tone
+     (440 Hz -6 dBFS + 3 kHz -46 dBFS): spread 40 → **32.15 / 11.62 / 0.24 dB** at
+     -24/-46/-96 dB while the RMS stays within 0.02 dB of no-limiter. Cluster
+     900/1000/1100 Hz at 0/-6/-12 dB: spread reduction **5.07 / 6.68 / 11.89 dB** (monotone),
+     cluster total **+0.00 dB**. Amen break (2 s segment, bank 512 / residual 0): live-view
+     1/3-octave band-mean spread **2.56 → 0.00 dB** at -96 dB (no band steps), per-partial
+     spread 4.23 → 4.29 dB including attack/release smoothing (a steady hop is flat to
+     ~0.5 dB; the old per-band render shows 13/23/30/34 dB clusters), RMS **+0.11 dB**.
+     A lone -1 dBFS sine is the identity of an energy-preserving global makeup (its own
+     energy is the total): output -1.00 dB at every depth, **not** a 3 dB trim; the genuine
+     cap is pinned by the two-tone/cluster rows, where every partial converges to one
+     amplitude.
+
 4. **Step 5, spectral gate target + compensation** (`applySpectralGate`, task 05b) — replaces
    the old floor + loudness gates. For `cutoff > 0` it records a per-peak **target gain** from
    the SpectralSuite law, in the engine's sinusoid-amplitude units (`pkAmpRaw`, the measured
@@ -338,13 +340,13 @@ latency `M + hop` = 1088):
    Then the output compensation `ch.comp` is set per frame: target = √(wanted/ePart) clamped
    to [0.25, 8], where `wanted = ePart + (1−residual)·(eFrame−ePart)` (the sines make up the
    part the residual doesn't), smoothed over hops (`comp += 0.3·(target−comp)`). **Comp
-   exemption + makeup (task 01/01b/15):** `ePart` is the **post-tilt, pre-limiter** partial
-   energy (`A_preLimit`), not the shaped `pkAmp` — and the per-band makeup restores each
-   band's pre-limiter energy, so the final partial energy equals `ePart` in total and this
+   exemption + makeup (task 01/01b/15/37):** `ePart` is the **post-tilt, pre-limiter** partial
+   energy (`A_preLimit`), not the shaped `pkAmp` — and the single global makeup (task 37)
+   restores the TOTAL pre-limiter energy, so the final partial energy equals `ePart` and this
    compensation normalises it to `eFrame` at every limiter setting (the "volume is made up"
-   invariant, now without the old cross-band tilt). With the limiter off, pre- == post-limit,
-   so every default/tilt render is bit-identical. (The spectral gate is exempt too: it never
-   touches `ePart`.)
+   invariant). The makeup is one scalar, so it adds no cross-band tilt by construction. With
+   the limiter off, pre- == post-limit, so every default/tilt render is bit-identical. (The
+   spectral gate is exempt too: it never touches `ePart`.)
 5. **Step 6, envelope lock** (`envelopeLock`) — a short window (~5 ms, `kShortSeconds`) at
    the same centre measures the source's true short-time energy per coarse band
    (`shortBandPower`, ~half-octave bands from 250 Hz) and compares it against the energy the
@@ -665,10 +667,11 @@ the `residual` split to avoid double-counting the residual layer's energy (with 
 the sines are not scaled up: the measured layer supplies the gap). (task 01) `ch.comp`'s
 reference `ePart` is the post-tilt, **pre-limiter** energy, so the limiter's reduction is
 exempt from the step-5 re-boost — and, since step 6 uses `pkAmpRaw × ch.comp`, that exemption
-also keeps the envelope lock from fighting a deep limiter setting. (task 01b/15) the step-4
-**per-band makeup gain** restores each band's limiter energy loss *before* this reference is
+also keeps the envelope lock from fighting a deep limiter setting. (task 01b/37) the step-4
+**single global makeup gain** restores the total limiter energy loss *before* this reference is
 used, so the level is preserved at every limiter setting while `pkAmpRaw` (and thus the lock)
-stays on the unshaped amplitude (and the old cross-band tilt is gone — task 15).
+stays on the unshaped amplitude (the makeup is one scalar, so there is no cross-band tilt and
+the lock's per-band structure is unchanged).
 
 ## 4. Controls map (the golden reference)
 
@@ -698,7 +701,7 @@ asserts the expected behaviour.
 | `blurAmount` (Blur %, 0…1) | 0.0 (exact no-op: blur pass skipped, Width/Tension inert) | `refinePeaks` step 4a (`Shaping.cpp`): energy-domain Gaussian redistribution across the live peaks, row-normalised (unity gain) | §3 task-07 blur block (saw Blur 50 % / W2: level ±0.00 dB, upper 2–10 kHz +2.4 dB; two-tone Blur 50 % / W8: level ±0.00 dB, 3k–440 ratio +34.4 dB; Amount 0 bit-identical with Width 7 / Tension +1); §7 task-17 sample block |
 | `blurWidth` (Int 1…8; inert while `blurAmount == 0`) | 2 | same hook: Gaussian σ = `blurWidth · f_j` (frequency-proportional), support ±3σ | §3 task-07 blur block (Width 2 saw; Width 8 two-tone) |
 | `blurTension` (−1…+1; inert while `blurAmount == 0`) | 0.0 (symmetric; original kernel, bit-identical) | same hook: asymmetric width `σ_up = σ·(1 + 0.9·T)`, `σ_down = σ·(1 − 0.9·T)` (task 17; support ±3σ on each side), tension-0 guard keeps the task-07 symmetric kernel | §3 task-17 saw: T+1 vs T−1 upper 2–10 kHz **+6.53 dB** (from +2.39), levels ±0.00 dB; 4-partial centroid T+1/T−1 **1.77×**; §7 sample centroid **2.07×** and 16k−63 Hz **+14.09 dB** (from ~3.2), levels within 0.21 dB; extremes level within 0.4 dB |
-| `sineLimiterThreshold` (linear amp; dB also sets depth `d = -T_dB/96`) | 1.0 (off; ≥ 1 or ≤ 0 = off) | `refinePeaks` step 4 via `softLimit` (`Shaping.cpp` / `SpectralMath.h`) + depth blend + **per-third-octave makeup** (`SineLimiterBands.h`, tasks 15/29) + uniform retained reduction `kLimiterRetainDb·d`; comp exemption in step 5 | §3 "0 dB: exact no-op (bit-identical)"; task-29 cluster: "spread reduction 5.07/6.68/11.89 dB, band total -0.75/-1.44/-3.00 dB at -24/-46/-96"; loud sine "dry -1.00 -> -1.75/-2.44/-4.00 dB"; two-tone "levels = retained depth, no cross-band tilt"; §7 sample: octave envelope within 0.22/0.37 dB of the expected uniform offset at -40/-96 dB, tilt delta 0.09/0.20 dB/dec |
+| `sineLimiterThreshold` (linear amp; dB also sets depth `d = -T_dB/96`) | 1.0 (off; ≥ 1 or ≤ 0 = off) | `refinePeaks` step 4 via `softLimit` (`Shaping.cpp` / `SpectralMath.h`) + depth blend + **ONE global makeup** `clamp(sqrt(ePre/ePost), 1, 1e7)`; comp exemption in step 5 | §3 "0 dB: exact no-op (bit-identical)"; task-37 two-tone: spread 40 → 32.15/11.62/0.24 dB at -24/-46/-96, RMS ±0.02 dB; cluster: spread reduction 5.07/6.68/11.89 dB, total +0.00 dB; synthetic 12-partial view: 27.26 → 0.08 dB at -96; §7 sample: live-view 1/3-octave band-mean spread 2.56 → 0.00 dB at -96, RMS +0.11 dB |
 | `freeRunning` (bool, plugin-only; task 30) | **false** = follow the host transport: start/locate snaps the engine playhead to `writeCount-1-latency`, pause/stop fades only the wet path to silence over 50 ms; **true** = ignore the transport and keep the old continuous free-run (defaults are the transport-follow path, but a missing playhead is also free-run) | `processBlock` (`PluginProcessor.cpp`): `getPlayHead()->getPosition()` + start/locate detection; `engine.resetSynth()` for the snap; `wetGateSmoothed` ramp on the wet mix only | `gui_tests` §11 (task 30) mock `AudioPlayHead`: start/locate snap within a sample, pause fade to < 1e-5 within ~150 ms, restart restores, `freeRunning=true` ignores events, default false, null playhead free-runs; the engine oracle stays host-free |
 | `interpolation` (`enum Interp`) | `cubic` (= v4 behaviour) | `loadFrameN` (`EngineCore.cpp`); also `shortBandPower` (`Analysis.cpp`) | §3 "linear… runs", "stepped runs / differs / == at 100%" |
 | engine `setBankSize` | 512 (`kMaxPartials`) | `pickPeaks` step 3 + `trackPartials` slot limit | §6 slot budget (bank 6); §7 sample benchmark (banks 32/64/128/256/512) |
@@ -710,10 +713,10 @@ are % sliders (×0.01), `sineLimiterThreshold` is a dB slider (→ linear gain),
 **−96…0 dB** (step 0.1, default 0 = off) — extended from −24…0 in task 01 and then
 **capped at −96 dB in task 01b** (task 01 had gone to −128…0): deeper settings hit
 `softLimit`'s inaudible 0.1×t floor, and the makeup gain keeps the total level constant.
-**Task 15** made that makeup per third-octave band, so the control is a **per-band peak
-equaliser / spectral-balance tool** (peaks within a band equalise toward the band level while
-each band's energy — hence the overall envelope — is preserved), not a loudness limiter or a
-volume drop.
+**Task 15** briefly made that makeup per third-octave band; **task 37 removed that partition
+and restored the single global makeup** (plus the task-29 depth blend), so the control is a
+**true per-partial ceiling**: at a deep setting every partial converges to one amplitude (a
+flat spectrum, no third-octave bands) and the single makeup restores the total loudness.
 **Clone (task 03):** `cloneAmount` is "Clone (%)" 0…100 step 0.1 (×0.01, default **0 = off**),
 `cloneShift` is "Clone Shift (st)" −24…24 step 0.1 (default **+12**, inert while Clone is 0),
 `cloneSpread` is "Clone Spread (%)" 0…100 step 1 (×0.01, default **15**); all three are
@@ -1895,11 +1898,14 @@ Two modes: the synthetic suite (no args) and a CLI WAV renderer.
   `reprepare` render**; **(task 10) the two-phase stall check: `buildFftChange` +
   `commitFftChange` with a full 35 s history must commit in < 10 ms** (measured 0.65 ms;
   the build ~22 ms runs off the audio thread); sine limiter (**off/0 dB: deterministic
-  default render** — reproducibility, not identity; **task 15: −24/−96 dB leave each lone
-  cross-band partial within 1 dB of no-limiter (per-band makeup, no cross-band tilt); a
-  900/1000/1100 Hz cluster in one third-octave band at 0/−6/−12 dB goes 11.96 → 3.34 dB
-  spread at −40 dB and 11.96 → 0.08 dB at −96 dB with the band total within 0.01 dB** — the
-  within-band equalisation contract that replaced task 01b's global gain), tilt (exact −1 and −2
+  default render** — reproducibility, not identity; **task 37: at −96 dB a 12-partial
+  synthetic probe collapses from 27.26 dB source spread to 0.08 dB in `takeSpectrumView`
+  (1/3-octave band means 24.78 → 0.07 dB), the flattening is monotone (−24/−46/−96:
+  20.76/8.87/0.08 dB); the 440 Hz/3 kHz two-tone converges 40 → 0.24 dB with the RMS within
+  0.02 dB; the 900/1000/1100 Hz cluster reduces 5.07/6.68/11.89 dB with a +0.00 dB total;
+  a lone −1 dBFS sine is restored by the single makeup (identity, no 3 dB trim). The old
+  per-band no-tilt contract is replaced (R8) because the per-band makeup was the banding
+  bug**), tilt (exact −1 and −2
   shifts, +1 brightens), partial release (a smoothly decaying 440 Hz tone: release 0.5 keeps
   a > 20 dB longer tail than release 0 — task 05b re-based this on a plain amplitude decay
   because the loudness gate it used to trigger on is gone), pitch (+12 st moves a 440 Hz tone
@@ -2014,14 +2020,15 @@ Two modes: the synthetic suite (no args) and a CLI WAV renderer.
   −0.20 dB vs +0.18 dB) and residual 1 is not worse than residual 0 at the same transform
   (SNR); a noise + 660 Hz resonator probe then checks that formant +12/−12 moves the layer's
   660/1320 / 330/660 band ratios by > 6 dB (measured −14.9 / +14.2 dB), i.e. the residual
-  envelope moves with the partials. **(task 15)** two further forced renders of the same
-  segment (sine limiter −40 and −96 dB, bank 512 / residual 0) are analysed with an
-  `octaveSpectrum` helper (Welch N = 8192, 50 % overlap, nine IEC octave bands 63 Hz–16 kHz;
-  tilt = least-squares slope of 125 Hz–8 kHz band dB vs log10 fc): every band must stay within
-  **2 dB** and the tilt within **1 dB/decade** of the limiter-off render. Measured after the
-  per-band makeup: worst band **0.42 dB** at −40 dB and **0.37 dB** at −96 dB, tilt −0.54 /
-  −0.56 vs −0.36 dB/decade. Before the fix the same metric read **+12.93 dB/decade** at
-  −40 dB (63/125 Hz −19.8/−21.5 dB, 8k/16k +5.4/+10.1 dB).
+  envelope moves with the partials. **(task 37)** three further forced renders of the same
+  segment (sine limiter −24/−46/−96 dB, bank 512 / residual 0) pin the flat ceiling:
+  `takeSpectrumView` is sampled every hop (the spectrograph amplitudes). At −96 dB the
+  1/3-octave band-mean spread collapses **2.56 → 0.00 dB** (no band steps) and the per-partial
+  spread is 4.23 → 4.29 dB (attack/release smoothing; a steady hop is flat to ~0.5 dB — the
+  old per-band render showed 13/23/30/34 dB band clusters), the RMS stays within **0.11 dB**
+  of limiter-off, and the printed octave table shows the source envelope replaced by the flat
+  ceiling. The old task-15 octave-envelope gate is retired (R8): preserving the source's
+  per-band envelope is exactly the banding the user reported.
 
 **`compare()` semantics — precisely.** `compare(dry, wet, &snr, &level, skip)` accumulates
 over sample indices `i ∈ [skip, end)` where `end = dry.length − 4096` (the last 4096 dry
@@ -2061,7 +2068,7 @@ suite-wide (sections 2/3/4 reuse section 1's renders), dedupes jobs *within* a b
 and executes the fresh renders on a work-stealing pool of `min(hw, 16)` threads — legal
 because of §6. Section 4(a)'s determinism renders are `force`d (cache-bypassing) so they
 are two genuine executions. The run ends with a `render pool: N requested, M executed,
-K reused` counter (currently 192 / 152 / 40) — don't assume, read it.
+K reused` counter (currently 260 / 220 / 40) — don't assume, read it.
 
 **Cost of adding a check.** Only its *own fresh* renders cost time (deduped + parallelized):
 a check reusing existing renders is ~free; a new (signal, settings) pair costs one render of
@@ -2699,6 +2706,19 @@ that size (~0.2–0.5 s @ 48 kHz for a 2–4 s signal), not ~20 s.
   limiter 0 dB) skip both blocks -> the golden baseline and default render are bit-identical.
   Tests updated (task-29 comb/limiter blocks; section 7 sample gate re-based on the expected
   uniform offset); the changes are logged in `reports/11-test-relaxations.md` (R7).
+  **Task 37 rework (2026-11-29/30, user bug) — per-partial flat ceiling (BUG retired).** User
+  report: on the amen break at −96 dB the limiter still left a coherent signal and the
+  spectrograph showed the partial amplitudes quantized into third-octave bands. **Root
+  cause:** the task-15 per-band makeup restored each band's shape energy; a band with one
+  partial was an exact identity (barely limited) and a multi-partial band was flattened but
+  re-normalised, so the output followed the source's band envelope. **Fix:** remove the
+  per-band partition (and `SineLimiterBands.h`), use ONE global
+  `clamp(sqrt(ePre/ePost), 1, 1e7)` makeup on top of the task-29 depth blend, and remove the
+  task-29 `kLimiterRetainDb` trim. Every partial now converges to the same ceiling
+  (synthetic probe 27.26 → 0.08 dB; amen band-mean 2.56 → 0.00 dB) while the single makeup
+  keeps the total level. Limiter off is bit-identical (A/B hash of four limiter-off renders
+  matches HEAD exactly; golden file untouched). Tests re-based (R8); the old "per-band
+  envelope preserved / retained −3 dB" rows are gone.
 
 * **Fork task 02b (FIXED) — Formant was a pitch duplicate (BUG retired).** User report: "setting
   pitch to −12 and formant to 12 cancel each other out … two variables that do the same

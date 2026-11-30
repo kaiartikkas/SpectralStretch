@@ -216,7 +216,7 @@ shimmering cloud without adding reverb.
 | **Cutoff** | Threshold for the spectral gate: partials below it are pulled down, with a short fade instead of a hard chop. The engine restores the overall level, so you hear the balance change rather than a volume drop. **Off** by default. | Off ... 0 dB | Off |
 | **Balance** | Which side of the gate is reduced: turn it up to gate the quiet partials, down to gate the loud ones; 50 % treats both. | 0 ... 100 % | 50 % |
 | **Tilt** | A broad spectral slope around 1 kHz: positive brightens the top, negative darkens it. | about -12 ... +12 dB/oct | 0 dB/oct |
-| **Limiter** | Sine limiter: squashes the partials inside each third-octave band towards the band's level (more so as the setting gets deeper) and leaves a small depth-dependent level reduction. **Off** at 0 dB. | -96 ... 0 dB | 0 dB (Off) |
+| **Limiter** | Sine limiter: caps every partial to the same amplitude (a flat per-partial ceiling, more so as the setting gets deeper) and restores the total level with one global makeup. At deep settings the spectrum is genuinely flat — no third-octave bands. **Off** at 0 dB. | -96 ... 0 dB | 0 dB (Off) |
 
 *Try it:* Cutoff around -40 dB with Balance 50 % pulls down quiet ringing after a hit; a low
 Limiter (-10 dB) gives a dense, saturated spectral tone that still holds its pitch.
@@ -273,8 +273,9 @@ resynthesiser**:
     set at a fixed shift.
   - Comb applies a frequency-dependent *amplitude notch* to each partial (not a phase
     rotation, so it cannot ring-mod or shift pitch). Blur convolves partial energy across a frequency-proportional width. The gate, tilt
-    and limiter are per-partial gains and thresholds; the limiter's makeup is per third-octave
-    band.
+    and limiter are per-partial gains and thresholds; the limiter applies one global makeup
+    (not per band), so deep settings flatten the partial set instead of preserving a banded
+    envelope.
 - **Latency and sync.** The reported latency is `N/2 + hop`; the dry path is delayed by the
   same amount so dry and wet stay aligned (the editor's A/B overlay relies on this).
 - **The reconstruction contract.** Every feature's default is a code-level no-op. The test

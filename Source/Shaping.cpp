@@ -144,38 +144,32 @@ void SpectralEngine::refinePeaks (const float* P, const float* R, const float* I
 {
     const float ampScale = 4.0f / static_cast<float> (N);   // Hann coherent gain
     ePart = 0.0f;
-    // (task 15) Per-third-octave makeup. The old global post-limiter energy (task 01b) restored
-    // the TOTAL partial energy only, which is exactly the upward spectral tilt of the bug report:
-    // loud low bands were pushed toward the knee floor, then the global gain lifted every quiet
-    // band on top. Each band's pre/post energy is now accumulated instead, so the makeup restores
-    // each band's envelope and the limiter only equalises peaks WITHIN a band.
-    // The limiter is off (threshold >= 1 or <= 0) in every default render: the partition and the
-    // makeup pass are then skipped entirely, which keeps limiter-off bit-identical and free.
+    // (task 37) A TRUE PER-PARTIAL CEILING with ONE GLOBAL makeup (the task-01b form, but on
+    // top of the task-29 depth blend). Task 15's per-third-octave makeup restored each band's
+    // shape energy, which made a band holding a single partial an exact identity (the partial
+    // was barely limited) and printed third-octave steps into the spectrograph. Task 37 removes
+    // the partition: the limiter now caps EVERY partial to the same ceiling, so at a deep
+    // setting all partials converge to one amplitude (a flat spectrum, no band structure), and
+    // one global gain `clamp(sqrt(ePre/ePost), 1, kMakeupMax)` restores the TOTAL partial
+    // energy ("compress + makeup", the task-01b contract). A signal with a single partial is
+    // the identity of any energy-preserving global makeup: the stage still caps it, the makeup
+    // then restores that one partial's energy. That is the documented task-01b behaviour (a
+    // loudness/spectral-distortion tool, not a per-partial loudness reducer).
+    // The limiter is off (threshold >= 1 or <= 0) in every default render: the pass and the
+    // makeup are then skipped entirely, which keeps limiter-off bit-identical and free.
     const float limT = p.sineLimiterThreshold;
     const bool limiterOn = (limT > 0.0f && limT < 1.0f);
-    // (task 29) The fixed knee alone saturates once the content is far above it: every limited
-    // partial lands in [0.1*t, t], the band makeup then restores band energy, and -24/-46/-96 dB
-    // give almost the same "flat" result (a lone partial was an exact no-op). The dB setting now
-    // also sets a depth d in [0,1] (0 at 0 dB, 1 at -96 dB) with two effects:
-    //   (a) the limited amplitude is blended geometrically toward the measured one,
-    //       A' = A_pre * (A_lim/A_pre)^d, so within-band flattening grows smoothly across the
-    //       whole range instead of saturating by ~-40 dB;
-    //   (b) after the per-band energy normalisation a small uniform depth reduction
-    //       kLimiterRetainDb*d remains, so the knob is audible/measurable even on material
-    //       with one partial per third-octave band (where energy-only makeup is an identity).
-    // 0 dB is still exactly off (the pass is skipped), and the per-band energy ratio is still
-    // restored, so the source's cross-band envelope (task 15) is preserved.
-    float limDepth = 0.0f, limRetain = 1.0f;
+    // (task 29) The fixed knee saturates once the content is far above it: every limited
+    // partial lands in [0.1*t, t] and -24/-46/-96 dB would give almost the same result. The dB
+    // setting therefore also sets a depth d in [0,1] (0 at 0 dB, 1 at -96 dB) and blends the
+    // limited amplitude geometrically toward the measured one,
+    //     A' = A_pre * (A_lim/A_pre)^d,
+    // so the flattening grows smoothly across the whole range instead of saturating by ~-40 dB.
+    // 0 dB is still exactly off (the pass is skipped).
+    float limDepth = 0.0f;
     if (limiterOn)
-    {
         limDepth = std::clamp (-20.0f * std::log10 (limT) / 96.0f, 0.0f, 1.0f);
-        limRetain = std::pow (10.0f, -kLimiterRetainDb * limDepth / 20.0f);
-        for (int b = 0; b < limBands; ++b)
-        {
-            limPre[static_cast<size_t> (b)] = 0.0f;
-            limPost[static_cast<size_t> (b)] = 0.0f;
-        }
-    }
+    float limPost = 0.0f;   // total post-limiter partial energy (for the global makeup)
 
     // ---- pass 1: measured frequency, unwarped amplitude, measured phase ------------------
     // The measured peaks are in ascending frequency order (pickPeaks keeps them sorted).
@@ -470,10 +464,11 @@ void SpectralEngine::refinePeaks (const float* P, const float* R, const float* I
         // the ePart accumulation below).
         const float A_preLimit = A;
 
-        // Sine Limiter (level cap, after the tilt, before the step-5 compensation). (task 29)
+        // Sine Limiter (level cap, after the tilt, before the step-5 compensation). (task 37)
         // The depth blend `A_pre * (A_lim/A_pre)^d` interpolates between the measured amplitude
-        // (d = 0) and the raw knee output (d = 1); the per-band pass below then restores the
-        // band's shape energy. limiter off -> A_lim == A_preLimit and the value is unchanged.
+        // (d = 0) and the raw knee output (d = 1); the single global makeup below then restores
+        // the total partial energy without re-tilting any band. limiter off -> A_lim ==
+        // A_preLimit and the value is unchanged.
         const float A_lim = softLimit (A_preLimit, p.sineLimiterThreshold);
         A = limiterOn && A_preLimit > 0.0f
             ? A_preLimit * std::pow (A_lim / A_preLimit, limDepth)
@@ -491,37 +486,24 @@ void SpectralEngine::refinePeaks (const float* P, const float* R, const float* I
         // step 8 and never touches ePart, so the compensation cannot undo the gated reduction.
         ePart += 0.5f * A_preLimit * A_preLimit;
 
-        // (task 15) per-band pre/post energy for the multiband makeup
+        // (task 37) total post-limiter energy for the single global makeup
         if (limiterOn)
-        {
-            const int b = limiter::bandOf (freq, limBands);
-            pkLimBand[static_cast<size_t> (j)] = b;
-            limPre[static_cast<size_t> (b)]  += 0.5f * A_preLimit * A_preLimit;
-            limPost[static_cast<size_t> (b)] += 0.5f * A * A;
-        }
+            limPost += 0.5f * A * A;
     }
 
-    // (task 15 / 29) Per-band makeup gain: makeup[b] = clamp(sqrt(ePre[b]/ePost[b]), 1, kMakeupMax).
-    // Every third-octave band keeps its pre-limiter SHAPE energy (within float rounding), so the
-    // source's cross-band envelope is preserved at any limiter setting; the reduction inside a
-    // band is audible as the peaks there move towards the band level. The geometric depth blend
-    // above makes that within-band flattening progressive across the whole threshold range. The
-    // uniform `limRetain` (task 29) is then applied to every band: it is the depth-dependent
-    // level reduction that survives the makeup, so a band with a single partial (where the
-    // makeup is otherwise an exact identity) still changes monotonically with the threshold.
-    // Limiter off: this whole block is skipped, so the default render is bit-identical.
+    // (task 37 / 01b) ONE global makeup: the limiter caps every partial to the same ceiling,
+    // and this single scalar restores the TOTAL pre-limiter partial energy
+    // (`clamp(sqrt(ePre/ePost), 1, kMakeupMax)`). It cannot reintroduce band structure, because
+    // every partial gets the same factor. A single partial is the identity (its own energy is
+    // restored); with several partials the quiet ones are lifted and the loud ones stay capped,
+    // which is the "compress + makeup" law. Limiter off: the whole block is skipped.
     if (limiterOn)
     {
-        for (int b = 0; b < limBands; ++b)
-        {
-            const float post = limPost[static_cast<size_t> (b)];
-            limGain[static_cast<size_t> (b)] = (post > 0.0f)
-                ? std::clamp (std::sqrt (limPre[static_cast<size_t> (b)] / post), 1.0f, kMakeupMax)
-                : 1.0f;
-        }
+        const float makeup = (limPost > 0.0f)
+            ? std::clamp (std::sqrt (ePart / limPost), 1.0f, kMakeupMax)
+            : 1.0f;
         for (int j = 0; j < np; ++j)
-            pkAmp[static_cast<size_t> (j)] *= limGain[static_cast<size_t> (pkLimBand[static_cast<size_t> (j)])]
-                                             * limRetain;
+            pkAmp[static_cast<size_t> (j)] *= makeup;
     }
 }
 

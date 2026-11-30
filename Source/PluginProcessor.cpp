@@ -329,10 +329,11 @@ juce::AudioProcessorValueTreeState::ParameterLayout SpectralStretchAudioProcesso
         juce::AudioParameterFloatAttributes().withLabel ("%")
             .withStringFromValueFunction ([] (float v, int) { return percentText (v); })));
 
-    // (task 01b / 29) range capped at -96 dB. The knee is hard with a 0.1x threshold floor; the
-    // dB value also sets the depth (task 29): the limited shape is blended progressively toward
-    // the measured amplitude and a small retained level reduction (kLimiterRetainDb at -96 dB)
-    // survives the per-band makeup, so the control is monotone/audible across the whole range.
+    // (task 01b / 29 / 37) range capped at -96 dB. The knee is hard with a 0.1x threshold floor;
+    // the dB value also sets the depth (task 29): the limited shape is blended progressively
+    // toward the measured amplitude, and one global makeup restores the total partial energy
+    // (task 37: no per-band makeup, so every partial is capped to the same ceiling), so the
+    // control is monotone/audible across the whole range.
     // 0 dB = off (exact no-op); step 0.1 unchanged.
     params.push_back (std::make_unique<juce::AudioParameterFloat> (
         juce::ParameterID { "sineLimiterThreshold", 1 }, "Sine Limiter (dB)",

@@ -59,7 +59,6 @@ target_sources(SpectralStretch
         Source/PluginProcessor.cpp
         Source/SpectralEngine.h
         Source/SpectralMath.h
-        Source/SineLimiterBands.h
         Source/PartialBank.h
         Source/EngineCore.cpp
         Source/Analysis.cpp
@@ -195,7 +194,6 @@ if(SPECTRALSTRETCH_BUILD_TESTS)
         Source/PluginProcessor.cpp
         Source/SpectralEngine.h
         Source/SpectralMath.h
-        Source/SineLimiterBands.h
         Source/PartialBank.h
         Source/EngineCore.cpp
         Source/Analysis.cpp
@@ -251,7 +249,6 @@ if(SPECTRALSTRETCH_BUILD_TESTS)
         Source/PluginProcessor.cpp
         Source/SpectralEngine.h
         Source/SpectralMath.h
-        Source/SineLimiterBands.h
         Source/PartialBank.h
         Source/EngineCore.cpp
         Source/Analysis.cpp

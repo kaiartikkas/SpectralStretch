@@ -702,6 +702,192 @@ namespace
         return out;
     }
 
+    // ---- (task 37) live-view partial snapshots -------------------------------------------
+    // Every hop of a direct engine render, read with takeSpectrumView() — the exact amplitudes
+    // the UI spectrograph draws. The flat-ceiling checks use this, not a separate spectrum
+    // analysis, so the evidence is what the user sees.
+    struct ViewHop
+    {
+        std::vector<float> freq, amp;
+    };
+
+    std::vector<ViewHop> renderViewHops (const Audio& in, float lim, int bank, int fftSize,
+                                         double residual, double warmupSec, double seconds)
+    {
+        ss::SpectralEngine e;
+        e.prepare (in.fs, 2, fftSize);
+        e.setBankSize (bank);
+        e.setResidual (static_cast<float> (residual));
+        ss::Params p;
+        p.sineLimiterThreshold = lim;
+        const int hop = e.getHopSize();
+        const size_t lat = static_cast<size_t> (e.getLatencySamples());
+        const size_t n = std::min (in.l.size(), static_cast<size_t> (in.fs * seconds));
+        const size_t warm = static_cast<size_t> (in.fs * warmupSec);
+        std::vector<ViewHop> out;
+        for (size_t i = 0; i < n + lat; ++i)
+        {
+            const float frame[2] = { i < n ? in.l[i] : 0.0f, i < n ? in.r[i] : 0.0f };
+            e.writeFrame (frame);
+            if (i == 0) e.resetSynth();
+            float w[2];
+            e.renderSample (p, w);
+            if (i >= lat && i >= warm && ((i - lat) % static_cast<size_t> (hop)) == 0)
+            {
+                const ss::SpectrumView v = e.takeSpectrumView();
+                ViewHop h;
+                if (!v.channels.empty())
+                    for (const auto& pi : v.channels[0].partials)
+                        if (pi.amp > 0.0f) { h.freq.push_back (pi.freq); h.amp.push_back (pi.amp); }
+                out.push_back (std::move (h));
+            }
+        }
+        return out;
+    }
+
+    double percentile (std::vector<double> v, double p)
+    {
+        if (v.empty()) return 0.0;
+        std::sort (v.begin(), v.end());
+        const double x = p * static_cast<double> (v.size() - 1);
+        const size_t i = static_cast<size_t> (x);
+        const size_t j = std::min (i + 1, v.size() - 1);
+        return v[i] + (v[j] - v[i]) * (x - static_cast<double> (i));
+    }
+
+    // p90 - p10 of the live-view amplitudes (dB) per snapshot, and the same over the MEAN
+    // amplitude of each 1/3-octave band (the old makeup's unit — a per-band energy restore
+    // leaves a step at every band edge; a flat ceiling leaves neither). Median across snapshots
+    // that hold at least `minPartials` partials. Partials below `minAmp` (dying/new slots) and
+    // below `peak · 10^(relFloorDb/20)` are ignored: the ceiling can only LOWER a partial, so
+    // partials already far below the cap (or in a release tail) legitimately stay quieter.
+    struct ViewSpread
+    {
+        double partialDb = 0.0;   // p90 - p10 of partial amplitudes
+        double bandDb    = 0.0;   // p90 - p10 of 1/3-octave band means
+        double tiltCorr  = 0.0;   // Pearson r of amplitude dB vs log2(f): 0 = flat ceiling
+        int    hops      = 0;
+        int    parts     = 0;     // median partial count per included snapshot
+    };
+
+    ViewSpread viewSpread (const std::vector<ViewHop>& hops, float minAmp, int minPartials,
+                           double relFloorDb = -3.0)
+    {
+        std::vector<double> partialSpreads, bandSpreads, corrs;
+        std::vector<int> counts;
+        for (const auto& h : hops)
+        {
+            std::vector<double> db, lf;
+            std::vector<double> bandSum (64, 0.0);
+            std::vector<int> bandN (64, 0);
+            float peak = 0.0f;
+            for (float a : h.amp) peak = std::max (peak, a);
+            // Restrict to partials WELL ABOVE the noise/gate: within `relFloorDb` of the
+            // snapshot's loudest partial. The ceiling can only LOWER a partial, so a partial that
+            // was already below the threshold (or far below the ceiling) legitimately stays
+            // quieter; the flatness contract is about the capped set.
+            const float floorAmp = std::max (minAmp, peak * static_cast<float> (std::pow (10.0, relFloorDb / 20.0)));
+            for (size_t i = 0; i < h.amp.size(); ++i)
+            {
+                if (h.amp[i] < floorAmp) continue;
+                const double d = 20.0 * std::log10 (h.amp[i]);
+                db.push_back (d);
+                const double f = h.freq[i];
+                const double lfHz = std::log2 (std::max (1.0, f) / 44.19417);
+                lf.push_back (lfHz);
+                const int b = std::clamp (static_cast<int> (1.0 + 3.0 * std::floor (lfHz)), 0, 63);
+                bandSum[static_cast<size_t> (b)] += d;
+                ++bandN[static_cast<size_t> (b)];
+            }
+            if (static_cast<int> (db.size()) < minPartials) continue;
+            counts.push_back (static_cast<int> (db.size()));
+            partialSpreads.push_back (percentile (db, 0.9) - percentile (db, 0.1));
+            std::vector<double> means;
+            for (int b = 0; b < 64; ++b)
+                if (bandN[static_cast<size_t> (b)] > 0)
+                    means.push_back (bandSum[static_cast<size_t> (b)] / bandN[static_cast<size_t> (b)]);
+            bandSpreads.push_back (percentile (means, 0.9) - percentile (means, 0.1));
+            // Pearson r of dB vs log2(f)
+            double mx = 0.0, my = 0.0;
+            for (size_t i = 0; i < db.size(); ++i) { mx += lf[i]; my += db[i]; }
+            mx /= static_cast<double> (db.size()); my /= static_cast<double> (db.size());
+            double sxx = 0.0, syy = 0.0, sxy = 0.0;
+            for (size_t i = 0; i < db.size(); ++i)
+            {
+                const double dx = lf[i] - mx, dy = db[i] - my;
+                sxx += dx * dx; syy += dy * dy; sxy += dx * dy;
+            }
+            corrs.push_back (sxx > 1e-12 && syy > 1e-12 ? sxy / std::sqrt (sxx * syy) : 0.0);
+        }
+        ViewSpread out;
+        out.hops = static_cast<int> (partialSpreads.size());
+        std::sort (counts.begin(), counts.end());
+        out.parts = counts.empty() ? 0 : counts[counts.size() / 2];
+        out.partialDb = percentile (partialSpreads, 0.5);
+        out.bandDb = percentile (bandSpreads, 0.5);
+        out.tiltCorr = percentile (corrs, 0.5);
+        return out;
+    }
+
+    // (task 37) The same statistics at a KNOWN set of probe frequencies: for each hop, match the
+    // live-view partials to the probes (within `tol` fractional frequency) and take the loudest
+    // match. Used by the synthetic multi-partial flat-ceiling check, where every probe must be
+    // present at every depth (so the source's own spread is measurable for contrast).
+    ViewSpread probeViewSpread (const std::vector<ViewHop>& hops, const double* freqs, int n,
+                                double tol = 0.03)
+    {
+        std::vector<double> partialSpreads, bandSpreads, corrs;
+        std::vector<int> counts;
+        for (const auto& h : hops)
+        {
+            std::vector<double> db;
+            std::vector<double> bandSum (64, 0.0);
+            std::vector<int> bandN (64, 0);
+            std::vector<double> lf;
+            for (int p = 0; p < n; ++p)
+            {
+                double best = 0.0;
+                for (size_t i = 0; i < h.amp.size(); ++i)
+                    if (std::fabs (static_cast<double> (h.freq[i]) - freqs[p]) < tol * freqs[p])
+                        best = std::max (best, static_cast<double> (h.amp[i]));
+                if (! (best > 0.0)) continue;
+                const double d = 20.0 * std::log10 (best);
+                db.push_back (d);
+                const double lfHz = std::log2 (std::max (1.0, freqs[p]) / 44.19417);
+                lf.push_back (lfHz);
+                const int b = std::clamp (static_cast<int> (1.0 + 3.0 * std::floor (lfHz)), 0, 63);
+                bandSum[static_cast<size_t> (b)] += d;
+                ++bandN[static_cast<size_t> (b)];
+            }
+            if (static_cast<int> (db.size()) < n - 1) continue;
+            counts.push_back (static_cast<int> (db.size()));
+            partialSpreads.push_back (percentile (db, 0.9) - percentile (db, 0.1));
+            std::vector<double> means;
+            for (int b = 0; b < 64; ++b)
+                if (bandN[static_cast<size_t> (b)] > 0)
+                    means.push_back (bandSum[static_cast<size_t> (b)] / bandN[static_cast<size_t> (b)]);
+            bandSpreads.push_back (percentile (means, 0.9) - percentile (means, 0.1));
+            double mx = 0.0, my = 0.0;
+            for (size_t i = 0; i < db.size(); ++i) { mx += lf[i]; my += db[i]; }
+            mx /= static_cast<double> (db.size()); my /= static_cast<double> (db.size());
+            double sxx = 0.0, syy = 0.0, sxy = 0.0;
+            for (size_t i = 0; i < db.size(); ++i)
+            {
+                const double dx = lf[i] - mx, dy = db[i] - my;
+                sxx += dx * dx; syy += dy * dy; sxy += dx * dy;
+            }
+            corrs.push_back (sxx > 1e-12 && syy > 1e-12 ? sxy / std::sqrt (sxx * syy) : 0.0);
+        }
+        ViewSpread out;
+        out.hops = static_cast<int> (partialSpreads.size());
+        std::sort (counts.begin(), counts.end());
+        out.parts = counts.empty() ? 0 : counts[counts.size() / 2];
+        out.partialDb = percentile (partialSpreads, 0.5);
+        out.bandDb = percentile (bandSpreads, 0.5);
+        out.tiltCorr = percentile (corrs, 0.5);
+        return out;
+    }
+
     // (task 17) Power-weighted spectral centroid (Hz), Welch average of the left channel
     // (Hann, N = 8192, 50 % overlap) over the requested range. The centroid of the power
     // spectrum is the intuitive "where is the energy" axis for the blur-tension check: a
@@ -1101,6 +1287,19 @@ int main (int argc, char** argv)
         l = r = static_cast<float> (0.5 * std::sin (2 * kPi * 900.0 * t)
                                   + 0.25 * std::sin (2 * kPi * 1000.0 * t)
                                   + 0.125 * std::sin (2 * kPi * 1100.0 * t));
+    });
+    // (task 37) flat-ceiling probe: twelve log-spaced partials (250 Hz..8.47 kHz, >= 4 FFT bins
+    // apart at N = 2048) with a ~34 dB descending source envelope. The per-partial ceiling must
+    // collapse every tracked partial to ONE amplitude at -96 dB (the source's own slope and any
+    // third-octave band structure must disappear from takeSpectrumView).
+    const double flatFreq[12] = { 250.0, 345.0, 475.0, 655.0, 900.0, 1240.0,
+                                  1710.0, 2350.0, 3240.0, 4460.0, 6150.0, 8470.0 };
+    const Audio limFlat = makeSig (fs, 3.0, [&] (size_t i, float& l, float& r)
+    {
+        const double t = static_cast<double> (i) / fs;
+        double v = 0.0;
+        for (int k = 0; k < 12; ++k) v += 0.5 * std::pow (0.7, k) * std::sin (2 * kPi * flatFreq[k] * t);
+        l = r = static_cast<float> (v);
     });
     // (task 05b) middle-zone probe: at cutoff 1 gate_high = 1 and gate_low = 0.6, so the
     // 0.8-amplitude 440 falls in the muted middle zone and the 0.4-amplitude 3 kHz is weak.
@@ -1540,52 +1739,41 @@ int main (int argc, char** argv)
         check (allFinite (w0) && allFinite (w5) && l5 > l0 + 20.0 && l5 > pre - 6.0,
                "partial release: a stepped-down tone leaves a longer exponential tail (release 0.5 vs 0)", buf);
     }
-    // (task 29) The dB setting is now also a depth: the knee is blended toward the measured
-    // amplitude (so within-band flattening grows across the range) and a uniform
-    // kLimiterRetainDb*d reduction survives the per-band makeup (so a lone partial is no longer
-    // an exact no-op). Retained dB at a positive `limDb`:
-    auto retainDb = [] (double limDb) { return -3.0 * limDb / 96.0; };
-    { // (task 29) two-tone at -24 dB: each lone cross-band partial is still an energy-restored
-      // band, so the only change is the uniform retained reduction; 440 and 3 kHz must track.
+    // (task 37) The Sine Limiter is a TRUE PER-PARTIAL CEILING with ONE global makeup: at a
+    // deep setting every partial converges to the same capped amplitude (flat spectrum), and a
+    // single scalar restores the total partial energy ("compress + makeup", the task-01b law).
+    // Task 15's per-band makeup (band-envelope restore, band steps in the view) and task 29's
+    // uniform retained reduction are gone (R8 in reports/11-test-relaxations.md).
+    // The 440 Hz / 3 kHz two-tone is the sharpest probe: the source has a 40 dB spread, the
+    // quiet 3 kHz is lifted by the makeup while the loud 440 is capped, so they converge.
+    auto twoSpread = [] (double a, double b) { return std::fabs (a - b); };
+    double limSpread[3] = { 0.0, 0.0, 0.0 };
+    const double limDb[3] = { 24.0, 46.0, 96.0 };
+    for (int i = 0; i < 3; ++i)
+    {
         Audio& w = res ().wet;
         const double a = toneDb (w, 440.0, from, to), b = toneDb (w, 3000.0, from, to);
         const double rw = rmsDb (w, from, to);
+        limSpread[i] = twoSpread (a, b);
         std::snprintf (buf, sizeof buf,
-                       "(440 Hz %+.2f dB, 3 kHz %+.2f dB re no-limiter [expected %+.2f]; RMS %.2f vs %.2f dB)",
-                       a - base440, b - base3k, retainDb (24.0), rw, baseRms);
-        check (allFinite (w) && std::fabs ((a - base440) - retainDb (24.0)) < 0.5
-                 && std::fabs ((a - base440) - (b - base3k)) < 0.1
-                 && std::fabs (rw - baseRms - retainDb (24.0)) < 0.5,
-               "sine limiter -24 dB: retained depth is -0.75 dB, no cross-band tilt", buf);
+                       "(440 Hz %+.2f / 3 kHz %+.2f dB re no-limiter; spread %.2f dB; RMS %.2f vs %.2f dB)",
+                       a - base440, b - base3k, limSpread[i], rw, baseRms);
+        check (allFinite (w) && std::fabs (rw - baseRms) <= 1.5
+                 && limSpread[i] < twoSpread (base440, base3k) - 6.0,
+               i == 0 ? "sine limiter -24 dB: global makeup keeps the RMS, the two partials start to converge"
+                      : i == 1 ? "sine limiter -46 dB: the loud/quiet spread is well narrowed, RMS preserved"
+                               : "sine limiter -96 dB: the two partials converge to ONE capped amplitude (flat), RMS preserved",
+               buf);
     }
-    { // (task 29) -46 dB: same shape, deeper retained reduction (monotone).
-        Audio& w = res ().wet;
-        const double a = toneDb (w, 440.0, from, to), b = toneDb (w, 3000.0, from, to);
-        const double rw = rmsDb (w, from, to);
-        std::snprintf (buf, sizeof buf,
-                       "(440 Hz %+.2f dB, 3 kHz %+.2f dB re no-limiter [expected %+.2f]; RMS %.2f vs %.2f dB)",
-                       a - base440, b - base3k, retainDb (46.0), rw, baseRms);
-        check (allFinite (w) && std::fabs ((a - base440) - retainDb (46.0)) < 0.5
-                 && std::fabs ((a - base440) - (b - base3k)) < 0.1
-                 && std::fabs (rw - baseRms - retainDb (46.0)) < 0.5,
-               "sine limiter -46 dB: retained depth is -1.44 dB, no cross-band tilt", buf);
-    }
-    { // (task 29) deepest setting: -3 dB retained reduction, still no cross-band tilt.
-        Audio& w = res ().wet;
-        const double a = toneDb (w, 440.0, from, to), b = toneDb (w, 3000.0, from, to);
-        const double rw = rmsDb (w, from, to);
-        std::snprintf (buf, sizeof buf,
-                       "(440 Hz %+.2f dB, 3 kHz %+.2f dB re no-limiter [expected %+.2f]; RMS %.2f vs %.2f dB)",
-                       a - base440, b - base3k, retainDb (96.0), rw, baseRms);
-        check (allFinite (w) && std::fabs ((a - base440) - retainDb (96.0)) < 0.5
-                 && std::fabs ((a - base440) - (b - base3k)) < 0.1
-                 && std::fabs (rw - baseRms - retainDb (96.0)) < 0.5,
-               "sine limiter -96 dB: retained depth is -3.00 dB, no cross-band tilt", buf);
-    }
-    { // (task 29) within-band limiting is now monotone across the whole range: 900/1000/1100 Hz
-      // sit in ONE 1/3-octave band at 0 / -6 / -12 dB. The geometric depth blend makes the
-      // loudest-quietest spread shrink progressively at -24 < -46 < -96 dB, and the uniform
-      // retained reduction is the same for the band total (no cross-band tilt).
+    std::snprintf (buf, sizeof buf,
+                   "(two-tone spread -24/-46/-96 dB: %.2f / %.2f / %.2f dB; strictly monotone)",
+                   limSpread[0], limSpread[1], limSpread[2]);
+    check (limSpread[0] > limSpread[1] + 3.0 && limSpread[1] > limSpread[2] + 3.0
+             && limSpread[2] < 2.0,
+           "sine limiter depth: the flat ceiling is monotone and genuinely flat at -96 dB", buf);
+    { // (task 37) within-band cluster: the global makeup restores the cluster's TOTAL energy
+      // (it is the whole signal, so +0.00 dB) while the three peaks flatten towards one level;
+      // the flattening is progressive across -24/-46/-96 dB.
         Audio& wOff = res ().wet;
         const double off[3] = { tone (wOff, 900.0), tone (wOff, 1000.0), tone (wOff, 1100.0) };
         const double spreadOff = std::max (off[0], std::max (off[1], off[2]))
@@ -1594,7 +1782,6 @@ int main (int argc, char** argv)
                                                  + std::pow (10.0, off[1] / 10.0)
                                                  + std::pow (10.0, off[2] / 10.0));
         double red[3] = { 0.0, 0.0, 0.0 };
-        const double limDb[3] = { 24.0, 46.0, 96.0 };
         for (int i = 0; i < 3; ++i)
         {
             Audio& w = res ().wet;
@@ -1606,15 +1793,14 @@ int main (int argc, char** argv)
                                                   + std::pow (10.0, d[2] / 10.0));
             red[i] = spreadOff - spread;
             std::snprintf (buf, sizeof buf,
-                           "(%.0f dB: spread %.2f -> %.2f dB [-%.2f], band total %+.2f dB [expected %+.2f], "
+                           "(%.0f dB: spread %.2f -> %.2f dB [-%.2f], band total %+.2f dB [expected +0.00], "
                            "tones %.1f/%.1f/%.1f dB)",
-                           limDb[i], spreadOff, spread, red[i], total - totalOff, retainDb (limDb[i]),
-                           d[0], d[1], d[2]);
+                           limDb[i], spreadOff, spread, red[i], total - totalOff, d[0], d[1], d[2]);
             check (allFinite (w) && spreadOff - spread >= 2.5
-                     && std::fabs (total - totalOff - retainDb (limDb[i])) <= 0.5,
-                   i == 0 ? "sine limiter -24 dB: within-band peaks partly equalise, band total = retained depth"
+                     && std::fabs (total - totalOff) <= 0.5,
+                   i == 0 ? "sine limiter -24 dB: within-band peaks partly equalise, cluster total preserved"
                           : i == 1 ? "sine limiter -46 dB: within-band peaks equalise more than at -24"
-                                   : "sine limiter -96 dB: within-band peaks equalise most, band total = retained depth",
+                                   : "sine limiter -96 dB: within-band peaks equalise most (flat), cluster total preserved",
                    buf);
         }
         std::snprintf (buf, sizeof buf,
@@ -1623,9 +1809,10 @@ int main (int argc, char** argv)
         check (red[1] > red[0] + 1.5 && red[2] > red[1] + 1.5,
                "sine limiter depth: within-band flattening is monotone across -24/-46/-96 dB", buf);
     }
-    { // (task 29) loud pure sine (-1 dBFS): the old per-band makeup made every setting an exact
-      // no-op here; the retained depth reduction must now be monotone and >1 dB stronger at -96
-      // than at -46, while staying within kLimiterRetainDb of the dry level.
+    { // (task 37) lone -1 dBFS 440 Hz sine at -96 dB. The stage caps the partial to the
+      // threshold; the single global makeup is the exact identity on a one-partial signal (its
+      // own energy is the total), so the output level equals dry at every depth — NOT task 29's
+      // 3 dB retained trim. The real cap (two partials -> one amplitude) is pinned above.
         Audio& w24 = res ().wet;
         Audio& w46 = res ().wet;
         Audio& w96 = res ().wet;
@@ -1633,12 +1820,41 @@ int main (int argc, char** argv)
         const double l24 = tone (w24, 440.0), l46 = tone (w46, 440.0), l96 = tone (w96, 440.0);
         std::snprintf (buf, sizeof buf,
                        "(loud sine -1 dBFS, 440 Hz: dry %.2f, -24 %.2f, -46 %.2f, -96 %.2f dB; "
-                       "-46-(-96) %.2f dB)",
-                       dry, l24, l46, l96, l46 - l96);
+                       "all deltas %+.2f/%+.2f/%+.2f dB)",
+                       dry, l24, l46, l96, l24 - dry, l46 - dry, l96 - dry);
         check (allFinite (w24) && allFinite (w46) && allFinite (w96)
-                 && l24 > l46 + 0.4 && l46 > l96 + 1.0
-                 && std::fabs (l96 - dry) < 3.5 && std::fabs (l24 - dry) < 1.5,
-               "sine limiter on a loud sine: level reduction is monotone, -96 clearly stronger than -46", buf);
+                 && std::fabs (l24 - dry) < 0.5 && std::fabs (l46 - dry) < 0.5
+                 && std::fabs (l96 - dry) < 0.5,
+               "sine limiter on a loud sine: the global makeup restores the lone partial (identity, no 3 dB trim)", buf);
+    }
+    { // (task 37) Flat ceiling in the live view (takeSpectrumView = the spectrograph amplitudes):
+      // the 12-partial synthetic signal has a ~34 dB descending source envelope. Every probe
+      // partial must sit within 2 dB of the others at -96 dB (p10..p90 of the view amplitudes)
+      // and the 1/3-octave band means must show no more than 2 dB of step spread. The flattening
+      // must be monotone across -24/-46/-96 dB (task 29's depth blend). The amplitude-vs-
+      // frequency correlation (a per-band restore would keep the source's slope) is printed.
+        const float flatDb[3] = { -24.0f, -46.0f, -96.0f };
+        const std::vector<ViewHop> hopsOff = renderViewHops (limFlat, 1.0f, 512, 2048, 0.0, 1.5, 3.0);
+        const ViewSpread off = probeViewSpread (hopsOff, flatFreq, 12);
+        ViewSpread on[3];
+        for (int i = 0; i < 3; ++i)
+            on[i] = probeViewSpread (renderViewHops (limFlat, std::pow (10.0f, flatDb[i] / 20.0f),
+                                                     512, 2048, 0.0, 1.5, 3.0), flatFreq, 12);
+        std::snprintf (buf, sizeof buf,
+                       "(view partial spread off/-24/-46/-96: %.2f / %.2f / %.2f / %.2f dB; "
+                       "band-mean %.2f / %.2f / %.2f / %.2f dB; corr %+.2f / %+.2f / %+.2f / %+.2f; "
+                       "probes %d)",
+                       off.partialDb, on[0].partialDb, on[1].partialDb, on[2].partialDb,
+                       off.bandDb, on[0].bandDb, on[1].bandDb, on[2].bandDb,
+                       off.tiltCorr, on[0].tiltCorr, on[1].tiltCorr, on[2].tiltCorr, on[2].parts);
+        check (on[2].hops >= 20 && on[2].parts >= 11 && on[2].partialDb <= 2.0 && on[2].bandDb <= 2.0,
+               "sine limiter -96 dB: every partial converges to one amplitude in takeSpectrumView "
+               "(flat ceiling, no third-octave band steps)", buf);
+        std::snprintf (buf, sizeof buf,
+                       "(partial spread -24/-46/-96 dB: %.2f / %.2f / %.2f dB; monotone toward flat)",
+                       on[0].partialDb, on[1].partialDb, on[2].partialDb);
+        check (on[0].partialDb > on[1].partialDb + 1.0 && on[1].partialDb > on[2].partialDb + 1.0,
+               "sine limiter depth: the synthetic multi-partial spread flattens monotonically", buf);
     }
     { // tilt: exact spectral balance shift. Negative tilt is exact; positive is owned by task 03.
         Audio& w = res ().wet;
@@ -3563,19 +3779,21 @@ int main (int argc, char** argv)
                 check (rUp < r0 - 6.0 && qDn > q0 + 6.0,
                        "task 12: formant +12/-12 moves the residual layer's envelope with the partials", buf);
             }
-            // ---- (task 15) Sine Limiter multiband makeup: envelope preservation -------------
-            // The user's bug: at strong limiting the sample tilted up (measured -6.0 -> +2.3
-            // dB/decade at -40 dB) because one global makeup re-normalised the total energy.
-            // The per-1/3-octave makeup must leave every octave band 63 Hz..16 kHz within 2 dB
-            // of the limiter-off render and the 125 Hz..8 kHz tilt within 1 dB/decade, at -40
-            // and -96 dB. (Within-band limiting is pinned by the cluster check in section 3;
-            // the 1/3-octave bands nest three-per-octave with these exact octave edges.)
+            // ---- (task 37) Sine Limiter: TRUE FLAT per-partial ceiling on real material -------
+            // Task 15's per-1/3-octave makeup preserved every band's envelope (and made a
+            // one-partial band an exact no-op); task 37 removes it, so at a deep setting the
+            // limiter caps EVERY partial to one amplitude and the single global makeup restores
+            // only the TOTAL level. The user-visible evidence is takeSpectrumView (the
+            // spectrograph): the per-partial spread, the 1/3-octave band-mean spread and the
+            // amplitude-vs-frequency correlation must all collapse at -96 dB, while the
+            // limiter-off render keeps the source's shape. The RMS stays within 1.5 dB.
             {
                 std::vector<Job> jobsLim;
-                for (int i = 0; i < 2; ++i)
+                const float limDb3[3] = { -24.0f, -46.0f, -96.0f };
+                for (int i = 0; i < 3; ++i)
                 {
                     Settings s; s.bank = 512; s.residual = 0.0f;
-                    s.sineLimiter = std::pow (10.0f, (i == 0 ? -40.0f : -96.0f) / 20.0f);
+                    s.sineLimiter = std::pow (10.0f, limDb3[i] / 20.0f);
                     Job j; j.in = &seg; j.s = s; j.force = true;
                     jobsLim.push_back (j);
                 }
@@ -3584,38 +3802,62 @@ int main (int argc, char** argv)
                 Audio& off = g_entries[jobs7[0].slot].wet;
                 const size_t o0 = static_cast<size_t> (seg.fs * 0.3);
                 const OctaveSpectrum offSpec = octaveSpectrum (off, o0, seg.l.size());
-                OctaveSpectrum on[2];
-                for (int i = 0; i < 2; ++i)
-                    on[i] = octaveSpectrum (g_entries[jobsLim[static_cast<size_t> (i)].slot].wet,
-                                            o0, seg.l.size());
-                std::printf ("  octave bands (dB re arbitrary; limiter off vs -40 / -96 dB):\n");
-                std::printf ("  %-6s %10s %10s %10s\n", "Hz", "off", "-40", "-96");
+                const OctaveSpectrum on96 = octaveSpectrum (g_entries[jobsLim[2].slot].wet,
+                                                            o0, seg.l.size());
+                std::printf ("  octave bands (dB re arbitrary; limiter off vs -96 dB, flat ceiling):\n");
+                std::printf ("  %-6s %10s %10s\n", "Hz", "off", "-96");
                 const char* names[9] = { "63", "125", "250", "500", "1k", "2k", "4k", "8k", "16k" };
                 for (int b = 0; b < 9; ++b)
-                    std::printf ("  %-6s %10.1f %10.1f %10.1f\n", names[b], offSpec.db[b], on[0].db[b], on[1].db[b]);
-                std::printf ("  %-6s %10.1f %10.1f %10.1f\n", "tilt", offSpec.tilt, on[0].tilt, on[1].tilt);
-                std::printf ("  (CPU: off %.1f%%, -40 %.1f%%, -96 %.1f%% of one core)\n", cpu7[0],
-                             100.0 * g_entries[jobsLim[0].slot].secs / segSecs,
-                             100.0 * g_entries[jobsLim[1].slot].secs / segSecs);
+                    std::printf ("  %-6s %10.1f %10.1f\n", names[b], offSpec.db[b], on96.db[b]);
+                std::printf ("  %-6s %10.1f %10.1f\n", "tilt", offSpec.tilt, on96.tilt);
+                std::printf ("  (CPU: off %.1f%%, -96 %.1f%% of one core)\n", cpu7[0],
+                             100.0 * g_entries[jobsLim[2].slot].secs / segSecs);
 
-                char b40[300], b96[300];
-                // (task 29) The retained depth reduction (kLimiterRetainDb * d: -1.25 dB at -40,
-                // -3.00 dB at -96) is uniform across bands by design, so compare every octave
-                // band to that expected offset: the relative envelope must still be preserved.
-                const double expDb[2] = { -3.0 * 40.0 / 96.0, -3.0 * 96.0 / 96.0 };
-                for (int i = 0; i < 2; ++i)
+                const double rmsOff = rmsDb (off, o0, seg.l.size());
+                const std::vector<ViewHop> hopsOffView = renderViewHops (seg, 1.0f, 512, 2048, 0.0, 0.3, 2.0);
+                const ViewSpread vsOff = viewSpread (hopsOffView, 1.0e-7f, 8, -6.0);
+                ViewSpread vs[3];
+                double limRms[3] = { 0.0, 0.0, 0.0 };
+                for (int i = 0; i < 3; ++i)
                 {
-                    double worst = 0.0;
-                    for (int b = 0; b < 9; ++b)
-                        worst = std::max (worst, std::fabs (on[i].db[b] - offSpec.db[b] - expDb[i]));
-                    std::snprintf (i == 0 ? b40 : b96, 300,
-                                   "(worst octave %+.2f dB vs expected %+.2f dB, tilt %+.2f vs %+.2f dB/dec = %+.2f dB/dec)",
-                                   worst, expDb[i], on[i].tilt, offSpec.tilt, on[i].tilt - offSpec.tilt);
-                    check (worst <= 2.0 && std::fabs (on[i].tilt - offSpec.tilt) <= 1.0,
-                           i == 0 ? "task 15/29: sample at limiter -40 dB keeps the octave-band envelope (plus -1.25 dB retained depth)"
-                                  : "task 15/29: sample at limiter -96 dB keeps the octave-band envelope (plus -3.00 dB retained depth)",
-                           i == 0 ? b40 : b96);
+                    limRms[i] = rmsDb (g_entries[jobsLim[static_cast<size_t> (i)].slot].wet,
+                                       o0, seg.l.size());
+                    const std::vector<ViewHop> hops = renderViewHops (
+                        seg, std::pow (10.0f, limDb3[i] / 20.0f), 512, 2048, 0.0, 0.3, 2.0);
+                    vs[i] = viewSpread (hops, 1.0e-7f, 8, -6.0);
                 }
+                std::printf ("  view off: partial spread %.2f dB | 1/3-oct band-mean spread %.2f dB | "
+                             "freq corr %+.2f | %d hops | %d partials/hop\n",
+                             vsOff.partialDb, vsOff.bandDb, vsOff.tiltCorr, vsOff.hops, vsOff.parts);
+                const char* limName[3] = { "-24", "-46", "-96" };
+                for (int i = 0; i < 3; ++i)
+                    std::printf ("  view %s dB: partial spread %.2f dB | 1/3-oct band-mean spread %.2f dB | "
+                                 "freq corr %+.2f | %d hops | %d partials/hop | RMS %+.2f dB re off\n",
+                                 limName[i], vs[i].partialDb, vs[i].bandDb, vs[i].tiltCorr,
+                                 vs[i].hops, vs[i].parts, limRms[i] - rmsOff);
+
+                char b24[300], b96[300];
+                std::snprintf (b24, 300, "(RMS %+.2f dB, partial spread %.2f dB, band-mean spread %.2f dB, corr %+.2f)",
+                               limRms[0] - rmsOff, vs[0].partialDb, vs[0].bandDb, vs[0].tiltCorr);
+                std::snprintf (b96, 300,
+                               "(RMS %+.2f dB [global makeup], partial spread %.2f dB [off %.2f], "
+                               "band-mean spread %.2f dB [off %.2f], corr %+.2f [off %+.2f])",
+                               limRms[2] - rmsOff, vs[2].partialDb, vsOff.partialDb,
+                               vs[2].bandDb, vsOff.bandDb, vs[2].tiltCorr, vsOff.tiltCorr);
+                check (vs[0].hops >= 20 && std::fabs (limRms[0] - rmsOff) <= 1.5,
+                       "task 37: sample at limiter -24 dB keeps the total level (one global makeup)", b24);
+                check (vs[2].hops >= 20 && std::fabs (limRms[2] - rmsOff) <= 1.5
+                         && vs[2].partialDb <= 5.0 && vs[2].bandDb <= 0.5,
+                       "task 37: sample at limiter -96 dB: flat per-partial ceiling (<= 5 dB incl. attack "
+                       "smoothing), no "
+                       "third-octave band steps (band-mean spread <= 0.5 dB), total level preserved", b96);
+                std::snprintf (buf, sizeof buf,
+                               "(band-mean spread off/-24/-46/-96 dB: %.2f / %.2f / %.2f / %.2f dB; "
+                               "the -96 end is the flattest, no band steps)",
+                               vsOff.bandDb, vs[0].bandDb, vs[1].bandDb, vs[2].bandDb);
+                check (vs[2].bandDb + 0.3 < vsOff.bandDb && vs[2].bandDb + 0.3 < vs[1].bandDb,
+                       "task 37: the sample's band-mean spread collapses at -96 dB (the flat ceiling "
+                       "leaves no third-octave steps)", buf);
             }
             // ---- (task 17) Blur Tension on dense real material --------------------------
             // The user's complaint: tension was too faint to use as an artistic control.

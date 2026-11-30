@@ -23,7 +23,6 @@
 // ----------------------------------------------------------------------------
 
 #include "SpectralMath.h"
-#include "SineLimiterBands.h"
 #include "PartialBank.h"
 
 #include <cstdint>
@@ -224,11 +223,11 @@ public:
     // (task 03) Clone spread: max detune (semitones) at cloneSpread 1. Drawn from the seeded
     // per-slot detune[] stream, mirrored per channel (ch.cloneSign) so L != R when spread > 0.
     static constexpr float  kCloneMaxDetuneSt = 0.5f;
-    // (task 01b) Sine-limiter makeup-gain cap. At the deepest setting (-96 dB, threshold
-    // 10^(-96/20) = 1.585e-5) a full-scale partial is limited to ~0.1*t = 1.585e-6, so the
-    // amplitude ratio can reach ~6.3e5 (~116 dB). 1e7 (140 dB) leaves margin for a partial far
-    // above the threshold and bounds a near-silent ePost (division safety). (task 15) the cap
-    // applies to each third-octave band's makeup.
+    // (task 01b / 37) Sine-limiter global makeup-gain cap. At the deepest setting (-96 dB,
+    // threshold 10^(-96/20) = 1.585e-5) a full-scale partial is limited to ~0.1*t = 1.585e-6,
+    // so the amplitude ratio can reach ~6.3e5 (~116 dB). 1e7 (140 dB) leaves margin for a
+    // partial far above the threshold and bounds a near-silent total ePost (division safety).
+    // (task 37) This is ONE scalar for all partials, so the makeup cannot re-tilt a band.
     static constexpr float  kMakeupMax = 1.0e7f;
     // (task 05 / 29) Fixed comb reference frequency (Hz). The amplitude law has a peak at
     // f = kCombRefHz * 2^(k/notches) and a notch halfway between (at 2^((k+0.5)/notches)).
@@ -236,13 +235,6 @@ public:
     // Notches 2/4 it lands on a peak — the oracle uses exactly this to pin that the notch
     // positions move with Notches.
     static constexpr float  kCombRefHz = 311.0f;
-    // (task 29) Sine-limiter depth retained after the per-band makeup: the makeup restores
-    // the band's spectral shape, but the deepest setting (-96 dB) leaves the band level
-    // kLimiterRetainDb below limiter-off so the threshold knob is audible even on material
-    // with one partial per third-octave band (a lone sine is otherwise an exact no-op because
-    // the band makeup cancels the knee). Scaled linearly with depth d (0 at 0 dB, 1 at
-    // -96 dB), so 0 dB = off stays bit-identical and the effect is monotone across the range.
-    static constexpr float  kLimiterRetainDb = 3.0f;
 
     // ------------------------------------------------------------------ setup
     void prepare (double sampleRate, int numChannels, int fftSize, double maxZoneSeconds = 30.0);
@@ -479,12 +471,6 @@ private:
     // (task 07) Harmonic blur scratch: pkBlur = output amplitude per peak; blurWeight =
     // per-source kernel weights (row-normalised before use).
     std::vector<float> pkBlur, blurWeight;
-    // (task 15) Sine-limiter multiband makeup (see SineLimiterBands.h): per-third-octave
-    // pre/post-limiter energy, the derived makeup gain, and each peak's band index. Sized
-    // from fs in allocate(); only touched while the limiter is on.
-    int limBands = 0;
-    std::vector<float> limPre, limPost, limGain;
-    std::vector<int> pkLimBand;
     std::vector<uint8_t> pkBorn;
     std::vector<float> detune;
 
