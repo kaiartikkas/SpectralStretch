@@ -54,6 +54,7 @@ void SpectralEngine::allocate (int fftSize)
         partialFrameStride = std::max (1, static_cast<int> (std::lround (hopRate / 250.0)));
     }
     partialEpoch = nextPartialEpoch();
+    partialEpochIsSeek = false;
 
     bufSize = nextPow2 (static_cast<int64_t> (lagMax) + 2 * N + 8192);
     mask = static_cast<int64_t> (bufSize) - 1;
@@ -336,6 +337,7 @@ void SpectralEngine::seekToSample (int64_t sample) noexcept
     effSpeed = 0.0;           // advancePlayhead() measures the next hop's actual step
     hopCounter = hop;         // analyse the new position immediately
     partialEpoch = nextPartialEpoch();
+    partialEpochIsSeek = true;
 }
 
 void SpectralEngine::setSeed (int newSeed, bool force)

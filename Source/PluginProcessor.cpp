@@ -806,7 +806,10 @@ bool SpectralStretchAudioProcessor::collectPartialFrames (std::vector<ss::Partia
     if (epoch != partialEpochSeen)
     {
         partialEpochSeen = epoch;
-        partialFrameCursor = 0;
+        // A prepare resets the ring (write 0) so drain from the start; a seek keeps the
+        // ring but must not replay pre-seek frames into the cleared UI history.
+        partialFrameCursor = engine.getPartialEpochIsSeek()
+                           ? engine.getPartialFrameWrite() : 0;
         reset = true;
     }
     engine.drainPartialFrames (partialFrameCursor, out);

@@ -379,6 +379,10 @@ public:
     // is owned by the reader and is advanced to the current write index. A cursor that
     // fell behind the retained ring is clamped to the oldest frame still present.
     uint64_t getPartialEpoch() const noexcept { return partialEpoch; }
+    // (task 40) Current tap write index and whether the epoch change came from a seek
+    // (start from the current index) rather than prepare/FFT (start from 0).
+    uint64_t getPartialFrameWrite() const noexcept { return partialFrameWrite; }
+    bool getPartialEpochIsSeek() const noexcept { return partialEpochIsSeek; }
     void drainPartialFrames (uint64_t& cursor, std::vector<PartialLineView>& out) const;
 
     void setSeed (int newSeed, bool force = false);
@@ -665,6 +669,7 @@ private:
     uint64_t partialFrameHop = 0;
     int partialFrameStride = 1;
     uint64_t partialEpoch = 1;
+    bool partialEpochIsSeek = false;
 
     std::unique_ptr<Channel> chan[kMaxChannels];
 
