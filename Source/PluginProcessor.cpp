@@ -407,6 +407,7 @@ void SpectralStretchAudioProcessor::prepareToPlay (double sampleRate, int)
     // (task 22) fresh UI waveform history for this sample rate; no audio
     // path effect (UI-only, lock-free atomics).
     uiHistory.prepare (sampleRate, kEngineMaxZoneSeconds);
+    uiDataRevision.fetch_add (1, std::memory_order_release);   // (task 35) invalidate the UI caches
 
     const bool isEnabled = enabledParam->load() > 0.5f;
 
@@ -732,6 +733,11 @@ void SpectralStretchAudioProcessor::processBlock (juce::AudioBuffer<float>& buff
             data[c][n] = dry * (1.0f - m) + wetSample * wetGate;
         }
     }
+
+    // (task 35) One UI-cache invalidation per block. Relaxed/acquire-release
+    // only: the displays use it as a "did anything change" flag, never for
+    // synchronising the data itself (UiWaveHistory publishes its own fields).
+    uiDataRevision.fetch_add (1, std::memory_order_release);
 }
 
 //==============================================================================

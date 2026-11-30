@@ -48,6 +48,12 @@
        the control, checked for every parameter at 800x450), dismissal on
        mouse exit / click elsewhere / mode off, and normal-mode restoration
        (no highlight/dialog, standard tooltips back)
+    17. task 35 frame rate + white playhead: one 60 Hz editor display timer (no
+       per-component timers), measured 55-65 Hz display / ~20 Hz engine data /
+       ~40 columns/s at 2x over a real second, the waveform envelope cache
+       counter unchanged on a no-change repaint, an < 8 ms editor paint budget,
+       unchanged 0.25x/2x/10x spectrograph spans, and a white playhead over a
+       bright fill at 800x450 / 1120x640 / 1600x900
 
   Exit code 0 = all hard gates pass. The PNGs are written to
   build/gui-snapshots/ for the user, never compared pixel-by-pixel (only the
@@ -1812,7 +1818,8 @@ int main()
     }
 
     //----------------------------------------------------------------------
-    // Item 5: playhead contrast (bright fill => black, dark panel => white).
+    // Item 5 (task 35): the playhead is ALWAYS white — on a bright filled trace
+    // and on a quiet trace. The old black-on-bright contrast decision is gone.
     setFollow (false);
     proc.prepareToPlay (kTestSampleRate, kTestBlock);
     processSine (1500.0, 2.0, 0.95, 0);   // many cycles per column: full band
@@ -1823,12 +1830,9 @@ int main()
         const int px = wave->getPlayheadX();
         const auto cp = img.getPixelAt (juce::jlimit (0, img.getWidth() - 1, px),
                                         juce::jlimit (0, img.getHeight() - 1, plot.getCentreY()));
-        std::printf ("info : task24/5 loud brightness %.3f, playhead pixel (%d,%d,%d)\n",
-                     wave->getPlayheadBrightness(), cp.getRed(), cp.getGreen(), cp.getBlue());
-        check (wave->getPlayheadIsDark()
-                   && cp.getRed() <= 40 && cp.getGreen() <= 40 && cp.getBlue() <= 40,
-               "task24/5: across a bright filled trace the playhead is BLACK (brightness "
-                   + juce::String (wave->getPlayheadBrightness(), 3) + ", pixel "
+        check (wave->getPlayheadColour() == juce::Colours::white
+                   && cp.getRed() >= 200 && cp.getGreen() >= 200 && cp.getBlue() >= 200,
+               "task24/5+35: across a bright filled trace the playhead is WHITE (pixel "
                    + juce::String (cp.toDisplayString (false)) + ")");
     }
     proc.prepareToPlay (kTestSampleRate, kTestBlock);
@@ -1840,12 +1844,9 @@ int main()
         const int px = wave->getPlayheadX();
         const auto cp = img.getPixelAt (juce::jlimit (0, img.getWidth() - 1, px),
                                         juce::jlimit (0, img.getHeight() - 1, plot.getCentreY()));
-        std::printf ("info : task24/5 quiet brightness %.3f, playhead pixel (%d,%d,%d)\n",
-                     wave->getPlayheadBrightness(), cp.getRed(), cp.getGreen(), cp.getBlue());
-        check (! wave->getPlayheadIsDark()
+        check (wave->getPlayheadColour() == juce::Colours::white
                    && cp.getRed() >= 200 && cp.getGreen() >= 200 && cp.getBlue() >= 200,
-               "task24/5: on the dark panel/quiet trace the playhead is WHITE (brightness "
-                   + juce::String (wave->getPlayheadBrightness(), 3) + ", pixel "
+               "task24/5+35: on the dark panel/quiet trace the playhead is WHITE (pixel "
                    + juce::String (cp.toDisplayString (false)) + ")");
     }
 
@@ -4138,7 +4139,7 @@ int main()
         while (spec->getDisplayTilt() > 0.01f)
             down->onClick();
     proc.prepareToPlay (kTestSampleRate, kTestBlock);
-    processTone (110.0, 31.0, 0.30);          // a full 30 s history for the snapshots
+    processTone (110.0, 31.0, 0.95);          // a full, bright 30 s history for the snapshots
     paintToImage (*wave);
     paintToImage (*spec);
     restoreDefaults();
@@ -4168,11 +4169,33 @@ int main()
         editor->setSize (size.w, size.h);
         paintToImage (*spec);                       // allocate the trail at this size
         refillSpectrograph (spec->getTrailWidth() + 2);
+        // (task 35) A loud 0.5 s head so the snapshot shows a bright filled
+        // trace at the playhead column with the always-white cursor on top.
+        processTone (110.0, 0.5, 0.95);
+        paintToImage (*wave);
         const auto img = renderToImage (*editor, size.w, size.h);
         const int painted = nonBackgroundPixels (img);
         check (painted > 100,
                "render: " + juce::String (size.w) + "x" + juce::String (size.h)
                    + " paints non-blank (" + juce::String (painted) + " sampled pixels)");
+
+        // (task 35) The playhead is white over a bright fill at every size.
+        {
+            const auto plot = wave->getPlotBounds();
+            const int phx = juce::jlimit (0, img.getWidth() - 1,
+                                          wave->getX() + wave->getPlayheadX());
+            const int phy = juce::jlimit (0, img.getHeight() - 1,
+                                          wave->getY() + plot.getCentreY());
+            const auto cursor = img.getPixelAt (phx, phy);
+            const auto fill = img.getPixelAt (juce::jmax (0, phx - 5), phy);
+            const bool hotFill = fill.getRed() > 90 && fill.getBlue() > 50;
+            check (cursor.getRed() >= 200 && cursor.getGreen() >= 200 && cursor.getBlue() >= 200
+                       && hotFill,
+                   "task35: " + juce::String (size.w) + "x" + juce::String (size.h)
+                       + " shows a WHITE playhead over a bright fill (cursor "
+                       + cursor.toDisplayString (false) + ", fill "
+                       + fill.toDisplayString (false) + ")");
+        }
 
         const auto file = dir.getChildFile ("editor_" + juce::String (size.w) + "x"
                                             + juce::String (size.h) + ".png");
@@ -5026,6 +5049,121 @@ int main()
             restoreDefaults();
             editor->setSize (1120, 640);
         }
+    }
+
+    //======================================================================
+    // 17. Task 35 — steady 60 Hz display tick, 20 Hz engine data, a cached
+    //     waveform envelope (no rebuild on an unchanged repaint), a feasible
+    //     paint budget, and unchanged spectrograph time spans / scroll rates.
+    {
+        restoreDefaults();
+        editor->setSize (1120, 640);
+        paintToImage (*editor);
+
+        auto* editorImpl = dynamic_cast<SpectralStretchEditor*> (editor.get());
+        const int intervalMs = editorImpl != nullptr ? editorImpl->getDisplayTimerIntervalMs() : 0;
+        check (editorImpl != nullptr
+                   && editorImpl->getDisplayTickHz() == 60 && intervalMs >= 15 && intervalMs <= 17,
+               "task35: one editor display timer at 60 Hz (" + juce::String (intervalMs)
+                   + " ms, " + juce::String (editorImpl != nullptr ? editorImpl->getDisplayTickHz() : 0)
+                   + " Hz)");
+        check (dynamic_cast<juce::Timer*> (wave) == nullptr
+                   && dynamic_cast<juce::Timer*> (spec) == nullptr,
+               "task35: the waveform and spectrograph have no per-component timers");
+
+        // ---- envelope cache: unchanged snapshot => no recompute -------------
+        proc.prepareToPlay (kTestSampleRate, kTestBlock);
+        processTone (220.0, 0.50, 0.40);
+        paintToImage (*wave);
+        const long long computes0 = wave->getEnvelopeComputeCount();
+        paintToImage (*wave);
+        paintToImage (*wave);
+        const long long computes1 = wave->getEnvelopeComputeCount();
+        processTone (220.0, 0.10, 0.40);      // the audio/data revision changes
+        paintToImage (*wave);
+        const long long computes2 = wave->getEnvelopeComputeCount();
+        std::printf ("info : task35 envelope computes: after change %lld, unchanged repaints %lld, "
+                     "after new data %lld\n", computes0, computes1, computes2);
+        check (computes1 == computes0,
+               "task35: paint() does NOT recompute the envelope on an unchanged snapshot ("
+                   + juce::String (computes0) + " -> " + juce::String (computes1) + ")");
+        check (computes2 > computes1,
+               "task35: a changed snapshot does rebuild the cached envelope ("
+                   + juce::String (computes1) + " -> " + juce::String (computes2) + ")");
+
+        // ---- paint budget: 60 fps is feasible --------------------------------
+        paintToImage (*editor);               // warm the caches
+        const int kBudgetFrames = 30;
+        const double budgetStart = juce::Time::getMillisecondCounterHiRes();
+        for (int i = 0; i < kBudgetFrames; ++i)
+            paintToImage (*editor);
+        const double avgPaintMs = (juce::Time::getMillisecondCounterHiRes() - budgetStart)
+                                  / (double) kBudgetFrames;
+        std::printf ("info : task35 paint budget: %.2f ms/frame over %d editor frames\n",
+                     avgPaintMs, kBudgetFrames);
+        check (avgPaintMs < 8.0,
+               "task35: editor paint averages < 8 ms (" + juce::String (avgPaintMs, 2)
+                   + " ms/frame over " + juce::String (kBudgetFrames) + " frames)");
+
+        // ---- spectrograph spans are columns/second, not columns/tick --------
+        setSpeedTo (0);
+        const double secsQ = spec->getTrailSeconds();
+        setSpeedTo (1);
+        const double secs2 = spec->getTrailSeconds();
+        setSpeedTo (2);
+        const double secs10 = spec->getTrailSeconds();
+        const double cols = (double) spec->getTrailWidth();
+        const bool spansOk = std::abs (secsQ - cols / (20.0 * 0.25)) < 1.0e-9
+                          && std::abs (secs2 - cols / (20.0 * 2.0)) < 1.0e-9
+                          && std::abs (secs10 - cols / (20.0 * 10.0)) < 1.0e-9;
+        std::printf ("info : task35 spans: 0.25x %.2f s / 2x %.2f s / 10x %.2f s for %d columns\n",
+                     secsQ, secs2, secs10, spec->getTrailWidth());
+        check (spansOk,
+               "task35: the spectrograph time spans stay trailW / (20 * speed) "
+               "(0.25x/2x/10x unchanged)");
+        setSpeedTo (1);
+
+        // ---- measured rates over one second (headless) ----------------------
+        proc.prepareToPlay (kTestSampleRate, kTestBlock);
+        processTone (220.0, 0.20, 0.30);
+        paintToImage (*spec);                 // make the trail valid before counting
+
+        const long long disp0 = editorImpl->getDisplayTickCount();
+        const long long data0 = editorImpl->getDataTickCount();
+        const long long samples0 = wave->getDataSampleCount();
+        const long long pushed0 = spec->getPushedColumnCount();
+        const double rateStart = juce::Time::getMillisecondCounterHiRes();
+        double rateElapsed = 0.0;
+        while (rateElapsed < 1.0)
+        {
+            juce::Thread::sleep (4);
+            juce::Timer::callPendingTimersSynchronously();
+            rateElapsed = (juce::Time::getMillisecondCounterHiRes() - rateStart) / 1000.0;
+        }
+        const long long disp1 = editorImpl->getDisplayTickCount();
+        const long long data1 = editorImpl->getDataTickCount();
+        const long long samples1 = wave->getDataSampleCount();
+        const long long pushed1 = spec->getPushedColumnCount();
+        const double displayHz = (double) (disp1 - disp0) / rateElapsed;
+        const double dataHz    = (double) (data1 - data0) / rateElapsed;
+        const double sampleHz  = (double) (samples1 - samples0) / rateElapsed;
+        const double columnsPerSec = (double) (pushed1 - pushed0) / rateElapsed;
+        std::printf ("info : task35 measured %.1f Hz display, %.1f Hz data, %.1f Hz waveform "
+                     "copies, %.1f columns/s (default 2x -> 40 expected) over %.2f s\n",
+                     displayHz, dataHz, sampleHz, columnsPerSec, rateElapsed);
+        check (displayHz >= 55.0 && displayHz <= 65.0,
+               "task35: the measured display tick is 55-65 Hz (" + juce::String (displayHz, 1)
+                   + " Hz)");
+        check (dataHz >= 18.0 && dataHz <= 22.0 && sampleHz >= 18.0 && sampleHz <= 22.0,
+               "task35: engine data sampling stays at ~20 Hz (" + juce::String (dataHz, 1)
+                   + " Hz data ticks, " + juce::String (sampleHz, 1)
+                   + " Hz waveform copies, not 60)");
+        check (columnsPerSec >= 34.0 && columnsPerSec <= 46.0,
+               "task35: the default 2x scroll pushes ~40 columns/s, not 120 ("
+                   + juce::String (columnsPerSec, 1) + ")");
+
+        restoreDefaults();
+        editor->setSize (1120, 640);
     }
 
     std::printf (failures == 0 ? "gui_tests: PASS\n" : "gui_tests: FAIL\n");

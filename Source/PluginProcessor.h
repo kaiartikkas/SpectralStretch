@@ -82,6 +82,15 @@ public:
     // history copy). Never blocks the audio thread.
     ss::WaveSnapshot getWaveformSnapshot() const;
 
+    // (task 35) Cheap UI data revision: bumped once per processBlock (and on
+    // prepare), so the displays can decide whether their cached snapshot is
+    // stale WITHOUT copying it. 60 Hz paints compare this atomic; the actual
+    // history/spectrum copies happen only on the 20 Hz data tick.
+    uint64_t getUiDataRevision() const noexcept
+    {
+        return uiDataRevision.load (std::memory_order_acquire);
+    }
+
     // (task 24) Test-only seam: adds a deliberate sample offset to the wet
     // ring tag, so gui_tests can prove the A/B alignment gate fails when B is
     // mis-tagged (default 0; UI display data only, never the audio path).
@@ -136,6 +145,7 @@ private:
     // commitFftChange() and after the far-clamp reset).
     ss::UiWaveHistory uiHistory;
     std::atomic<int64_t> wetTagOffset { 0 };   // (task 24) test seam, default 0
+    std::atomic<uint64_t> uiDataRevision { 0 }; // (task 35) one relaxed bump per block
 
     // (task 30) Host transport follow (freeRunning == false). State is only
     // touched on the audio thread (processBlock). A missing playhead / missing

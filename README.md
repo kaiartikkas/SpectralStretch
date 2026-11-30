@@ -71,18 +71,22 @@ Three things worth knowing before you touch anything:
   blend. Pull Mix down if you want the dry input mixed back in.
 - **Every feature is off or neutral at its default**, so the plugin starts transparent.
 - The displays are read-only: the waveform shows the last 30 seconds of input and the wet
-  signal, and the strip on the right is a scrolling spectrograph. The waveform's **FOLLOW**
+  signal, and the strip on the right is a scrolling spectrograph. The whole UI repaints on a
+  steady **60 Hz** display tick while the engine data is sampled at **20 Hz** (the 30-second
+  history is never copied at 60 Hz), so the cursor and traces move smoothly without
+  recomputing the waveform envelope on every frame. The waveform's **FOLLOW**
   button zooms to a live 10 ms window centred on the analysis playhead (the input trace stays
   visible even when the playhead is deep inside the 30 s history); **A/B WET** overlays the
   resynthesised output on the input. The traces are drawn as solid filled bands with a 2 px
-  outline, and the full-buffer view scrolls one column at a time, so it stays legible and
-  steady.
+  outline, the playhead is **always white** (including over a bright fill), and the
+  full-buffer view scrolls one column at a time, so it stays legible and steady.
 - The spectrograph's three header controls are display-only and never change the sound:
   **TILT** (-12 ... +12 dB/oct) is a brightness slope around 1 kHz; **BIAS** (-24 ... +24 st)
   shifts the frequency axis, so the content *and* the 100 Hz / 1 kHz / 10 kHz labels move
   together; **SPEED** is exactly **0.25x / 2x / 10x** (default 2x) and sets the scroll as a
   fractional columns/second rate (0.25x shows eight times the 2x time span, 10x one fifth of
-  it). Changing any of them recolours or moves the history already on screen - it never
+  it). The rate is defined per second, so the 60 Hz display tick does not change it.
+  Changing any of them recolours or moves the history already on screen - it never
   resets it. On the strip, 0 dB is white, mid-level is magenta and the noise floor is black;
   every partial is a **float-coordinate antialiased line with a 2 px core and a soft glow**
   (low partials keep a wider, dimmer glow instead of a solid bar), so a static tone is a flat

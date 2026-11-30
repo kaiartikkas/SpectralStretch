@@ -35,19 +35,25 @@ constexpr double kWaveformFollowSeconds = 0.010;
 //   wet B          0xff38b8ff (blue)
 //   overlap A+B    overlapColour() (a fixed 50/50 mix, drawn where both bodies
 //                  cover the same rows — a genuine third colour)
-//   playhead       white normally, BLACK when it crosses a bright/hot fill
-//                  (a real brightness decision over the composited column).
+//   playhead       WHITE, always (task 35: the old black-on-bright contrast
+//                  decision was removed; the trace has no white fill, so the
+//                  always-white cursor is legible on both quiet and hot traces).
 // The waveform is MONO (the processor pushes the mono mix of L/R).
 //
 // Data comes from SpectralStretchAudioProcessor::getWaveformSnapshot() (the
 // lock-free UI history ring) plus a small read-only copy of the engine's real
 // 30 s history around the playhead (task 27, bug 1: the Follow window's input A
 // no longer comes from the newest-only hi-res ring, so it survives a
-// mid-history playhead). The 20 Hz timer only repaints; paint() refreshes the
-// snapshot, so the headless GUI tests see the current state after driving
-// processBlock().
-class UiWaveform : public juce::Component,
-                   private juce::Timer
+// mid-history playhead).
+//
+// (task 35) Frame rate: the editor drives one 60 Hz display tick. This
+// component samples the (expensive) snapshot and rebuilds the envelope columns
+// only on the 20 Hz DATA tick (`sampleData()`), and `paint()` just draws the
+// cached columns at 60 Hz. `paint()` never recomputes on an unchanged
+// snapshot; a direct headless paint (no editor tick) refreshes only when the
+// processor's cheap `getUiDataRevision()` changed, so the GUI tests still see
+// the current state after driving processBlock().
+class UiWaveform : public juce::Component
 {
 public:
     explicit UiWaveform (SpectralStretchAudioProcessor& p);
@@ -55,6 +61,10 @@ public:
 
     void paint (juce::Graphics&) override;
     void resized() override;
+
+    // (task 35) The 20 Hz data tick the editor's 60 Hz display timer calls:
+    // pull the processor snapshot and rebuild the cached envelope columns.
+    void sampleData();
 
     // ---- clean read-only state for the GUI tests --------------------------
     bool getFollowState() const noexcept        { return followPlayhead; }
@@ -74,11 +84,13 @@ public:
     juce::String getTimeReadoutText() const     { return timeText; }
     juce::String getModeText() const            { return modeText; }
 
-    // (task 24, item 5) Playhead contrast: the composited fill brightness of
-    // the playhead column (coverage-weighted luminance, 0..1) and the decision.
-    float getPlayheadBrightness() const noexcept { return playheadBrightness; }
-    bool getPlayheadIsDark() const noexcept      { return playheadDark; }
+    // (task 35) Always white — the contrast state is gone.
     juce::Colour getPlayheadColour() const noexcept;
+
+    // (task 35) Objective cache gates: how many times the envelope columns were
+    // rebuilt, and how many 20 Hz data samples this view has taken.
+    long long getEnvelopeComputeCount() const noexcept { return envelopeComputes; }
+    long long getDataSampleCount() const noexcept      { return dataSamples; }
 
     // Plot-column queries (x is 0..plotWidth-1) for the A/B overlay gates.
     bool columnHasA (int x) const noexcept;
@@ -99,9 +111,8 @@ public:
     static juce::Colour overlapColour();    // A+B, the fixed third colour
 
 private:
-    void timerCallback() override;
-
     void refresh();
+    void refreshIfNeededForPaint();
     juce::Rectangle<int> calculatePlotBounds() const;
     void computeColumns();
     void drawEnvelopes (juce::Graphics&) const;
@@ -137,8 +148,13 @@ private:
     double capacitySeconds = 0.0;
     juce::String timeText, modeText;
 
-    float playheadBrightness = 0.0f;
-    bool playheadDark = false;
+    // (task 35) Cache bookkeeping. A headless paint (no ComponentPeer) may do
+    // the revision-gated refresh so the GUI tests see current data; a real
+    // on-screen editor trusts the 20 Hz data tick instead.
+    uint64_t lastDataRevision = ~0ull;
+    int lastComputeWidth = -1, lastComputeHeight = -1;
+    long long envelopeComputes = 0;
+    long long dataSamples = 0;
 
     juce::Rectangle<int> plotBounds;
     juce::Rectangle<int> warmingLabelBounds;

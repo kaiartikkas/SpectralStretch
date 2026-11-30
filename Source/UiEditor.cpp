@@ -51,7 +51,10 @@ SpectralStretchEditor::SpectralStretchEditor (SpectralStretchAudioProcessor& p)
 
     setSize (1120, 640);
     updateReadouts();
-    startTimerHz (20);
+    // (task 35) ONE 60 Hz display timer for the whole editor. The displays
+    // sample the engine at 20 Hz (every third tick) and repaint from their
+    // cached data on every tick.
+    startTimerHz (kDisplayTickHz);
 }
 
 SpectralStretchEditor::~SpectralStretchEditor()
@@ -175,7 +178,19 @@ void SpectralStretchEditor::updateReadouts()
 
 void SpectralStretchEditor::timerCallback()
 {
-    updateReadouts();
+    // (task 35) 60 Hz display tick. Only every third tick touches the engine /
+    // copies the UI history (20 Hz); the rest just repaint the cached displays.
+    ++displayTickCount;
+    if (++dataPhase >= 3)
+    {
+        dataPhase = 0;
+        ++dataTickCount;
+        waveform.sampleData();          // one snapshot copy + envelope rebuild
+        spectrograph.onDisplayDataTick(); // one engine view + trail push
+        updateReadouts();
+    }
+    waveform.repaint();
+    spectrograph.repaint();
 }
 
 void SpectralStretchEditor::paint (juce::Graphics& g)

@@ -13,11 +13,6 @@
 
 namespace
 {
-    // (task 24, item 5) The playhead turns black above this coverage-weighted
-    // brightness. A quiet trace (~10-25 % coverage) stays far below it; a loud
-    // filled trace (>57 % of the plot covered) is far above it.
-    constexpr float kHotBrightness = 0.28f;
-
     // (task 27, bug 2) Legibility: the body is filled solid, every band is at
     // least kMinBandPixels tall, and each filled region is also outlined with a
     // kTraceRimPixels stroked pen in the same defined colour. A flat band is
@@ -262,8 +257,7 @@ void UiWaveform::computeColumns()
     bTopB.assign (n + 1, 0.0f); bBotB.assign (n + 1, 0.0f);
     aHasB.assign (n + 1, 0);
     bHasB.assign (n + 1, 0);
-    playheadBrightness = 0.0f;
-    playheadDark = false;
+    ++envelopeComputes;   // (task 35) cache gate: one rebuild per data change
     playheadX = plotBounds.getX();
     if (w <= 0 || plotBounds.getHeight() <= 0)
         return;
@@ -373,44 +367,10 @@ void UiWaveform::computeColumns()
         botY[(size_t) px] = bot;
     }
 
-    // ---- playhead x (same fraction as the readout) + contrast decision.
+    // ---- playhead x (same fraction as the readout). (task 35) The cursor is
+    // always white, so there is no contrast decision here any more.
     const double f = span > 0.0 ? juce::jlimit (0.0, 1.0, (snap.readPos - start) / span) : 0.0;
     playheadX = plotBounds.getX() + juce::roundToInt (f * (double) juce::jmax (1, w - 1));
-
-    const int phCol = juce::jlimit (0, w - 1, playheadX - plotBounds.getX());
-    Bands bands;
-    bands.hasA = aHasB[(size_t) phCol] != 0;
-    bands.aTop = aTopB[(size_t) phCol];
-    bands.aBot = aBotB[(size_t) phCol];
-    bands.hasB = bHasB[(size_t) phCol] != 0;
-    bands.bTop = bTopB[(size_t) phCol];
-    bands.bBot = bBotB[(size_t) phCol];
-
-    const float plotH = (float) plotBounds.getHeight();
-    float lum = 0.0f;
-    const auto addLum = [&] (const Region& reg, juce::Colour c)
-    {
-        if (! reg.valid) return;
-        lum += (reg.bot - reg.top) * c.getPerceivedBrightness();
-    };
-    if (showWet)
-    {
-        Regions regs;
-        splitBands (bands, regs);
-        splitWetBands (bands, regs);
-        addLum (regs.aOnly[0], inputColour());
-        addLum (regs.aOnly[1], inputColour());
-        addLum (regs.bOnly[0], wetColour());
-        addLum (regs.bOnly[1], wetColour());
-        addLum (regs.mix, overlapColour());
-    }
-    else if (bands.hasA)
-    {
-        // Only the dry body is painted, so the whole dry band composites.
-        addLum ({ true, bands.aTop, bands.aBot }, inputColour());
-    }
-    playheadBrightness = plotH > 0.0f ? lum / plotH : 0.0f;
-    playheadDark = playheadBrightness > kHotBrightness;
 }
 
 void UiWaveform::drawEnvelopes (juce::Graphics& g) const

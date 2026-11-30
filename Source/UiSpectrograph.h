@@ -60,8 +60,16 @@ class SpectralStretchAudioProcessor;
 //     use the same mapping. Display only: the engine's dedicated sub-cut
 //     path supplies the low partial (LowBand.cpp).
 //
+// task 35 (60 Hz display tick, unchanged scroll time):
+//   * no per-component timer; the editor's single 60 Hz timer calls
+//     `onDisplayDataTick()` at 20 Hz (one engine view + column push per data
+//     tick) and repaints the cached trail at 60 Hz.
+//   * the scroll accumulator is fed in COLUMNS PER SECOND (20 * speed) times
+//     the elapsed data-tick seconds, so 0.25x / 2x / 10x keep exactly the same
+//     visible time span after the timer change.
+//
 // Test seams (read-only display state; no audio involvement):
-//   `advanceTrail()` is the tick the timer runs — the headless tests call it to
+//   `advanceTrail()` is the 20 Hz data tick — the headless tests call it to
 //   build a time history; `getTrailImage()`/`getTrailWidth()` expose the trail,
 //   `rowForHz()`/`rowForHzFloat()` and `getLastDrawnRow()` the drawn mapping;
 //   `getMarkerRow()` the log-frequency marker positions; `getDisplayTilt/Bias/
@@ -70,8 +78,7 @@ class SpectralStretchAudioProcessor;
 //   `pushTestColumn()` / `pushIdentifiedColumn()` build synthetic histories.
 //
 // The controls are DISPLAY-ONLY and never write an audio parameter.
-class UiSpectrograph : public juce::Component,
-                       private juce::Timer
+class UiSpectrograph : public juce::Component
 {
 public:
     explicit UiSpectrograph (SpectralStretchAudioProcessor& p);
@@ -79,6 +86,11 @@ public:
 
     void paint (juce::Graphics&) override;
     void resized() override;
+
+    // (task 35) The editor's 60 Hz timer calls exactly this at 20 Hz: one
+    // engine view read + scroll/push. The 60 Hz paints between data ticks draw
+    // the cached trail.
+    void onDisplayDataTick();
 
     // Display-only controls (never write an audio parameter).
     float getDisplayTilt() const noexcept { return displayTilt; }      // dB/oct
@@ -92,8 +104,9 @@ public:
     int   getTraceInterpolation() const noexcept { return traceInterp; }
     juce::Rectangle<int> getPlotBounds() const noexcept { return plotBounds; }
 
-    // (task 24) One trail tick: pull the current engine view and push a column.
-    // The 20 Hz timer calls exactly this; the headless tests call it directly.
+    // (task 24) One trail data tick: pull the current engine view and push a
+    // column. `onDisplayDataTick()` calls this from the editor's 20 Hz data
+    // phase; the headless tests call it directly.
     void advanceTrail();
 
     // (task 32) Display-only test seam: push one synthetic trail tick from
@@ -169,8 +182,6 @@ private:
         std::vector<IdEntry> byId;        // sorted by identity key (task 38)
     };
 
-    void timerCallback() override;
-
     juce::Rectangle<int> calculatePlotBounds() const;
     void ensureTrail();
     DisplayColumn makeColumn (const ss::SpectrumView& view) const;
@@ -194,7 +205,7 @@ private:
     void fillTrail (const ss::SpectrumView& view);
     void scrollAndPush (const ss::SpectrumView& view);
     void pushColumn (const DisplayColumn& column, int steps);
-    int  pendingColumns();   // consume the fractional accumulator (task 38)
+    int  pendingColumns (double seconds);   // consume columns/s accumulator (task 38/35)
     void rerenderHistory();
     float bandHalfWidthRows (double hz, int height) const;
     void updateTiltLabel();

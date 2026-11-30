@@ -19,7 +19,9 @@ juce::Colour UiWaveform::overlapColour()
 
 juce::Colour UiWaveform::getPlayheadColour() const noexcept
 {
-    return playheadDark ? juce::Colours::black : juce::Colours::white;
+    // (task 35) Always white: the old coverage-weighted black-on-bright
+    // contrast decision was removed (the trace has no white fill).
+    return juce::Colours::white;
 }
 
 UiWaveform::UiWaveform (SpectralStretchAudioProcessor& p)
@@ -34,6 +36,7 @@ UiWaveform::UiWaveform (SpectralStretchAudioProcessor& p)
     followButton.onClick = [this]
     {
         followPlayhead = ! followPlayhead;
+        refresh();          // (task 35) immediate re-map; no wait for the data tick
         repaint();
     };
     addAndMakeVisible (followButton);
@@ -69,13 +72,11 @@ UiWaveform::UiWaveform (SpectralStretchAudioProcessor& p)
     legendMix.setColour (juce::Label::textColourId, overlapColour());
     updateLegend();
 
-    startTimerHz (20);
+    // (task 35) No per-component timer: the editor's 60 Hz display tick calls
+    // sampleData() at 20 Hz and repaints this view at 60 Hz.
 }
 
-UiWaveform::~UiWaveform()
-{
-    stopTimer();
-}
+UiWaveform::~UiWaveform() = default;
 
 void UiWaveform::updateLegend()
 {
@@ -105,15 +106,19 @@ void UiWaveform::resized()
     repaint();
 }
 
-void UiWaveform::timerCallback()
+void UiWaveform::sampleData()
 {
-    repaint();
+    // (task 35) The 20 Hz DATA tick (called by the editor's 60 Hz timer): one
+    // snapshot copy + envelope rebuild. The 60 Hz paints between data ticks
+    // draw the cached columns only.
+    refresh();
 }
 
 //==============================================================================
 void UiWaveform::refresh()
 {
     snap = proc.getWaveformSnapshot();
+    ++dataSamples;
 
     if (snap.sampleRate > 0.0)
         followSamples = juce::jmax (2, juce::roundToInt (snap.sampleRate * kWaveformFollowSeconds));
@@ -149,13 +154,43 @@ void UiWaveform::refresh()
     modeText = followPlayhead ? juce::String ("FOLLOW 10 ms") : juce::String ("FULL BUFFER");
 
     computeColumns();
+
+    // (task 35) Remember what this cache represents: the cheap revision and the
+    // geometry the column arrays were built for.
+    lastDataRevision = proc.getUiDataRevision();
+    lastComputeWidth = plotBounds.getWidth();
+    lastComputeHeight = plotBounds.getHeight();
+}
+
+void UiWaveform::refreshIfNeededForPaint()
+{
+    // (task 35) paint() is cheap: on screen (a peer exists) it never copies or
+    // rebuilds; the 20 Hz data tick owns that, except for a geometry change,
+    // which must resize the column arrays. A headless paint (the GUI tests) has
+    // no peer, so it refreshes only when the processor's cheap revision
+    // changed — an unchanged snapshot/repaint performs no work at all, which
+    // the envelope-compute counter gates.
+    const int w = plotBounds.getWidth();
+    const int h = plotBounds.getHeight();
+    const bool geometryChanged = w != lastComputeWidth || h != lastComputeHeight;
+    const bool neverComputed = lastComputeWidth < 0 || lastComputeHeight < 0;
+    const bool headless = getPeer() == nullptr;
+    if (headless)
+    {
+        if (geometryChanged || proc.getUiDataRevision() != lastDataRevision)
+            refresh();
+    }
+    else if (geometryChanged || neverComputed)
+    {
+        refresh();
+    }
 }
 
 //==============================================================================
 void UiWaveform::paint (juce::Graphics& g)
 {
     plotBounds = calculatePlotBounds();
-    refresh();
+    refreshIfNeededForPaint();
 
     const auto r = getLocalBounds();
     g.setColour (UiTheme::panel);
@@ -179,7 +214,7 @@ void UiWaveform::paint (juce::Graphics& g)
 
     drawEnvelopes (g);
 
-    // Playhead: white on the dark panel, black across a bright fill.
+    // (task 35) Playhead: always white, on both a quiet trace and a bright fill.
     g.setColour (getPlayheadColour());
     g.drawVerticalLine (juce::jlimit (plot.getX(), plot.getRight() - 1, playheadX),
                         (float) plot.getY(), (float) plot.getBottom());

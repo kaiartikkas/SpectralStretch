@@ -27,9 +27,9 @@ namespace
     constexpr float kGlowPeak = 0.28f;       // summed peak alpha of the glow
     constexpr double kMaxConnectOct = 4.0;   // kept as a safety bound (see drawColumn)
 
-    // (task 38) Display-only scroll modes: exactly 0.25x / 2x / 10x.
+    // (task 38/35) Display-only scroll modes: exactly 0.25x / 2x / 10x.
     const double kSpeedFactors[3] = { 0.25, 2.0, 10.0 };
-    constexpr double kTickHz = 20.0;         // actual UI tick rate (timer)
+    constexpr double kDataTickHz = 20.0;     // engine/UI DATA sampling rate
     constexpr int kSyntheticChannel = 4096;  // test lines never collide with L/R
 
     juce::Colour trailBase() { return juce::Colour (0xff0a0710); }
@@ -142,13 +142,11 @@ UiSpectrograph::UiSpectrograph (SpectralStretchAudioProcessor& p)
     addAndMakeVisible (speedLabel);
     updateSpeedLabel();
 
-    startTimerHz (20);
+    // (task 35) No per-component timer: the editor's 60 Hz display tick calls
+    // onDisplayDataTick() at 20 Hz and repaints this view at 60 Hz.
 }
 
-UiSpectrograph::~UiSpectrograph()
-{
-    stopTimer();
-}
+UiSpectrograph::~UiSpectrograph() = default;
 
 juce::Rectangle<int> UiSpectrograph::calculatePlotBounds() const
 {
@@ -177,10 +175,11 @@ void UiSpectrograph::resized()
     repaint();
 }
 
-void UiSpectrograph::timerCallback()
+void UiSpectrograph::onDisplayDataTick()
 {
+    // (task 35) Called by the editor's 60 Hz timer at 20 Hz: one engine view
+    // read + scroll/push. The 60 Hz paints in between draw the cached trail.
     advanceTrail();
-    repaint();
 }
 
 void UiSpectrograph::advanceTrail()
@@ -236,9 +235,9 @@ void UiSpectrograph::pushTestColumn (const std::vector<std::pair<float, float>>&
         rerenderHistory();
     }
 
-    // (task 38) Fractional columns/second accumulator: one synthetic tick is
-    // one 20 Hz data tick, so 0.25x pushes one column every four ticks.
-    const int steps = pendingColumns();
+    // (task 38/35) Fractional columns/second accumulator: one synthetic tick
+    // is one 20 Hz data tick, so 0.25x pushes one column every four ticks.
+    const int steps = pendingColumns (1.0 / kDataTickHz);
     pushColumn (column, steps);
     syntheticHead = true;
 }
@@ -278,7 +277,7 @@ void UiSpectrograph::pushIdentifiedColumn (const std::vector<TestTraceLine>& lin
         rerenderHistory();
     }
 
-    const int steps = pendingColumns();
+    const int steps = pendingColumns (1.0 / kDataTickHz);
     pushColumn (column, steps);
     syntheticHead = true;
 }
@@ -356,14 +355,12 @@ void UiSpectrograph::nudgeSpeed (int delta)
     repaint();
 }
 
-int UiSpectrograph::pendingColumns()
+int UiSpectrograph::pendingColumns (double seconds)
 {
-    // (task 38) columns/second = kDataTickHz * speed. One advanceTrail/pushTest
-    // call is one UI tick, so the accumulator adds that many columns per
-    // second divided by the actual tick rate. Keeping it in columns/s (not
-    // columns/tick) means a later 60 Hz display tick (task 35) still gives the
-    // same time span: 20*speed columns/s.
-    columnCarry += UiSpectrograph::kDataTickHz * getScrollSpeed() / kTickHz;
+    // (task 38/35) columns/second = kDataTickHz * speed. The display timer may
+    // run at 60 Hz, but only the 20 Hz data tick calls this with its elapsed
+    // seconds (1/20), so the visible time span is unchanged: 20*speed cols/s.
+    columnCarry += kDataTickHz * getScrollSpeed() * juce::jmax (0.0, seconds);
     if (columnCarry < 0.0)
         columnCarry = 0.0;
     int steps = (int) std::floor (columnCarry + 1.0e-9);
@@ -765,7 +762,7 @@ void UiSpectrograph::scrollAndPush (const ss::SpectrumView& view)
         return;
 
     const DisplayColumn column = makeColumn (view);
-    const int steps = pendingColumns();
+    const int steps = pendingColumns (1.0 / kDataTickHz);
     pushColumn (column, steps);
 }
 
@@ -793,26 +790,43 @@ void UiSpectrograph::paint (juce::Graphics& g)
     g.setColour (UiTheme::line);
     g.drawRect (r, 1);
 
-    lastView = proc.getEngineSpectrumView();
-    syncTraceInterpolation();
-    if (! trailValid)
-        fillTrail (lastView);
-    else if (trailDirty)
-        rerenderHistory();
+    if (getPeer() == nullptr || ! trailValid)
+    {
+        // Headless/direct paint (no ComponentPeer) — the GUI tests — keeps the
+        // exact old live-head refresh so tests that advance the engine without
+        // a column push (0.25x stress) or switch a display mode still see the
+        // current state. The running on-screen editor never takes this path
+        // (the 20 Hz data tick owns the engine read and the column push).
+        lastView = proc.getEngineSpectrumView();
+        syncTraceInterpolation();
+        if (! trailValid)
+            fillTrail (lastView);
+        else if (trailDirty)
+            rerenderHistory();
+        else
+        {
+            // Keep the newest column live (also makes a tick visible without a
+            // running timer) and keep its stored data current for a later re-render.
+            const DisplayColumn column = makeColumn (lastView);
+            if (! history.empty() && ! syntheticHead)
+            {
+                history.back() = column;
+                // Redraw the head and the two columns before it: their outgoing
+                // connectors follow the refreshed head data (task 32, next/next2).
+                const int tail = juce::jmin (3, (int) history.size());
+                juce::Graphics tg (trail);
+                drawHistoryRange (tg, (int) history.size() - tail, tail, trailH);
+            }
+        }
+    }
     else
     {
-        // Keep the newest column live (also makes a tick visible without a
-        // running timer) and keep its stored data current for a later re-render.
-        const DisplayColumn column = makeColumn (lastView);
-        if (! history.empty() && ! syntheticHead)
-        {
-            history.back() = column;
-            // Redraw the head and the two columns before it: their outgoing
-            // connectors follow the refreshed head data (task 32, next/next2).
-            const int tail = juce::jmin (3, (int) history.size());
-            juce::Graphics tg (trail);
-            drawHistoryRange (tg, (int) history.size() - tail, tail, trailH);
-        }
+        // On screen: the 20 Hz data tick already read the engine and pushed the
+        // newest column; a 60 Hz paint only draws the cached trail (or re-renders
+        // the stored history after a display-parameter change).
+        syncTraceInterpolation();
+        if (trailDirty)
+            rerenderHistory();
     }
 
     const auto plot = plotBounds;

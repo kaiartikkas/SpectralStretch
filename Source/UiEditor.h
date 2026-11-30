@@ -67,6 +67,17 @@ public:
     bool isHelpMode() const noexcept { return helpMode; }
     void setHelpMode (bool shouldBeOn);
 
+    // (task 35) Display tick architecture, exposed for the objective gates:
+    // ONE editor timer at 60 Hz drives both displays. The expensive engine data
+    // sampling (waveform snapshot / spectrum view) runs every third tick (20 Hz);
+    // the other two ticks only repaint the cached views.
+    static constexpr int kDisplayTickHz = 60;
+    static constexpr int kDataTickHz = 20;
+    int getDisplayTickHz() const noexcept          { return kDisplayTickHz; }
+    int getDisplayTimerIntervalMs() const noexcept { return getTimerInterval(); }
+    long long getDisplayTickCount() const noexcept { return displayTickCount; }
+    long long getDataTickCount() const noexcept    { return dataTickCount; }
+
     // Test/driver hooks: the same paths the mouse handlers use.
     void showHelpFor (const juce::String& parameterID);
     void hideHelpDialog();
@@ -157,6 +168,11 @@ private:
     juce::Rectangle<int> controlsArea;
     float knobScale = 1.0f;   // 0 = the 800x450 tier sizes, 1 = the 1120x640 sizes
     bool compactNames = false;
+
+    // (task 35) 60 Hz display tick, data sampling every third tick (20 Hz).
+    long long displayTickCount = 0;
+    long long dataTickCount = 0;
+    int dataPhase = 2;        // first tick samples immediately
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (SpectralStretchEditor)
 };
