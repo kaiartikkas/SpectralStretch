@@ -13,14 +13,11 @@
 
 namespace
 {
-    // (task 27, bug 2) Legibility: the body is filled solid, every band is at
-    // least kMinBandPixels tall, and each filled region is also outlined with a
-    // kTraceRimPixels stroked pen in the same defined colour. A flat band is
-    // therefore >= 4 px painted; a steep/thin envelope ribbon (the Follow
-    // "hairline") gets a solid 2-px-wide line — with the exact A / B / A+B
-    // colours unchanged.
+    // (task 27/40) Legibility: the body is filled solid and every band is at
+    // least kMinBandPixels tall. Task 40 removed the 2-px outline: it doubled a
+    // dense trace to 4+ px and made the full-buffer waveform unreadable. The
+    // A / B / Difference overlap regions keep their defined colours.
     constexpr float kMinBandPixels = 2.0f;
-    constexpr float kTraceRimPixels = 2.0f;
 
     float clampSample (float v) { return juce::jlimit (-1.0f, 1.0f, v); }
 
@@ -34,7 +31,7 @@ namespace
     struct Region { bool valid = false; float top = 0.0f, bot = 0.0f; };
 
     // The three disjoint draw regions of one column: dry only, wet only, and
-    // their true overlap (the mixed third colour).
+    // their true overlap (the Difference blend).
     struct Regions
     {
         Region aOnly[2];
@@ -222,10 +219,9 @@ void UiWaveform::bandToPixels (const Envelope& env, float& top, float& bottom) c
     const float midY = (float) plotBounds.getCentreY();
     top = midY - clampSample (env.hi) * halfH;
     bottom = midY - clampSample (env.lo) * halfH;
-    // (task 27, bug 2) Minimum stroke width: a flat/quiet band used to be a
-    // 1-px hairline; give every band at least 2 px so the drawn trace is
-    // always at least two rows thick (the solid outline in drawEnvelopes adds
-    // the rest).
+    // (task 27/40) Minimum band height: a flat/quiet band used to be a 1-px
+    // hairline; give every band at least 2 px so the filled trace is always at
+    // least two rows thick.
     if (bottom - top < kMinBandPixels)
         bottom = top + kMinBandPixels;
 }
@@ -257,12 +253,11 @@ void UiWaveform::computeColumns()
     bTopB.assign (n + 1, 0.0f); bBotB.assign (n + 1, 0.0f);
     aHasB.assign (n + 1, 0);
     bHasB.assign (n + 1, 0);
-    ++envelopeComputes;   // (task 35) cache gate: one rebuild per data change
     playheadX = plotBounds.getX();
     if (w <= 0 || plotBounds.getHeight() <= 0)
         return;
 
-    const int64_t written = juce::jmax<int64_t> (0, snap.writeCount);
+    const int64_t written = juce::jmax<int64_t> (0, playWriteCount);
 
     double start = 0.0;
     double span = 1.0;
@@ -272,7 +267,7 @@ void UiWaveform::computeColumns()
         if (written < len)
             len = juce::jmax<int64_t> (1, written);
         const double maxStart = (double) juce::jmax<int64_t> (0, written - len);
-        start = juce::jlimit (0.0, maxStart, snap.readPos - 0.5 * (double) len);
+        start = juce::jlimit (0.0, maxStart, playReadPos - 0.5 * (double) len);
         span = (double) len;
     }
     else if (usedSamples > 0)
@@ -304,6 +299,10 @@ void UiWaveform::computeColumns()
             span = (double) usedSamples;
         }
     }
+
+    mapStart = start;
+    mapSpan = span;
+    mapWidth = w;
 
     // ---- envelope edges at every column BOUNDARY (sub-column interpolation).
     for (int i = 0; i <= w; ++i)
@@ -369,8 +368,20 @@ void UiWaveform::computeColumns()
 
     // ---- playhead x (same fraction as the readout). (task 35) The cursor is
     // always white, so there is no contrast decision here any more.
-    const double f = span > 0.0 ? juce::jlimit (0.0, 1.0, (snap.readPos - start) / span) : 0.0;
+    const double f = span > 0.0 ? juce::jlimit (0.0, 1.0, (playReadPos - start) / span) : 0.0;
     playheadX = plotBounds.getX() + juce::roundToInt (f * (double) juce::jmax (1, w - 1));
+
+    // (task 40) Keep the readout on the 60 Hz playhead too (the buffer-relative clamp
+    // is the same one refresh() uses at 20 Hz).
+    const double fs = snap.sampleRate > 0.0 ? snap.sampleRate : 48000.0;
+    if (capacitySamples > 0)
+    {
+        const int64_t bufferStart = juce::jmax<int64_t> (0, playWriteCount - capacitySamples);
+        playheadSeconds = juce::jlimit (0.0, capacitySeconds,
+                                        (playReadPos - (double) bufferStart) / fs);
+    }
+    timeText = "t " + juce::String (playheadSeconds, 2) + " s / "
+             + juce::String (capacitySeconds, 2) + " s";
 }
 
 void UiWaveform::drawEnvelopes (juce::Graphics& g) const
@@ -380,16 +391,10 @@ void UiWaveform::drawEnvelopes (juce::Graphics& g) const
     if (w <= 0)
         return;
 
-    // (task 27, bug 2) Filled solid body + a solid outline with a minimum
-    // stroke width. Each region keeps its exact contract colour; the region is
-    // filled and then STROKED with the same colour and a 2-px pen. The stroke
-    // is what makes the trace legible where the envelope is geometrically thin:
-    // in Follow the window is only 10 ms, so a dense/high-frequency source is a
-    // near-vertical zig-zag whose per-column band is a sub-pixel-wide diagonal
-    // ribbon (the old "hairline" that painted ~14 % coverage per row). A 2-px
-    // stroke along the region boundary turns it into a solid >= 2-px line
-    // without changing any of the four defined colours.
-    constexpr float kOutlinePixels = kTraceRimPixels;
+    // (task 27/40) Filled solid body only. Every band is at least 2 px tall, so
+    // the old 2-px outline is gone (it doubled the trace to 4+ px and made the
+    // full-buffer waveform unreadable). Dry-only / wet-only / Difference overlap
+    // keep their defined colours.
     juce::Graphics::ScopedSaveState clip (g);
     g.reduceClipRegion (plot);
 
@@ -428,21 +433,32 @@ void UiWaveform::drawEnvelopes (juce::Graphics& g) const
         addRegion (pathMix, r0.mix, r1.mix, x0, x1);
     }
 
-    const juce::PathStrokeType outline (kOutlinePixels, juce::PathStrokeType::mitered,
-                                        juce::PathStrokeType::butt);
-
-    // Opaque bodies, then the solid outlines in the same defined colours (the
-    // outlines never use any colour outside the A / B / A+B contract).
+    // (task 27/40) Fill only in the full-buffer view: the 2-px minimum band is already
+    // legible, and the old 2-px outline doubled every trace to 4+ px. In Follow the
+    // 10 ms window can make a sub-pixel diagonal ribbon, so a THIN 1-px core keeps it
+    // visible without the old 4-px block.
     g.setColour (inputColour());
     g.fillPath (pathA);
-    g.strokePath (pathA, outline);
     if (showWet)
     {
         g.setColour (wetColour());
         g.fillPath (pathB);
-        g.strokePath (pathB, outline);
         g.setColour (overlapColour());
         g.fillPath (pathMix);
-        g.strokePath (pathMix, outline);
+    }
+
+    if (followPlayhead)
+    {
+        const juce::PathStrokeType core (1.0f, juce::PathStrokeType::mitered,
+                                         juce::PathStrokeType::butt);
+        g.setColour (inputColour());
+        g.strokePath (pathA, core);
+        if (showWet)
+        {
+            g.setColour (wetColour());
+            g.strokePath (pathB, core);
+            g.setColour (overlapColour());
+            g.strokePath (pathMix, core);
+        }
     }
 }

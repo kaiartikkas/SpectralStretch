@@ -845,6 +845,36 @@ ss::WaveSnapshot SpectralStretchAudioProcessor::getWaveformSnapshot() const
     return snap;
 }
 
+ss::PlaybackInfo SpectralStretchAudioProcessor::getPlaybackInfo() const
+{
+    // (task 40) 60 Hz metadata only: the engine lock covers the block, but this is a
+    // pure read of the playhead fields (no arrays), so it is cheap enough for every
+    // display tick.
+    juce::ScopedLock lock (engineLock);
+    ss::SpectrumView meta;
+    engine.extendWithPlayhead (meta, 0);
+    return ss::PlaybackInfo { meta.readPos, meta.writeCount, meta.effSpeed };
+}
+
+bool SpectralStretchAudioProcessor::isFreeRunning() const noexcept
+{
+    return freeRunningParam != nullptr && freeRunningParam->load() > 0.5f;
+}
+
+bool SpectralStretchAudioProcessor::requestSeekToSample (int64_t sample)
+{
+    // (task 40) FREE RUN only. The engine lock excludes the audio thread for the reset;
+    // the wet gate starts at 0 and the normal free-run target ramps it back over
+    // kTransportFadeSeconds, so the locate does not click.
+    if (! isFreeRunning())
+        return false;
+
+    juce::ScopedLock lock (engineLock);
+    engine.seekToSample (sample);
+    wetGateSmoothed.setCurrentAndTargetValue (0.0f);
+    return true;
+}
+
 //==============================================================================
 juce::AudioProcessorEditor* SpectralStretchAudioProcessor::createEditor()
 {

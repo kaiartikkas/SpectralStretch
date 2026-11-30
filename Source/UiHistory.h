@@ -44,6 +44,16 @@ namespace ss
 // (480 samples at 48 kHz, 1920 at 192 kHz) several times over.
 constexpr int kWaveformFollowCopySamples = 2048;
 
+// (task 40) Cheap 60 Hz playhead metadata for the waveform. No arrays are copied:
+// the editor's 60 Hz tick uses this so the follow window and the full-buffer scroll
+// move every frame, while the expensive WaveSnapshot copy stays at 20 Hz.
+struct PlaybackInfo
+{
+    double readPos = 0.0;
+    int64_t writeCount = 0;
+    double effSpeed = 1.0;
+};
+
 struct WaveSnapshot
 {
     double sampleRate = 0.0;

@@ -22,22 +22,19 @@ constexpr double kWaveformFollowSeconds = 0.010;
 //     analysis playhead; the playhead stays centred and the waveform scrolls.
 //     The window is clamped at the buffer edges while the history is short.
 //
-// Drawing (task 24, extended by task 27): an ANTIALIASED ENVELOPE, not 1-px
+// Drawing (task 24, extended by tasks 27/40): an ANTIALIASED ENVELOPE, not 1-px
 // sticks. The envelope is sampled at every column boundary (sub-column
 // interpolation between the decimated buckets / high-resolution samples), then
 // filled as a Path built from trapezoiids between consecutive boundaries, so
-// the top and bottom edges are continuous curves, and STROKED with a solid 2-px
-// outline in the same colour (task 27, bug 2: a 2-px minimum band plus the
-// outline make dense/Follow traces read as a solid band, not a hairline).
-// Four distinct colours, all opaque (no translucent double stroke — the
-// outline never introduces a fifth colour):
+// the top and bottom edges are continuous curves. (task 40) The full-buffer view
+// is FILL ONLY (the old 2-px outline made a 4+ px ribbon that hid the data); the
+// Follow view keeps a thin 1-px core for a sub-pixel ribbon. Two source colours
+// blend with one fixed mode, Difference:
 //   dry A          UiTheme::accent (magenta)
 //   wet B          0xff38b8ff (blue)
-//   overlap A+B    overlapColour() (a fixed 50/50 mix, drawn where both bodies
-//                  cover the same rows — a genuine third colour)
-//   playhead       WHITE, always (task 35: the old black-on-bright contrast
-//                  decision was removed; the trace has no white fill, so the
-//                  always-white cursor is legible on both quiet and hot traces).
+//   overlap A+B    overlapColour() = per-channel |A - B| (derived, not a third
+//                  hard-coded mix)
+//   playhead       WHITE, always (task 35)
 // The waveform is MONO (the processor pushes the mono mix of L/R).
 //
 // Data comes from SpectralStretchAudioProcessor::getWaveformSnapshot() (the
@@ -46,13 +43,18 @@ constexpr double kWaveformFollowSeconds = 0.010;
 // no longer comes from the newest-only hi-res ring, so it survives a
 // mid-history playhead).
 //
-// (task 35) Frame rate: the editor drives one 60 Hz display tick. This
-// component samples the (expensive) snapshot and rebuilds the envelope columns
-// only on the 20 Hz DATA tick (`sampleData()`), and `paint()` just draws the
-// cached columns at 60 Hz. `paint()` never recomputes on an unchanged
-// snapshot; a direct headless paint (no editor tick) refreshes only when the
-// processor's cheap `getUiDataRevision()` changed, so the GUI tests still see
-// the current state after driving processBlock().
+// (task 35/40) Frame rate: the editor drives one 60 Hz display tick. The heavy
+// snapshot copy + envelope-data rebuild stays on the 20 Hz DATA tick
+// (`sampleData()`); `onDisplayTick()` updates only the playhead metadata (three
+// scalars) and remaps the columns at 60 Hz, so Follow and the full-buffer scroll
+// move every frame. `paint()` never recomputes on an unchanged snapshot; a direct
+// headless paint (no editor tick) refreshes only when the processor's cheap
+// `getUiDataRevision()` changed, so the GUI tests still see the current state.
+//
+// (task 40) Non-follow cursor: hovering draws a dim ghost line; a left click seeks
+// to that input position when FREE RUN is on (audible locate, wet fade-in), and
+// otherwise shows a transient footer warning that seeking is only available in
+// FREE RUN.
 class UiWaveform : public juce::Component
 {
 public:
@@ -65,6 +67,24 @@ public:
     // (task 35) The 20 Hz data tick the editor's 60 Hz display timer calls:
     // pull the processor snapshot and rebuild the cached envelope columns.
     void sampleData();
+
+    // (task 40) The 60 Hz display tick: read only the cheap playhead metadata and
+    // remap/re-scroll the columns from the cached snapshot, so Follow and the
+    // full-buffer view move on every frame (the expensive snapshot stays at 20 Hz).
+    void onDisplayTick();
+
+    // (task 40) Non-follow playhead cursor: hover shows a ghost line; a left click
+    // seeks audibly (FREE RUN only, otherwise a transient warning is shown). Exposed
+    // separately so the headless GUI contract can drive them without a MouseEvent.
+    void mouseMove (const juce::MouseEvent&) override;
+    void mouseExit (const juce::MouseEvent&) override;
+    void mouseDown (const juce::MouseEvent&) override;
+    void hoverAt (int componentX);
+    void clickAt (int componentX);
+    int64_t getSampleAtX (int componentX) const;   // absolute input sample under x
+    int getHoverX() const noexcept { return hoverX; }
+    juce::String getSeekWarningText() const { return seekWarning; }
+    bool isSeekWarningVisible() const noexcept;
 
     // ---- clean read-only state for the GUI tests --------------------------
     bool getFollowState() const noexcept        { return followPlayhead; }
@@ -108,7 +128,7 @@ public:
 
     static juce::Colour inputColour();      // dry A
     static juce::Colour wetColour();        // wet B
-    static juce::Colour overlapColour();    // A+B, the fixed third colour
+    static juce::Colour overlapColour();    // A+B, Difference (|A-B|)
 
 private:
     void refresh();
@@ -135,6 +155,10 @@ private:
     juce::Label legendA, legendB, legendMix;
 
     ss::WaveSnapshot snap;
+    // (task 40) 60 Hz playhead metadata (no arrays); computeColumns() uses these.
+    double playReadPos = 0.0;
+    int64_t playWriteCount = 0;
+    double playEffSpeed = 1.0;
     bool followPlayhead = false;
     bool showWet = false;
     bool warming = false;
@@ -159,6 +183,16 @@ private:
     juce::Rectangle<int> plotBounds;
     juce::Rectangle<int> warmingLabelBounds;
     float warmingAlpha = 0.35f;
+
+    // (task 40) Non-follow cursor / seek / warning state, and the current column
+    // mapping used to turn a click x into an absolute input sample.
+    int hoverX = -1;
+    juce::String seekWarning;
+    double seekWarningUntilMs = 0.0;
+    double mapStart = 0.0;
+    double mapSpan = 1.0;
+    int mapWidth = 0;
+    void setSeekWarning (const juce::String& text);
 
     // Per plot column, from the last compute.
     std::vector<uint8_t> kind;

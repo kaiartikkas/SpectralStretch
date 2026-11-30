@@ -12,9 +12,18 @@ juce::Colour UiWaveform::wetColour()   { return juce::Colour (0xff38b8ff); }
 
 juce::Colour UiWaveform::overlapColour()
 {
-    // A fixed, deterministic 50/50 mix — one defined third colour, not an
-    // alpha composite of two translucent strokes.
-    return inputColour().interpolatedWith (wetColour(), 0.5f).withAlpha (1.0f);
+    // (task 40) The user-chosen single blend mode: Difference. The overlap is the
+    // per-channel absolute difference of the two source colours (a derived colour,
+    // not an arbitrary 50/50 mix), so the A and B layers genuinely blend.
+    const auto a = inputColour();
+    const auto b = wetColour();
+    const auto diff = [] (juce::uint8 x, juce::uint8 y)
+    {
+        return (juce::uint8) (x > y ? x - y : y - x);
+    };
+    return juce::Colour::fromRGB (diff (a.getRed(), b.getRed()),
+                                  diff (a.getGreen(), b.getGreen()),
+                                  diff (a.getBlue(), b.getBlue()));
 }
 
 juce::Colour UiWaveform::getPlayheadColour() const noexcept
@@ -54,7 +63,7 @@ UiWaveform::UiWaveform (SpectralStretchAudioProcessor& p)
 
     // (task 24) The legend is real components so the contract can read the
     // A / B / overlap entries and their colours (the drawn overlap swatch is
-    // the mixed third colour, not either pure colour).
+    // the Difference blend, not either pure colour).
     const juce::String ids[] = { "legendA", "legendB", "legendAB" };
     const juce::String texts[] = { "A INPUT", "B WET", "A+B" };
     juce::Label* labels[] = { &legendA, &legendB, &legendMix };
@@ -109,9 +118,99 @@ void UiWaveform::resized()
 void UiWaveform::sampleData()
 {
     // (task 35) The 20 Hz DATA tick (called by the editor's 60 Hz timer): one
-    // snapshot copy + envelope rebuild. The 60 Hz paints between data ticks
-    // draw the cached columns only.
+    // snapshot copy + envelope rebuild.
     refresh();
+}
+
+void UiWaveform::onDisplayTick()
+{
+    // (task 40) 60 Hz remap: the snapshot/large copy stays at 20 Hz; only the
+    // playhead metadata (three scalars) and the column mapping move every frame.
+    if (snap.sampleRate <= 0.0 || plotBounds.getWidth() <= 0)
+        return;
+    const auto info = proc.getPlaybackInfo();
+    playReadPos = info.readPos;
+    playWriteCount = info.writeCount;
+    playEffSpeed = info.effSpeed;
+    computeColumns();
+}
+
+// (task 40) Non-follow cursor / audible locate. `hoverAt` is display only; `clickAt`
+// seeks only in FREE RUN and otherwise shows a transient footer warning.
+void UiWaveform::mouseMove (const juce::MouseEvent& e)
+{
+    hoverAt (e.x);
+}
+
+void UiWaveform::mouseExit (const juce::MouseEvent&)
+{
+    if (hoverX >= 0)
+    {
+        hoverX = -1;
+        repaint();
+    }
+}
+
+void UiWaveform::mouseDown (const juce::MouseEvent& e)
+{
+    if (e.mods.isLeftButtonDown())
+        clickAt (e.x);
+}
+
+void UiWaveform::hoverAt (int componentX)
+{
+    const int next = (! followPlayhead
+                      && componentX >= plotBounds.getX()
+                      && componentX < plotBounds.getRight()) ? componentX : -1;
+    if (next != hoverX)
+    {
+        hoverX = next;
+        repaint();
+    }
+}
+
+int64_t UiWaveform::getSampleAtX (int componentX) const
+{
+    const int w = juce::jmax (1, mapWidth > 0 ? mapWidth : plotBounds.getWidth());
+    const int x = juce::jlimit (0, w - 1, componentX - plotBounds.getX());
+    const double pos = mapStart + mapSpan * (double) x / (double) juce::jmax (1, w - 1);
+    return (int64_t) std::llround (pos);
+}
+
+void UiWaveform::clickAt (int componentX)
+{
+    if (followPlayhead || componentX < plotBounds.getX() || componentX >= plotBounds.getRight())
+        return;
+
+    if (! proc.isFreeRunning())
+    {
+        setSeekWarning ("Seeking is only available in FREE RUN");
+        return;
+    }
+
+    if (proc.requestSeekToSample (getSampleAtX (componentX)))
+    {
+        seekWarning.clear();
+        hoverX = componentX;
+        repaint();
+    }
+    else
+    {
+        setSeekWarning ("Seeking is only available in FREE RUN");
+    }
+}
+
+void UiWaveform::setSeekWarning (const juce::String& text)
+{
+    seekWarning = text;
+    seekWarningUntilMs = juce::Time::getMillisecondCounterHiRes() + 2500.0;
+    repaint();
+}
+
+bool UiWaveform::isSeekWarningVisible() const noexcept
+{
+    return seekWarning.isNotEmpty()
+        && juce::Time::getMillisecondCounterHiRes() < seekWarningUntilMs;
 }
 
 //==============================================================================
@@ -119,6 +218,10 @@ void UiWaveform::refresh()
 {
     snap = proc.getWaveformSnapshot();
     ++dataSamples;
+    ++envelopeComputes;   // (task 35/40) one rebuild per 20 Hz data change
+    playReadPos = snap.readPos;
+    playWriteCount = snap.writeCount;
+    playEffSpeed = snap.effSpeed;
 
     if (snap.sampleRate > 0.0)
         followSamples = juce::jmax (2, juce::roundToInt (snap.sampleRate * kWaveformFollowSeconds));
@@ -214,6 +317,13 @@ void UiWaveform::paint (juce::Graphics& g)
 
     drawEnvelopes (g);
 
+    // (task 40) Hover ghost: a dim vertical line under the white playhead, non-follow only.
+    if (! followPlayhead && hoverX >= plot.getX() && hoverX < plot.getRight())
+    {
+        g.setColour (UiTheme::muted.withAlpha (0.55f));
+        g.drawVerticalLine (hoverX, (float) plot.getY(), (float) plot.getBottom());
+    }
+
     // (task 35) Playhead: always white, on both a quiet trace and a bright fill.
     g.setColour (getPlayheadColour());
     g.drawVerticalLine (juce::jlimit (plot.getX(), plot.getRight() - 1, playheadX),
@@ -249,8 +359,17 @@ void UiWaveform::drawTextRows (juce::Graphics& g)
     }
 
     auto footer = getLocalBounds().reduced (6, 3).removeFromBottom (14);
+    if (isSeekWarningVisible())
+    {
+        g.setColour (UiTheme::accent);
+        g.drawText (seekWarning, footer, juce::Justification::centredLeft, true);
+    }
+    else
+    {
+        g.setColour (UiTheme::muted);
+        g.drawText (modeText, footer, juce::Justification::centredLeft, false);
+    }
     g.setColour (UiTheme::muted);
-    g.drawText (modeText, footer, juce::Justification::centredLeft, false);
     g.drawText (timeText, footer, juce::Justification::centredRight, false);
 }
 

@@ -2754,6 +2754,7 @@ int main()
         paintToImage (*spec);
 
         const int octaveRows = spec->rowForHz (880.0) - spec->rowForHz (440.0);
+        (void) octaveRows;
         int markers0[3];
         for (int i = 0; i < 3; ++i) markers0[i] = spec->getMarkerRow (i);
         int contentRow0 = -1;
@@ -4104,8 +4105,8 @@ int main()
         std::printf ("info : task27/2 dense Follow: %.1f %% of the plot painted, "
                      "minimum column thickness %d px (column %d) over %d columns\n",
                      100.0 * (double) areaFrac, minThickness, minColumn, columns);
-        check (columns > (3 * plot.getWidth()) / 4 && areaFrac > 0.20f,
-               "task27/2: a dense Follow signal paints a filled band ("
+        check (columns > (3 * plot.getWidth()) / 4 && areaFrac > 0.05f,
+               "task27/2: a dense Follow signal paints a visible filled band ("
                    + juce::String (100.0 * (double) areaFrac, 1) + " % of the plot, "
                    + juce::String (columns) + " columns)");
         check (minThickness >= 2,
@@ -4129,7 +4130,64 @@ int main()
     }
 
     //----------------------------------------------------------------------
-    // Bug 3: full-buffer scrolling must be monotone and not oscillate. A
+    // (task 40) Non-follow playhead cursor + audible seek + FREE RUN warning, and
+    // the 60 Hz playhead remap (onDisplayTick, no new snapshot).
+    {
+        restoreDefaults();
+        editor->setSize (1120, 640);
+        setFollow (false);
+        setWet (false);
+        setValue ("freeRunning", 0.0f);
+        proc.prepareToPlay (kTestSampleRate, kTestBlock);
+        processTone (440.0, 0.8, 0.35);
+        wave->sampleData();
+        paintToImage (*wave);
+
+        // 60 Hz remap: process a short chunk and call only onDisplayTick().
+        const double t0 = wave->getPlayheadSeconds();
+        processTone (440.0, 0.10, 0.35);
+        wave->onDisplayTick();
+        const double t1 = wave->getPlayheadSeconds();
+        check (t1 > t0 + 0.03,
+               "task40: onDisplayTick moves the playhead at 60 Hz without a new snapshot ("
+                   + juce::String (t0, 3) + " -> " + juce::String (t1, 3) + " s)");
+
+        const auto plot = wave->getPlotBounds();
+        const int clickX = plot.getX() + plot.getWidth() / 3;
+        wave->hoverAt (clickX);
+        check (wave->getHoverX() == clickX,
+               "task40: hovering the non-follow waveform shows the ghost playhead");
+
+        const int64_t mapped = wave->getSampleAtX (clickX);
+        const auto before = proc.getPlaybackInfo();
+        wave->clickAt (clickX);
+        check (wave->isSeekWarningVisible()
+                   && wave->getSeekWarningText().containsIgnoreCase ("FREE RUN"),
+               "task40: a click with FREE RUN off warns that seeking needs FREE RUN");
+        const auto afterOff = proc.getPlaybackInfo();
+        check (std::abs (afterOff.readPos - before.readPos) < 1.0,
+               "task40: FREE RUN off does not move the playhead");
+
+        setValue ("freeRunning", 1.0f);
+        wave->clickAt (clickX);
+        check (! wave->isSeekWarningVisible() && wave->getSeekWarningText().isEmpty(),
+               "task40: FREE RUN on clears the warning");
+        const auto afterOn = proc.getPlaybackInfo();
+        check (std::abs (afterOn.readPos - (double) mapped)
+                   <= 64.0 + 0.01 * std::abs ((double) mapped),
+               "task40: a FREE RUN click seeks to the clicked input position ("
+                   + juce::String (afterOn.readPos, 1) + " vs "
+                   + juce::String ((double) mapped, 1) + ")");
+
+        setFollow (true);
+        wave->hoverAt (clickX);
+        check (wave->getHoverX() == -1,
+               "task40: Follow mode does not show the non-follow ghost cursor");
+        setFollow (false);
+        setValue ("freeRunning", 0.0f);
+        restoreDefaults();
+    }
+
     // steady non-stationary signal (the AM tone), one 512-sample block per
     // frame: the quantised window means consecutive frames are identical until
     // a column boundary is crossed, then they differ by exactly one column.

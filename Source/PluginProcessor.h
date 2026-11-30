@@ -82,6 +82,19 @@ public:
     // history copy). Never blocks the audio thread.
     ss::WaveSnapshot getWaveformSnapshot() const;
 
+    // (task 40) Lightweight 60 Hz playhead metadata (no history/spectrum copy), so the
+    // waveform can move its follow window and full-buffer scroll every display tick while
+    // the full snapshot stays on the 20 Hz data tick.
+    ss::PlaybackInfo getPlaybackInfo() const;
+
+    // (task 40) FREE RUN is the only mode where a manual locate is meaningful (when the
+    // host transport is following, the host owns the playhead). The waveform checks this
+    // before a click and shows a warning instead of seeking.
+    bool isFreeRunning() const noexcept;
+    // Audible locate to an absolute input sample (clamped to the retained history).
+    // Returns false when FREE RUN is off. Fades the wet in from silence after the jump.
+    bool requestSeekToSample (int64_t sample);
+
     // (task 39) Drain the engine's hop-rate partial tap into `out` (appends; the caller
     // reuses/clears the vector). Returns true when the engine epoch changed (prepare /
     // FFT change), so the spectrograph clears its stored history. Takes engineLock; the

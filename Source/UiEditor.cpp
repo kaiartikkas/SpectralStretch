@@ -192,8 +192,10 @@ void SpectralStretchEditor::timerCallback()
     }
     // (task 39) The spectrograph runs on every 60 Hz display tick: it drains the
     // engine's hop-rate partial tap and advances its fixed content-time column grid.
-    // The waveform's heavier snapshot/envelope copy stays on the 20 Hz data phase.
+    // (task 40) The waveform also remaps its cached snapshot at 60 Hz (cheap playhead
+    // metadata only; the heavy snapshot copy stays on the 20 Hz data phase).
     spectrograph.onDisplayTick();
+    waveform.onDisplayTick();
     waveform.repaint();
     spectrograph.repaint();
 }

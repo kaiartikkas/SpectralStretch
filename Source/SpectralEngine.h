@@ -330,6 +330,12 @@ public:
     // Call it right AFTER writeFrame() of the current sample.
     void resetSynth();
 
+    // (task 40) Audible locate within the input history (FREE RUN only at the UI level).
+    // Clears the synth state and sets the analysis playhead to `sample`, clamped to the
+    // retained history / latency window. The UI tap epoch is bumped so the spectrograph
+    // drops traces from the old position. Message thread, under the plugin's engine lock.
+    void seekToSample (int64_t sample) noexcept;
+
     int getLatencySamples() const noexcept { return latency; }
     int getFFTSize() const noexcept { return N; }
     int getHopSize() const noexcept { return hop; }

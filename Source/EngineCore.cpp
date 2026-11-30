@@ -319,6 +319,25 @@ void SpectralEngine::resetSynth()
     combPhase = 0.0f;   // (task 05) comb sweep restarts with the synthesis state
 }
 
+// (task 40) Audible locate within the retained input history. resetSynth() clears the
+// rotors and re-syncs the playhead to the latency edge; we then override that position
+// with the requested sample (clamped to the same legal window). The tap epoch is bumped
+// so the spectrograph drops traces from the old position instead of bridging it.
+void SpectralEngine::seekToSample (int64_t sample) noexcept
+{
+    resetSynth();
+
+    const int64_t latest = writeCount - 1;
+    const int64_t oldest = std::max<int64_t> (0, latest - (int64_t) lagMax);
+    const int64_t newest = std::max<int64_t> (oldest, latest - latency);
+    const int64_t target = std::clamp<int64_t> (sample, oldest, newest);
+
+    readPos = static_cast<double> (target);
+    effSpeed = 0.0;           // advancePlayhead() measures the next hop's actual step
+    hopCounter = hop;         // analyse the new position immediately
+    partialEpoch = nextPartialEpoch();
+}
+
 void SpectralEngine::setSeed (int newSeed, bool force)
 {
     if (!force && newSeed == seed) return;
