@@ -82,6 +82,13 @@ public:
     // history copy). Never blocks the audio thread.
     ss::WaveSnapshot getWaveformSnapshot() const;
 
+    // (task 39) Drain the engine's hop-rate partial tap into `out` (appends; the caller
+    // reuses/clears the vector). Returns true when the engine epoch changed (prepare /
+    // FFT change), so the spectrograph clears its stored history. Takes engineLock; the
+    // audio thread holds it during a render block, so this is the same safe read as
+    // getEngineSpectrumView() but copies only the new partial frames.
+    bool collectPartialFrames (std::vector<ss::PartialLineView>& out);
+
     // (task 35) Cheap UI data revision: bumped once per processBlock (and on
     // prepare), so the displays can decide whether their cached snapshot is
     // stale WITHOUT copying it. 60 Hz paints compare this atomic; the actual
@@ -146,6 +153,11 @@ private:
     ss::UiWaveHistory uiHistory;
     std::atomic<int64_t> wetTagOffset { 0 };   // (task 24) test seam, default 0
     std::atomic<uint64_t> uiDataRevision { 0 }; // (task 35) one relaxed bump per block
+
+    // (task 39) Reader side of the engine's hop-rate partial tap. Guarded by
+    // engineLock; only the message thread touches these fields.
+    uint64_t partialFrameCursor = 0;
+    uint64_t partialEpochSeen = 0;
 
     // (task 30) Host transport follow (freeRunning == false). State is only
     // touched on the audio thread (processBlock). A missing playhead / missing

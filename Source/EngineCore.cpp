@@ -6,11 +6,21 @@
 
 #include "SpectralEngine.h"
 
+#include <atomic>
 #include <cmath>
 #include <cstring>
 
 namespace ss
 {
+    // (task 39) Globally monotonic so a mid-playback FFT/prepare change (which builds a
+    // scratch engine and swaps it in) always looks like a new epoch to the UI, even though
+    // the new engine object's local counter starts fresh.
+    static std::atomic<uint64_t> gPartialEpoch { 0 };
+
+    static uint64_t nextPartialEpoch() noexcept
+    {
+        return gPartialEpoch.fetch_add (1, std::memory_order_relaxed) + 1;
+    }
 
 // ------------------------------------------------------------------ setup
 // Allocates every N-dependent structure (long window + FFT, peak buffers, short/noise
@@ -33,6 +43,17 @@ void SpectralEngine::allocate (int fftSize)
 
     binHz = static_cast<float> (fs / N);
     lagMax = std::ceil (maxZoneSeconds * fs);
+
+    // (task 39) Hop-rate partial tap: a compact heap ring of live partials at ~250 Hz.
+    // It only exposes state the analysis already computed; no DSP path reads it.
+    partialFrames = std::make_unique<PartialFrame[]> (kPartialFrameCapacity);
+    partialFrameWrite = 0;
+    partialFrameHop = 0;
+    {
+        const double hopRate = hop > 0 ? fs / static_cast<double> (hop) : 250.0;
+        partialFrameStride = std::max (1, static_cast<int> (std::lround (hopRate / 250.0)));
+    }
+    partialEpoch = nextPartialEpoch();
 
     bufSize = nextPow2 (static_cast<int64_t> (lagMax) + 2 * N + 8192);
     mask = static_cast<int64_t> (bufSize) - 1;
@@ -393,6 +414,11 @@ void SpectralEngine::renderSample (const Params& p, float* wetOut)
             lockStereoImage (*chan[0], *chan[1], p);
         }
 
+        // (task 39) Publish the live partials at ~250 Hz for the spectrograph. This is a
+        // read-only tap of the state just computed; no audio value is touched.
+        if ((partialFrameHop++ % static_cast<uint64_t> (std::max (1, partialFrameStride))) == 0)
+            publishPartialFrame (center);
+
         hopCounter = 0;
     }
     ++hopCounter;
@@ -428,6 +454,68 @@ void SpectralEngine::advancePlayhead (double speed) noexcept
         readPos = static_cast<double> (latest + 1) - lagCap;
 
     effSpeed = readPos - before;
+}
+
+// (task 39) Hop-rate UI tap. Called at the end of a hop from renderSample(), on the audio
+// thread (which holds the plugin's engine lock). Writes only the read-only ring; no DSP
+// member is modified.
+void SpectralEngine::publishPartialFrame (double center) noexcept
+{
+    if (partialFrames == nullptr)
+        return;
+
+    PartialFrame& f = partialFrames[partialFrameWrite % static_cast<uint64_t> (kPartialFrameCapacity)];
+    f.time = center / fs;
+    int n = 0;
+    constexpr int cap = kMaxPartials * kMaxChannels;
+
+    for (int c = 0; c < nCh; ++c)
+    {
+        const auto& ch = *chan[static_cast<size_t> (c)];
+        for (int s = 0; s < ch.loopCount && n < cap; ++s)
+        {
+            if (ch.alive[static_cast<size_t> (s)] == 0)
+                continue;
+            const float amp = ch.bank.amp[static_cast<size_t> (s)];
+            const float hz  = ch.renderFreq[static_cast<size_t> (s)];
+            if (amp <= 1.0e-6f || hz <= 0.0f)
+                continue;
+            f.lines[n++] = PartialFrameLine {
+                partialKey (c, s, ch.birthGen[static_cast<size_t> (s)]), hz, amp };
+        }
+    }
+    f.count = n;
+    ++partialFrameWrite;
+}
+
+// (task 39) Reader half of the tap. The caller holds the engine lock, so the audio thread
+// is not writing while this copies. Only the caller's cursor is advanced.
+void SpectralEngine::drainPartialFrames (uint64_t& cursor,
+                                         std::vector<PartialLineView>& out) const
+{
+    if (partialFrames == nullptr)
+    {
+        cursor = 0;
+        return;
+    }
+
+    const uint64_t w = partialFrameWrite;
+    constexpr uint64_t cap = static_cast<uint64_t> (kPartialFrameCapacity);
+    if (cursor > w)
+        cursor = w;
+    if (w - cursor > cap)
+        cursor = w - cap;   // the reader fell behind; skip what has been overwritten
+
+    for (uint64_t i = cursor; i < w; ++i)
+    {
+        const PartialFrame& f = partialFrames[i % cap];
+        for (int j = 0; j < f.count; ++j)
+        {
+            const auto& l = f.lines[static_cast<size_t> (j)];
+            out.push_back (PartialLineView { f.time, l.key, l.hz, l.amp });
+        }
+    }
+    cursor = w;
 }
 
 // ------------------------------------------------------------ frame load

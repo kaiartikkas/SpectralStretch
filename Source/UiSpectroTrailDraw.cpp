@@ -30,20 +30,16 @@ void UiSpectrograph::drawColumn (juce::Graphics& g, int x, int width, int height
     g.fillRect (x, 0, width, height);
 
     const double fMax = topHz (lastView);
-    const double logSpan = std::log (fMax / kFMin);
-    if (logSpan <= 0.0)
+    if (! (fMax > kFMin))
         return;
 
-    const double biasOct = (double) displayBias / 12.0;
     const float lastRowPx = (float) (height - 1);
 
-    // Log-frequency mapping in FRACTIONAL pixel rows (0 = top of the plot).
-    // This is the same mapping rowForHzFloat() exposes; the path coordinates
-    // below are never rounded, so the trace has no integer-row staircase.
+    // (task 39) The same axisNorm() mapping the markers and rowForHzFloat() use:
+    // 0 = log, 1 = linear, blended in between. Path coordinates are never rounded.
     auto rowOf = [&] (double hz)
     {
-        const double f = juce::jlimit (kFMin, fMax, hz);
-        const double tF = (std::log (f) + biasOct * std::log (2.0) - std::log (kFMin)) / logSpan;
+        const double tF = axisNorm (hz, kFMin, fMax, axisBlend);
         return (1.0f - (float) juce::jlimit (0.0, 1.0, tF)) * lastRowPx;
     };
     // Fixed full-scale reference; the display tilt is a gain in dB/oct around
@@ -55,23 +51,6 @@ void UiSpectrograph::drawColumn (juce::Graphics& g, int x, int width, int height
                         + (double) displayTilt * std::log2 (f / 1000.0);
         return juce::jlimit (0.0f, 1.0f, (float) ((db - kFloorDb) / (0.0 - kFloorDb)));
     };
-
-    // The drawn-mapping record is per live column (the display gates).
-    lastRow.assign (lastView.channels.size(), {});
-    lastHz.assign (lastView.channels.size(), {});
-    for (size_t c = 0; c < lastView.channels.size(); ++c)
-    {
-        const auto& parts = lastView.channels[c].partials;
-        lastRow[c].assign (parts.size(), -1);
-        lastHz[c].assign (parts.size(), 0.0f);
-        for (size_t i = 0; i < parts.size(); ++i)
-        {
-            const float hz = parts[i].renderFreq > 0.0f ? parts[i].renderFreq : parts[i].freq;
-            lastHz[c][i] = hz;
-            if (parts[i].amp > 1.0e-7f && hz > 0.0f)
-                lastRow[c][i] = rowForHz ((double) hz);
-        }
-    }
 
     // (task 38) Same-identity lookup in a neighbour column. A missing line is
     // a birth/death boundary: no connector is drawn across it.
@@ -142,7 +121,7 @@ void UiSpectrograph::drawColumn (juce::Graphics& g, int x, int width, int height
         const float y = rowOf ((double) line.hz);
         const float t = levelOf ((double) line.hz, line.amp);
         const float half = bandHalfWidthRows ((double) line.hz, height);
-        const uint64_t key = identityKey (line.channel, line.slot, line.birth);
+        const uint64_t key = line.key;
 
         drawGlow (y, half, t);
 

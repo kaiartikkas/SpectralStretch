@@ -78,6 +78,38 @@ struct ChannelView
     float residual = 0.0f;               // engine residual, 0..1
 };
 
+// (task 39) Read-only hop-rate partial tap for the spectrograph. The engine already
+// computes the live partials every analysis hop (N/32, ~750 Hz at 48 kHz Auto); the UI
+// used to read only 20 snapshots per second and stamp each into several pixel columns,
+// which is the source of the 10x staircase. These frames publish the SAME state at
+// ~250 Hz wall time, so the display can interpolate the true motion at every content-time
+// column. No DSP path reads or writes this outside the tap at the end of a hop.
+struct PartialFrameLine
+{
+    uint64_t key = 0;   // (channel, slot, birth)
+    float hz = 0.0f;    // renderFreq (fEff, incl. pitch/refractor/clone)
+    float amp = 0.0f;   // linear bank amplitude
+};
+
+struct PartialLineView
+{
+    double time = 0.0;  // content time of the analysis centre, seconds
+    uint64_t key = 0;
+    float hz = 0.0f;
+    float amp = 0.0f;
+};
+
+// (task 39) One identity-key packing shared by the engine tap and the UI (task 38 used the
+// same layout in UiSpectroTrace.h). A slot reuse starts a new birth generation, so a
+// re-born partial never bridges to the old trace.
+inline uint64_t partialKey (int channel, int slot, uint32_t birth) noexcept
+{
+    return (static_cast<uint64_t> (static_cast<uint32_t> (channel)) << 48)
+         | (static_cast<uint64_t> (static_cast<uint32_t> (slot)) << 32)
+         | static_cast<uint64_t> (birth);
+}
+
+
 struct SpectrumView
 {
     double sampleRate = 0.0;
@@ -335,6 +367,14 @@ public:
     // calls, no audio-path involvement (run_tests never calls it).
     void copyHistoryAt (int64_t start, int length, std::vector<float>& monoOut) const noexcept;
 
+    // (task 39) Read-only hop-rate partial tap (see PartialFrameLine above).
+    // The caller (PluginProcessor) must hold the engine lock while draining; the audio
+    // thread publishes frames under the same lock, so the ring needs no seqlock. `cursor`
+    // is owned by the reader and is advanced to the current write index. A cursor that
+    // fell behind the retained ring is clamped to the oldest frame still present.
+    uint64_t getPartialEpoch() const noexcept { return partialEpoch; }
+    void drainPartialFrames (uint64_t& cursor, std::vector<PartialLineView>& out) const;
+
     void setSeed (int newSeed, bool force = false);
     void setBankSize (int n) noexcept { bankSize = std::clamp (n, 2, kMaxPartials); }
     void setResidual (float r01) noexcept { residual = std::clamp (r01, 0.0f, 1.0f); }
@@ -428,6 +468,7 @@ private:
     // EngineCore.cpp
     void allocate (int fftSize);   // (re)creates all N-dependent state; leaves history/playhead alone
     void advancePlayhead (double speed) noexcept;
+    void publishPartialFrame (double center) noexcept;   // (task 39) hop-rate UI tap
     void copyRange (const Channel& ch, int64_t start, int count, float* dst) const noexcept;
     void loadFrameN (const Channel& ch, double center, int n, const float* win, float* dst, Interp interp);
 
@@ -601,6 +642,23 @@ private:
     // trig results, computed in batches so the 2 fastSinCos + fastAtan2 per peak per hop
     // run through the bit-identical SIMD versions (SpectralMath.h).
     std::vector<float> rotEff, rotAng, rotHop, rotSw, rotCw, rotSp, rotCp, rotDr, rotDi, rotE;
+
+    // (task 39) Hop-rate partial-frame ring for the spectrograph. Frames are written by the
+    // audio thread and read by the message thread under the plugin's engine lock, so the
+    // ring itself needs no atomics. Each frame holds the live partials at ~250 Hz wall time;
+    // the UI interpolates them at its fixed content-time column grid.
+    struct PartialFrame
+    {
+        double time = 0.0;
+        int count = 0;
+        PartialFrameLine lines[kMaxPartials * kMaxChannels];
+    };
+    static constexpr int kPartialFrameCapacity = 192;   // ~0.77 s at 250 Hz
+    std::unique_ptr<PartialFrame[]> partialFrames;
+    uint64_t partialFrameWrite = 0;
+    uint64_t partialFrameHop = 0;
+    int partialFrameStride = 1;
+    uint64_t partialEpoch = 1;
 
     std::unique_ptr<Channel> chan[kMaxChannels];
 

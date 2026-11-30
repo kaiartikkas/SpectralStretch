@@ -68,8 +68,7 @@ void UiSpectrograph::pushTestColumn (const std::vector<std::pair<float, float>>&
             DisplayLine dl;
             dl.hz = line.first;
             dl.amp = line.second;
-            dl.channel = kSyntheticChannel;
-            dl.slot = index;
+            dl.key = identityKey (kSyntheticChannel, index, 0);
             column.lines.push_back (dl);
         }
         ++index;
@@ -112,8 +111,7 @@ void UiSpectrograph::pushIdentifiedColumn (const std::vector<TestTraceLine>& lin
         DisplayLine dl;
         dl.hz = line.hz;
         dl.amp = line.amp;
-        dl.channel = kSyntheticChannel;
-        dl.slot = line.id;
+        dl.key = identityKey (kSyntheticChannel, line.id, 0);
         column.lines.push_back (dl);
     }
     std::sort (column.lines.begin(), column.lines.end(),
@@ -149,13 +147,16 @@ void UiSpectrograph::clearTrail()
     trailDirty = false;
     syntheticHead = false;
     columnCarry = 0.0;
+    lastColumnTime = 0.0;
+    lastContentTime = 0.0;
 }
 
 int UiSpectrograph::pendingColumns (double seconds)
 {
-    // (task 38/35) columns/second = kDataTickHz * speed. The display timer may
-    // run at 60 Hz, but only the 20 Hz data tick calls this with its elapsed
-    // seconds (1/20), so the visible time span is unchanged: 20*speed cols/s.
+    // (task 38/39) columns/second = kDataTickHz * speed. The display timer runs at
+    // 60 Hz and passes its elapsed seconds; the nominal column rate is still
+    // 20*speed cols/s. advanceTrail() then distributes the ACTUAL content advance
+    // over those columns (see scrollAndPush).
     columnCarry += kDataTickHz * getScrollSpeed() * juce::jmax (0.0, seconds);
     if (columnCarry < 0.0)
         columnCarry = 0.0;
@@ -184,6 +185,9 @@ void UiSpectrograph::pushColumn (const DisplayColumn& column, int steps)
     const int tail = juce::jmin (steps + 3, trailW);
     juce::Graphics g (trail);
     drawHistoryRange (g, trailW - tail, tail, trailH);
+    lastColumnTime += (double) steps / kDataTickHz;
+    if (! history.empty())
+        updateLastDrawn (history.back());
 }
 
 void UiSpectrograph::ensureTrail()
@@ -246,7 +250,7 @@ void UiSpectrograph::buildColumnIndex (DisplayColumn& column) const
     for (int i = 0; i < (int) column.lines.size(); ++i)
     {
         const auto& l = column.lines[(size_t) i];
-        column.byId.push_back ({ identityKey (l.channel, l.slot, l.birth), i });
+        column.byId.push_back ({ l.key, i });
     }
     std::sort (column.byId.begin(), column.byId.end(),
                [] (const IdEntry& a, const IdEntry& b) { return a.key < b.key; });
@@ -268,9 +272,7 @@ UiSpectrograph::DisplayColumn UiSpectrograph::makeColumn (const ss::SpectrumView
             DisplayLine dl;
             dl.hz = hz;
             dl.amp = part.amp;
-            dl.channel = c;
-            dl.slot = part.slot;
-            dl.birth = part.birth;
+            dl.key = ss::partialKey (c, part.slot, part.birth);
             column.lines.push_back (dl);
         }
     std::sort (column.lines.begin(), column.lines.end(),
@@ -279,33 +281,191 @@ UiSpectrograph::DisplayColumn UiSpectrograph::makeColumn (const ss::SpectrumView
     return column;
 }
 
+// (task 39) Append the new hop-rate frames to the short recent window. Each frame's
+// lines are sorted by identity key so makeColumnAt() can binary-search the bracketing
+// frame. Frames are dropped once they are older than the current content-time window
+// (the image itself keeps the long history).
+void UiSpectrograph::appendRecentFrames (const std::vector<ss::PartialLineView>& lines)
+{
+    if (lines.empty())
+        return;
+
+    RecentFrame frame;
+    bool have = false;
+    double frameTime = 0.0;
+
+    auto flush = [&]
+    {
+        if (! have)
+            return;
+        std::sort (frame.lines.begin(), frame.lines.end(),
+                   [] (const ss::PartialFrameLine& a, const ss::PartialFrameLine& b)
+                   { return a.key < b.key; });
+        recentFrames.push_back (std::move (frame));
+        frame = RecentFrame {};
+        have = false;
+    };
+
+    for (const auto& l : lines)
+    {
+        if (! have)
+        {
+            have = true;
+            frameTime = l.time;
+            frame.time = frameTime;
+        }
+        else if (l.time != frameTime)
+        {
+            flush();
+            have = true;
+            frameTime = l.time;
+            frame.time = frameTime;
+        }
+
+        if (l.amp > 0.0f && l.hz > 0.0f)
+            frame.lines.push_back (ss::PartialFrameLine { l.key, l.hz, l.amp });
+    }
+    flush();
+
+    // Keep only a short content-time window around the newest column. The cap also
+    // bounds memory if the audio rate is high and the UI is momentarily busy.
+    while ((int) recentFrames.size() > 256)
+        recentFrames.pop_front();
+    if (! recentFrames.empty())
+    {
+        const double newest = recentFrames.back().time;
+        while (recentFrames.size() > 2 && recentFrames.front().time < newest - 1.0)
+            recentFrames.pop_front();
+    }
+}
+
+// (task 39) Build the display column at a content time by interpolating the recent
+// hop-rate frames. Same identity in the two bracketing frames -> linear hz/amp; a frame
+// edge holds the nearest value; a >4-octave jump is not interpolated across.
+UiSpectrograph::DisplayColumn UiSpectrograph::makeColumnAt (double time) const
+{
+    if (recentFrames.empty())
+        return makeColumn (lastView);
+
+    const RecentFrame* lo = &recentFrames.front();
+    const RecentFrame* hi = lo;
+    for (const auto& f : recentFrames)
+    {
+        if (f.time <= time) { lo = &f; hi = &f; }
+        else                { hi = &f; break; }
+    }
+
+    const double t0 = lo->time;
+    const double t1 = hi->time;
+    const double u = (t1 > t0) ? juce::jlimit (0.0, 1.0, (time - t0) / (t1 - t0)) : 0.0;
+
+    auto findIn = [] (const RecentFrame& f, uint64_t key) -> const ss::PartialFrameLine*
+    {
+        auto it = std::lower_bound (f.lines.begin(), f.lines.end(), key,
+                                    [] (const ss::PartialFrameLine& l, uint64_t k)
+                                    { return l.key < k; });
+        return (it != f.lines.end() && it->key == key) ? &*it : nullptr;
+    };
+
+    DisplayColumn column;
+    auto addLine = [&] (float hz, float amp, uint64_t key)
+    {
+        if (amp <= 1.0e-6f || hz <= 0.0f)
+            return;
+        column.lines.push_back (DisplayLine { hz, amp, key });
+    };
+
+    for (const auto& a : lo->lines)
+    {
+        const ss::PartialFrameLine* b = (hi != lo) ? findIn (*hi, a.key) : nullptr;
+        if (b != nullptr)
+        {
+            const double gap = std::abs (std::log2 (juce::jmax (1.0e-3f, b->hz)
+                                                   / juce::jmax (1.0e-3f, a.hz)));
+            if (gap <= kMaxConnectOct)
+            {
+                const float hz = (float) ((double) a.hz + u * ((double) b->hz - (double) a.hz));
+                const float amp = (float) ((double) a.amp + u * ((double) b->amp - (double) a.amp));
+                addLine (hz, amp, a.key);
+            }
+            else
+            {
+                const auto& src = (u < 0.5) ? a : *b;
+                addLine (src.hz, src.amp, a.key);
+            }
+        }
+        else
+        {
+            addLine (a.hz, a.amp, a.key);
+        }
+    }
+
+    // Births in the newer frame: start the trace at the column where the birth is
+    // already more than halfway across the interval (never before it was measured).
+    if (hi != lo)
+        for (const auto& b : hi->lines)
+        {
+            if (findIn (*lo, b.key) != nullptr || u < 0.5)
+                continue;
+            addLine (b.hz, b.amp, b.key);
+        }
+
+    std::sort (column.lines.begin(), column.lines.end(),
+               [] (const DisplayLine& a, const DisplayLine& b) { return a.hz < b.hz; });
+    buildColumnIndex (column);
+    return column;
+}
+
+// (task 39) Keep the drawn-row test seams in step with the newest column. The engine view
+// (20 Hz) supplies the (channel, slot, birth) order the tests index; the actual row comes
+// from the interpolated column that was just drawn.
+void UiSpectrograph::updateLastDrawn (const DisplayColumn& newest)
+{
+    lastRow.assign (lastView.channels.size(), {});
+    lastHz.assign (lastView.channels.size(), {});
+    for (size_t c = 0; c < lastView.channels.size(); ++c)
+    {
+        const auto& parts = lastView.channels[c].partials;
+        lastRow[c].assign (parts.size(), -1);
+        lastHz[c].assign (parts.size(), 0.0f);
+        for (size_t i = 0; i < parts.size(); ++i)
+        {
+            const uint64_t key = ss::partialKey ((int) c, parts[i].slot, parts[i].birth);
+            auto it = std::lower_bound (newest.byId.begin(), newest.byId.end(), key,
+                                        [] (const IdEntry& e, uint64_t k) { return e.key < k; });
+            if (it == newest.byId.end() || it->key != key)
+                continue;
+            const auto& l = newest.lines[(size_t) it->index];
+            lastHz[c][i] = l.hz;
+            if (l.amp > 1.0e-7f && l.hz > 0.0f)
+                lastRow[c][i] = rowForHz ((double) l.hz);
+        }
+    }
+}
+
 float UiSpectrograph::bandHalfWidthRows (double hz, int height) const
 {
-    // (task 28, item 4) An absolute display bandwidth is wider in log space at
-    // low frequencies: half-width in octaves = 0.5*log2(1 + bw/f), converted
-    // to rows with the axis' rows-per-octave. Clamped so a high line stays
-    // visible and a low band stays readable.
-    const double fMax = topHz (lastView);
-    const double logSpan = std::log (fMax / kFMin);
-    if (logSpan <= 0.0 || hz <= 0.0)
+    // (task 39) Axis-agnostic display bandwidth: evaluate the mapping at hz +/- half
+    // the absolute bandwidth and use the row difference. b = 0 gives the same log
+    // result as the task-28 formula.
+    if (hz <= 0.0 || height <= 1)
         return kHalfWidthMin;
-    const double rowsPerOct = (double) (height - 1) / (logSpan / std::log (2.0));
-    const double halfOct = 0.5 * std::log2 (1.0 + kBandwidthHz / juce::jmax (1.0, hz));
-    return juce::jlimit (kHalfWidthMin, kHalfWidthMax,
-                         (float) (rowsPerOct * halfOct));
+    const float yHi = rowForHzFloat (hz + 0.5 * kBandwidthHz);
+    const float yLo = rowForHzFloat (juce::jmax (kFMin, hz - 0.5 * kBandwidthHz));
+    if (yHi < 0.0f || yLo < 0.0f)
+        return kHalfWidthMin;
+    return juce::jlimit (kHalfWidthMin, kHalfWidthMax, 0.5f * std::abs (yHi - yLo));
 }
 
 float UiSpectrograph::rowForHzFloat (double hz) const
 {
     const int h = juce::jmax (1, trailH > 0 ? trailH : plotBounds.getHeight());
-    const double fMax = topHz (lastView);
-    const double logSpan = std::log (fMax / kFMin);
-    if (logSpan <= 0.0 || hz <= 0.0)
+    if (hz <= 0.0)
         return -1.0f;
-    const double f = juce::jlimit (kFMin, fMax, hz) * std::exp2 (displayBias / 12.0);
-    const double tF = std::log (juce::jlimit (kFMin, fMax, f) / kFMin) / logSpan;
-    return juce::jlimit (0.0f, (float) (h - 1), (1.0f - (float) juce::jlimit (0.0, 1.0, tF))
-                                                * (float) (h - 1));
+    const double fMax = topHz (lastView);
+    const double t = axisNorm (hz, kFMin, fMax, axisBlend);
+    return juce::jlimit (0.0f, (float) (h - 1),
+                         (1.0f - (float) juce::jlimit (0.0, 1.0, t)) * (float) (h - 1));
 }
 
 int UiSpectrograph::rowForHz (double hz) const
@@ -319,9 +479,23 @@ int UiSpectrograph::rowForHz (double hz) const
 
 void UiSpectrograph::fillTrail (const ss::SpectrumView& view)
 {
-    // Only used before the first tick: every column starts from the current
-    // frame (there is no stored history yet).
-    const DisplayColumn column = makeColumn (view);
+    // Only used before the first tick: every column starts from the current frame.
+    // If the hop-rate tap already has frames, use the newest one (the engine view may
+    // lag it by up to 50 ms); otherwise fall back to the view.
+    DisplayColumn column;
+    if (! recentFrames.empty())
+    {
+        lastColumnTime = recentFrames.back().time;
+        lastContentTime = lastColumnTime;
+        column = makeColumnAt (lastColumnTime);
+    }
+    else
+    {
+        lastColumnTime = 0.0;
+        lastContentTime = 0.0;
+        column = makeColumn (view);
+    }
+
     history.clear();
     history.insert (history.begin(), (size_t) juce::jmax (1, trailW), column);
 
@@ -330,16 +504,40 @@ void UiSpectrograph::fillTrail (const ss::SpectrumView& view)
     drawHistoryRange (g, 0, (int) history.size(), trailH);
     trailDirty = false;
     trailValid = true;
+    updateLastDrawn (column);
 }
 
-void UiSpectrograph::scrollAndPush (const ss::SpectrumView& view)
+void UiSpectrograph::scrollAndPush (int steps, double stepContent)
 {
+    // (task 39) Advance the content-time column grid by the actual content span divided
+    // over the nominal columns. Every new column is sampled from the hop-rate frames at
+    // ITS content time, so consecutive columns differ by the true motion instead of
+    // repeating one 20 Hz snapshot.
     if (trailW <= 1 || trailH <= 0)
         return;
+    steps = juce::jlimit (0, juce::jmax (0, trailW), steps);
+    if (steps <= 0)
+        return;
+    if (! (stepContent >= 0.0))
+        stepContent = 0.0;
 
-    const DisplayColumn column = makeColumn (view);
-    const int steps = pendingColumns (1.0 / kDataTickHz);
-    pushColumn (column, steps);
+    for (int k = 0; k < steps; ++k)
+    {
+        lastColumnTime += stepContent;
+        const DisplayColumn column = makeColumnAt (lastColumnTime);
+
+        trail.moveImageSection (0, 0, 1, 0, trailW - 1, trailH);
+        history.push_back (column);
+        while ((int) history.size() > trailW)
+            history.pop_front();
+        ++pushedColumns;
+    }
+
+    const int tail = juce::jmin (steps + 3, trailW);
+    juce::Graphics g (trail);
+    drawHistoryRange (g, trailW - tail, tail, trailH);
+    if (! history.empty())
+        updateLastDrawn (history.back());
 }
 
 void UiSpectrograph::rerenderHistory()

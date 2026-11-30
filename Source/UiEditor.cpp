@@ -51,9 +51,10 @@ SpectralStretchEditor::SpectralStretchEditor (SpectralStretchAudioProcessor& p)
 
     setSize (1120, 640);
     updateReadouts();
-    // (task 35) ONE 60 Hz display timer for the whole editor. The displays
-    // sample the engine at 20 Hz (every third tick) and repaint from their
-    // cached data on every tick.
+    // (task 35/39) ONE 60 Hz display timer for the whole editor. The spectrograph
+    // drains the hop-rate tap and advances its columns every tick; the waveform's
+    // heavier snapshot/envelope copy stays on the 20 Hz data phase. Both repaint
+    // from cached data on every tick.
     startTimerHz (kDisplayTickHz);
 }
 
@@ -178,17 +179,21 @@ void SpectralStretchEditor::updateReadouts()
 
 void SpectralStretchEditor::timerCallback()
 {
-    // (task 35) 60 Hz display tick. Only every third tick touches the engine /
-    // copies the UI history (20 Hz); the rest just repaint the cached displays.
+    // (task 35/39) 60 Hz display tick. The waveform's snapshot/envelope copy runs
+    // at 20 Hz (every third tick); the spectrograph tap and content columns run
+    // every tick. Both paint from cached data on the 60 Hz ticks.
     ++displayTickCount;
     if (++dataPhase >= 3)
     {
         dataPhase = 0;
         ++dataTickCount;
         waveform.sampleData();          // one snapshot copy + envelope rebuild
-        spectrograph.onDisplayDataTick(); // one engine view + trail push
         updateReadouts();
     }
+    // (task 39) The spectrograph runs on every 60 Hz display tick: it drains the
+    // engine's hop-rate partial tap and advances its fixed content-time column grid.
+    // The waveform's heavier snapshot/envelope copy stays on the 20 Hz data phase.
+    spectrograph.onDisplayTick();
     waveform.repaint();
     spectrograph.repaint();
 }

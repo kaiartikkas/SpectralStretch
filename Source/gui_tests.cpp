@@ -2461,16 +2461,16 @@ int main()
 
     auto* tiltUpBtn   = dynamic_cast<juce::Button*> (findControl ("displayTiltUp"));
     auto* tiltDownBtn = dynamic_cast<juce::Button*> (findControl ("displayTiltDown"));
-    auto* biasUpBtn   = dynamic_cast<juce::Button*> (findControl ("displayBiasUp"));
-    auto* biasDownBtn = dynamic_cast<juce::Button*> (findControl ("displayBiasDown"));
+    auto* axisUpBtn   = dynamic_cast<juce::Button*> (findControl ("displayAxisUp"));
+    auto* axisDownBtn = dynamic_cast<juce::Button*> (findControl ("displayAxisDown"));
     auto* speedUpBtn  = dynamic_cast<juce::Button*> (findControl ("displaySpeedUp"));
     auto* speedDownBtn= dynamic_cast<juce::Button*> (findControl ("displaySpeedDown"));
-    check (biasUpBtn != nullptr && biasDownBtn != nullptr
+    check (axisUpBtn != nullptr && axisDownBtn != nullptr
                && speedUpBtn != nullptr && speedDownBtn != nullptr
-               && findControl ("displayBias") != nullptr
+               && findControl ("displayAxis") != nullptr
                && findControl ("displaySpeed") != nullptr,
-           "task28: the spectrograph has frequency-bias and scroll-speed controls "
-           "(displayBias* / displaySpeed*)");
+           "task39: the spectrograph has axis-blend and scroll-speed controls "
+           "(displayAxis* / displaySpeed*)");
 
     auto setTiltTo = [&] (float v)
     {
@@ -2481,12 +2481,12 @@ int main()
             else break;
         }
     };
-    auto setBiasTo = [&] (float v)
+    auto setAxisTo = [&] (float v)
     {
         for (int guard = 0; guard < 32; ++guard)
         {
-            if (spec->getDisplayBias() < v - 0.01f && biasUpBtn != nullptr) biasUpBtn->onClick();
-            else if (spec->getDisplayBias() > v + 0.01f && biasDownBtn != nullptr) biasDownBtn->onClick();
+            if (spec->getAxisBlend() < v - 0.01f && axisUpBtn != nullptr) axisUpBtn->onClick();
+            else if (spec->getAxisBlend() > v + 0.01f && axisDownBtn != nullptr) axisDownBtn->onClick();
             else break;
         }
     };
@@ -2745,7 +2745,7 @@ int main()
     {
         restoreDefaults();
         setTiltTo (0.0f);
-        setBiasTo (0.0f);
+        setAxisTo (0.0f);
         setSpeedTo (1);
         proc.prepareToPlay (kTestSampleRate, kTestBlock);
         processSine (440.0, 1.2, 0.35, 0);
@@ -2792,40 +2792,34 @@ int main()
         setTiltTo (0.0f);
 
         const auto audioBefore = audioParamSignature();
-        const int rowsPerOct = std::abs (octaveRows);
-        setBiasTo (9.0f);
+        const int log1k = markers0[1];
+        setAxisTo (1.0f);
         paintToImage (*spec);
-        int markersB[3];
-        for (int i = 0; i < 3; ++i) markersB[i] = spec->getMarkerRow (i);
-        int contentRowB = -1;
-        juce::Colour contentColB;
-        newestBrightest (contentRowB, contentColB);
+        int markersL[3];
+        for (int i = 0; i < 3; ++i) markersL[i] = spec->getMarkerRow (i);
+        int contentRowL = -1;
+        juce::Colour contentColL;
+        newestBrightest (contentRowL, contentColL);
         const auto audioAfter = audioParamSignature();
-        const int expectedShift = juce::roundToInt (0.75 * (double) rowsPerOct);
-        const int markerShift = markers0[1] - markersB[1];
-        const int contentShift = contentRow0 - contentRowB;
-        std::printf ("info : task28/3b bias +9 st: octave %d rows, expected %d, marker shift %d, "
-                     "content shift %d (row %d -> %d), markers %d/%d/%d -> %d/%d/%d\n",
-                     rowsPerOct, expectedShift, markerShift, contentShift, contentRow0, contentRowB,
-                     markers0[0], markers0[1], markers0[2], markersB[0], markersB[1], markersB[2]);
-        check (std::abs (markerShift - expectedShift) <= 1
-                   && std::abs (contentShift - expectedShift) <= 2,
-               "task28/3b: +9 st bias moves the content and the markers up by the same log-"
-               "frequency step (" + juce::String (contentShift) + " rows, expected "
-                   + juce::String (expectedShift) + ")");
-        check (std::abs ((markers0[0] - markersB[0]) - markerShift) <= 1
-                   && std::abs ((markers0[2] - markersB[2]) - markerShift) <= 1
-                   && markersB[2] >= 0,
-               "task28/3b: every marker moves with the bias (100 Hz and 10 kHz too)");
-        check (maxChannelDifference (contentColB, baseColour) > 10,
-               "task28/3b: the biased content is still rendered (not blanked)");
+        std::printf ("info : task39 axis: log markers %d/%d/%d -> linear %d/%d/%d, "
+                     "content row %d -> %d\n",
+                     markers0[0], markers0[1], markers0[2],
+                     markersL[0], markersL[1], markersL[2], contentRow0, contentRowL);
+        check (std::abs (spec->getAxisBlend() - 1.0f) < 1.0e-6f,
+               "task39: the axis buttons reach the linear endpoint");
+        check (markersL[1] > log1k + 4 && contentRowL > contentRow0 + 4,
+               "task39: the linear axis moves 1 kHz and the content DOWN from the log rows ("
+                   + juce::String (contentRow0) + " -> " + juce::String (contentRowL) + ")");
+        check (markersL[0] != markers0[0] && markersL[1] != markers0[1]
+                   && markersL[2] != markers0[2] && markersL[2] >= 0,
+               "task39: every marker follows the log->linear blend (100 Hz / 1 kHz / 10 kHz)");
+        check (maxChannelDifference (contentColL, baseColour) > 10,
+               "task39: the linear-axis content is still rendered (not blanked)");
         check (sameSignature (audioBefore, audioAfter),
-               "task28/3b: the frequency bias does NOT write any audio parameter");
-        setBiasTo (0.0f);
+               "task39: the axis blend does NOT write any audio parameter");
+        setAxisTo (0.0f);
     }
 
-    //----------------------------------------------------------------------
-    // Item 4: band thickness scales with frequency (fat lows, thin highs).
     {
         auto litRowsForTone = [&] (double hz)
         {
@@ -2837,7 +2831,7 @@ int main()
             return newestColumnRows (top, bottom);
         };
         setTiltTo (0.0f);
-        setBiasTo (0.0f);
+        setAxisTo (0.0f);
         const int low = litRowsForTone (100.0);
         const int high = litRowsForTone (4000.0);
         std::printf ("info : task28/4 0 dB band thickness: 100 Hz %d rows, 4 kHz %d rows\n",
@@ -2854,7 +2848,7 @@ int main()
     {
         restoreDefaults();
         setTiltTo (0.0f);
-        setBiasTo (0.0f);
+        setAxisTo (0.0f);
         setSpeedTo (1);
         proc.prepareToPlay (kTestSampleRate, kTestBlock);
         const int ticks = 50;
@@ -2945,7 +2939,7 @@ int main()
     {
         restoreDefaults();
         setTiltTo (0.0f);
-        setBiasTo (0.0f);
+        setAxisTo (0.0f);
         auto measureLevel = [&] (double amp, juce::Colour& colourOut, int& rowOut)
         {
             proc.prepareToPlay (kTestSampleRate, kTestBlock);
@@ -3009,7 +3003,7 @@ int main()
     {
         restoreDefaults();
         setTiltTo (0.0f);
-        setBiasTo (0.0f);
+        setAxisTo (0.0f);
         setSpeedTo (1);
         editor->setSize (800, 450);            // shorter trail = quicker to fill
         paintToImage (*spec);
@@ -3098,18 +3092,23 @@ int main()
 
         setTiltTo (0.0f);
         paintToImage (*spec);
-        const int rowsPerOct = std::abs (spec->rowForHz (880.0) - spec->rowForHz (440.0));
-        const int expectedShift = juce::roundToInt (0.75 * (double) rowsPerOct);
-        std::printf ("info : task28/3c history %d columns at h %d: bias +9 st expected shift %d rows\n",
-                     W, spec->getTrailHeight(), expectedShift);
-        setBiasTo (9.0f);
+        std::printf ("info : task39 history %d columns at h %d: switching the axis to linear\n",
+                     W, spec->getTrailHeight());
+        setAxisTo (1.0f);
         paintToImage (*spec);
-        compareRows (-expectedShift, 2, "a +9 st frequency-bias change");
+        int axisChanged = 0;
+        for (int x = 0; x < W; ++x)
+            if (before[(size_t) x] >= 0 && columnCentreRow (x) >= 0
+                && columnCentreRow (x) != before[(size_t) x])
+                ++axisChanged;
+        check (axisChanged >= W / 2,
+               "task39: the linear axis re-maps the stored history ("
+                   + juce::String (axisChanged) + "/" + juce::String (W) + " columns moved)");
         check (litCount() >= litBefore,
-               "task28/3c: the bias change keeps the whole history lit ("
+               "task39: the axis change keeps the whole history lit ("
                    + juce::String (litCount()) + " >= " + juce::String (litBefore) + " columns)");
 
-        setBiasTo (0.0f);
+        setAxisTo (0.0f);
         paintToImage (*spec);
         setSpeedTo (0);
         paintToImage (*spec);
@@ -3132,7 +3131,7 @@ int main()
     restoreDefaults();
     editor->setSize (1120, 640);
     setTiltTo (0.0f);
-    setBiasTo (0.0f);
+    setAxisTo (0.0f);
     setSpeedTo (1);
     setValue ("pitch", 0.0f);
     paintToImage (*spec);
@@ -3168,6 +3167,108 @@ int main()
         }
         sweepClock += (double) blocks * (double) kTestBlock / kTestSampleRate;
     };
+
+    //----------------------------------------------------------------------
+    // Item 3d (task 39): at 10x the columns are interpolated from the hop-rate
+    // tap, not ten copies of one 20 Hz snapshot. The old renderer produced runs of
+    // exactly 10 identical columns per 20 Hz tick; the new one must not.
+    {
+        restoreDefaults();
+        setSpeedTo (2);              // 10x
+        setAxisTo (0.0f);
+        setTiltTo (0.0f);
+        editor->setSize (800, 450);
+        proc.prepareToPlay (kTestSampleRate, kTestBlock);
+        spec->clearTrail();
+
+        const int ticks = 30;
+        double vibClock = 0.0;
+        double vibPhase = 0.0;
+        auto processVibratoChunk = [&] (double seconds)
+        {
+            const double twoPi = juce::MathConstants<double>::twoPi;
+            const int blocks = (int) ((seconds * kTestSampleRate) / (double) kTestBlock);
+            juce::AudioBuffer<float> buf (2, kTestBlock);
+            juce::MidiBuffer midi;
+            for (int b = 0; b < blocks; ++b)
+            {
+                for (int i = 0; i < kTestBlock; ++i)
+                {
+                    const double t = vibClock + (double) i / kTestSampleRate;
+                    const double hz = 440.0 * std::exp2 ((6.0 / 12.0)
+                        * std::sin (twoPi * 2.0 * t));
+                    const float s = 0.35f * (float) std::sin (vibPhase);
+                    vibPhase += twoPi * hz / kTestSampleRate;
+                    buf.setSample (0, i, s);
+                    buf.setSample (1, i, s);
+                }
+                vibPhase = std::fmod (vibPhase, twoPi);
+                proc.processBlock (buf, midi);
+            }
+            vibClock += (double) blocks * (double) kTestBlock / kTestSampleRate;
+        };
+        for (int i = 0; i < ticks; ++i)
+        {
+            processVibratoChunk (0.05);
+            spec->advanceTrail();
+        }
+
+        const auto& img = spec->getTrailImage();
+        const auto base = juce::Colour (0xff0a0710);
+        std::vector<int> rows;
+        const int firstX = juce::jmax (0, img.getWidth() - 80);
+        for (int x = firstX; x < img.getWidth(); ++x)
+        {
+            int best = -1;
+            float bestLum = -1.0f;
+            for (int y = 0; y < img.getHeight(); ++y)
+            {
+                const auto p = img.getPixelAt (x, y);
+                if (maxChannelDifference (p, base) <= 2)
+                    continue;
+                const float lum = p.getPerceivedBrightness();
+                if (lum > bestLum) { bestLum = lum; best = y; }
+            }
+            rows.push_back (best);
+        }
+        int maxRun = 0, run = 0, prev = -2;
+        for (int r : rows)
+        {
+            run = (r >= 0 && r == prev) ? run + 1 : 1;
+            maxRun = juce::jmax (maxRun, run);
+            prev = r;
+        }
+        std::printf ("info : task39 10x columns: %d sampled, %d distinct rows, max identical run %d\n",
+                     (int) rows.size(), (int) std::count_if (rows.begin(), rows.end(),
+                         [] (int r) { return r >= 0; }), maxRun);
+        check (maxRun < 10,
+               "task39: at 10x the hop-rate columns are distinct (max identical run "
+                   + juce::String (maxRun) + " < 10; the old duplicate stamp was exactly 10)");
+
+        setSpeedTo (2);
+        const double content10 = spec->getContentSeconds();
+        const double wall10 = spec->getTrailSeconds();
+        setSpeedTo (1);
+        const double content2 = spec->getContentSeconds();
+        const double wall2 = spec->getTrailSeconds();
+        setSpeedTo (0);
+        const double content025 = spec->getContentSeconds();
+        const double wall025 = spec->getTrailSeconds();
+        check (std::abs (content10 - content2) < 1.0e-9
+                   && std::abs (content10 - content025) < 1.0e-9,
+               "task39: the content-time span is constant across 0.25x / 2x / 10x ("
+                   + juce::String (content10, 2) + " s)");
+        check (wall10 < wall2 && wall2 < wall025,
+               "task39: the wall-clock span shrinks as the scroll speed rises ("
+                   + juce::String (wall10, 2) + " < " + juce::String (wall2, 2)
+                   + " < " + juce::String (wall025, 2) + " s)");
+
+        setValue ("pitch", 0.0f);
+        setSpeedTo (1);
+        editor->setSize (1120, 640);
+        restoreDefaults();
+    }
+
 
     // A column's lit interval and the number of separate lit runs in it.
     auto columnProfile = [&] (int x, int& top, int& bottom, int& runs)
@@ -3511,7 +3612,7 @@ int main()
         restoreDefaults();
         editor->setSize (1120, 640);
         setTiltTo (0.0f);
-        setBiasTo (0.0f);
+        setAxisTo (0.0f);
         setSpeedTo (1);
         setInterpTo (1);
         paintToImage (*spec);
@@ -3771,7 +3872,7 @@ int main()
         restoreDefaults();
         editor->setSize (1120, 640);
         setTiltTo (0.0f);
-        setBiasTo (0.0f);
+        setAxisTo (0.0f);
         setSpeedTo (1);
         setInterpTo (1);
         proc.prepareToPlay (kTestSampleRate, kTestBlock);
@@ -4229,7 +4330,7 @@ int main()
         editor->setSize (1120, 640);
         restoreDefaults();
         setTiltTo (0.0f);
-        setBiasTo (0.0f);
+        setAxisTo (0.0f);
         setSpeedTo (1);
         const int fillTicks = spec->getTrailWidth() / 2 + 2;
 
@@ -4276,25 +4377,26 @@ int main()
             writeSnapshot ("editor_1120x640_0db.png", img);
         }
 
-        // (c) A +9 st display frequency bias: content and markers move together.
+        // (c) A linear-axis snapshot: content and markers move with the axis blend.
         restoreDefaults();
-        setBiasTo (0.0f);
+        setAxisTo (0.0f);
         proc.prepareToPlay (kTestSampleRate, kTestBlock);
         processSine (440.0, 1.2, 0.35, 0);
         for (int i = 0; i < fillTicks; ++i) spec->advanceTrail();
         paintToImage (*spec);
         const int markerBefore = spec->getMarkerRow (1);
-        setBiasTo (9.0f);
+        setAxisTo (1.0f);
         paintToImage (*spec);
-        check (std::abs (spec->getDisplayBias() - 9.0f) < 1.0e-6f && spec->getMarkerRow (1) < markerBefore,
-               "snapshot: the bias snapshot has a non-zero frequency bias (+9 st) with the "
-               "1 kHz marker moved up (" + juce::String (markerBefore) + " -> "
+        check (std::abs (spec->getAxisBlend() - 1.0f) < 1.0e-6f
+                   && spec->getMarkerRow (1) > markerBefore,
+               "snapshot: the axis snapshot is fully linear with the 1 kHz marker moved down ("
+                   + juce::String (markerBefore) + " -> "
                    + juce::String (spec->getMarkerRow (1)) + " px)");
         {
             const auto img = renderToImage (*editor, 1120, 640);
             writeSnapshot ("editor_1120x640_bias.png", img);
         }
-        setBiasTo (0.0f);
+        setAxisTo (0.0f);
         restoreDefaults();
     }
 
@@ -4328,7 +4430,7 @@ int main()
             restoreDefaults();
             setInterpTo (1);
             setTiltTo (0.0f);
-            setBiasTo (0.0f);
+            setAxisTo (0.0f);
             setSpeedTo (1);
             paintToImage (*spec);                       // allocate the trail at this size
             const int ticks = spec->getTrailWidth() / 2 + 2;

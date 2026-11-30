@@ -6,7 +6,7 @@
 #include <cmath>
 
 // (task 36) Control/host half of UiSpectrograph: constructor and child controls,
-// resized layout, the 20 Hz data tick, the display-only nudge buttons/labels,
+// resized layout, the 60 Hz display tick, the display-only nudge buttons/labels,
 // the 60 Hz paint and the read-only test getters. The trail data lives in
 // UiSpectroTrail.cpp and the per-column trace drawing in UiSpectroTrailDraw.cpp;
 // the class, its component IDs and the task-38 renderer are unchanged.
@@ -17,8 +17,6 @@ namespace
 {
     constexpr float kTiltStep = 3.0f;     // dB/oct per button click
     constexpr float kTiltLimit = 12.0f;
-    constexpr float kBiasStep = 3.0f;     // semitones per button click
-    constexpr float kBiasLimit = 24.0f;
 }
 
 UiSpectrograph::UiSpectrograph (SpectralStretchAudioProcessor& p)
@@ -48,26 +46,26 @@ UiSpectrograph::UiSpectrograph (SpectralStretchAudioProcessor& p)
     addAndMakeVisible (tiltLabel);
     updateTiltLabel();
 
-    biasDown.setComponentID ("displayBiasDown");
-    biasDown.setButtonText ("-");
-    biasDown.setTooltip ("Display frequency bias down (3 st); display only, no audio change.");
-    biasDown.onClick = [this] { nudgeBias (-kBiasStep); };
-    addAndMakeVisible (biasDown);
+    axisDown.setComponentID ("displayAxisDown");
+    axisDown.setButtonText ("-");
+    axisDown.setTooltip ("Frequency axis toward LOG (display only, no audio change).");
+    axisDown.onClick = [this] { nudgeAxis (-kAxisStep); };
+    addAndMakeVisible (axisDown);
 
-    biasUp.setComponentID ("displayBiasUp");
-    biasUp.setButtonText ("+");
-    biasUp.setTooltip ("Display frequency bias up (3 st); display only, no audio change.");
-    biasUp.onClick = [this] { nudgeBias (kBiasStep); };
-    addAndMakeVisible (biasUp);
+    axisUp.setComponentID ("displayAxisUp");
+    axisUp.setButtonText ("+");
+    axisUp.setTooltip ("Frequency axis toward LINEAR (display only, no audio change).");
+    axisUp.onClick = [this] { nudgeAxis (kAxisStep); };
+    addAndMakeVisible (axisUp);
 
-    biasLabel.setComponentID ("displayBias");
-    biasLabel.setJustificationType (juce::Justification::centredRight);
-    biasLabel.setFont (juce::Font (juce::FontOptions (9.0f)));
-    biasLabel.setColour (juce::Label::textColourId, UiTheme::muted);
-    biasLabel.setTooltip ("Display frequency axis bias in semitones (display only).");
-    biasLabel.setInterceptsMouseClicks (false, false);
-    addAndMakeVisible (biasLabel);
-    updateBiasLabel();
+    axisLabel.setComponentID ("displayAxis");
+    axisLabel.setJustificationType (juce::Justification::centredRight);
+    axisLabel.setFont (juce::Font (juce::FontOptions (9.0f)));
+    axisLabel.setColour (juce::Label::textColourId, UiTheme::muted);
+    axisLabel.setTooltip ("Frequency axis blend: LOG at 0%, LINEAR at 100% (display only).");
+    axisLabel.setInterceptsMouseClicks (false, false);
+    addAndMakeVisible (axisLabel);
+    updateAxisLabel();
 
     speedDown.setComponentID ("displaySpeedDown");
     speedDown.setButtonText ("-");
@@ -90,8 +88,8 @@ UiSpectrograph::UiSpectrograph (SpectralStretchAudioProcessor& p)
     addAndMakeVisible (speedLabel);
     updateSpeedLabel();
 
-    // (task 35) No per-component timer: the editor's 60 Hz display tick calls
-    // onDisplayDataTick() at 20 Hz and repaints this view at 60 Hz.
+    // (task 39) No per-component timer: the editor's 60 Hz tick calls onDisplayTick()
+    // and repaints this view; the tap drain and column advance are 60 Hz too.
 }
 
 UiSpectrograph::~UiSpectrograph() = default;
@@ -115,7 +113,7 @@ void UiSpectrograph::resized()
         label.setBounds (row);
     };
     layoutRow (tiltDown, tiltLabel, tiltUp);
-    layoutRow (biasDown, biasLabel, biasUp);
+    layoutRow (axisDown, axisLabel, axisUp);
     layoutRow (speedDown, speedLabel, speedUp);
 
     plotBounds = calculatePlotBounds();
@@ -123,23 +121,70 @@ void UiSpectrograph::resized()
     repaint();
 }
 
-void UiSpectrograph::onDisplayDataTick()
+void UiSpectrograph::onDisplayTick()
 {
-    // (task 35) Called by the editor's 60 Hz timer at 20 Hz: one engine view
-    // read + scroll/push. The 60 Hz paints in between draw the cached trail.
-    advanceTrail();
+    // (task 39) Called by the editor's 60 Hz timer every tick. The spectrograph
+    // advances its fixed content-time column grid by 1/60 s; the engine's hop-rate
+    // partial tap supplies the data, so the 10x trace is not a duplicated 20 Hz stamp.
+    advanceTrail (1.0 / 60.0);
 }
 
-void UiSpectrograph::advanceTrail()
+void UiSpectrograph::advanceTrail (double dtSeconds)
 {
-    lastView = proc.getEngineSpectrumView();
     syntheticHead = false;
-    syncTraceInterpolation();
     ensureTrail();
-    if (trailValid)
-        scrollAndPush (lastView);
-    else
+
+    // Drain only the new hop-rate frames every tick; the copy is small (the engine
+    // publishes at ~250 Hz and the audio thread holds the same lock while writing).
+    const bool epochChanged = proc.collectPartialFrames (frameScratch);
+    if (epochChanged)
+    {
+        // Prepare / FFT change restarts the engine. Drop the stored traces so a
+        // reused identity can never bridge across the change.
+        if (trailValid && trailW > 0)
+        {
+            history.assign ((size_t) trailW, DisplayColumn {});
+            juce::Graphics g (trail);
+            g.fillAll (trailBase());
+        }
+        recentFrames.clear();
+        lastColumnTime = 0.0;
+        lastContentTime = 0.0;
+        trailValid = false;
+    }
+    appendRecentFrames (frameScratch);
+
+    // The engine view is still needed for the sample rate / axis top / test seams, but
+    // it is a full partial+noise copy: keep it at 20 Hz, not on every 60 Hz tick.
+    if (lastView.sampleRate <= 0.0 || (++lastViewPhase % 3) == 0)
+        lastView = proc.getEngineSpectrumView();
+
+    syncTraceInterpolation();
+
+    if (! trailValid)
+    {
         fillTrail (lastView);
+        return;
+    }
+
+    const int steps = pendingColumns (dtSeconds);
+    if (steps > 0)
+    {
+        // (task 39) Distribute the ACTUAL content advance over the nominal number of
+        // columns. When the playhead is clamped at the write head (a live input at 2x/10x)
+        // this stops the display outrunning the data and repeating one snapshot; when the
+        // playhead is racing through buffered history the same rule samples every hop-rate
+        // frame at the right sub-column position.
+        const double contentNow = recentFrames.empty() ? lastContentTime
+                                                       : recentFrames.back().time;
+        double span = contentNow - lastContentTime;
+        if (! (span > 0.0))
+            span = 0.0;
+        scrollAndPush (steps, span / (double) steps);
+        lastContentTime = contentNow;
+    }
+    else if (! history.empty())
+        updateLastDrawn (history.back());   // keep the drawn-row test seam current
 }
 
 void UiSpectrograph::updateTiltLabel()
@@ -150,12 +195,14 @@ void UiSpectrograph::updateTiltLabel()
     tiltLabel.setText (s, juce::dontSendNotification);
 }
 
-void UiSpectrograph::updateBiasLabel()
+void UiSpectrograph::updateAxisLabel()
 {
+    const int pct = juce::roundToInt (axisBlend * 100.0f);
     juce::String s;
-    if (displayBias > 0.0f) s << "+";
-    s << juce::String ((int) displayBias) << " st";
-    biasLabel.setText (s, juce::dontSendNotification);
+    if (pct <= 0)        s = "LOG";
+    else if (pct >= 100) s = "LINEAR";
+    else                 s = juce::String (pct) + "% LIN";
+    axisLabel.setText (s, juce::dontSendNotification);
 }
 
 void UiSpectrograph::updateSpeedLabel()
@@ -181,11 +228,11 @@ void UiSpectrograph::nudgeTilt (float delta)
     repaint();
 }
 
-void UiSpectrograph::nudgeBias (float delta)
+void UiSpectrograph::nudgeAxis (float delta)
 {
-    displayBias = juce::jlimit (-kBiasLimit, kBiasLimit, displayBias + delta);
-    updateBiasLabel();
-    trailDirty = true;   // the stored columns move as a block; no refill
+    axisBlend = juce::jlimit (0.0f, 1.0f, axisBlend + delta);
+    updateAxisLabel();
+    trailDirty = true;   // the stored columns are re-mapped onto the new axis; no refill
     repaint();
 }
 
@@ -197,14 +244,15 @@ void UiSpectrograph::nudgeSpeed (int delta)
     speedMode = next;
     columnCarry = 0.0;   // the new mode starts from a whole column
     updateSpeedLabel();
-    trailDirty = true;   // re-render the stored history (it is unchanged)
+    // (task 39) The image column grid is fixed in content time, so a speed change
+    // does NOT remap or invalidate the stored history. Only the wall rate changes.
     repaint();
 }
 
 void UiSpectrograph::syncTraceInterpolation()
 {
     // (task 32) Read the engine's interpolation choice (display only). A
-    // change re-renders the stored history, exactly like tilt/bias/speed.
+    // change re-renders the stored history, exactly like tilt/axis/speed.
     const int mode = proc.getInterpolationModeIndex();
     if (mode == traceInterp)
         return;
@@ -224,44 +272,37 @@ void UiSpectrograph::paint (juce::Graphics& g)
     g.setColour (UiTheme::line);
     g.drawRect (r, 1);
 
-    if (getPeer() == nullptr || ! trailValid)
+    // Headless/direct paint (the GUI tests): there is no timer, so refresh the newest
+    // column from the current hop-rate data here. On screen the 60 Hz tick owns this.
+    if (getPeer() == nullptr)
     {
-        // Headless/direct paint (no ComponentPeer) — the GUI tests — keeps the
-        // exact old live-head refresh so tests that advance the engine without
-        // a column push (0.25x stress) or switch a display mode still see the
-        // current state. The running on-screen editor never takes this path
-        // (the 20 Hz data tick owns the engine read and the column push).
-        lastView = proc.getEngineSpectrumView();
-        syncTraceInterpolation();
         if (! trailValid)
-            fillTrail (lastView);
-        else if (trailDirty)
-            rerenderHistory();
-        else
         {
-            // Keep the newest column live (also makes a tick visible without a
-            // running timer) and keep its stored data current for a later re-render.
+            advanceTrail (0.0);
+        }
+        else if (! syntheticHead && ! history.empty())
+        {
+            // Tests read the engine view and the drawn mapping together; keep the
+            // headless head in step with that same view. The on-screen 60 Hz path
+            // uses the hop-rate frames/interpolation instead.
+            lastView = proc.getEngineSpectrumView();
             const DisplayColumn column = makeColumn (lastView);
-            if (! history.empty() && ! syntheticHead)
+            if (! recentFrames.empty())
             {
-                history.back() = column;
-                // Redraw the head and the two columns before it: their outgoing
-                // connectors follow the refreshed head data (task 32, next/next2).
-                const int tail = juce::jmin (3, (int) history.size());
-                juce::Graphics tg (trail);
-                drawHistoryRange (tg, (int) history.size() - tail, tail, trailH);
+                lastColumnTime = recentFrames.back().time;
+                lastContentTime = lastColumnTime;
             }
+            history.back() = column;
+            const int tail = juce::jmin (3, (int) history.size());
+            juce::Graphics tg (trail);
+            drawHistoryRange (tg, (int) history.size() - tail, tail, trailH);
+            updateLastDrawn (column);
         }
     }
-    else
-    {
-        // On screen: the 20 Hz data tick already read the engine and pushed the
-        // newest column; a 60 Hz paint only draws the cached trail (or re-renders
-        // the stored history after a display-parameter change).
-        syncTraceInterpolation();
-        if (trailDirty)
-            rerenderHistory();
-    }
+
+    syncTraceInterpolation();
+    if (trailDirty)
+        rerenderHistory();
 
     const auto plot = plotBounds;
     if (plot.getWidth() <= 1 || plot.getHeight() <= 1)
@@ -272,17 +313,14 @@ void UiSpectrograph::paint (juce::Graphics& g)
     g.drawImage (trail, plot.getX(), plot.getY(), plot.getWidth(), plot.getHeight(),
                  0, 0, trailW, trailH);
 
-    // Log-frequency grid: 100 Hz / 1 kHz / 10 kHz. These are frequency labels:
-    // the GAIN tilt never moves them; the display frequency BIAS moves them
-    // together with the content (they show where that frequency is displayed).
+    // Frequency grid: 100 Hz / 1 kHz / 10 kHz. These are frequency labels: the gain
+    // tilt never moves them; the log/linear axis blend remaps them with the content.
     const double fMax = topHz (lastView);
-    const double logSpan = std::log (fMax / kFMin);
-    const double biasOct = (double) displayBias / 12.0;
     const double labels[3] = { 100.0, 1000.0, 10000.0 };
     g.setFont (juce::Font (juce::FontOptions (8.0f)));
     for (int i = 0; i < 3; ++i)
     {
-        const double tF = (std::log (labels[i]) + biasOct * std::log (2.0) - std::log (kFMin)) / logSpan;
+        const double tF = axisNorm (labels[i], kFMin, fMax, axisBlend);
         const int y = plot.getBottom() - 1 - juce::roundToInt (tF * (double) (plot.getHeight() - 1));
         markerRows[i] = (tF >= 0.0 && tF <= 1.0) ? y - plot.getY() : -1;
         if (markerRows[i] < 0 || y < plot.getY() || y >= plot.getBottom())

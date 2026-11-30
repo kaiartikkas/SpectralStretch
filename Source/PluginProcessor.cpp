@@ -398,6 +398,8 @@ void SpectralStretchAudioProcessor::prepareToPlay (double sampleRate, int)
     {
         juce::ScopedLock lock (engineLock);
         engine.prepare (sampleRate, preparedChannels, fftSize, kEngineMaxZoneSeconds);
+        partialFrameCursor = 0;
+        partialEpochSeen = 0;
     }
     appliedFftIndex = juce::jlimit (0, kFftChoiceCount - 1, fftIndex);
     setLatencySamples (engine.getLatencySamples());
@@ -790,6 +792,25 @@ ss::SpectrumView SpectralStretchAudioProcessor::getEngineSpectrumView() const
     ss::SpectrumView v = engine.takeSpectrumView();
     engine.extendWithPlayhead (v, 0);
     return v;
+}
+
+bool SpectralStretchAudioProcessor::collectPartialFrames (std::vector<ss::PartialLineView>& out)
+{
+    // (task 39) Read-only hop-rate tap drain. The audio thread holds engineLock
+    // for the whole render block, so this copy never races the ring writer.
+    out.clear();
+    juce::ScopedLock lock (engineLock);
+
+    bool reset = false;
+    const uint64_t epoch = engine.getPartialEpoch();
+    if (epoch != partialEpochSeen)
+    {
+        partialEpochSeen = epoch;
+        partialFrameCursor = 0;
+        reset = true;
+    }
+    engine.drainPartialFrames (partialFrameCursor, out);
+    return reset;
 }
 
 ss::WaveSnapshot SpectralStretchAudioProcessor::getWaveformSnapshot() const

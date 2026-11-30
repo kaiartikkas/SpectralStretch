@@ -34,12 +34,16 @@
 > Defaults are unchanged except that a sub-20 Hz tone that used to be invisible is now
 > reconstructed (§3 step 4c, §9). **Task 35** is a display-only frame-rate/playhead task:
 > the editor now runs **one 60 Hz display timer** (the displays repaint at 60 Hz from
-> cached data and sample the engine at **20 Hz**, every third tick), the waveform envelope
-> is cached so `paint()` never rebuilds it on an unchanged snapshot, the spectrograph
-> scroll stays a **columns/second** rate (`20·speed`) so 0.25x/2x/10x keep their time
-> spans, and the playhead is **always white** (the old black-on-bright contrast decision
-> is gone). No audio DSP or parameter changed; the golden baseline is unchanged
-> (§4b, §9). The frozen specfreeze5
+> cached data; the waveform samples the engine at **20 Hz**, every third tick, while the
+> spectrograph drains its hop-rate tap on every tick), the waveform envelope is cached so
+> `paint()` never rebuilds it on an unchanged snapshot, the spectrograph scroll stays a
+> **columns/second** rate (`20·speed`), and the playhead is **always white**. No audio DSP
+> or parameter changed; the golden baseline is unchanged (§4b, §9). **Task 39** is the
+> display-only spectrograph rework: a read-only ~250 Hz partial-frame tap at the existing
+> analysis hop, content-time columns interpolated from that tap (no more ten copies of one
+> 20 Hz snapshot at 10x), and a continuous **LOG..LINEAR** axis blend replacing the old
+> semitone frequency offset. No audio DSP or parameter changed; the golden baseline is
+> unchanged (§4b, §9). The frozen specfreeze5
 > custom UI (`Source/Ui*.*`) remains reference only (Appendix §5). The engine sections below
 > are authoritative.
 >
@@ -58,9 +62,10 @@
 > 30 host transport follow / FREE RUN (§4c), 31 three dial tiers + pre-alpha, 32/38
 > spectrograph traces, **33 low-frequency support** (5 Hz scan cut + dedicated sub-cut path +
 > 5 Hz display floor), **34 help mode**, **35 GUI frame rate + white playhead** (one 60 Hz
-> display tick, 20 Hz data, cached waveform envelope, columns/second scroll unchanged),
+> display tick, waveform 20 Hz data, cached envelope, columns/second scroll),
 > **36 code review** (warnings/float-equal audit/stale-code cull/module split/doc audit),
-> **37 flat sine limiter** (one global makeup, true per-partial ceiling);
+> **37 flat sine limiter** (one global makeup, true per-partial ceiling),
+> **39 spectrograph v2** (hop-rate partial tap + content-time interpolation + LOG..LINEAR axis);
 > **withdrawn** — 04 partial FM;
 > **dropped** — 06 noise shimmer, 09 stereo unison. The two series are independent: the fork's
 > **task 01 (sine limiter strength)** is not the specfreeze5-era **task 01 (UI blank)**.
@@ -136,13 +141,13 @@ are the test tools):
 | `UiGroupCard.{h,cpp}` | (task 21) one functional-group card | bordered panel + header strip (`<groupID>_header`), hero tick, children = that group's controls |
 | `UiHelpText.h` | (task 34) musician help map | header-only ASCII one-to-two-sentence text per APVTS parameter ID (`UiHelpText::forParameter`); display metadata only |
 | `UiHelp.{h,cpp}` | (task 34) help-mode components | `UiHelpOverlay` (ID `helpOverlay`, mouse-transparent 2 px magenta rings) and `UiHelpPanel` (ID `helpDialog`, nearby non-interactive title + wrapped text) |
-| `UiEditor.{h,cpp}` | (task 18/19/20/21/34/35) the real editor | horizontal header + waveform + spectrograph + fixed `dial_zone` container; one bound control per APVTS parameter (`setComponentID(paramID)`), tooltips, readouts, paint; task 34 adds the header `HELP` (`helpMode`) toggle and the overlay/dialog children; task 35 owns the single **60 Hz** display timer (20 Hz data phase: `waveform.sampleData()` + `spectrograph.onDisplayDataTick()`, 60 Hz repaint) |
+| `UiEditor.{h,cpp}` | (task 18/19/20/21/34/35) the real editor | horizontal header + waveform + spectrograph + fixed `dial_zone` container; one bound control per APVTS parameter (`setComponentID(paramID)`), tooltips, readouts, paint; task 34 adds the header `HELP` (`helpMode`) toggle and the overlay/dialog children; task 35 owns the single **60 Hz** display timer (waveform `sampleData()` at 20 Hz; spectrograph `onDisplayTick()` at 60 Hz) |
 | `UiEditorLayout.cpp` | (task 21, help button task 34) dial-zone packing | 658x305 fixed zone from the 800x450 baseline; four card columns, content-sized cards, dials fixed at 96/62/48 (three tiers, task 31); displays absorb all extra window space; HELP sits at the right of the header and the overlay tracks the editor bounds |
 | `UiEditorHelp.cpp` | (task 34) help-mode behaviour | mode state, hover hit-testing, highlight-ring refresh, nearby dialog placement (above/below/left/right inside the dial zone, never over the hovered cell), tooltip suppression, mouse-exit/click dismissal |
 | `UiHistory.h` | (task 22; follow copy task 27) UI-only waveform history, lock-free | 4096-bucket min/max envelope over the engine's 30 s horizon + 4096-sample high-resolution recent rings; task 27 adds `followStart` / `followMono`, a ~2048-sample read-only copy of the engine's real history around the playhead (filled by `SpectralEngine::copyHistoryAt`) that the Follow window draws A from; audio thread is the only writer, every value is a relaxed/acquire-release `std::atomic` (no audio-thread lock); `getSnapshot` copies for the message thread |
 | `UiWaveform.{h,cpp}`, `UiWaveformEnvelope.cpp` | (task 22, reworked 24, 27, 35) input history + playhead + A/B + Follow | whole used buffer mapped to width (no zoom), one fixed **10 ms** `followPlayhead` window, buffer-relative readout `t <pos> s / <30 s>`, `showWet` A/B overlay drawn as one antialiased envelope in four opaque colours (dry A / wet B / a real 50/50 mixed overlap / an **always-white** playhead), a solid 2-px outline + 2-px minimum band (task 27), a quantised whole-column full-buffer scroll (task 27), faint ASCII `WARMING UP` until the 30 s history is full; **(task 35)** the editor's 20 Hz data tick (`sampleData()`) copies the snapshot and rebuilds the columns, while 60 Hz `paint()` draws the cache (no recompute on an unchanged snapshot; headless paints use the cheap `getUiDataRevision()` only). `UiWaveformEnvelope.cpp` holds the sub-column envelope sampling, the dry/wet/overlap split and the filled/stroked envelope Paths |
-| `UiSpectrograph.{h,cpp}`, `UiSpectroTrail.cpp`, `UiSpectroTrailDraw.cpp`, `UiSpectroTrace.h` | (task 22, reworked 24, 28, 32, 33, 35 and 38; split by task 36) colour spectrogram strip | rolling trail with **per-column display data** (frequency + pre-tilt level + read-only partial identity) so display changes re-render the stored history; **scroll modes 0.25x / 2x / 10x (default 2x)** with a fractional columns/second accumulator fed by the 20 Hz data tick (`onDisplayDataTick()`), repainting at 60 Hz from the cached trail; width resizes copy columns 1:1 (nearest) and height resizes re-render from the data (no bilinear blur); **absolute-bandwidth band** as a float-coordinate antialiased `juce::Path` (2 px full-level core + soft glow, fat lows, thin highs); **(task 32/38)** every column is joined to its neighbours by a real interpolated path between the **same partial identity** (channel + bank slot + birth generation) whose shape follows the engine's `interpolationMode`: Linear straight / Cubic Catmull-Rom / Off (stepped, hold only) — a birth/death has no neighbour line, so no vertical bar is ever drawn; level map **black -90 dB / magenta -45 dB / white 0 dB**; display-only `displayTilt` (±12 dB/oct), `displayBias` (±24 st) and `displaySpeed` (0.25x/2x/10x) controls; never writes an audio parameter. **(task 36)** one class in three cohesive TUs: `UiSpectrograph.cpp` (control/host: ctor, layout, 20 Hz tick, nudges, 60 Hz paint, getters), `UiSpectroTrail.cpp` (trail data/history/scroll/test seams/mapping), `UiSpectroTrailDraw.cpp` (task-38 column/trace drawing), with the display constants/colour/mapping primitives in the internal `UiSpectroTrace.h` |
-| `gui_tests.cpp` | (task 18/19/20/21/22/24/27/28/30/32/33/34/35/38) headless GUI contract | editor/params/types/combo-sync/tooltips/hierarchy/arcs/hero style/units/displays/**groups + containment**/geometry/no-zoom/ASCII + **spectrograph colour + display-tilt pixels (audio param unchanged) + waveform warming/playhead/follow-centre/A-B blend** + **task 24 items 1–12** (FFT-change envelope/A+B, sub-column continuity, 10 ms window, clamped readout vs drawn playhead, always-white playhead (task 35), lag-0 A/B alignment + injected mis-tag, four colours, trail history across resizes + width cap, continuous partial line, mono image, `renderFreq` octave, vibrato trace correlation) + **task 27 items 1–3** (mid-history Follow A from the engine copy + its amplitude at readPos, dense-Follow filled band / >= 2 px thickness, quantised monotone full-buffer scroll with zero translation residual) + **task 28 items 1–3c, 4–6** (crisp resize marker + data re-render, scroll speed modes (task 38: 0.25x/2x/10x)/default 2x/no audio write, fixed markers under tilt + bias moving content and markers, history preserved on tilt/bias/speed, frequency-scaled band thickness, gap-free vibrato, 0 dB white / -45 dB magenta / floor black level map) + **task 30 transport follow** (mock `AudioPlayHead`: default false, start/locate snap, pause fade, restart, FREE RUN ignores events, null playhead free-runs) + **task 32 trace continuity** (20 Hz -> 20 kHz / 1 Hz vibrato sweep gap-free and following `renderFreq`; static-tone thin 1-2 px core inside a glow; Linear/Cubic/Off connection shapes differ and Off is stepped; the mode is read from the APVTS without writing it; 40 Hz reach and the then-20 Hz floor; **task 33** 5 Hz floor and a steady 10 Hz trace) + **task 38 trace fidelity/speeds** (static tone sub-pixel centroid, slow-sine row error / movement, identity-based birth/death has no vertical bar, same identity stays connected, engine `slot`+birth identity stable and a reused slot gets a new generation; stress gap-free and following `renderFreq` at 0.25x/2x/10x; exactly three speed modes, 8x / 1/5 time spans, fractional columns/second accumulator, no audio write) + **task 34 help mode** (header `helpMode` toggle exists/default off/not an APVTS parameter; no APVTS value changes; all 30 bound controls report the highlight; hovering Speed/Pitch/Cutoff/Mix/Seed shows a visible dialog with the map text inside the editor, beside and never over the control; mouse exit, click-elsewhere and mode-off dismiss it; normal mode has no highlight/dialog and restores the standard tooltip) + **task 35 frame rate/playhead** (one 60 Hz editor timer and no per-component timers; measured 55-65 Hz display, ~20 Hz data and ~40 columns/s at default 2x; waveform envelope rebuild counter unchanged on an unchanged repaint and incremented on new data; editor paint average < 8 ms/frame; spectrograph spans still `trailW/(20*speed)`; white playhead over both a bright fill and a quiet trace at 800x450 / 1120x640 / 1600x900) + advisory PNG snapshots (incl. a 1120x640 overlay, mid-history Follow, vibrato, 0 dB tone, frequency bias, task 32's stress/tone/low strips, task 38's stress at 0.25x/10x plus birth/death at 800x450 / 1120x640 / 1600x900, and task 34's help mode with Speed hovered at 800x450 / 1120x640) |
+| `UiSpectrograph.{h,cpp}`, `UiSpectroTrail.cpp`, `UiSpectroTrailDraw.cpp`, `UiSpectroTrace.h` | (task 22, reworked 24, 28, 32, 33, 35, 38 and 39; split by task 36) colour spectrogram strip | rolling trail with **per-column display data** (frequency + pre-tilt level + read-only partial identity) so display changes re-render the stored history; **scroll modes 0.25x / 2x / 10x (default 2x)** with a fractional columns/second accumulator fed by the 60 Hz display tick (`onDisplayTick()`) from the engine hop-rate tap, repainting the cached trail; width resizes copy columns 1:1 (nearest) and height resizes re-render from the data (no bilinear blur); **absolute-bandwidth band** as a float-coordinate antialiased `juce::Path` (2 px full-level core + soft glow, fat lows, thin highs); **(task 32/38)** every column is joined to its neighbours by a real interpolated path between the **same partial identity** (channel + bank slot + birth generation) whose shape follows the engine's `interpolationMode`: Linear straight / Cubic Catmull-Rom / Off (stepped, hold only) — a birth/death has no neighbour line, so no vertical bar is ever drawn; level map **black -90 dB / magenta -45 dB / white 0 dB**; display-only `displayTilt` (±12 dB/oct), `displayAxis` (LOG..LINEAR blend) and `displaySpeed` (0.25x/2x/10x) controls; never writes an audio parameter. **(task 36)** one class in three cohesive TUs: `UiSpectrograph.cpp` (control/host: ctor, layout, 60 Hz tick, nudges, paint, getters), `UiSpectroTrail.cpp` (trail data/history/scroll/test seams/mapping), `UiSpectroTrailDraw.cpp` (task-38 column/trace drawing), with the display constants/colour/mapping primitives in the internal `UiSpectroTrace.h` |
+| `gui_tests.cpp` | (task 18/19/20/21/22/24/27/28/30/32/33/34/35/38) headless GUI contract | editor/params/types/combo-sync/tooltips/hierarchy/arcs/hero style/units/displays/**groups + containment**/geometry/no-zoom/ASCII + **spectrograph colour + display-tilt pixels (audio param unchanged) + waveform warming/playhead/follow-centre/A-B blend** + **task 24 items 1–12** (FFT-change envelope/A+B, sub-column continuity, 10 ms window, clamped readout vs drawn playhead, always-white playhead (task 35), lag-0 A/B alignment + injected mis-tag, four colours, trail history across resizes + width cap, continuous partial line, mono image, `renderFreq` octave, vibrato trace correlation) + **task 27 items 1–3** (mid-history Follow A from the engine copy + its amplitude at readPos, dense-Follow filled band / >= 2 px thickness, quantised monotone full-buffer scroll with zero translation residual) + **task 28 items 1–3c, 4–6** (crisp resize marker + data re-render, scroll speed modes (task 38: 0.25x/2x/10x)/default 2x/no audio write, fixed markers under tilt + bias moving content and markers, history preserved on tilt/bias/speed, frequency-scaled band thickness, gap-free vibrato, 0 dB white / -45 dB magenta / floor black level map) + **task 30 transport follow** (mock `AudioPlayHead`: default false, start/locate snap, pause fade, restart, FREE RUN ignores events, null playhead free-runs) + **task 32 trace continuity** (20 Hz -> 20 kHz / 1 Hz vibrato sweep gap-free and following `renderFreq`; static-tone thin 1-2 px core inside a glow; Linear/Cubic/Off connection shapes differ and Off is stepped; the mode is read from the APVTS without writing it; 40 Hz reach and the then-20 Hz floor; **task 33** 5 Hz floor and a steady 10 Hz trace) + **task 38 trace fidelity/speeds** (static tone sub-pixel centroid, slow-sine row error / movement, identity-based birth/death has no vertical bar, same identity stays connected, engine `slot`+birth identity stable and a reused slot gets a new generation; stress gap-free and following `renderFreq` at 0.25x/2x/10x; exactly three speed modes, 8x / 1/5 time spans, fractional columns/second accumulator, no audio write) + **task 34 help mode** (header `helpMode` toggle exists/default off/not an APVTS parameter; no APVTS value changes; all 30 bound controls report the highlight; hovering Speed/Pitch/Cutoff/Mix/Seed shows a visible dialog with the map text inside the editor, beside and never over the control; mouse exit, click-elsewhere and mode-off dismiss it; normal mode has no highlight/dialog and restores the standard tooltip) + **task 35 frame rate/playhead** (one 60 Hz editor timer and no per-component timers; measured 55-65 Hz display, ~20 Hz data and ~40 columns/s at default 2x; waveform envelope rebuild counter unchanged on an unchanged repaint and incremented on new data; editor paint average < 8 ms/frame; spectrograph spans still `trailW/(20*speed)`; white playhead over both a bright fill and a quiet trace at 800x450 / 1120x640 / 1600x900) + **task 39 spectrograph v2** (60 Hz hop-rate tap, 10x columns interpolated with no 10-column duplicate stamp, LOG..LINEAR axis moves markers and content, no audio write, content/wall spans, synthetic/real vibrato) + advisory PNG snapshots (incl. a 1120x640 overlay, mid-history Follow, vibrato, 0 dB tone, frequency bias, task 32's stress/tone/low strips, task 38's stress at 0.25x/10x plus birth/death at 800x450 / 1120x640 / 1600x900, and task 34's help mode with Speed hovered at 800x450 / 1120x640) |
 
 The fork now **has** the fresh `Ui*` files above. The frozen specfreeze5 UI
 (`UiTheme`, `UiControls`, `UiEditor`, `UiSpectrum`, `UiPlayhead`) remains reference only and
@@ -926,18 +931,20 @@ from small UI modules and adds no engine code:
 * **Text.** All visible labels/items are ASCII-only. The Pluck Curve choice strings name
   the actual shapes, `Plucked 1/h` / `Bloom linear` (IDs, indices and engine behaviour
   unchanged).
-* **Display tick (task 35).** One `juce::Timer` on the editor runs at **60 Hz**
+* **Display tick (task 35/39).** One `juce::Timer` on the editor runs at **60 Hz**
   (`SpectralStretchEditor::kDisplayTickHz`; 16 ms interval). Every third tick (20 Hz,
-  `dataPhase`) it performs the expensive work — `UiWaveform::sampleData()` (one
-  `getWaveformSnapshot()` copy + envelope rebuild) and
-  `UiSpectrograph::onDisplayDataTick()` (one `getEngineSpectrumView()` read + trail push) —
-  and every tick it only calls `repaint()` on both cached displays. The processor exposes
-  a cheap `getUiDataRevision()` atomic (one bump per `processBlock`/prepare) so a headless
-  paint can tell whether its snapshot is stale without copying; waveforms cache the
-  columns and `paint()` never rebuilds them on an unchanged snapshot. No component has its
-  own timer, and no audio-thread work is added (the revision bump is a single relaxed
-  atomic store). Measured headless: ~60 Hz display, 20.0 Hz data, ~40 columns/s at the
-  default 2x; editor paint ~3.5 ms/frame at 1120x640.
+  `dataPhase`) the waveform does its expensive work — `UiWaveform::sampleData()` (one
+  `getWaveformSnapshot()` copy + envelope rebuild). The spectrograph runs on **every**
+  60 Hz tick: `UiSpectrograph::onDisplayTick()` drains the engine's hop-rate partial tap
+  (a small read-only frame copy under the engine lock) and advances its content-time
+  columns; the waveform repaints from its cache. The processor exposes a cheap
+  `getUiDataRevision()` atomic (one bump per `processBlock`/prepare) so a headless paint can
+  tell whether its snapshot is stale without copying; waveforms cache the columns and
+  `paint()` never rebuilds them on an unchanged snapshot. No component has its own timer,
+  and no audio-thread DSP work is added (the tap only copies state the analysis already
+  computed; the revision bump is a single relaxed atomic store). Measured headless:
+  ~60 Hz display, 20.0 Hz waveform data, nominal 20*speed spectrograph columns/s; editor
+  paint ~3.5 ms/frame at 1120x640.
 * **Waveform (task 22, reworked by task 24).** `UiWaveform` (stable ID `waveform`) draws
   the whole used input history (up to the engine's 30 s look-back horizon), mapping the
   complete buffer to the width; no zoom buttons, viewport or zoom state. The display is
@@ -1006,20 +1013,27 @@ from small UI modules and adds no engine code:
   audio thread never waits for the UI, and the message thread only copies
   (`getWaveformSnapshot`, plus the cheap engine playhead metadata).
 * **Spectrograph (task 22, reworked by tasks 24, 28 and 32).** `UiSpectrograph` (stable ID
-  `spectrograph`) is a scrolling colour spectrogram: log-frequency vertical axis
-  (20 Hz–20 kHz), time horizontal, colour = partial level in dB against a **fixed
-  full-scale reference** (black at the −90 dB floor, magenta at −45 dB, white at 0 dB).
-  The trail is **one column per display pixel per tick** (capped at `kTrailMax = 2208` px)
-  and each column keeps its **display data** — the true frequency, pre-tilt linear level
-  and read-only partial identity of every partial that tick — so a display-parameter
-  change **re-renders the existing history** instead of refilling it from the newest
-  frame. **(task 38/35) Scroll modes are exactly 0.25x / 2x / 10x (default 2x).** The scroll
-  is a **columns/second** rate (`20·speed`) consumed by a fractional accumulator
-  (`columnCarry`; `pendingColumns(seconds)` adds `20·speed·seconds`), so 0.25x pushes one
-  column every four 20 Hz data ticks, 2x two per tick and 10x ten per tick. The display
-  timer runs at 60 Hz (task 35) but only the 20 Hz data tick calls the accumulator with
-  its elapsed 1/20 s, so the visible span is unchanged. `getTrailSeconds()` =
-  `trailW / (20·speed)` (436 px: 87.2 s at 0.25x, 10.9 s at 2x, 2.18 s at 10x).
+   `spectrograph`) is a scrolling colour spectrogram: a **log ↔ linear** frequency axis
+   (5 Hz–20 kHz), time horizontal, colour = partial level in dB against a **fixed
+   full-scale reference** (black at the −90 dB floor, magenta at −45 dB, white at 0 dB).
+   The trail is **one column per display pixel** (capped at `kTrailMax = 2208` px) and each
+   column keeps its **display data** — the true frequency, pre-tilt linear level and
+   read-only partial identity of every partial at that column — so a display-parameter
+   change **re-renders the existing history** instead of refilling it from the newest
+   frame. **(task 39) Hop-rate data + content-time columns.** The engine publishes its
+   live partials at ~250 Hz from the existing analysis hop
+   (`SpectralEngine::publishPartialFrame`, read back by
+   `PluginProcessor::collectPartialFrames` under the engine lock); this is a read-only tap,
+   no DSP change. The spectrograph drains the new frames on every **60 Hz** display tick,
+   keeps a short recent-frame window and builds each new column by **interpolating the tap
+   at that column's own content time**. The nominal column rate is still `20·speed`
+   columns/s (0.25x / 2x / 10x, default 2x; fractional `columnCarry`), but the **actual
+   content advance is distributed over those columns**, so a live playhead clamped at the
+   write head cannot outrun the data and repeat one 20 Hz snapshot; when the playhead is
+   racing through buffered history the same rule samples the hop-rate frames at the right
+   sub-column positions. `getTrailSeconds()` = `trailW / (20·speed)` is the nominal wall span
+   (436 px: 87.2 s at 0.25x, 10.9 s at 2x, 2.18 s at 10x); `getContentSeconds()` is
+   `trailW / 20` (the 1/20 s column grid at unit content flow).
   **Resizes are crisp:** a width change copies the history right-aligned 1:1 with
   `lowResamplingQuality` (exact columns, no horizontal halo; cropped when narrower, older
   columns padded when wider), and a height change re-renders the stored columns at the new
@@ -1054,17 +1068,18 @@ from small UI modules and adds no engine code:
   `channels.front()`), so a hard-right-only partial still lights it. Partials use task 23's
   `PartialInfo::renderFreq` (falling back to `freq`), so the Pitch control moves the
   displayed partial faithfully (a 440 Hz partial at `+12 st` is drawn one octave higher, at
-  the `renderFreq` row, not the measured-input row). `advanceTrail()` is the 20 Hz data
-  tick (`onDisplayDataTick()` calls it from the editor timer; the headless tests call it
-  directly to build a time history); with no peer, `paint()` also refreshes the newest
-  column's data for the tests, while the on-screen 60 Hz paint draws the cached trail. The three header controls are **display only** and
-  never write an audio parameter: `displayTilt` (`−`/`+`, 3 dB/oct clicks, clamped ±12,
-  default 0) is a gain `dB += tilt·log2(f/1 kHz)` and moves neither content nor markers;
-  `displayBias` (`−`/`+`, 3 st clicks, ±24 st, default 0) shifts the log-frequency display
-  mapping, moving the content **and** the 100 Hz / 1 kHz / 10 kHz markers by the same
-  number of rows (`Δrow = (st/12)/log2(fMax/20)·(h−1)`); `displaySpeed` (`−`/`+`, cycles
-  0.25x → 2x → 10x, default 2x) changes the columns/second rate and therefore the visible
-  time span. Geometry is unchanged from task 21 (narrow right strip, full height; 15 % width
+  the `renderFreq` row, not the measured-input row). `advanceTrail(dt)` advances the
+  content-time columns (default `dt = 1/20` for the headless tests; the editor's 60 Hz tick
+  passes `1/60`); with no peer, `paint()` also refreshes the newest column from the engine
+  view for the tests, while the on-screen paint draws the cached trail. The three header
+  controls are **display only** and never write an audio parameter: `displayTilt` (`−`/`+`,
+  3 dB/oct clicks, clamped ±12, default 0) is a gain `dB += tilt·log2(f/1 kHz)` and moves
+  neither content nor markers; **`displayAxis`** (`−`/`+`, 0.25 steps, default LOG) blends
+  the frequency mapping between pure log (`b = 0`) and pure linear (`b = 1`) via
+  `u = (1−b)·logNorm + b·linNorm`, moving content and the 100 Hz / 1 kHz / 10 kHz markers
+  together (the old semitone offset and its marker shift are gone); `displaySpeed`
+  (`−`/`+`, 0.25x → 2x → 10x, default 2x) changes the columns/second rate.
+  Geometry is unchanged from task 21 (narrow right strip, full height; 15 % width
   at 800x450, growing with the window); the three 15-px control rows sit above the plot.
   `pushTestColumn()` pushes a synthetic (Hz, amplitude) tick, `pushIdentifiedColumn()`
   pushes explicit identities (the birth/death gate), and `clearTrail()` drops the stored
@@ -1553,6 +1568,16 @@ in the task** (verified: `git diff` on the engine/processor files is insertions-
   noexcept` and `int64_t getWriteCount() const noexcept` (the analysis playhead, so the
   processor can tag UI wet samples with the engine's actual position instead of a drifting
   mirror; task 24 consumes them). No DSP path reads any of these view fields.
+* **(task 39) Hop-rate partial tap.** `SpectralEngine.h` also declares
+  `PartialFrameLine { key, hz, amp }`, `PartialLineView { time, key, hz, amp }`,
+  `ss::partialKey(channel, slot, birth)` and a heap-allocated ring of
+  `kPartialFrameCapacity = 192` frames. `publishPartialFrame(center)` runs at the end of
+  each analysis hop (decimated by `partialFrameStride = round(hopRate / 250)`, at least 1),
+  publishing only the live partials the rotor just produced — a read-only copy, no DSP
+  value changed. `drainPartialFrames(cursor, out)` is the matching reader; the caller holds
+  the plugin's `engineLock` (the audio thread writes under the same lock), so the ring needs
+  no atomics. `getPartialEpoch()` increments on `prepare`/`allocate`, so the UI can drop its
+  stored traces after an FFT change.
 * `EngineCore.cpp`: the `takeSpectrumView()` body — a pure read per channel: the live
   sine-bank slots (`s ∈ [0, loopCount)` with `alive[s] != 0`; `trkFreq[s]` /
   `renderFreq[s]` / `bank.amp[s]` / the slot `s` and `birthGen[s]`
@@ -2316,6 +2341,9 @@ that size (~0.2–0.5 s @ 48 kHz for a 2–4 s signal), not ~20 s.
   originally 1x–4x); `displayTilt` stays a gain
   (markers and content rows fixed). None of them writes an audio parameter (gated by
   comparing every APVTS value before/after).
+  **(task 39)** The bias control is superseded by `displayAxis`/`displayAxisDown`/
+  `displayAxisUp`, a 0.25-step LOG..LINEAR blend (no offset); the 60 Hz tick drains the
+  engine's hop-rate partial tap and interpolates each content-time column from it.
   **Measured / gates** (`gui_tests`, 268 → **303 ok**, 0 FAIL, 3/3 ctest): single-pixel
   resize marker 145 → 425 → 145 px at the same offset with **0** halo neighbours; height
   resize keeps all 436 columns and the band contiguous with hard base rows outside; task 28
@@ -3054,7 +3082,7 @@ that size (~0.2–0.5 s @ 48 kHz for a 2–4 s signal), not ~20 s.
   go through one documented `bitIdentical()` helper instead of raw `== 0.0` literals.
 * **Test-suite timing (machine-dependent, and it follows the build flags):** after task 37
   ctest is **~24 s** on this machine (engine battery **167 PASS** / 0 FAIL /
-  0 KNOWN-ISSUE, ~10.6 s; `vst3smoke` ~0.13 s; `gui_tests` ~13 s / **463 ok**). At the old -O0
+  0 KNOWN-ISSUE, ~10.6 s; `vst3smoke` ~0.13 s; `gui_tests` ~13 s / **467 ok**). At the old -O0
   build it was ~36 s. Re-measure rather than quoting these elsewhere.
 
 ## 10. Build & run quick reference
@@ -3063,7 +3091,7 @@ that size (~0.2–0.5 s @ 48 kHz for a 2–4 s signal), not ~20 s.
 cd SpectralStretch
 cmake -S . -B build -DSPECTRALSTRETCH_BUILD_TESTS=ON  # one-time configure (JUCE via FetchContent; tests default OFF)
 cmake --build build --target SpectralStretchTests -j  # offline engine + tests (no JUCE)
-ctest --test-dir build --output-on-failure             # 3 tests: engine_tests (167 PASS, 0 FAIL, 0 KNOWN-ISSUE) + vst3smoke (host load, 1 s render, real-editor contract) + gui_tests (463 headless GUI gates)
+ctest --test-dir build --output-on-failure             # 3 tests: engine_tests (167 PASS, 0 FAIL, 0 KNOWN-ISSUE) + vst3smoke (host load, 1 s render, real-editor contract) + gui_tests (467 headless GUI gates)
 cmake --build build --target SpectralStretch_All -j   # JUCE plugin (VST3 + Standalone) and install to ~/.vst3
 ```
 
