@@ -84,6 +84,11 @@ public:
     bool isHelpHighlightActive() const { return helpOverlay.isActive(); }
     bool isControlHelpHighlighted (const juce::String& parameterID) const;
 
+    // (task 47) The string actually painted in a slider parameter's value label.
+    // paint() refreshes the readouts, so this is correct even in a headless paint
+    // with no display-timer tick (the snapshot/README path).
+    juce::String getValueReadout (const juce::String& parameterID) const;
+
 private:
     using Tier = UiControlSpec::Tier;
 
@@ -160,7 +165,17 @@ private:
     juce::OwnedArray<juce::Slider> sliders;
     juce::OwnedArray<juce::ComboBox> combos;
     juce::OwnedArray<juce::ToggleButton> toggles;
-    std::vector<std::pair<juce::String, juce::Label*>> valueBindings;
+
+    // (task 47) Cache the last painted text so a 60 Hz/repaint-time refresh does
+    // not rebuild or reset ~40 label strings.
+    struct ValueBinding
+    {
+        juce::String id;
+        juce::Label* label = nullptr;
+        juce::String lastText;
+    };
+    std::vector<ValueBinding> valueBindings;
+    juce::String lastStatusText;
 
     // Declared after the controls so they are destroyed first.
     std::vector<std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment>> sliderAttachments;

@@ -53,8 +53,12 @@
 > that remained after task 39: the tap arrives in host-block batches, so between two blocks
 > the old `span / steps` gave a whole run of columns the same content time. Every column now
 > advances by a uniform content step derived from the playhead's real rate, and holds (never
-> extrapolates) when the tap has not reached that time yet. No audio DSP or parameter
-> changed; the golden baseline is unchanged (§4b, §9). The frozen specfreeze5
+> extrapolates) when the tap has not reached that time yet. **Task 47** is snapshot-only plus
+> a paint-time readout refresh: the README images are fed the real amen break at a true
+> 1/60 s per display tick from a cleared trail, the value labels refresh in `paint()` (so a
+> headless snapshot never shows a stale `-400 %`), and the two README PNGs are written behind
+> `--write-docs` / `SST_WRITE_DOCS=1`. No audio DSP or parameter changed; the golden baseline
+> is unchanged (§4b, §9). The frozen specfreeze5
 > custom UI (`Source/Ui*.*`) remains reference only (Appendix §5). The engine sections below
 > are authoritative.
 >
@@ -157,7 +161,7 @@ are the test tools):
 | `UiGroupCard.{h,cpp}` | (task 21) one functional-group card | bordered panel + header strip (`<groupID>_header`), hero tick, children = that group's controls |
 | `UiHelpText.h` | (task 34) musician help map | header-only ASCII one-to-two-sentence text per APVTS parameter ID (`UiHelpText::forParameter`); display metadata only |
 | `UiHelp.{h,cpp}` | (task 34) help-mode components | `UiHelpOverlay` (ID `helpOverlay`, mouse-transparent 2 px magenta rings) and `UiHelpPanel` (ID `helpDialog`, nearby non-interactive title + wrapped text) |
-| `UiEditor.{h,cpp}` | (task 18/19/20/21/34/35) the real editor | horizontal header + waveform + spectrograph + fixed `dial_zone` container; one bound control per APVTS parameter (`setComponentID(paramID)`), tooltips, readouts, paint; task 34 adds the header `HELP` (`helpMode`) toggle and the overlay/dialog children; task 35 owns the single **60 Hz** display timer (waveform `sampleData()` at 20 Hz + `onDisplayTick()` at 60 Hz; spectrograph `onDisplayTick()` at 60 Hz); task 41 caches the fixed dial layout and defers the spectrograph crisp redraw during a drag |
+| `UiEditor.{h,cpp}` | (task 18/19/20/21/34/35) the real editor | horizontal header + waveform + spectrograph + fixed `dial_zone` container; one bound control per APVTS parameter (`setComponentID(paramID)`), tooltips, readouts, paint; task 34 adds the header `HELP` (`helpMode`) toggle and the overlay/dialog children; task 35 owns the single **60 Hz** display timer (waveform `sampleData()` at 20 Hz + `onDisplayTick()` at 60 Hz; spectrograph `onDisplayTick()` at 60 Hz); task 41 caches the fixed dial layout and defers the spectrograph crisp redraw during a drag; task 47 refreshes the cached value readouts from `paint()` as well as the 20 Hz data phase |
 | `UiEditorLayout.cpp` | (task 21, help button task 34) dial-zone packing | 658x305 fixed zone from the 800x450 baseline; four card columns, content-sized cards, dials fixed at 96/62/48 (three tiers, task 31); displays absorb all extra window space; HELP sits at the right of the header and the overlay tracks the editor bounds |
 | `UiEditorHelp.cpp` | (task 34) help-mode behaviour | mode state, hover hit-testing, highlight-ring refresh, nearby dialog placement (above/below/left/right inside the dial zone, never over the hovered cell), tooltip suppression, mouse-exit/click dismissal |
 | `UiHistory.h` | (task 22; follow copy task 27) UI-only waveform history, lock-free | 4096-bucket min/max envelope over the engine's 30 s horizon + 4096-sample high-resolution recent rings; task 27 adds `followStart` / `followMono`, a ~2048-sample read-only copy of the engine's real history around the playhead (filled by `SpectralEngine::copyHistoryAt`) that the Follow window draws A from; audio thread is the only writer, every value is a relaxed/acquire-release `std::atomic` (no audio-thread lock); `getSnapshot` copies for the message thread |
@@ -1177,7 +1181,13 @@ ticks / 2 per 2x tick / 10 per 10x tick with no audio write. New snapshots:
 sizes. The files are deleted first so
 repeated runs do not concatenate PNGs, and only the overlay's three colours, the 0 dB
 white columns, the bias marker movement and task 32's gap-free stripes / 40 Hz row are
-pixel-gated (the other snapshots stay advisory). Task 35 adds the frame-rate/playhead gates:
+pixel-gated (the other snapshots stay advisory). Task 47 feeds the main snapshot sizes the
+real `tests/data/prog-amen-8a.wav` loop at exactly 800 samples (1/60 s at 48 kHz) per
+`onDisplayTick()`, clears the trail first, keeps that history through the 1600x900 ->
+1120x640 -> 800x450 resize loop, and asserts the spectrograph fill, the non-empty waveform
+fill and the painted `100 %` speed readout at every size; it also writes
+`docs/screenshot-*.png` only with `--write-docs` / `SST_WRITE_DOCS=1`. Task 35 adds the
+frame-rate/playhead gates:
 one 60 Hz editor timer (16 ms) and no per-component timers; a measured 55-65 Hz display
 rate, ~20 Hz engine data and ~40 columns/s at the default 2x over one second; the waveform
 envelope rebuild counter does **not** change on an unchanged-snapshot repaint and does
@@ -2382,6 +2392,26 @@ that size (~0.2–0.5 s @ 48 kHz for a 2–4 s signal), not ~20 s.
   FAIL**, `tests/reconstruction-baseline.txt` is byte-identical (md5
   `0d3293cd6b0ac0dd54ebecccebaf33ca`) and the installed `~/.vst3/SpectralStretch.vst3`
   payload equals the Release artefact.
+* **Fork task 47 (2026-11-30) — representative README snapshots + paint-time readouts
+  (no DSP change).** The README images showed a synthetic 110 Hz sweep, a stair-stepped
+  strip and a frozen `-400 %` speed label. **Root causes:** `refillSpectrograph()` fed only
+  11 ms (one 512-sample block) per 1/60 s column step, so the content could not reach the
+  next column and the columns held/repeated; the snapshot never cleared the trail; and
+  `updateReadouts()` ran only in the editor timer's 20 Hz data phase, so a headless paint
+  left the label at the last timer-read string while the `SliderAttachment` had already
+  moved the 100 % knob. **Fixes:** `paint()` now calls `updateReadouts()` with a cached
+  last-string per value binding (the 20 Hz status-line path stays); the snapshot feeder
+  loads `tests/data/prog-amen-8a.wav` with `AudioFormatManager`, loops it to 30 s and feeds
+  exactly 800 samples per `onDisplayTick()`, clearing the trail after the prepare epoch;
+  the same history is re-rendered (never refilled) down the 1600x900 -> 1120x640 -> 800x450
+  resize loop. **Gates** (`gui_tests`, 0 FAIL, 3/3 ctest): a headless paint after the old
+  `-400 %` speed restores `100 %` and matches the knob; 79/79 newest column steps advance at
+  1/60 s; the amen loop leaves the spectrogram filled (401439 / 138022 / 25622 lit trail
+  pixels at 1600x900 / 1120x640 / 800x450) with the waveform A fill 646/646 columns and the
+  painted speed readout `100 %` at every size; the history keeps the same newest content
+  time across the resize loop. The opt-in writer produced
+  `docs/screenshot-1120x640.png` and `docs/screenshot-800x450.png`. Oracle: **167 PASS / 0
+  FAIL**, golden baseline byte-identical (md5 `0d3293cd6b0ac0dd54ebecccebaf33ca`).
 * **Fork task 42 (2026-11-30) — spectrograph trace interpolation (FIXED; no DSP change).**
   User report after task 39: a 60 Hz → 1 kHz sweep with a 1 Hz vibrato is a staircase of
   flat treads joined by vertical jumps. Measured headlessly at a 4096-sample host block:

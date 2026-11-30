@@ -300,7 +300,9 @@ if(SPECTRALSTRETCH_BUILD_TESTS)
             JUCE_USE_CURL=0
             JUCE_VST3_CAN_REPLACE_VST2=0
             JucePlugin_Name="SpectralStretch"
-            GUI_SNAPSHOT_DIR="${CMAKE_BINARY_DIR}/gui-snapshots")
+            GUI_SNAPSHOT_DIR="${CMAKE_BINARY_DIR}/gui-snapshots"
+            TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/data"
+            GUI_DOCS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/docs")
     target_link_libraries(gui_tests
         PRIVATE
             juce::juce_audio_utils

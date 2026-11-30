@@ -83,6 +83,14 @@
 #define GUI_SNAPSHOT_DIR "gui-snapshots"
 #endif
 
+#ifndef TEST_DATA_DIR
+#define TEST_DATA_DIR "tests/data"
+#endif
+
+#ifndef GUI_DOCS_DIR
+#define GUI_DOCS_DIR "docs"
+#endif
+
 namespace
 {
     int failures = 0;
@@ -201,9 +209,18 @@ namespace
     };
 }
 
-int main()
+int main (int argc, char* argv[])
 {
     juce::ScopedJuceInitialiser_GUI gui;
+
+    // (task 47) The README images are written only on explicit request, never on
+    // a normal ctest run.
+    bool writeDocs = false;
+    for (int i = 1; i < argc; ++i)
+        if (juce::String (argv[i]) == "--write-docs")
+            writeDocs = true;
+    if (juce::SystemStats::getEnvironmentVariable ("SST_WRITE_DOCS", "0") == "1")
+        writeDocs = true;
 
     SpectralStretchAudioProcessor proc;
 
@@ -4519,46 +4536,195 @@ int main()
     if (auto* down = dynamic_cast<juce::Button*> (findControl ("displayTiltDown")))
         while (spec->getDisplayTilt() > 0.01f)
             down->onClick();
-    proc.prepareToPlay (kTestSampleRate, kTestBlock);
-    processTone (110.0, 31.0, 0.95);          // a full, bright 30 s history for the snapshots
-    paintToImage (*wave);
-    paintToImage (*spec);
     restoreDefaults();
 
-    // Fill the spectrograph trail with a readable sweep (one column per tick,
-    // a gentle 3-semitone rise) after a resize, so the snapshots show a full
-    // history rather than the cropped remainder of the previous size.
-    auto refillSpectrograph = [&] (int ticks)
+    // (task 47) Representative snapshots: feed the real engine the user's amen break
+    // at a true 1/60 s (800 samples at 48 kHz) per 60 Hz display tick, so every
+    // spectrograph column is one real content step instead of a held/repeated 11 ms
+    // block. The trail is cleared first and the same history survives the resize loop.
+    const int kFeedSamples = 800;   // 1/60 s at 48 kHz
+    juce::AudioBuffer<float> amenBuffer;
     {
-        for (int i = 0; i < ticks; ++i)
+        juce::AudioFormatManager formats;
+        formats.registerBasicFormats();
+        const juce::File wav (juce::String (TEST_DATA_DIR) + "/prog-amen-8a.wav");
+        std::unique_ptr<juce::AudioFormatReader> reader (formats.createReaderFor (wav));
+        if (reader != nullptr)
         {
-            const float p = ticks > 1 ? -3.0f + 3.0f * (float) i / (float) (ticks - 1) : 0.0f;
-            setValue ("pitch", p);
-            processTone (110.0, 0.011, 0.30);
-            spec->advanceTrail();
+            const int n = (int) juce::jmin<int64_t> (reader->lengthInSamples, (int64_t) (1 << 28));
+            amenBuffer.setSize (2, juce::jmax (1, n));
+            const bool stereo = reader->numChannels >= 2;
+            reader->read (&amenBuffer, 0, n, 0, true, stereo);
+            if (! stereo)
+                amenBuffer.copyFrom (1, 0, amenBuffer, 0, 0, n);
         }
-        setValue ("pitch", 0.0f);
+    }
+    check (amenBuffer.getNumSamples() > 0,
+           "task47: the amen break tests/data/prog-amen-8a.wav loads for the snapshots");
+
+    int64_t amenPos = 0;
+    juce::AudioBuffer<float> amenBlock (2, kFeedSamples);
+    juce::MidiBuffer amenMidi;
+    auto feedAmenTick = [&] ()
+    {
+        const int srcN = amenBuffer.getNumSamples();
+        if (srcN <= 0)
+            return;
+        for (int i = 0; i < kFeedSamples; ++i)
+        {
+            const int s = (int) (amenPos % (int64_t) srcN);
+            amenBlock.setSample (0, i, amenBuffer.getSample (0, s));
+            amenBlock.setSample (1, i, amenBuffer.getSample (1, s));
+            ++amenPos;
+        }
+        proc.processBlock (amenBlock, amenMidi);
     };
 
+    // (task 47) The other snapshot sections still need a quick history filler.
+    // It now uses the same true 60 Hz feeder and starts from an empty trail.
+    auto refillSpectrograph = [&] (int ticks)
+    {
+        spec->clearTrail();
+        for (int i = 0; i < ticks; ++i)
+        {
+            feedAmenTick();
+            spec->onDisplayTick();
+        }
+    };
 
-    const struct { int w, h; } sizes[] = { { 800, 450 }, { 1120, 640 }, { 1600, 900 } };
+    // (task 47) A headless paint refreshes the value readouts even when the editor
+    // timer never ticked: set the old reverse-playback speed, restore the default,
+    // then paint and read the label.
+    setValue ("speed", -400.0f);
+    pump();
+    setValue ("speed", 100.0f);
+    {
+        auto* ui = dynamic_cast<SpectralStretchEditor*> (editor.get());
+        auto* speedSlider = dynamic_cast<juce::Slider*> (findControl ("speed"));
+        paintToImage (*editor);                 // no timer tick before reading
+        const auto shown = ui != nullptr ? ui->getValueReadout ("speed") : juce::String();
+        check (shown == "100 %" && speedSlider != nullptr
+                   && std::abs (speedSlider->getValue() - 100.0) < 0.01,
+               "task47: a headless paint refreshes the speed readout to '" + shown
+                   + "' matching the 100 % knob");
+    }
+
+    // Fill the full 30 s history at the widest snapshot size, then let the resize
+    // loop re-render that same history down to 1120x640 and 800x450.
+    editor->setSize (1600, 900);
+    paintToImage (*spec);                       // allocate the trail at this size
+    restoreDefaults();
+    proc.prepareToPlay (kTestSampleRate, kTestBlock);
+    spec->onDisplayTick();                      // consume the prepare epoch
+    spec->clearTrail();                         // the user snapshot starts empty
+    wave->sampleData();
+
+    const int feedTicks = 30 * 60;               // 30 s at the true 60 Hz tick rate
+    for (int i = 0; i < feedTicks; ++i)
+    {
+        feedAmenTick();
+        spec->onDisplayTick();
+        wave->onDisplayTick();
+        if (i % 3 == 2)
+            wave->sampleData();                 // the 20 Hz heavy data phase
+    }
+    wave->sampleData();
+
+    // (task 47) The same task-42 tick-rate contract through this feeder: the newest
+    // history columns advance in content time (no repeated columns while audio moves).
+    {
+        std::vector<double> times;
+        for (int back = 0; back < spec->getHistorySize() && (int) times.size() < 80; ++back)
+            if (spec->getHistoryLineCount (back) > 0)
+                times.push_back (spec->getHistoryTime (back));
+        std::reverse (times.begin(), times.end());
+        int advancing = 0;
+        for (size_t i = 1; i < times.size(); ++i)
+            if (times[i] > times[i - 1] + 1.0e-9)
+                ++advancing;
+        std::printf ("info : task47 amen feed: %d/%d column steps advance\n",
+                     advancing, juce::jmax (0, (int) times.size() - 1));
+        check ((int) times.size() >= 40 && advancing >= (int) times.size() - 4,
+               "task47: the amen snapshot feeder advances the columns at 1/60 s ("
+                   + juce::String (advancing) + "/"
+                   + juce::String (juce::jmax (0, (int) times.size() - 1))
+                   + " column steps advance)");
+    }
+
+    auto savePng = [&] (const juce::File& file, const juce::Image& img) -> bool
+    {
+        file.deleteFile();
+        auto stream = file.createOutputStream();
+        juce::PNGImageFormat png;
+        const bool written = stream != nullptr && png.writeImageToStream (img, *stream);
+        check (written, "snapshot: wrote " + file.getFullPathName());
+        if (written)
+            std::printf ("info : snapshot %s\n", file.getFullPathName().toRawUTF8());
+        return written;
+    };
+
+    const struct { int w, h; } sizes[] = { { 1600, 900 }, { 1120, 640 }, { 800, 450 } };
     juce::File dir (GUI_SNAPSHOT_DIR);
     dir.createDirectory();
+    juce::File docsDir (GUI_DOCS_DIR);
+    if (writeDocs)
+        docsDir.createDirectory();
+
+    // The headless paint refreshes the newest column from the current engine view;
+    // do that once, then the history must stay put through the resize loop.
+    paintToImage (*spec);
+    paintToImage (*wave);
+    const double newestHistoryTime = spec->getHistorySize() > 0
+                                   ? spec->getHistoryTime (0) : 0.0;
 
     for (const auto& size : sizes)
     {
         editor->setSize (size.w, size.h);
-        paintToImage (*spec);                       // allocate the trail at this size
-        refillSpectrograph (spec->getTrailWidth() + 2);
-        // (task 35) A loud 0.5 s head so the snapshot shows a bright filled
-        // trace at the playhead column with the always-white cursor on top.
-        processTone (110.0, 0.5, 0.95);
+        paintToImage (*spec);                       // re-render the retained history
         paintToImage (*wave);
         const auto img = renderToImage (*editor, size.w, size.h);
         const int painted = nonBackgroundPixels (img);
         check (painted > 100,
                "render: " + juce::String (size.w) + "x" + juce::String (size.h)
                    + " paints non-blank (" + juce::String (painted) + " sampled pixels)");
+
+        // (task 47) The spectrograph is actually filled from the engine with the
+        // amen partials, the waveform fill is non-empty, and the value readout is
+        // correct in the painted frame at both README sizes.
+        const auto& trail = spec->getTrailImage();
+        int litPixels = 0;
+        for (int y = 0; y < trail.getHeight(); ++y)
+            for (int x = 0; x < trail.getWidth(); ++x)
+                if (maxChannelDifference (trail.getPixelAt (x, y), baseColour) > 2)
+                    ++litPixels;
+        int dryColumns = 0;
+        const int plotWidth = wave->getPlotBounds().getWidth();
+        for (int x = 0; x < plotWidth; ++x)
+            dryColumns += wave->columnHasA (x) ? 1 : 0;
+        auto* ui = dynamic_cast<SpectralStretchEditor*> (editor.get());
+        const auto speedText = ui != nullptr ? ui->getValueReadout ("speed") : juce::String();
+        std::printf ("info : task47 snapshot %dx%d: spectrograph %d lit px, waveform A %d/%d "
+                     "cols, speed '%s'\n",
+                     size.w, size.h, litPixels, dryColumns, plotWidth,
+                     speedText.toRawUTF8());
+        check (litPixels > 300,
+               "task47: the " + juce::String (size.w) + "x" + juce::String (size.h)
+                   + " spectrograph is filled with the amen partials ("
+                   + juce::String (litPixels) + " lit trail pixels)");
+        check (dryColumns > plotWidth / 2,
+               "task47: the " + juce::String (size.w) + "x" + juce::String (size.h)
+                   + " waveform fill is non-empty (" + juce::String (dryColumns)
+                   + "/" + juce::String (plotWidth) + " columns with A)");
+        check (speedText == "100 %",
+               "task47: the " + juce::String (size.w) + "x" + juce::String (size.h)
+                   + " speed readout is '100 %' (actual '" + speedText + "')");
+
+        // The history survives the resize loop: the newest stored column keeps its
+        // content time (no refill, no reset) at every size.
+        check (spec->getHistorySize() > 0
+                   && std::abs (spec->getHistoryTime (0) - newestHistoryTime) < 1.0e-9,
+               "task47: the " + juce::String (size.w) + "x" + juce::String (size.h)
+                   + " snapshot keeps the amen history across the resize");
 
         // (task 35) The playhead is white over a bright fill at every size.
         {
@@ -4578,17 +4744,15 @@ int main()
                        + fill.toDisplayString (false) + ")");
         }
 
-        const auto file = dir.getChildFile ("editor_" + juce::String (size.w) + "x"
-                                            + juce::String (size.h) + ".png");
-        // Write a fresh file: createOutputStream() can leave the old tail in
-        // place, which would concatenate repeated snapshots across runs.
-        file.deleteFile();
-        auto stream = file.createOutputStream();
-        juce::PNGImageFormat png;
-        const bool written = stream != nullptr && png.writeImageToStream (img, *stream);
-        check (written, "snapshot: wrote " + file.getFullPathName());
-        if (written)
-            std::printf ("info : snapshot %s\n", file.getFullPathName().toRawUTF8());
+        const juce::String name = "editor_" + juce::String (size.w) + "x"
+                                + juce::String (size.h) + ".png";
+        savePng (dir.getChildFile (name), img);
+
+        // (task 47) The README images are an explicit opt-in only, never a normal run.
+        if (writeDocs && ((size.w == 1120 && size.h == 640)
+                          || (size.w == 800 && size.h == 450)))
+            savePng (docsDir.getChildFile ("screenshot-" + juce::String (size.w) + "x"
+                                           + juce::String (size.h) + ".png"), img);
     }
 
     // Extra snapshots (task 28): a continuous vibrato trace, a 0 dB (white)
@@ -4858,7 +5022,7 @@ int main()
             up->onClick();               // display-only +3 dB/oct
         proc.prepareToPlay (kTestSampleRate, kTestBlock);   // snap the smoothers
         paintToImage (*spec);          // re-render the history with the new tilt
-        refillSpectrograph (spec->getTrailWidth() + 2);
+        refillSpectrograph ((spec->getTrailWidth() * 3) / 2 + 2);
         // A full 30 s of a steady 220 Hz tone: a clean A band with the mixed
         // wet core in the middle, and the refill's audio scrolled out.
         processSine (220.0, 31.0, 0.70, 0);
@@ -4932,7 +5096,7 @@ int main()
         proc.prepareToPlay (kTestSampleRate, kTestBlock);
         processTone (110.0, 31.0, 0.30);
         paintToImage (*spec);
-        refillSpectrograph (spec->getTrailWidth() + 2);   // audio drives the trail
+        refillSpectrograph ((spec->getTrailWidth() * 3) / 2 + 2);   // audio drives the trail
         setFollow (true);
         paintToImage (*wave);
         {

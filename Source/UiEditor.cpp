@@ -153,7 +153,7 @@ SpectralStretchEditor::Cell SpectralStretchEditor::buildControl (const juce::Str
         cell.value->setTooltip (tooltip);
         cell.value->setInterceptsMouseClicks (false, false);
         parent.addAndMakeVisible (*cell.value);
-        valueBindings.emplace_back (paramID, cell.value);
+        valueBindings.push_back ({ paramID, cell.value, {} });
     }
 
     return cell;
@@ -168,13 +168,34 @@ void SpectralStretchEditor::updateReadouts()
     s << "FFT " << (fft > 0 ? juce::String (fft) : juce::String ("-"))
       << "   HOP " << (hop > 0 ? juce::String (hop) : juce::String ("-"))
       << "   LATENCY " << (lat > 0 ? juce::String (lat) : juce::String ("-"));
-    statusLabel.setText (s, juce::dontSendNotification);
+    if (s != lastStatusText)
+    {
+        lastStatusText = s;
+        statusLabel.setText (s, juce::dontSendNotification);
+    }
 
+    // (task 47) The value labels are refreshed from the parameters whenever the
+    // editor is painted, not only from the 20 Hz data phase of the display timer.
+    // The text is cached per binding, so a 60 Hz repaint costs ~40 string compares.
     for (auto& binding : valueBindings)
-        if (binding.second != nullptr)
-            if (auto* param = processor.apvts.getParameter (binding.first))
-                binding.second->setText (param->getCurrentValueAsText(),
-                                         juce::dontSendNotification);
+        if (binding.label != nullptr)
+            if (auto* param = processor.apvts.getParameter (binding.id))
+            {
+                const auto text = param->getCurrentValueAsText();
+                if (text != binding.lastText)
+                {
+                    binding.lastText = text;
+                    binding.label->setText (text, juce::dontSendNotification);
+                }
+            }
+}
+
+juce::String SpectralStretchEditor::getValueReadout (const juce::String& parameterID) const
+{
+    for (const auto& binding : valueBindings)
+        if (binding.id == parameterID && binding.label != nullptr)
+            return binding.label->getText();
+    return {};
 }
 
 void SpectralStretchEditor::timerCallback()
@@ -202,5 +223,9 @@ void SpectralStretchEditor::timerCallback()
 
 void SpectralStretchEditor::paint (juce::Graphics& g)
 {
+    // (task 47) Keep the value readouts correct in a freshly painted frame, even
+    // when no display-timer tick has run (headless snapshot, first paint after a
+    // synchronous SliderAttachment move). Cached strings keep this cheap.
+    updateReadouts();
     g.fillAll (UiTheme::bg);
 }
