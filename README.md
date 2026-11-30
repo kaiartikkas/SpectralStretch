@@ -97,7 +97,9 @@ Three things worth knowing before you touch anything:
   a 2 px core and a soft glow** (low partials keep a wider, dimmer glow instead of a solid
   bar), so a static tone is a flat sub-pixel line and a slow sine is a smooth curve - never
   a row staircase. The columns are interpolated from the hop-rate tap at their own content
-  time, so even 10x is real motion, not ten copies of one 20 Hz snapshot. Successive columns
+  time on a **uniform content-time grid** (one step per pixel, from the playhead's real
+  rate), so even 10x is real motion - not ten copies of one 20 Hz snapshot, and not a run of
+  flat treads when the tap arrives in a host-block batch. Successive columns
   are joined into **continuously connected traces** only for the **same partial**: a birth
   starts a new line and a death ends it, so a partial starting or stopping (an amen break at
   2 % speed) is an honest gap, never a vertical bar. The connection follows the engine's

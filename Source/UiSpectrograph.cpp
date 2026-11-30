@@ -170,18 +170,18 @@ void UiSpectrograph::advanceTrail (double dtSeconds)
     const int steps = pendingColumns (dtSeconds);
     if (steps > 0)
     {
-        // (task 39) Distribute the ACTUAL content advance over the nominal number of
-        // columns. When the playhead is clamped at the write head (a live input at 2x/10x)
-        // this stops the display outrunning the data and repeating one snapshot; when the
-        // playhead is racing through buffered history the same rule samples every hop-rate
-        // frame at the right sub-column position.
+        // (task 39/42) Each column sits on a UNIFORM content-time grid, one nominal
+        // step apart. (task 42) The step must not be `span / steps`: the engine publishes
+        // in host-block batches, so between two blocks the newest drained frame has not
+        // moved and span == 0, which made a whole run of columns share one content time
+        // (flat tread) and the next block jump vertically. Instead advance each column by
+        // its true content step; if the tap has not caught up yet, hold the last column
+        // (a clamped/stalled playhead legitimately repeats, it is never extrapolated).
         const double contentNow = recentFrames.empty() ? lastContentTime
                                                        : recentFrames.back().time;
-        double span = contentNow - lastContentTime;
-        if (! (span > 0.0))
-            span = 0.0;
-        scrollAndPush (steps, span / (double) steps);
-        lastContentTime = contentNow;
+        scrollAndPush (steps, contentStepSeconds(), contentNow);
+        if (contentNow > lastContentTime)
+            lastContentTime = contentNow;
     }
     else if (! history.empty())
         updateLastDrawn (history.back());   // keep the drawn-row test seam current
@@ -215,6 +215,17 @@ void UiSpectrograph::updateSpeedLabel()
 double UiSpectrograph::getScrollSpeed() const noexcept
 {
     return kSpeedFactors[juce::jlimit (0, kSpeedModeCount - 1, speedMode)];
+}
+
+// (task 42) One pixel column is this much content time: the playhead's real advance
+// (content seconds per wall second) divided by the nominal 20 * scrollSpeed columns/s.
+// A stopped playhead returns 0, which freezes the column grid (no invented motion).
+double UiSpectrograph::contentStepSeconds() const
+{
+    const double eff = lastView.effSpeed;
+    if (! (eff > 0.0) || ! std::isfinite (eff))
+        return 0.0;
+    return eff / (kDataTickHz * getScrollSpeed());
 }
 
 void UiSpectrograph::nudgeTilt (float delta)
@@ -293,12 +304,13 @@ void UiSpectrograph::paint (juce::Graphics& g)
             // headless head in step with that same view. The on-screen 60 Hz path
             // uses the hop-rate frames/interpolation instead.
             lastView = proc.getEngineSpectrumView();
-            const DisplayColumn column = makeColumn (lastView);
+            DisplayColumn column = makeColumn (lastView);
             if (! recentFrames.empty())
             {
                 lastColumnTime = recentFrames.back().time;
                 lastContentTime = lastColumnTime;
             }
+            column.time = lastColumnTime;
             history.back() = column;
             const int tail = juce::jmin (3, (int) history.size());
             juce::Graphics tg (trail);
@@ -372,4 +384,43 @@ int UiSpectrograph::getLastPartialCount (int channel) const
     if (channel < 0 || (size_t) channel >= lastRow.size())
         return 0;
     return (int) lastRow[(size_t) channel].size();
+}
+
+// (task 42) Stored display columns, 0 = newest (see the header).
+int UiSpectrograph::getHistoryLineCount (int back) const
+{
+    const int i = (int) history.size() - 1 - back;
+    if (i < 0 || i >= (int) history.size())
+        return 0;
+    return (int) history[(size_t) i].lines.size();
+}
+
+float UiSpectrograph::getHistoryHz (int back, int line) const
+{
+    const int i = (int) history.size() - 1 - back;
+    if (i < 0 || i >= (int) history.size())
+        return 0.0f;
+    const auto& lines = history[(size_t) i].lines;
+    if (line < 0 || line >= (int) lines.size())
+        return 0.0f;
+    return lines[(size_t) line].hz;
+}
+
+float UiSpectrograph::getHistoryAmp (int back, int line) const
+{
+    const int i = (int) history.size() - 1 - back;
+    if (i < 0 || i >= (int) history.size())
+        return 0.0f;
+    const auto& lines = history[(size_t) i].lines;
+    if (line < 0 || line >= (int) lines.size())
+        return 0.0f;
+    return lines[(size_t) line].amp;
+}
+
+double UiSpectrograph::getHistoryTime (int back) const
+{
+    const int i = (int) history.size() - 1 - back;
+    if (i < 0 || i >= (int) history.size())
+        return 0.0;
+    return history[(size_t) i].time;
 }

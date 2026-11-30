@@ -176,7 +176,9 @@ void UiSpectrograph::pushColumn (const DisplayColumn& column, int steps)
     for (int k = 0; k < steps; ++k)
     {
         trail.moveImageSection (0, 0, 1, 0, trailW - 1, trailH);
-        history.push_back (column);
+        DisplayColumn stamped = column;
+        stamped.time = lastColumnTime + (double) (k + 1) / kDataTickHz;
+        history.push_back (std::move (stamped));
         while ((int) history.size() > trailW)
             history.pop_front();
         ++pushedColumns;
@@ -333,7 +335,7 @@ void UiSpectrograph::appendRecentFrames (const std::vector<ss::PartialLineView>&
             frameTime = l.time;
             frame.time = frameTime;
         }
-        else if (l.time != frameTime)
+        else if (std::abs (l.time - frameTime) > 1.0e-12)
         {
             flush();
             have = true;
@@ -514,6 +516,7 @@ void UiSpectrograph::fillTrail (const ss::SpectrumView& view)
         lastContentTime = 0.0;
         column = makeColumn (view);
     }
+    column.time = lastColumnTime;
 
     history.clear();
     history.insert (history.begin(), (size_t) juce::jmax (1, trailW), column);
@@ -526,12 +529,13 @@ void UiSpectrograph::fillTrail (const ss::SpectrumView& view)
     updateLastDrawn (column);
 }
 
-void UiSpectrograph::scrollAndPush (int steps, double stepContent)
+void UiSpectrograph::scrollAndPush (int steps, double stepContent, double contentLimit)
 {
-    // (task 39) Advance the content-time column grid by the actual content span divided
-    // over the nominal columns. Every new column is sampled from the hop-rate frames at
-    // ITS content time, so consecutive columns differ by the true motion instead of
-    // repeating one 20 Hz snapshot.
+    // (task 39/42) Advance the content-time column grid by one uniform step per column.
+    // Every column is sampled from the hop-rate frames at ITS content time, so consecutive
+    // columns differ by the true motion. If the tap has not reached a column's time yet
+    // (the display is ahead of the drained batches), the column holds the last content
+    // time; that is the honest clamped/stalled case, never an extrapolation.
     if (trailW <= 1 || trailH <= 0)
         return;
     steps = juce::jlimit (0, juce::jmax (0, trailW), steps);
@@ -539,14 +543,21 @@ void UiSpectrograph::scrollAndPush (int steps, double stepContent)
         return;
     if (! (stepContent >= 0.0))
         stepContent = 0.0;
+    if (! (contentLimit > 0.0))
+        contentLimit = lastColumnTime;
+    if (contentLimit - lastColumnTime > kMaxContentLag)
+        lastColumnTime = contentLimit - kMaxContentLag;   // never replay a long stall
 
     for (int k = 0; k < steps; ++k)
     {
-        lastColumnTime += stepContent;
-        const DisplayColumn column = makeColumnAt (lastColumnTime);
+        if (stepContent > 0.0 && lastColumnTime + stepContent <= contentLimit)
+            lastColumnTime += stepContent;
+        // else: no data yet for the next step -> hold this column's content time.
+        DisplayColumn column = makeColumnAt (lastColumnTime);
+        column.time = lastColumnTime;
 
         trail.moveImageSection (0, 0, 1, 0, trailW - 1, trailH);
-        history.push_back (column);
+        history.push_back (std::move (column));
         while ((int) history.size() > trailW)
             history.pop_front();
         ++pushedColumns;

@@ -76,6 +76,15 @@ class SpectralStretchAudioProcessor;
 //     (`axisBlend`); content and markers share the same axisNorm() mapping, while
 //     the dB/oct gain tilt stays independent.
 //
+// task 42 (uniform content-time columns):
+//   * the engine publishes its tap in host-block batches, so between two blocks the
+//     newest drained frame does not move. The old `span / steps` column step then gave
+//     a whole run of columns the SAME content time (flat treads joined by a jump when
+//     the block landed). Every column now advances by one uniform step, the playhead's
+//     real content rate divided by the nominal column rate; if the tap has not reached
+//     that time yet the column holds (a stopped/clamped playhead legitimately repeats,
+//     it is never extrapolated). The step is independent of `interpolationMode`.
+//
 // Test seams (read-only display state; no audio involvement):
 //   `advanceTrail()` advances the content-time columns by a supplied dt (default
 //   1/20) — the headless tests call it to build a time history; `getTrailImage()`/
@@ -84,7 +93,9 @@ class SpectralStretchAudioProcessor;
 //   positions; `getDisplayTilt/AxisBlend/ScrollSpeed()` and `getSpeedMode()` the
 //   display-only controls; `getTraceInterpolation()` the mode the trace was last
 //   drawn with; `pushTestColumn()` / `pushIdentifiedColumn()` build synthetic
-//   histories.
+//   histories; (task 42) `getHistorySize()`/`getHistoryTime()`/`getHistoryLineCount()`
+//   /`getHistoryHz()`/`getHistoryAmp()` read the stored per-column data without
+//   touching the engine.
 //
 // The controls are DISPLAY-ONLY and never write an audio parameter.
 class UiSpectrograph : public juce::Component
@@ -173,6 +184,16 @@ public:
     float getLastDrawnHz (int channel, int partial) const;
     int getLastPartialCount (int channel) const;
 
+    // (task 42) Read-only test seam: the stored display columns (0 = newest), each with
+    // its own content time and its strongest/tracked partial. The staircase gate reads
+    // the per-column float drawn row before the rasteriser rounds it to pixels; they never
+    // touch the engine or the audio path.
+    int getHistorySize() const noexcept { return (int) history.size(); }
+    int getHistoryLineCount (int back) const;
+    float getHistoryHz (int back, int line) const;
+    float getHistoryAmp (int back, int line) const;
+    double getHistoryTime (int back) const;
+
 private:
     // One partial as displayed at one column: PRE-tilt linear amplitude and the
     // rendered frequency. The display gain and the frequency axis are applied when
@@ -191,6 +212,7 @@ private:
     };
     struct DisplayColumn
     {
+        double time = 0.0;               // (task 42) content time of this column, seconds
         std::vector<DisplayLine> lines;   // sorted ascending by hz
         std::vector<IdEntry> byId;        // sorted by identity key
     };
@@ -229,7 +251,10 @@ private:
     void drawHistoryRange (juce::Graphics&, int fromX, int count, int height);
     void syncTraceInterpolation();
     void fillTrail (const ss::SpectrumView& view);
-    void scrollAndPush (int steps, double stepContent);   // (task 39) real content-time columns
+    void scrollAndPush (int steps, double stepContent, double contentLimit);   // (task 39/42)
+    // (task 42) Content seconds represented by one pixel column at the playhead's real
+    // advance (0 when the playhead is stopped).
+    double contentStepSeconds() const;
     void pushColumn (const DisplayColumn& column, int steps);   // synthetic seams
     int  pendingColumns (double seconds);   // consume columns/s accumulator (task 38/35)
     void rerenderHistory();

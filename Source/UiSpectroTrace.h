@@ -22,6 +22,9 @@ namespace ui_spectro
     constexpr float kHalfWidthMin = 1.2f; // rows; keeps a high line visible
     constexpr float kHalfWidthMax = 8.0f; // rows; cap at 8 rows half-width
     constexpr float kAxisStep = 0.25f;    // (task 39) log -> linear blend step
+    // (task 42) Longest content history a drawn column may replay. The tap keeps ~1 s;
+    // anything further back is a stall we resync past instead of redrawing.
+    constexpr double kMaxContentLag = 0.5;
 
     // (task 39) The one frequency-axis mapping shared by the content and the markers:
     // u = 0 is the log axis, u = 1 is the linear axis, in between a log/linear blend.

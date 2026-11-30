@@ -54,6 +54,10 @@
        counter unchanged on a no-change repaint, an < 16 ms (60 fps) editor paint
        budget, unchanged 0.25x/2x/10x spectrograph spans, and a white playhead
        over a bright fill at 800x450 / 1120x640 / 1600x900
+    18. task 42 spectrograph trace interpolation: the 60 Hz -> 1 kHz + 1 Hz vibrato
+        at 0.25x / 2x / 10x with a large (4096-sample) host block has no flat treads
+        (no 3+ identical per-column drawn rows), no vertical cliff (max dy <= 4 x p90)
+        and tracks the analytic frequency within 1 px.
 
   Exit code 0 = all hard gates pass. The PNGs are written to
   build/gui-snapshots/ for the user, never compared pixel-by-pixel (only the
@@ -3269,6 +3273,143 @@ int main()
         editor->setSize (1120, 640);
         restoreDefaults();
     }
+
+    // ---- 42/1: the vibrato trace is a curve, not a staircase. The engine publishes its
+    //      partial tap in host-block batches, so between two blocks the newest drained
+    //      frame does not move. The old span/steps then gave a whole run of columns the
+    //      SAME content time (flat treads) and the next block a vertical jump. This runs
+    //      the user's 60 Hz -> 1 kHz log sweep with a 1 Hz vibrato through the real
+    //      processor with a deliberately large host block (4096: a block every 5.1 display
+    //      ticks at 60 Hz), then gates the stored per-column float drawn row.
+    {
+        restoreDefaults();
+        setAxisTo (0.0f);
+        setTiltTo (0.0f);
+        editor->setSize (800, 450);       // 116 x 383 trail: a short, dense strip
+
+        const double twoPi = juce::MathConstants<double>::twoPi;
+        const double sweepSeconds = 8.0;
+        auto analyticHz = [&] (double t)
+        {
+            const double u = juce::jlimit (0.0, 1.0, t / sweepSeconds);
+            return 60.0 * std::pow (1000.0 / 60.0, u)
+                 * std::exp2 (0.5 * std::sin (twoPi * t));
+        };
+
+        const int kHostBlock = 4096;      // the batching stress (85 ms at 48 kHz)
+        const int kTicks = 820;           // ~13.7 s: ~68 columns even at 0.25x
+        const int kColumnLimit = 60;      // newest columns analysed
+        const int modes[3] = { 0, 1, 2 };
+        const double factors[3] = { 0.25, 2.0, 10.0 };
+
+        for (int mi = 0; mi < 3; ++mi)
+        {
+            restoreDefaults();
+            setSpeedTo (modes[mi]);
+            proc.prepareToPlay (kTestSampleRate, kHostBlock);
+            spec->clearTrail();
+
+            double sigT = 0.0, sigPhase = 0.0, debt = 0.0;
+            juce::AudioBuffer<float> buf (2, kHostBlock);
+            juce::MidiBuffer midi;
+            for (int i = 0; i < kTicks; ++i)
+            {
+                debt += kTestSampleRate / 60.0;
+                while (debt >= (double) kHostBlock)
+                {
+                    for (int n = 0; n < kHostBlock; ++n)
+                    {
+                        const double hz = analyticHz (sigT + (double) n / kTestSampleRate);
+                        const float s = 0.35f * (float) std::sin (sigPhase);
+                        sigPhase += twoPi * hz / kTestSampleRate;
+                        buf.setSample (0, n, s);
+                        buf.setSample (1, n, s);
+                    }
+                    sigPhase = std::fmod (sigPhase, twoPi);
+                    sigT += (double) kHostBlock / kTestSampleRate;
+                    debt -= (double) kHostBlock;
+                    proc.processBlock (buf, midi);
+                }
+                spec->advanceTrail (1.0 / 60.0);
+            }
+
+            // Newest kColumnLimit columns that hold a partial, oldest first. No paint here:
+            // the headless paint refreshes the newest column from the 20 Hz view, which is
+            // a different (coarser) sample path; the tap columns are the thing being gated.
+            std::vector<float> rows, refRows;
+            std::vector<double> times;
+            for (int back = 0; back < spec->getHistorySize()
+                               && (int) rows.size() < kColumnLimit; ++back)
+            {
+                const int nl = spec->getHistoryLineCount (back);
+                const double t = spec->getHistoryTime (back);
+                if (nl <= 0 || t <= 0.0)
+                    continue;
+                int best = 0;
+                for (int l = 1; l < nl; ++l)
+                    if (spec->getHistoryAmp (back, l) > spec->getHistoryAmp (back, best))
+                        best = l;
+                rows.push_back (spec->rowForHzFloat ((double) spec->getHistoryHz (back, best)));
+                refRows.push_back (spec->rowForHzFloat (analyticHz (t)));
+                times.push_back (t);
+            }
+            std::reverse (rows.begin(), rows.end());
+            std::reverse (refRows.begin(), refRows.end());
+            std::reverse (times.begin(), times.end());
+
+            int maxRun = 0, run = 0, advancing = 0;
+            float maxErr = 0.0f;
+            std::vector<float> dys;
+            for (size_t i = 0; i < rows.size(); ++i)
+            {
+                run = (i > 0 && std::abs (rows[i] - rows[i - 1]) < 1.0e-6f) ? run + 1 : 1;
+                maxRun = juce::jmax (maxRun, run);
+                if (i > 0)
+                {
+                    dys.push_back (std::abs (rows[i] - rows[i - 1]));
+                    if (times[i] > times[i - 1])
+                        ++advancing;
+                }
+                maxErr = juce::jmax (maxErr, std::abs (rows[i] - refRows[i]));
+            }
+            std::sort (dys.begin(), dys.end());
+            const auto pct = [&] (double q)
+            {
+                return dys.empty() ? 0.0f
+                                   : dys[(size_t) juce::jmin (dys.size() - 1,
+                                                              (size_t) (q * (double) dys.size()))];
+            };
+            const float p90 = pct (0.9);
+            const float maxDy = dys.empty() ? 0.0f : dys.back();
+
+            std::printf ("info : task42 %.2fx block %d: %d columns (%d/%d advancing), "
+                         "max identical row run %d, dy p50 %.2f p90 %.2f max %.2f, "
+                         "analytic row err %.2f px\n",
+                         factors[mi], kHostBlock, (int) rows.size(), advancing,
+                         juce::jmax (0, (int) rows.size() - 1), maxRun,
+                         pct (0.5), p90, maxDy, maxErr);
+            check ((int) rows.size() >= 40
+                       && advancing >= (int) rows.size() - 3,
+                   "task42: the " + juce::String (factors[mi])
+                       + "x trace is drawn while the content advances ("
+                       + juce::String (advancing) + "/"
+                       + juce::String (juce::jmax (0, (int) rows.size() - 1))
+                       + " column steps advance)");
+            check (maxRun < 3,
+                   "task42: no flat treads at " + juce::String (factors[mi])
+                       + "x (longest run of identical drawn rows is " + juce::String (maxRun)
+                       + " < 3)");
+            check (p90 > 0.0f && maxDy <= 4.0f * p90,
+                   "task42: no vertical cliff at " + juce::String (factors[mi])
+                       + "x (max dy " + juce::String (maxDy, 2) + " <= 4 x p90 "
+                       + juce::String (p90, 2) + " px)");
+            check (maxErr <= 1.0f,
+                   "task42: the drawn row tracks the analytic 60 Hz -> 1 kHz + 1 Hz vibrato at "
+                       + juce::String (factors[mi]) + "x (max row error "
+                       + juce::String (maxErr, 2) + " px)");
+        }
+    }
+    restoreDefaults();
 
 
     // A column's lit interval and the number of separate lit runs in it.
