@@ -23,7 +23,7 @@ concurrency:
 
 env:
   JUCE_VERSION: "8.0.4"
-  SST_VERSION: "7.0.0"
+  SST_VERSION: "0.1.0"
   # CI packages from the artefacts tree only; never write into the runner's home.
   SST_CMAKE_OPTIONS: "-DSPECTRALSTRETCH_BUILD_TESTS=ON -DSPECTRALSTRETCH_COPY_PLUGIN_AFTER_BUILD=OFF"
 
