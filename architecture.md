@@ -3092,7 +3092,7 @@ that size (~0.2–0.5 s @ 48 kHz for a 2–4 s signal), not ~20 s.
   go through one documented `bitIdentical()` helper instead of raw `== 0.0` literals.
 * **Test-suite timing (machine-dependent, and it follows the build flags):** after task 37
   ctest is **~24 s** on this machine (engine battery **167 PASS** / 0 FAIL /
-  0 KNOWN-ISSUE, ~10.6 s; `vst3smoke` ~0.13 s; `gui_tests` ~13 s / **475 ok**). At the old -O0
+  0 KNOWN-ISSUE, ~10.6 s; `vst3smoke` ~0.13 s; `gui_tests` ~13 s / **476 ok**). At the old -O0
   build it was ~36 s. Re-measure rather than quoting these elsewhere.
 
 ## 10. Build & run quick reference
@@ -3101,7 +3101,7 @@ that size (~0.2–0.5 s @ 48 kHz for a 2–4 s signal), not ~20 s.
 cd SpectralStretch
 cmake -S . -B build -DSPECTRALSTRETCH_BUILD_TESTS=ON  # one-time configure (JUCE via FetchContent; tests default OFF)
 cmake --build build --target SpectralStretchTests -j  # offline engine + tests (no JUCE)
-ctest --test-dir build --output-on-failure             # 3 tests: engine_tests (167 PASS, 0 FAIL, 0 KNOWN-ISSUE) + vst3smoke (host load, 1 s render, real-editor contract) + gui_tests (475 headless GUI gates)
+ctest --test-dir build --output-on-failure             # 3 tests: engine_tests (167 PASS, 0 FAIL, 0 KNOWN-ISSUE) + vst3smoke (host load, 1 s render, real-editor contract) + gui_tests (476 headless GUI gates)
 cmake --build build --target SpectralStretch_All -j   # JUCE plugin (VST3 + Standalone) and install to ~/.vst3
 ```
 

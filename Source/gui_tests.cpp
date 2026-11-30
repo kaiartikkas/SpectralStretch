@@ -3464,6 +3464,64 @@ int main()
     }
     setSpeedTo (1);
 
+    // ---- 39/refractor: the reported sine + vibrato + refractor case must be ONE
+    //      trace. The engine is expected to keep one identity; the hop-rate tap then
+    //      interpolates it without gaps. ---------------------------------------
+    {
+        restoreDefaults();
+        setSpeedTo (1);                 // 2x
+        setAxisTo (0.0f);
+        editor->setSize (800, 450);
+        setValue ("refractor", 30.0f);
+        proc.prepareToPlay (kTestSampleRate, kTestBlock);
+        spec->clearTrail();
+
+        const double twoPi = juce::MathConstants<double>::twoPi;
+        uint64_t id0 = 0;
+        bool stableIdentity = true;
+        const int ticks = 30;
+        for (int i = 0; i < ticks; ++i)
+        {
+            const double t = (double) i * 0.05;
+            setValue ("pitch", (float) (6.0 * std::sin (twoPi * 2.0 * t)));
+            processSine (440.0, 0.05, 0.35, 0);
+            spec->advanceTrail();
+
+            const auto view = proc.getEngineSpectrumView();
+            float best = -1.0f;
+            uint64_t key = 0;
+            for (size_t c = 0; c < view.channels.size(); ++c)
+                for (const auto& p : view.channels[c].partials)
+                    if (p.amp > best)
+                    {
+                        best = p.amp;
+                        key = ss::partialKey ((int) c, p.slot, p.birth);
+                    }
+            if (key != 0)
+            {
+                if (id0 == 0) id0 = key;
+                else if (key != id0) stableIdentity = false;
+            }
+        }
+        paintToImage (*spec);
+
+        const int pushed = (int) std::lround ((double) ticks * 2.0);
+        const int nCols = juce::jmin (spec->getTrailWidth(), pushed);
+        const int empty = countEmptyColumns (nCols);
+        std::printf ("info : task39/refractor: identity %s, %d empty columns of %d\n",
+                     stableIdentity ? "stable" : "CHANGED", empty, nCols);
+        check (stableIdentity,
+               "task39/refractor: the engine keeps one partial identity through "
+               "sine + vibrato + refractor");
+        check (empty == 0,
+               "task39/refractor: sine + vibrato + refractor is one gap-free trace ("
+                   + juce::String (empty) + " empty columns of " + juce::String (nCols) + ")");
+
+        setValue ("refractor", 0.0f);
+        setValue ("pitch", 0.0f);
+        restoreDefaults();
+    }
+
     // ---- 32/2: the interpolation mode is honoured. Synthetic display ticks
     //      (no engine leakage) make the trace shape itself the gate. ---------
     auto pushSineVibrato = [&] (int interpIndex, int ticks, double baseHz,
