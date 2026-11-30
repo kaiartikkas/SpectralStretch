@@ -89,6 +89,11 @@ public:
     // with no display-timer tick (the snapshot/README path).
     juce::String getValueReadout (const juce::String& parameterID) const;
 
+    // (task 47 follow-up) Status + value readouts, including the engine-locking
+    // FFT/HOP/LATENCY line. The snapshot harness calls this after prepareToPlay and
+    // before rendering; paint() stays parameter-only, so it never takes engineLock.
+    void refreshReadouts();
+
 private:
     using Tier = UiControlSpec::Tier;
 

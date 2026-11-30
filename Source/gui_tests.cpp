@@ -212,6 +212,7 @@ namespace
 int main (int argc, char* argv[])
 {
     juce::ScopedJuceInitialiser_GUI gui;
+    const double guiTestStartMs = juce::Time::getMillisecondCounterHiRes();
 
     // (task 47) The README images are written only on explicit request, never on
     // a normal ctest run.
@@ -4542,6 +4543,7 @@ int main (int argc, char* argv[])
     // at a true 1/60 s (800 samples at 48 kHz) per 60 Hz display tick, so every
     // spectrograph column is one real content step instead of a held/repeated 11 ms
     // block. The trail is cleared first and the same history survives the resize loop.
+    const double snapshotStartMs = juce::Time::getMillisecondCounterHiRes();
     const int kFeedSamples = 800;   // 1/60 s at 48 kHz
     juce::AudioBuffer<float> amenBuffer;
     {
@@ -4585,11 +4587,14 @@ int main (int argc, char* argv[])
     auto refillSpectrograph = [&] (int ticks)
     {
         spec->clearTrail();
+        spec->setBulkFeed (true);
         for (int i = 0; i < ticks; ++i)
         {
             feedAmenTick();
             spec->onDisplayTick();
         }
+        spec->setBulkFeed (false);
+        spec->repaintTrail();
     };
 
     // (task 47) A headless paint refreshes the value readouts even when the editor
@@ -4615,12 +4620,18 @@ int main (int argc, char* argv[])
     paintToImage (*spec);                       // allocate the trail at this size
     restoreDefaults();
     setSpeedTo (2);                             // (task 47 follow-up) README snapshots at 10x
+    auto* editorUi = dynamic_cast<SpectralStretchEditor*> (editor.get());
     proc.prepareToPlay (kTestSampleRate, kTestBlock);
+    if (editorUi != nullptr)
+        editorUi->refreshReadouts();            // Auto @ 48 kHz -> FFT 2048 / HOP 64 / 1088
     spec->onDisplayTick();                      // consume the prepare epoch
     spec->clearTrail();                         // the user snapshot starts empty
+    spec->setBulkFeed (true);                   // scroll without per-step rasterisation
     wave->sampleData();
 
-    const int feedTicks = 30 * 60;               // 30 s at the true 60 Hz tick rate
+    // (task 47 performance) A normal run only needs enough content to fill the widest
+    // 10x trail with margin; the README/docs run keeps the full 30 s history.
+    const int feedTicks = (writeDocs ? 30 : 6) * 60;
     for (int i = 0; i < feedTicks; ++i)
     {
         feedAmenTick();
@@ -4629,7 +4640,12 @@ int main (int argc, char* argv[])
         if (i % 3 == 2)
             wave->sampleData();                 // the 20 Hz heavy data phase
     }
+    spec->setBulkFeed (false);
+    spec->repaintTrail();                       // one final history rasterisation
     wave->sampleData();
+    std::printf ("info : task47 amen feed %.2f s (%d ticks, %s history)\n",
+                 (juce::Time::getMillisecondCounterHiRes() - snapshotStartMs) / 1000.0,
+                 feedTicks, writeDocs ? "30 s full" : "6 s advisory");
 
     // (task 47) The same task-42 tick-rate contract through this feeder: the newest
     // history columns advance in content time (no repeated columns while audio moves).
@@ -4683,6 +4699,8 @@ int main (int argc, char* argv[])
         editor->setSize (size.w, size.h);
         paintToImage (*spec);                       // re-render the retained history
         paintToImage (*wave);
+        if (editorUi != nullptr)
+            editorUi->refreshReadouts();            // status line is current in this frame
         const auto img = renderToImage (*editor, size.w, size.h);
         const int painted = nonBackgroundPixels (img);
         check (painted > 100,
@@ -4694,16 +4712,17 @@ int main (int argc, char* argv[])
         // correct in the painted frame at both README sizes.
         const auto& trail = spec->getTrailImage();
         int litPixels = 0;
-        for (int y = 0; y < trail.getHeight(); ++y)
-            for (int x = 0; x < trail.getWidth(); ++x)
+        // Threshold gate only: sample on a 2-px grid (not a pixel comparison).
+        for (int y = 0; y < trail.getHeight(); y += 2)
+            for (int x = 0; x < trail.getWidth(); x += 2)
                 if (maxChannelDifference (trail.getPixelAt (x, y), baseColour) > 2)
                     ++litPixels;
         int dryColumns = 0;
         const int plotWidth = wave->getPlotBounds().getWidth();
         for (int x = 0; x < plotWidth; ++x)
             dryColumns += wave->columnHasA (x) ? 1 : 0;
-        auto* ui = dynamic_cast<SpectralStretchEditor*> (editor.get());
-        const auto speedText = ui != nullptr ? ui->getValueReadout ("speed") : juce::String();
+        const auto speedText = editorUi != nullptr
+                             ? editorUi->getValueReadout ("speed") : juce::String();
         std::printf ("info : task47 snapshot %dx%d: spectrograph %d lit px, waveform A %d/%d "
                      "cols, speed '%s'\n",
                      size.w, size.h, litPixels, dryColumns, plotWidth,
@@ -4761,6 +4780,9 @@ int main (int argc, char* argv[])
     setSpeedTo (1);
     check (spec->getSpeedMode() == 1 && std::abs (spec->getScrollSpeed() - 2.0) < 1.0e-9,
            "task47: the 2x display default is restored after the 10x README snapshots");
+    std::printf ("info : task47 snapshot-section wall time %.2f s (%s amen history)\n",
+                 (juce::Time::getMillisecondCounterHiRes() - snapshotStartMs) / 1000.0,
+                 writeDocs ? "30 s full" : "6 s advisory");
 
     // Extra snapshots (task 28): a continuous vibrato trace, a 0 dB (white)
     // tone, and a non-zero frequency bias. The scroll-speed control is visible
@@ -4785,32 +4807,32 @@ int main (int argc, char* argv[])
         setSpeedTo (1);
         const int fillTicks = spec->getTrailWidth() / 2 + 2;
 
-        // (a) (task 47 follow-up) The real task-42 signal: a 60 Hz -> 4 kHz sweep
-        // with a 1 Hz +/-0.25-octave vibrato, fed at 10x from a cleared trail with
-        // the actual block time as the column dt (not the nominal 1/60 s).
+        // (a) (task 47 follow-up) The user's oscillating vibrato: a 1 Hz sine in
+        // frequency between 60 Hz and 4 kHz, phase-continuous per sample, fed at
+        // 10x from a cleared trail with the actual block time as the column dt.
         restoreDefaults();
         setTiltTo (0.0f);
         setAxisTo (0.0f);
         setSpeedTo (2);                 // 10x
         proc.prepareToPlay (kTestSampleRate, 1024);
+        if (auto* ui = dynamic_cast<SpectralStretchEditor*> (editor.get()))
+            ui->refreshReadouts();
         spec->clearTrail();
+        spec->setBulkFeed (true);
 
         const double twoPi = juce::MathConstants<double>::twoPi;
-        constexpr double kSweepSeconds = 2.0;
         constexpr int kVibBlock = 1024; // dt = samples / fs
+        const double vibDt = (double) kVibBlock / kTestSampleRate;
+        const int vibTicks = (int) std::ceil (2.5 / vibDt);   // ~2.5 s, ~2.5 cycles
         double vibT = 0.0, vibPhase = 0.0;
         juce::AudioBuffer<float> vibBuf (2, kVibBlock);
         juce::MidiBuffer vibMidi;
-        const double vibDt = (double) kVibBlock / kTestSampleRate;
-        const int vibTicks = juce::jmax (8, (int) std::ceil ((double) spec->getTrailWidth()
-                                                           / (20.0 * 10.0 * vibDt)));
         for (int tick = 0; tick < vibTicks; ++tick)
         {
             for (int n = 0; n < kVibBlock; ++n)
             {
-                const double u = juce::jlimit (0.0, 1.0, vibT / kSweepSeconds);
-                const double hz = 60.0 * std::pow (4000.0 / 60.0, u)
-                                * std::exp2 (0.25 * std::sin (twoPi * vibT));
+                const double u = 0.5 * (1.0 - std::cos (twoPi * vibT));
+                const double hz = 60.0 * std::pow (4000.0 / 60.0, u);
                 vibPhase += twoPi * hz / kTestSampleRate;
                 const float s = 0.35f * (float) std::sin (vibPhase);
                 vibBuf.setSample (0, n, s);
@@ -4820,14 +4842,16 @@ int main (int argc, char* argv[])
             proc.processBlock (vibBuf, vibMidi);
             spec->advanceTrail (vibDt);
         }
+        spec->setBulkFeed (false);
+        spec->repaintTrail();
         paintToImage (*spec);
         {
             int top = -1, bottom = -1;
             const auto& trail = spec->getTrailImage();
-            for (int y = 0; y < trail.getHeight(); ++y)
+            for (int y = 0; y < trail.getHeight(); y += 2)
             {
                 bool lit = false;
-                for (int x = 0; x < trail.getWidth() && ! lit; ++x)
+                for (int x = 0; x < trail.getWidth() && ! lit; x += 2)
                     lit = maxChannelDifference (trail.getPixelAt (x, y), baseColour) > 2;
                 if (lit)
                 {
@@ -4837,25 +4861,57 @@ int main (int argc, char* argv[])
             }
             const int row100 = spec->rowForHz (100.0);
             const int row1k = spec->rowForHz (1000.0);
+
+            // Per-column row of the strongest partial in content-time order, so the
+            // sine's up/down direction reversals can be counted.
+            std::vector<float> rows;
             std::vector<double> times;
-            for (int back = 0; back < spec->getHistorySize() && (int) times.size() < 120; ++back)
-                if (spec->getHistoryLineCount (back) > 0)
-                    times.push_back (spec->getHistoryTime (back));
+            for (int back = 0; back < spec->getHistorySize(); ++back)
+            {
+                const int nl = spec->getHistoryLineCount (back);
+                if (nl <= 0)
+                    continue;
+                const double t = spec->getHistoryTime (back);
+                if (t <= 0.0)
+                    continue;
+                int best = 0;
+                for (int l = 1; l < nl; ++l)
+                    if (spec->getHistoryAmp (back, l) > spec->getHistoryAmp (back, best))
+                        best = l;
+                rows.push_back (spec->rowForHzFloat ((double) spec->getHistoryHz (back, best)));
+                times.push_back (t);
+            }
+            std::reverse (rows.begin(), rows.end());
             std::reverse (times.begin(), times.end());
+            int reversals = 0;
+            float lastDir = 0.0f;
+            for (size_t i = 1; i < rows.size(); ++i)
+            {
+                const float d = rows[i] - rows[i - 1];
+                if (std::abs (d) < 0.25f)
+                    continue;
+                const float dir = d > 0.0f ? 1.0f : -1.0f;
+                if (lastDir != 0.0f && dir != lastDir)
+                    ++reversals;
+                lastDir = dir;
+            }
             int advancing = 0;
             for (size_t i = 1; i < times.size(); ++i)
                 if (times[i] > times[i - 1] + 1.0e-9)
                     ++advancing;
             const int steps = juce::jmax (0, (int) times.size() - 1);
             std::printf ("info : task47 vibrato: lit rows %d..%d vs 100 Hz row %d / 1 kHz row %d, "
-                         "%d/%d column steps advance\n",
-                         top, bottom, row100, row1k, advancing, steps);
+                         "%d reversals, %d/%d column steps advance\n",
+                         top, bottom, row100, row1k, reversals, advancing, steps);
             check (top >= 0 && row1k >= 0 && top < row1k,
-                   "task47: the vibrato sweep reaches ABOVE the 1 kHz marker (top lit row "
+                   "task47: the vibrato oscillation reaches ABOVE the 1 kHz marker (top lit row "
                        + juce::String (top) + " < marker " + juce::String (row1k) + ")");
             check (bottom >= 0 && row100 >= 0 && bottom > row100,
-                   "task47: the vibrato sweep reaches BELOW the 100 Hz marker (bottom lit row "
-                       + juce::String (bottom) + " > marker " + juce::String (row100) + ")");
+                   "task47: the vibrato oscillation reaches BELOW the 100 Hz marker (bottom lit "
+                       "row " + juce::String (bottom) + " > marker " + juce::String (row100) + ")");
+            check (reversals >= 4,
+                   "task47: the vibrato row reverses direction at least 4 times ("
+                       + juce::String (reversals) + ")");
             check ((int) times.size() >= 60 && advancing >= steps - 4,
                    "task47: the vibrato columns advance without repeats ("
                        + juce::String (advancing) + "/" + juce::String (steps)
@@ -5808,6 +5864,8 @@ int main (int argc, char* argv[])
         editor->setSize (1120, 640);
     }
 
+    std::printf ("info : gui_tests total wall time %.2f s\n",
+                 (juce::Time::getMillisecondCounterHiRes() - guiTestStartMs) / 1000.0);
     std::printf (failures == 0 ? "gui_tests: PASS\n" : "gui_tests: FAIL\n");
     return failures == 0 ? 0 : 1;
 }

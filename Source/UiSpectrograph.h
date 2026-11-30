@@ -147,6 +147,13 @@ public:
     // an empty trail (used before a new stress run; never touches the engine).
     void clearTrail();
 
+    // (task 47 performance) Display-only bulk feed: while enabled, advanceTrail()
+    // scrolls the stored columns without rasterising each intermediate step, then
+    // repaintTrail() re-renders the final history once. Used only by the snapshot
+    // fixture; the live 60 Hz path never enables it.
+    void setBulkFeed (bool shouldBeOn) noexcept { bulkFeed = shouldBeOn; }
+    void repaintTrail();
+
     // (task 24/28) Trail state for the hard gates.
     static constexpr int kTrailMax = 2208;   // 57.5 % of a 3840-wide window
     static constexpr double kDataTickHz = 20.0;
@@ -279,6 +286,7 @@ private:
     int trailW = 0, trailH = 0;
     bool trailValid = false;
     bool trailDirty = false;          // re-render the stored history on next paint
+    bool bulkFeed = false;            // (task 47) suppress per-step drawing while bulk-feeding
     bool resizeDirty = false;         // (task 41) height changed: crisp re-render after settle
     double resizeSettleMs = 0.0;
     bool syntheticHead = false;       // head came from pushTestColumn (test seam)

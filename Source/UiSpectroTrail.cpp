@@ -563,11 +563,22 @@ void UiSpectrograph::scrollAndPush (int steps, double stepContent, double conten
         ++pushedColumns;
     }
 
-    const int tail = juce::jmin (steps + 3, trailW);
-    juce::Graphics g (trail);
-    drawHistoryRange (g, trailW - tail, tail, trailH);
+    // (task 47 performance) The snapshot fixture feeds thousands of columns; the
+    // final image is rendered once by repaintTrail(), so skip the per-step tail
+    // rasterisation while bulk-feeding. The stored columns are identical either way.
+    if (! bulkFeed)
+    {
+        const int tail = juce::jmin (steps + 3, trailW);
+        juce::Graphics g (trail);
+        drawHistoryRange (g, trailW - tail, tail, trailH);
+    }
     if (! history.empty())
         updateLastDrawn (history.back());
+}
+
+void UiSpectrograph::repaintTrail()
+{
+    rerenderHistory();
 }
 
 void UiSpectrograph::rerenderHistory()

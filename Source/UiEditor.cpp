@@ -209,6 +209,13 @@ juce::String SpectralStretchEditor::getValueReadout (const juce::String& paramet
     return {};
 }
 
+void SpectralStretchEditor::refreshReadouts()
+{
+    // Snapshot/tool seam: status line + value texts. Only the 20 Hz data phase and
+    // this explicit call reach the engine-locking status getters; paint() does not.
+    updateReadouts();
+}
+
 void SpectralStretchEditor::timerCallback()
 {
     // (task 35/39) 60 Hz display tick. The waveform's snapshot/envelope copy runs
