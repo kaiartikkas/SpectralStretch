@@ -203,6 +203,22 @@ public:
     // rank (all higher partials get `1 + kPluckBloomGain·amount`), capped at 4 at amount 1.
     static constexpr float  kPluckBloomRankSpan = 8.0f;
     static constexpr float  kPluckBloomGain = 3.0f;
+    // (task 33) Dedicated sub-cut low-band tracker (LowBand.cpp). Only active when the main
+    // peak scan's low cut (kLo * binHz) is above ~8 Hz, i.e. at the small FFT sizes / Auto
+    // where a 10 Hz tone lives in the DC bin and cannot be a tracked partial. It analyses a
+    // longer, past-window (~0.17 s) so the low band is resolved, and carries a single strong,
+    // stable line into the ordinary bank. The window is past-only (the main frame's future is
+    // limited to M samples), so its measured phase is extrapolated to the main frame centre;
+    // a steady low tone is reproduced, a transient one is not (documented in architecture.md).
+    static constexpr float  kLowBandWindowSeconds = 0.17f;
+    static constexpr int    kLowBandUpdateHops   = 16;   // one long FFT per 16 hops
+    static constexpr int    kLowBandStableUpdates = 3;   // consecutive stable detections before a birth
+    static constexpr float  kLowBandMinAmp       = 0.01f;   // ~-40 dBFS: below this, no line
+    static constexpr float  kLowBandPurity       = 0.45f;   // peak power share of the low band
+    // (task 33) A tonal line is far above the searched band's median bin power; low-band
+    // noise is not (measured: 10/15/20 Hz tones ~>900x, white noise ~2-10x). This is the
+    // gate that keeps the dedicated path from inventing a tone in broadband noise.
+    static constexpr float  kLowBandPeakToMedian = 30.0f;
     // (task 05b) Spectral-gate smear time constant. The per-partial gate gain follows its
     // hard strong/weak decision with a one-pole of this time constant, so the decision is
     // averaged over ~2 analysis windows (kWindowSeconds) instead of stepping in one hop.
@@ -383,6 +399,21 @@ private:
         std::vector<float> stEnvGain;
         std::vector<int>   stBand, stSlot;
         std::vector<uint8_t> stBorn, stGhost;
+        // (task 33) Dedicated sub-cut low-band tracker state. `lowValid` means a stable line
+        // has been detected and is injected every hop; `lowCenter` is the frame centre the
+        // measured phasor (`lowCr`, `lowCi`) refers to, so it can be advanced to the current
+        // centre. All of this is inert unless prepareLowBand() enabled the path.
+        bool   lowValid = false;
+        int    lowTick = 0;        // hop counter for the update cadence
+        int    lowStable = 0;      // consecutive stable detections
+        int    lowMiss = 0;        // consecutive updates without a matching candidate
+        float  lowHz = 0.0f;
+        float  lowAmp = 0.0f;
+        float  lowCr = 1.0f, lowCi = 0.0f;
+        double lowCenter = 0.0;
+        float  lowCandHz = 0.0f;   // the candidate being confirmed
+        float  lowCandAmp = 0.0f;
+        std::vector<uint8_t> stLow;
         // (task 16) relative-phase (stereo image) lock state of the DST channel (R): per-slot
         // smoothed measured relative phasor (L->R) and a valid flag (reset on a birth).
         std::vector<float> imgCr, imgCi;
@@ -427,6 +458,13 @@ private:
     void trackPartials (Channel& ch, int np, const Params& p);
     void updateRotors (Channel& ch, int np, const Params& p);
 
+    // LowBand.cpp (task 33)
+    void prepareLowBand();   // (re)builds the optional sub-cut long-window analyser
+    // Measures (once every kLowBandUpdateHops hops) and injects (every hop) the single
+    // tracked sub-cut line. Returns the peak count, with the low peak inserted at index 0
+    // (ascending frequency). np is unchanged when the path is off / no line is tracked.
+    int appendLowPeak (Channel& ch, int np, float& ePart, double center, const Params& p);
+
     // Shaping.cpp
     void refinePeaks (const float* P, const float* R, const float* I, int np, const Params& p, float& ePart);
     void leakageCorrect (int np);   // (task 13) step 4 pass 1b: joint (leakage-corrected) re-estimation
@@ -455,6 +493,10 @@ private:
     int N = 2048, M = 1024, hop = 64, latency = 1088;
     float binHz = 23.4375f;
     int kLo = 1, kHi = 1000;
+    // (task 33) The step-5 frame-energy reference keeps its original 20 Hz low bound even
+    // when the peak scan's low cut is lowered. This is the no-op guard for the golden rows:
+    // a signal with no sub-cut content gets the same compensation reference as before.
+    int kFrameLo = 1;
     float gateM2 = 0.0f;
 
     int bufSize = 0;
@@ -491,10 +533,23 @@ private:
     // (a free-running clone; step 8 disables its phase lock), 0 = a measured live partial.
     // cloneSrc is the candidate-source scratch for the slot budget; mergePeaks is the
     // ascending-frequency merge buffer (originals + ghosts) copied back into the pk* arrays.
-    struct MergePeak { float freq, amp, cr, ci, ampMeas, gate; int bin, band; uint8_t ghost; };
+    struct MergePeak { float freq, amp, cr, ci, ampMeas, gate; int bin, band; uint8_t ghost, low; };
     std::vector<uint8_t> pkGhost;
     std::vector<int> cloneSrc;
     std::vector<MergePeak> mergePeaks;
+    // (task 33) 1 marks a peak injected by the dedicated sub-cut low-band tracker: it renders
+    // at the measured amplitude (the global step-5 comp is not applied to it, because its
+    // energy lies outside the main frame's compensated band) and the low bins are excluded
+    // from the gate's frame-energy reference. 0 for every ordinary/ghost peak, so the
+    // default path is untouched.
+    std::vector<uint8_t> pkLow;
+
+    // (task 33) optional sub-cut low-band analyser (see prepareLowBand/LowBand.cpp)
+    int lowN = 0, lowM = 0;
+    float lowBinHz = 0.0f;
+    int lowKLo = 1, lowKHi = 0;
+    RealFFT lowFft;
+    std::vector<float> lowWin, lowFrame, lowTmp, lowRe, lowIm, lowMag2;
 
     // Step-4 sub-bin calibration (task 07): table inversion of the 3-bin log-parabolic fit
     // against the exact periodic-Hann window response (see Shaping.cpp buildCalibration).

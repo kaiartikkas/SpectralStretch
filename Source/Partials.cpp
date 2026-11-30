@@ -7,6 +7,7 @@
 // The per-hop pipeline (steps 1..9) is one method per step:
 //   1-3 pickPeaks()            Partials.cpp
 //   4   refinePeaks()          Shaping.cpp (sine limiter, spectral tilt live here)
+//   4c  appendLowPeak()        LowBand.cpp (task 33: dedicated sub-cut low-band line)
 //   4p  leakageCorrect()       Leakage.cpp (task 13: pass 1b, joint leakage-corrected re-estimation)
 //   5   applySpectralGate()    Shaping.cpp (spectral gate target + energy compensation)
 //   6   envelopeLock()         Shaping.cpp (short-window energy lock)
@@ -77,6 +78,10 @@ void SpectralEngine::analyseFrame (Channel& ch, double center, const Params& p, 
     int np = pickPeaks();
     float ePart = 0.0f;
     refinePeaks (P, R, I, np, p, ePart);
+    // (task 33) carry a strong sub-cut line into the model (no-op unless the dedicated
+    // long-window path is active and a stable line was found). Runs after step 4's shaping
+    // so its measured amplitude is not re-estimated from a bin the main FFT cannot resolve.
+    np = appendLowPeak (ch, np, ePart, center, p);
     // (task 05a) the residual layer's model uses the measured, unshaped and pre-gate
     // amplitudes; copy them before the spectral gate reduces the shaped ones. residual == 0
     // is the default and skips the copy entirely (the layer's exact-no-op path).
@@ -115,6 +120,7 @@ void SpectralEngine::stagePeaks (Channel& ch, int np)
         ch.stSlot[sj] = pkSlot[sj];
         ch.stBorn[sj] = pkBorn[sj];
         ch.stGhost[sj] = pkGhost[sj];
+        ch.stLow[sj] = pkLow[sj];
     }
 }
 
@@ -138,6 +144,7 @@ void SpectralEngine::restorePeaks (Channel& ch)
         pkSlot[sj] = ch.stSlot[sj];
         pkBorn[sj] = ch.stBorn[sj];
         pkGhost[sj] = ch.stGhost[sj];
+        pkLow[sj] = ch.stLow[sj];
     }
 }
 
@@ -311,7 +318,8 @@ int SpectralEngine::appendClonePeaks (int np, const Params& p)
     auto emitOriginal = [&] (int j) {
         const size_t si = static_cast<size_t> (j), di = static_cast<size_t> (w++);
         mergePeaks[di] = MergePeak { pkFreq[si], pkAmp[si], pkCr[si], pkCi[si],
-                                     pkAmpMeas[si], pkGateTarget[si], pkBin[si], pkBand[si], 0 };
+                                     pkAmpMeas[si], pkGateTarget[si], pkBin[si], pkBand[si], 0,
+                                     pkLow[si] };
     };
     auto emitGhost = [&] (int j) {
         const size_t si = static_cast<size_t> (j), di = static_cast<size_t> (w++);
@@ -322,7 +330,7 @@ int SpectralEngine::appendClonePeaks (int np, const Params& p)
         // (task 05b) It also inherits the source's spectral-gate target, so a gated partial's
         // clone is gated with it instead of staying at full level.
         mergePeaks[di] = MergePeak { f, pkAmp[si] * amount, pkCr[si], pkCi[si],
-                                     0.0f, pkGateTarget[si], bin, pkBand[si], 1 };
+                                     0.0f, pkGateTarget[si], bin, pkBand[si], 1, 0 };
     };
     while (a < np && b < ncand)
     {
@@ -344,6 +352,7 @@ int SpectralEngine::appendClonePeaks (int np, const Params& p)
         pkBin[si]  = m.bin;
         pkBand[si] = m.band;
         pkGhost[si] = m.ghost;
+        pkLow[si] = m.low;
         pkAmpMeas[si] = m.ampMeas;
         pkGateTarget[si] = m.gate;
     }
@@ -386,7 +395,13 @@ void SpectralEngine::trackPartials (Channel& ch, int np, const Params& p)
     for (int j = 0; j < np; ++j)
     {
         const float f = pkFreq[static_cast<size_t> (j)];
-        const float tol = std::max (1.5f * binHz, 0.01f * f);
+        // (task 33) The dedicated sub-cut line is matched with a tight tolerance in Hz: the
+        // main tracker's 1.5-bin rule is 35 Hz at Auto, which would let a 10 Hz line steal a
+        // 30 Hz partial's slot. Low peaks are only injected by the long-window tracker and are
+        // stable to << 0.1 Hz, so 10 % (min 0.5 Hz) is ample.
+        const float tol = pkLow[static_cast<size_t> (j)]
+            ? std::max (0.5f, 0.1f * f)
+            : std::max (1.5f * binHz, 0.01f * f);
 
         while (tp < oc)
         {
@@ -1009,7 +1024,7 @@ void SpectralEngine::updateRotors (Channel& ch, int np, const Params& p)
             fastSinCos (th, sn, cs);
             combG = 1.0f - combDepth * 0.5f * (1.0f - cs);
         }
-        const float target = pkAmp[sj] * ch.comp
+        const float target = pkAmp[sj] * (pkLow[sj] ? 1.0f : ch.comp)
                              * (eb >= 0 ? envGain[static_cast<size_t> (eb)] : 1.0f) * gateG * combG;
 
         // Amplitude ramp. Attacks always reach the target within the hop (a linear ramp, as in v4).

@@ -12,7 +12,7 @@ namespace
     constexpr float kBiasStep = 3.0f;     // semitones per button click
     constexpr float kBiasLimit = 24.0f;
     constexpr float kFloorDb = -90.0f;    // bottom of the colour map
-    constexpr double kFMin = 20.0;        // log-frequency axis
+    constexpr double kFMin = 5.0;         // log-frequency axis (task 33: was 20 Hz)
     constexpr double kFMaxDefault = 20000.0;
     constexpr double kBandwidthHz = 40.0; // absolute display bandwidth (item 4)
     constexpr float kHalfWidthMin = 1.2f; // rows; keeps a high line visible

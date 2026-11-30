@@ -555,7 +555,16 @@ void SpectralEngine::applySpectralGate (Channel& ch, const float* P, int np, flo
     }
 
     float eFrame = 0.0f;
-    for (int k = kLo; k <= kHi; ++k) eFrame += P[k];
+    // (task 33) The frame-energy reference keeps the legacy 20 Hz lower bound, so lowering
+    // the peak scan's low cut does not change the compensation of a signal without sub-cut
+    // content (the golden rows stay bit-identical). Only when a genuinely sub-cut partial was
+    // tracked (the lowered scan or the dedicated low path) does the reference widen down to
+    // its main lobe, so that partial's own energy is not counted as "missing" and attenuated.
+    int frameLo = kFrameLo;
+    for (int j = 0; j < np; ++j)
+        if (pkLow[static_cast<size_t> (j)] == 0 && pkBin[static_cast<size_t> (j)] < frameLo + 4)
+            frameLo = std::min (frameLo, std::max (1, pkBin[static_cast<size_t> (j)] - 3));
+    for (int k = frameLo; k <= kHi; ++k) eFrame += P[k];
     eFrame *= 16.0f / (3.0f * static_cast<float> (N) * static_cast<float> (N));
 
     float compTarget = 1.0f;
@@ -592,6 +601,11 @@ void SpectralEngine::envelopeLock (Channel& ch, double center, int np, const Par
     std::fill (swi.begin(), swi.end(), 0.0f);
     for (int j = 0; j < np; ++j)
     {
+        // (task 33) A sub-cut low-band line has no coarse envelope band (the lock's bands
+        // start at 250 Hz), and its short-window image is not a usable band measurement:
+        // skip its swr stamp so it cannot perturb a real band's gain. The rotor renders it at
+        // its measured amplitude with the envelope gain 1 (pkBand == -1).
+        if (pkLow[static_cast<size_t> (j)]) { pkBand[static_cast<size_t> (j)] = -1; continue; }
         int b = -1;
         const float f = pkFreq[static_cast<size_t> (j)];
         for (int e = 0; e < nEnv; ++e)

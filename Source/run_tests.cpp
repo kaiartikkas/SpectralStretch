@@ -1014,6 +1014,41 @@ namespace
         return a;
     }
 
+    // (task 33) Low-frequency probe: render one tone at a given FFT size, return the wet-vs-
+    // dry SNR/level and whether the ENGINE'S TRACKER actually holds a partial at `hz` at the
+    // end of the render (a frequency/amplitude match in the live view). The last hop is a
+    // steady-state hop, so this separates "the tracker resolves it" from "the render is
+    // accurate" (at the large FFT sizes a pre-existing pure-tone plateau limits the SNR of
+    // every frequency, see architecture.md §9).
+    struct LfProbe { double snr = -300.0, level = 0.0; bool tracked = false; };
+    LfProbe probeLowTone (const Audio& in, int fftSize, double hz)
+    {
+        ss::SpectralEngine e;
+        e.prepare (in.fs, 2, fftSize);
+        e.setBankSize (512);
+        e.setResidual (0.0f);
+        ss::Params p;
+        const size_t lat = static_cast<size_t> (e.getLatencySamples());
+        const size_t n = in.l.size();
+        Audio wet; wet.fs = in.fs; wet.l.assign (n, 0.0f); wet.r.assign (n, 0.0f);
+        for (size_t i = 0; i < n; ++i)
+        {
+            const float fr[2] = { in.l[i], in.r[i] };
+            e.writeFrame (fr);
+            if (i == 0) e.resetSynth();
+            float w[2];
+            e.renderSample (p, w);
+            if (i >= lat) { wet.l[i - lat] = softLimit (w[0]); wet.r[i - lat] = softLimit (w[1]); }
+        }
+        LfProbe out;
+        compare (in, wet, out.snr, out.level, static_cast<size_t> (in.fs * 0.3));
+        const ss::SpectrumView v = e.takeSpectrumView();
+        for (const auto& part : v.channels[0].partials)
+            if (std::fabs (part.freq - hz) <= std::max (1.0, 0.03 * hz) && part.amp > 0.1f)
+            { out.tracked = true; break; }
+        return out;
+    }
+
     struct Test { const char* name; Audio a; };
 
     // The standard test signals, generated at a given sample rate (so the multi-rate
@@ -1245,6 +1280,83 @@ int main (int argc, char** argv)
                                      + mt[static_cast<size_t> (si)].name;
                 check (allFinite (wet) && snr > 20.0 && std::fabs (level) < 1.5, nm.c_str(), d);
             }
+        }
+    }
+
+    // ---- 1d. low-frequency support (task 33) -----------------------------------------------
+    // The main peak scan's low cut was 20 Hz; below that a tone was not a partial at all (at
+    // Auto, 10 Hz is inside the DC bin). This section measures and gates the new behaviour:
+    //   * Auto (2048 @ 48 kHz): 10 / 15 / 20 Hz are real tracked partials now (the dedicated
+    //     sub-cut long-window path), with the level held near 0 dB; 30 Hz is untouched.
+    //   * every supported FFT size: a 10 Hz and a 20 Hz tone are resolved by the tracker (the
+    //     lowered main cut at large N, the dedicated path at small N), and the lowest tracked
+    //     frequency in a 5..30 Hz sweep is <= 10 Hz.
+    // The SNR column at large FFTs includes the pre-existing pure-tone plateau (every
+    // frequency reads the same finite SNR there), so `tracked` is the tracker gate.
+    std::printf ("\n== 1d. LOW-FREQUENCY SUPPORT (task 33) ==\n");
+    {
+        auto tone = [&] (double hz, double secs, double amp)
+        {
+            return makeSig (fs, secs, [&] (size_t i, float& l, float& r)
+            { l = r = static_cast<float> (amp * std::sin (2 * kPi * hz * static_cast<double> (i) / fs)); });
+        };
+
+        const double lfFreq[] = { 10.0, 15.0, 20.0, 30.0 };
+        const double lfGate[] = { 35.0, 33.0, 24.0, 28.5 };
+        for (int q = 0; q < 4; ++q)
+        {
+            const Audio in = tone (lfFreq[q], 4.0, 0.5);
+            Audio wet;
+            renderNew (in, Settings (), wet);
+            double snr, level;
+            compare (in, wet, snr, level, static_cast<size_t> (fs * 0.3));
+            const BandSnr bs = bandSnr (in, wet, fs);
+            const LfProbe pr = probeLowTone (in, 0, lfFreq[q]);
+            char d[260];
+            std::snprintf (d, sizeof d,
+                "(Auto: SNR %.2f dB, level %+.2f dB, tracked %s | bands <300 %.1f | 300-1k %.1f | 1k-3k %.1f)"
+                " [%s]",
+                snr, level, pr.tracked ? "yes" : "no", bs.db[0], bs.db[1], bs.db[2],
+                q == 3 ? "30 Hz non-regression" : "low-band path");
+            std::snprintf (d + std::strlen (d), sizeof d - std::strlen (d), " gate >= %.1f dB", lfGate[q]);
+            const std::string nm = std::string ("task33: ") + (q == 3 ? "30 Hz unchanged" : "low tone")
+                                 + " " + std::to_string (static_cast<int> (lfFreq[q])) + " Hz at Auto";
+            check (allFinite (wet) && snr >= lfGate[q] && std::fabs (level) <= 1.0, nm.c_str(), d);
+        }
+
+        // per-FFT tracker table (informational) + gates that 10/20/30 Hz are resolved
+        const int fftSizes[] = { 0, 1024, 2048, 4096, 8192, 16384, 32768 };
+        const double sweep[] = { 5.0, 10.0, 15.0, 20.0, 30.0 };
+        std::printf ("  %-6s %-7s %s\n", "FFT", "lowest", "5/10/15/20/30 Hz: [T]racked SNR dB (level dB)");
+        for (int n : fftSizes)
+        {
+            char line[320];
+            int pos = std::snprintf (line, sizeof line, "  %-6s ", n == 0 ? "Auto" : std::to_string (n).c_str());
+            double lowest = 0.0;
+            bool track10 = false, track20 = false, track30 = false;
+            double snr10 = -300.0, snr20 = -300.0;
+            for (int s = 0; s < 5; ++s)
+            {
+                const double f = sweep[s];
+                const Audio in = tone (f, 3.0, 0.5);
+                const LfProbe pr = probeLowTone (in, n, f);
+                if (pr.tracked && lowest == 0.0) lowest = f;
+                if (s == 1) { track10 = pr.tracked; snr10 = pr.snr; }
+                if (s == 3) { track20 = pr.tracked; snr20 = pr.snr; }
+                if (s == 4) track30 = pr.tracked;
+                pos += std::snprintf (line + pos, sizeof line - static_cast<size_t> (pos),
+                                      "%s%.0f[%c]%5.1f", s == 0 ? "" : "  ", f, pr.tracked ? 'T' : '-',
+                                      pr.snr);
+                (void) pr.level;
+            }
+            std::printf ("%s  lowest %.0f Hz\n", line, lowest);
+            char d[220];
+            std::snprintf (d, sizeof d, "(lowest tracked %.0f Hz | 10 Hz SNR %.1f, 20 Hz SNR %.1f, "
+                                        "30 Hz tracked %s; 5 Hz is the display floor)",
+                           lowest, snr10, snr20, track30 ? "yes" : "no");
+            const std::string nm = "task33: FFT " + std::string (n == 0 ? "Auto" : std::to_string (n).c_str())
+                                 + " resolves 10/20/30 Hz, lowest <= 10 Hz";
+            check (track10 && track20 && track30 && lowest > 0.0 && lowest <= 10.0, nm.c_str(), d);
         }
     }
 

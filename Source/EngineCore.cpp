@@ -49,8 +49,9 @@ void SpectralEngine::allocate (int fftSize)
     m2.assign (static_cast<size_t> (M + 2), 0.0f);
     tonal.assign (static_cast<size_t> (M + 2), 0);
 
-    kLo = std::max (1, static_cast<int> (std::ceil (20.0f / binHz)));
+    kLo = std::max (1, static_cast<int> (std::ceil (5.0f / binHz)));
     kHi = std::min (M - 2, static_cast<int> (std::floor (0.49 * fs / static_cast<double> (binHz))));
+    kFrameLo = std::max (1, static_cast<int> (std::ceil (20.0f / binHz)));   // (task 33) legacy reference
 
     const float gateAmp = 3.0e-5f; // ~ -90 dBFS sinusoid
     const float gateMag = gateAmp * static_cast<float> (N) * 0.25f;
@@ -82,6 +83,7 @@ void SpectralEngine::allocate (int fftSize)
     pkBorn.assign (maxPk, 0);
     pkBand.assign (maxPk, -1);
     pkGhost.assign (maxPk, 0);        // (task 03) 0 = measured partial, 1 = clone
+    pkLow.assign (maxPk, 0);          // (task 33) 1 = sub-cut low-band line
     cloneSrc.assign (maxPk, 0);       // (task 03) slot-budget candidate scratch
     mergePeaks.assign (maxPk, MergePeak {});   // (task 03) ascending merge buffer
     // (task 05a) residual model: measured pre-gate amplitudes
@@ -118,6 +120,7 @@ void SpectralEngine::allocate (int fftSize)
                              // 30 warm-bracketed bisection steps, ~20 ms at N = 32768 (was
                              // ~32 ms at 50 steps; see Shaping.cpp and architecture.md §7)
     buildLongKernel();       // (task 13) step-4 pass-1b leakage-correction kernel (long window)
+    prepareLowBand();        // (task 33) optional sub-cut long-window analyser (small N / Auto)
 
     prepareShortAnalysis();
     prepareNoise();
@@ -152,6 +155,7 @@ void SpectralEngine::allocate (int fftSize)
         ch->stSlot.assign (maxPk, -1);
         ch->stBorn.assign (maxPk, 0);
         ch->stGhost.assign (maxPk, 0);
+        ch->stLow.assign (maxPk, 0);   // (task 33)
         ch->imgCr.assign (kMaxPartials, 1.0f);
         ch->imgCi.assign (kMaxPartials, 0.0f);
         ch->imgOk.assign (kMaxPartials, 0);
@@ -274,6 +278,14 @@ void SpectralEngine::resetSynth()
         std::fill (ch.envBelow.begin(), ch.envBelow.end(), 0);           // (task 13)
         std::fill (ch.gateGain.begin(), ch.gateGain.end(), 1.0f);   // (task 05b)
         std::fill (ch.imgOk.begin(), ch.imgOk.end(), static_cast<uint8_t> (0));   // (task 16)
+        // (task 33) the sub-cut tracker restarts with the synthesis state
+        ch.lowValid = false;
+        ch.lowTick = 0;
+        ch.lowStable = 0;
+        ch.lowMiss = 0;
+        ch.lowHz = ch.lowAmp = 0.0f;
+        ch.lowCandHz = ch.lowCandAmp = 0.0f;
+        ch.lowCenter = 0.0;
         ch.orderCount = 0;
         ch.noise.clear();
         ch.comp = 1.0f;

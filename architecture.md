@@ -27,7 +27,12 @@
 > (`PartialInfo::slot` + a per-slot birth generation) so a birth/death is never bridged by a
 > vertical bar, and the scroll modes are exactly 0.25x / 2x / 10x (default 2x) with a
 > fractional columns/second accumulator. No audio DSP or parameter changed; the golden
-> baseline is unchanged (§4b, §9). The frozen specfreeze5
+> baseline is unchanged (§4b, §9). **Task 33** adds low-frequency support: the main peak
+> scan's low cut drops from 20 Hz to 5 Hz (where the FFT resolution allows), a dedicated
+> long-window sub-cut path (`LowBand.cpp`) carries a strong, stable 10–20 Hz line at the
+> small FFT sizes / Auto, and the spectrograph's log axis floor drops from 20 Hz to 5 Hz.
+> Defaults are unchanged except that a sub-20 Hz tone that used to be invisible is now
+> reconstructed (§3 step 4c, §9). The frozen specfreeze5
 > custom UI (`Source/Ui*.*`) remains reference only (Appendix §5). The engine sections below
 > are authoritative.
 >
@@ -40,7 +45,9 @@
 > render — §7b/§9), 16 stereo image, 17 blur tension, 18–24 UI (24 = waveform
 > envelope/colours/10 ms/readout/alignment + spectrograph history/resolution/mono/pitch),
 > 23 pitch-LFO click + view
-> `renderFreq` + playhead getters (§3 step 8, §4b, §9); **withdrawn** — 04 partial FM;
+> `renderFreq` + playhead getters (§3 step 8, §4b, §9), 32/38 spectrograph traces,
+> **33 low-frequency support** (5 Hz scan cut + dedicated sub-cut path + 5 Hz display floor);
+> **withdrawn** — 04 partial FM;
 > **dropped** — 06 noise shimmer, 09 stereo unison; **queued** — 13 improve reconstruction,
 > 14 CPU. The two series are independent: the fork's
 > **task 01 (sine limiter strength)** is not the specfreeze5-era **task 01 (UI blank)**.
@@ -107,7 +114,8 @@ are the test tools):
 | `Partials.cpp` | Per-hop orchestrator, peak picking, cloning, tracking, rotor/amplitude updates | `analyseAndPrepare` (orchestrator), `pickPeaks` (steps 1–3), `appendClonePeaks` (6b), `trackPartials` (7), `updateRotors` (8) |
 | `Shaping.cpp` | The v5 artistic stages + sub-bin calibration | `buildCalibration` (task 07; task 10: 30 warm-bracketed bisection steps, ~20 ms at N=32768), `refinePeaks` (4, sub-bin + **formant envelope warp** + **harmonic blur** + sine limiter + tilt; task 13: calls `leakageCorrect` (pass 1b) after pass 1), `applySpectralGate` (5, task 05b: gate target + compensation), `envelopeLock` (6) |
 | `Leakage.cpp` | (task 13) step-4 pass 1b: joint leakage-corrected re-estimation | `buildLongKernel` (exact periodic-Hann transform of the LONG window, `Ŵ = W/(N/2)`), `leakageCorrect` (subtract the other peaks' lobes + all images from each peak's 3 bins, re-estimate; one Jacobi step, plus a second step on the small resolvable clusters only) |
-| `run_tests.cpp` | Offline test tool + WAV renderer (no JUCE) | `renderNew` / `renderOld` (v4 is CLI-only), `renderCustom` (mono/seed probes), `runJobs` (render pool), `compare`, `diffStats`, `toneDb` / `tonePhase`, `bandSnr`, `qualityEquiv`, `compareHarmonics`, `renderPrefilledReverse`, `loadBaseline` / `writeBaseline`, `check` / `checkKnown`, sections 1, 1b, 1c, 2, 3, 3b, 3c, 3d, 3e, 4, 5, 6, 7 |
+| `LowBand.cpp` | (task 33) dedicated sub-cut low-band path (step 4c) | `prepareLowBand` (optional longer past-only analyser, enabled when the main cut is > 8 Hz), `appendLowPeak` (long-window 3-bin estimate of one strong stable sub-cut line, stability/purity/level gates, main near-cut partial replacement, phase extrapolated to the main frame centre) |
+| `run_tests.cpp` | Offline test tool + WAV renderer (no JUCE) | `renderNew` / `renderOld` (v4 is CLI-only), `renderCustom` (mono/seed probes), `probeLowTone` (task 33 sub-cut tracker probe), `runJobs` (render pool), `compare`, `diffStats`, `toneDb` / `tonePhase`, `bandSnr`, `qualityEquiv`, `compareHarmonics`, `renderPrefilledReverse`, `loadBaseline` / `writeBaseline`, `check` / `checkKnown`, sections 1, 1b, 1c, **1d**, 2, 3, 3b, 3c, 3d, 3e, 4, 5, 6, 7 |
 | `vst3smoke.cpp` | Headless in-process VST3 host harness (the second ctest test) | VST3 discovery → instantiate → `prepareToPlay` → 1 s render → `hasEditor() == true` → real editor create/size/paint → parameter contract |
 | `PluginProcessor.cpp/.h` | JUCE APVTS glue | APVTS params + 20 ms smoothing (15 ms for `enabled`), `prepareToPlay`, `getStateInformation` / `setStateInformation`, `timerCallback` (FFT-size swap: builds off-lock, commits under `engineLock`; task 10), `processBlock` (mix/gain/enable, holds `engineLock` for the block), `createEditor()` → `SpectralStretchEditor`; **(task 30)** host transport follow (`freeRunning` param, `getPlayHead()` start/locate/pause detection, `resetSynth()` snap, 50 ms wet-gate fade) |
 | `UiControlSpec.h` | (task 20/21) UI display metadata | header-only four-hero fixed-zone hierarchy, group-relative short labels, arc floors and Seed's `noArc`; parameter IDs/ranges untouched |
@@ -117,8 +125,8 @@ are the test tools):
 | `UiEditorLayout.cpp` | (task 21) dial-zone packing | 658x305 fixed zone from the 800x450 baseline; four card columns, content-sized cards, dials fixed at 96/62/48 (three tiers, task 31); displays absorb all extra window space |
 | `UiHistory.h` | (task 22; follow copy task 27) UI-only waveform history, lock-free | 4096-bucket min/max envelope over the engine's 30 s horizon + 4096-sample high-resolution recent rings; task 27 adds `followStart` / `followMono`, a ~2048-sample read-only copy of the engine's real history around the playhead (filled by `SpectralEngine::copyHistoryAt`) that the Follow window draws A from; audio thread is the only writer, every value is a relaxed/acquire-release `std::atomic` (no audio-thread lock); `getSnapshot` copies for the message thread |
 | `UiWaveform.{h,cpp}`, `UiWaveformEnvelope.cpp` | (task 22, reworked 24, 27) input history + playhead + A/B + Follow | whole used buffer mapped to width (no zoom), one fixed **10 ms** `followPlayhead` window, buffer-relative readout `t <pos> s / <30 s>`, `showWet` A/B overlay drawn as one antialiased envelope in four opaque colours (dry A / wet B / a real 50/50 mixed overlap / a white-or-black contrast playhead), a solid 2-px outline + 2-px minimum band (task 27), a quantised whole-column full-buffer scroll (task 27), faint ASCII `WARMING UP` until the 30 s history is full; repaints at 20 Hz, paint() refreshes the snapshot. `UiWaveformEnvelope.cpp` holds the sub-column envelope sampling, the dry/wet/overlap split and the filled/stroked envelope Paths |
-| `UiSpectrograph.{h,cpp}` | (task 22, reworked 24, 28, 32 and 38) colour spectrogram strip | rolling trail with **per-column display data** (frequency + pre-tilt level + read-only partial identity) so display changes re-render the stored history; **scroll modes 0.25x / 2x / 10x (default 2x)** with a fractional columns/second accumulator; width resizes copy columns 1:1 (nearest) and height resizes re-render from the data (no bilinear blur); **absolute-bandwidth band** as a float-coordinate antialiased `juce::Path` (2 px full-level core + soft glow, fat lows, thin highs); **(task 32/38)** every column is joined to its neighbours by a real interpolated path between the **same partial identity** (channel + bank slot + birth generation) whose shape follows the engine's `interpolationMode`: Linear straight / Cubic Catmull-Rom / Off (stepped, hold only) — a birth/death has no neighbour line, so no vertical bar is ever drawn; level map **black -90 dB / magenta -45 dB / white 0 dB**; display-only `displayTilt` (±12 dB/oct), `displayBias` (±24 st) and `displaySpeed` (0.25x/2x/10x) controls; never writes an audio parameter |
-| `gui_tests.cpp` | (task 18/19/20/21/22/24/27/28/30/32) headless GUI contract | editor/params/types/combo-sync/tooltips/hierarchy/arcs/hero style/units/displays/**groups + containment**/geometry/no-zoom/ASCII + **spectrograph colour + display-tilt pixels (audio param unchanged) + waveform warming/playhead/follow-centre/A-B blend** + **task 24 items 1–12** (FFT-change envelope/A+B, sub-column continuity, 10 ms window, clamped readout vs drawn playhead, contrast playhead, lag-0 A/B alignment + injected mis-tag, four colours, trail history across resizes + width cap, continuous partial line, mono image, `renderFreq` octave, vibrato trace correlation) + **task 27 items 1–3** (mid-history Follow A from the engine copy + its amplitude at readPos, dense-Follow filled band / >= 2 px thickness, quantised monotone full-buffer scroll with zero translation residual) + **task 28 items 1–3c, 4–6** (crisp resize marker + data re-render, scroll speed modes (task 38: 0.25x/2x/10x)/default 2x/no audio write, fixed markers under tilt + bias moving content and markers, history preserved on tilt/bias/speed, frequency-scaled band thickness, gap-free vibrato, 0 dB white / -45 dB magenta / floor black level map) + **task 30 transport follow** (mock `AudioPlayHead`: default false, start/locate snap, pause fade, restart, FREE RUN ignores events, null playhead free-runs) + **task 32 trace continuity** (20 Hz -> 20 kHz / 1 Hz vibrato sweep gap-free and following `renderFreq`; static-tone thin 1-2 px core inside a glow; Linear/Cubic/Off connection shapes differ and Off is stepped; the mode is read from the APVTS without writing it; 40 Hz reach and the 20 Hz display floor) + **task 38 trace fidelity/speeds** (static tone sub-pixel centroid, slow-sine row error / movement, identity-based birth/death has no vertical bar, same identity stays connected, engine `slot`+birth identity stable and a reused slot gets a new generation; stress gap-free and following `renderFreq` at 0.25x/2x/10x; exactly three speed modes, 8x / 1/5 time spans, fractional columns/second accumulator, no audio write) + advisory PNG snapshots (incl. a 1120x640 overlay, mid-history Follow, vibrato, 0 dB tone, frequency bias, task 32's stress/tone/low strips and task 38's stress at 0.25x/10x plus birth/death at 800x450 / 1120x640 / 1600x900) |
+| `UiSpectrograph.{h,cpp}` | (task 22, reworked 24, 28, 32, 33 and 38) colour spectrogram strip | rolling trail with **per-column display data** (frequency + pre-tilt level + read-only partial identity) so display changes re-render the stored history; **scroll modes 0.25x / 2x / 10x (default 2x)** with a fractional columns/second accumulator; width resizes copy columns 1:1 (nearest) and height resizes re-render from the data (no bilinear blur); **absolute-bandwidth band** as a float-coordinate antialiased `juce::Path` (2 px full-level core + soft glow, fat lows, thin highs); **(task 32/38)** every column is joined to its neighbours by a real interpolated path between the **same partial identity** (channel + bank slot + birth generation) whose shape follows the engine's `interpolationMode`: Linear straight / Cubic Catmull-Rom / Off (stepped, hold only) — a birth/death has no neighbour line, so no vertical bar is ever drawn; level map **black -90 dB / magenta -45 dB / white 0 dB**; display-only `displayTilt` (±12 dB/oct), `displayBias` (±24 st) and `displaySpeed` (0.25x/2x/10x) controls; never writes an audio parameter |
+| `gui_tests.cpp` | (task 18/19/20/21/22/24/27/28/30/32/33/38) headless GUI contract | editor/params/types/combo-sync/tooltips/hierarchy/arcs/hero style/units/displays/**groups + containment**/geometry/no-zoom/ASCII + **spectrograph colour + display-tilt pixels (audio param unchanged) + waveform warming/playhead/follow-centre/A-B blend** + **task 24 items 1–12** (FFT-change envelope/A+B, sub-column continuity, 10 ms window, clamped readout vs drawn playhead, contrast playhead, lag-0 A/B alignment + injected mis-tag, four colours, trail history across resizes + width cap, continuous partial line, mono image, `renderFreq` octave, vibrato trace correlation) + **task 27 items 1–3** (mid-history Follow A from the engine copy + its amplitude at readPos, dense-Follow filled band / >= 2 px thickness, quantised monotone full-buffer scroll with zero translation residual) + **task 28 items 1–3c, 4–6** (crisp resize marker + data re-render, scroll speed modes (task 38: 0.25x/2x/10x)/default 2x/no audio write, fixed markers under tilt + bias moving content and markers, history preserved on tilt/bias/speed, frequency-scaled band thickness, gap-free vibrato, 0 dB white / -45 dB magenta / floor black level map) + **task 30 transport follow** (mock `AudioPlayHead`: default false, start/locate snap, pause fade, restart, FREE RUN ignores events, null playhead free-runs) + **task 32 trace continuity** (20 Hz -> 20 kHz / 1 Hz vibrato sweep gap-free and following `renderFreq`; static-tone thin 1-2 px core inside a glow; Linear/Cubic/Off connection shapes differ and Off is stepped; the mode is read from the APVTS without writing it; 40 Hz reach and the then-20 Hz floor; **task 33** 5 Hz floor and a steady 10 Hz trace) + **task 38 trace fidelity/speeds** (static tone sub-pixel centroid, slow-sine row error / movement, identity-based birth/death has no vertical bar, same identity stays connected, engine `slot`+birth identity stable and a reused slot gets a new generation; stress gap-free and following `renderFreq` at 0.25x/2x/10x; exactly three speed modes, 8x / 1/5 time spans, fractional columns/second accumulator, no audio write) + advisory PNG snapshots (incl. a 1120x640 overlay, mid-history Follow, vibrato, 0 dB tone, frequency bias, task 32's stress/tone/low strips and task 38's stress at 0.25x/10x plus birth/death at 800x450 / 1120x640 / 1600x900) |
 
 The fork now **has** the fresh `Ui*` files above. The frozen specfreeze5 UI
 (`UiTheme`, `UiControls`, `UiEditor`, `UiSpectrum`, `UiPlayhead`) remains reference only and
@@ -132,6 +140,7 @@ canonical — reproduced here:
 | 1–3 | `pickPeaks` | `Partials.cpp` | local maxima above the gate → window-sidelobe rejection → keep the strongest `bankSize` |
 | 4 | `refinePeaks` | `Shaping.cpp` | refine freq/amp/phase (parabolic, window-centre phase); **formant envelope warp + harmonic blur + sine limiter + spectral tilt live here** |
 | 4 (pass 1b) | `leakageCorrect` | `Leakage.cpp` | (task 13) joint re-estimation: subtract the other peaks' exact Hann lobes (+ negative-frequency images) from each peak's 3 measurement bins, then re-estimate; one Jacobi step, plus a second step on the small (≤4-peak) resolvable clusters of a sparse (≤64-active) frame |
+| 4c | `appendLowPeak` | `LowBand.cpp` | (task 33) dedicated sub-cut line: one long-window (~0.17 s) measurement of a strong, stable 10–20 Hz tone below the main cut, gated by level/purity/stability, injected as a measured partial (replacing the main scan's biased near-cut peak) |
 | 5 | `applySpectralGate` | `Shaping.cpp` | (task 05b) spectral-gate per-peak target (`cutoff`/`balance` law) + output energy compensation `ch.comp` |
 | 6 | `envelopeLock` | `Shaping.cpp` | short-window band-energy lock (attack boost / echo cut) → per-band `envGain` |
 | 6b | `appendClonePeaks` | `Partials.cpp` | (task 03) one ghost per live peak at `cloneShift`, merged ascending; runs after step 6, before step 7 |
@@ -139,9 +148,10 @@ canonical — reproduced here:
 | 8 | `updateRotors` | `Partials.cpp` | phase lock, amplitude steps (release hook); **the one-pole-smoothed spectral-gate gain (05b), phase decorrelation, the amplitude spectral comb (05/29: a notch gain on the amplitude target, no rotor rotation) and (task 11) the reverse-playback rotor mirror live here** |
 | 9 | `updateNoise` | `Analysis.cpp` | measured residual: input short frame − partial model (exact complex Hann kernel) → iFFT → Hann overlap-add into the ring; **(task 12)** follows pitch (spectral resample) + formant (envelope gain) with an energy match, untransformed path bit-identical; **(task 05b)** the layer is gated per bin with the same strong/weak/middle law |
 
-All steps (1–9 plus 6b) run from `analyseAndPrepare` (`Partials.cpp`) once per hop, in
+All steps (1–9 plus 4c and 6b) run from `analyseAndPrepare` (`Partials.cpp`) once per hop, in
 that order. Step 4's pass 1b (`leakageCorrect`, `Leakage.cpp`) runs **inside** step 4, after its
-sub-bin measurement pass and before the formant warp/blur/tilt/limiter pass.
+sub-bin measurement pass and before the formant warp/blur/tilt/limiter pass; step 4c
+(`appendLowPeak`) runs after step 4 and before step 5.
 Per-sample synthesis is separate: `renderSample` (`EngineCore.cpp`) renders the sine bank
 plus one ring sample per channel.
 
@@ -154,8 +164,9 @@ latency `M + hop` = 1088):
    `loadFrameN`, runs `RealFFT::forward`, forms power `P[k]`. The analysis centre is
    `readPos + (hop−1)·effSpeed` (the playhead position at the *end* of the hop), capped at
    the latest written sample (`renderSample`).
-2. **Steps 1–3, peak picking** (`pickPeaks`) — local maxima in `[kLo, kHi]` (~20 Hz to Nyq)
-   above the built-in gate (≈ −90 dBFS, `gateM2` in `allocate`); **(task 05b)** the old user
+2. **Steps 1–3, peak picking** (`pickPeaks`) — local maxima in `[kLo, kHi]` (**~5 Hz** to Nyq
+   after task 33; the original cut was 20 Hz) above the built-in gate (≈ −90 dBFS, `gateM2` in
+   `allocate`); **(task 05b)** the old user
    floor gate is gone: sub-threshold peaks are no longer dropped from the bank, they are
    tracked and shaped by the spectral gate (step 5/8) so content fades instead of vanishing.
    Sidelobes of much stronger neighbours are rejected (≤ 4 bins & > 20×, or within 8 bins &
@@ -315,6 +326,44 @@ latency `M + hop` = 1088):
      energy is the total): output -1.00 dB at every depth, **not** a 3 dB trim; the genuine
      cap is pinned by the two-tone/cluster rows, where every partial converges to one
      amplitude.
+
+**4c. Dedicated sub-cut low-band path (task 33; `LowBand.cpp`).** The old peak scan started
+at `kLo = ceil(20 Hz / binHz)`, so a 10–20 Hz tone was not a tracked partial at all; at the
+Auto FFT (2048 @ 48 kHz, 23.4 Hz/bin) 10 Hz is inside the DC bin and the 42.6 ms window
+covers < 0.5 cycle, so its amplitude and phase are not separable from DC there. Two changes
+together close the gap. (a) The **main scan's low cut** is now `kLo = ceil(5 Hz / binHz)`
+(≥ 1), so the ordinary tracker reaches 10 Hz where the window can resolve it (N ≥ 8192 at
+48 kHz: 1.7 bins at 8192, 3.4 at 16384, 6.8 at 32768). The step-5 frame-energy reference
+keeps its legacy **20 Hz** lower bound (`kFrameLo`): the reference is only widened down to a
+sub-cut peak's main lobe when one was actually tracked, so a signal with no sub-cut content
+gets the same compensation as before (the golden rows stay bit-identical). (b) At the small
+sizes / Auto the main cut is still above 8 Hz, so a **dedicated long-window line tracker**
+runs: a past-only periodic-Hann window of ~0.17 s (`kLowBandWindowSeconds`; the main frame's
+future is only M samples, so the window is placed to end at the main frame's right edge and
+its measured phase is extrapolated forward by `2π·f·Δt/fs`). One FFT every
+`kLowBandUpdateHops` = 16 hops looks for the strongest line in `[~5.9 Hz, main cut + 4 bins]`.
+The candidate must be **below** the main cut (if the strongest line is above it, the sub-cut
+shoulder is that main partial's window lobe — this is what rejects the 30 Hz/25 Hz cases),
+above −40 dBFS, hold ≥45 % of the searched band's power, and repeat at the same frequency
+(±0.6 Hz) and level (±3 dB) for **3 consecutive updates**. On confirmation the main scan's
+near-cut partials (estimated `f <` the main cut) are removed and their energy is subtracted
+from `ePart`, and the long-window line is inserted as the lowest peak. It renders at its
+measured amplitude (the global step-5 comp is **not** applied: `pkLow`), has `pkBand = -1`
+(no envelope band; its short-window image is skipped in step 6), and is matched with a
+10 %/min-0.5 Hz tolerance so a 10 Hz line cannot steal a 30 Hz slot whose 1.5-bin tolerance
+would otherwise be 35 Hz. The spectrograph sees it as an ordinary partial with the task-38
+`slot`/`birth` identity, so it draws as a steady trace and its axis floor is now **5 Hz**.
+Measured at 48 kHz (`run_tests` §1d, 4 s tone, skip 0.3 s): Auto 10/15/20 Hz —
+0.12 → **41.61**, 0.35 → **38.59**, 1.59 → **28.78 dB** (level −0.01 / −0.00 / +0.02); the
+30 Hz golden row is unchanged at **29.07 dB**. The tracker resolves 10 Hz at every supported
+size (5 Hz is also "tracked" at 8192/16384 but reconstructs at the pre-existing pure-tone
+plateau — ~14 dB at 16384 and ~10 dB at 32768 for *every* frequency — so 10 Hz is the gated
+lowest useful tone). Limitations: a single line, no 5 Hz support (below the first long-window
+bin and sub-cycle at 0.17 s), no following of sub-0.17 s low transients, the line bypasses
+the formant/blur/tilt/limiter shaping stages (it is injected after step 4 at its measured
+amplitude; the spectral gate still applies), and a mixed low + higher-content signal can
+over-compensate the higher partials slightly because the low line's energy is outside the
+`ePart` reference by design.
 
 4. **Step 5, spectral gate target + compensation** (`applySpectralGate`, task 05b) — replaces
    the old floor + loudness gates. For `cutoff > 0` it records a per-peak **target gain** from
@@ -1914,6 +1963,14 @@ Two modes: the synthetic suite (no args) and a CLI WAV renderer.
 * **1c. multi-rate defaults (Auto)** — 44.1/96/192 kHz, square 220 Hz + saw 110 Hz, with
   `fftSize = 0` (Auto): finite, SNR > 20 dB, `|level| < 1.5 dB`. Complements the per-size
   battery above with the actual plugin default at ordinary rates.
+* **1d. low-frequency support (task 33)** — 10/15/20 Hz at Auto are real gates: 4 s tone,
+  SNR ≥ 35 / 33 / 24 dB and `|level| ≤ 1 dB` (measured 41.61 / 38.59 / 28.78 dB, level ~0),
+  with the per-band diagnostic printed. A 30 Hz line prints the unchanged golden value and
+  gates ≥ 28.5 dB. A per-FFT table then sweeps 5/10/15/20/30 Hz at Auto and
+  1024…32768 and reports both the **tracked** flag (a live partial within 1 Hz or 3 % at the
+  last hop) and the SNR; the gate requires 10/20/30 Hz to be tracked at every size and the
+  lowest tracked frequency to be ≤ 10 Hz. This separates the tracker (which resolves 10 Hz at
+  every size, 5 Hz at 8192/16384) from the pre-existing large-N pure-tone SNR plateau.
 * **2. quality table (informational)** — SNR / level / CPU at defaults; served from the
   section-1 pool cache. The CPU column is "% of one core" through the 16-way render pool and
   therefore only comparable to itself **at the same build flags** (task 10: -O3; the same
@@ -2110,6 +2167,27 @@ that size (~0.2–0.5 s @ 48 kHz for a 2–4 s signal), not ~20 s.
 
 ## 9. Known issues & parked work
 
+* **Fork task 33 (2026-11-29) — low-frequency support (FIXED; engine + display).**
+  User report: a 10 Hz tone reconstructed badly and the spectrograph showed intermittent
+  blocks. There was no 10 Hz test (the lowest golden tone was 30 Hz); the peak scan started
+  at `kLo = ceil(20 Hz / binHz)`, so sub-20 Hz content was not a partial, and the display
+  axis began at 20 Hz, clamping 10 Hz to the bottom edge. **Fixes.** (1) The main scan cut
+  is now `ceil(5 Hz / binHz)`; (2) at the small sizes / Auto a dedicated past-only ~0.17 s
+  long-window tracker (`LowBand.cpp`, step 4c) measures one strong, stable sub-cut line and
+  injects it as an ordinary measured partial (with the main scan's biased near-cut partial
+  replaced, not doubled); (3) the step-5 energy reference keeps its 20 Hz bound for signals
+  with no sub-cut peak, so the golden rows are unchanged; (4) the spectrograph floor is
+  **5 Hz** and the existing task-38 renderer draws the low line as a steady trace. **Gates**
+  (`run_tests` §1d + `gui_tests` 9e): Auto 10/15/20 Hz = **41.61 / 38.59 / 28.78 dB**
+  (level ~0 dB), 30 Hz unchanged **29.07**; the tracker resolves 10 Hz at every FFT size
+  (5 Hz is tracked at 8192/16384 but reconstructs at the pre-existing pure-tone plateau);
+  `gui_tests` draws the 10 Hz tone in **12/12** trail columns at a flat row (span 0) and the
+  axis floor is 5 Hz. **Remaining limits:** one low line only; no 5 Hz support; a sub-0.17 s
+  low transient is not followed (the window is past-only); a mixed low + higher-content
+  signal can over-compensate the higher partials slightly (the low line renders at its
+  measured amplitude outside `ePart`); a **pre-existing** pure-tone plateau limits the SNR of
+  *every* frequency at N = 16384 (~14 dB) and 32768 (~10 dB) and is not a low-frequency
+  regression. Oracle: 0 FAIL, golden rows unchanged (30 Hz 29.07, all 1b rows identical).
 * **Fork task 32 (2026-11-29) — spectrograph trace continuity (FIXED; no DSP change).**
   User stress test: a sine with a 1 Hz vibrato sweeping **20 Hz → 20 kHz** rendered as
   scattered fat blocks instead of a trace (the FL Harmor look is thin, continuously
@@ -2137,7 +2215,7 @@ that size (~0.2–0.5 s @ 48 kHz for a 2–4 s signal), not ~20 s.
   100 Hz tone **2 core rows in an 11-row glow** (was a 17-row block); Linear / Cubic / Off
   leave 0 / 0 / >0 separated columns with 630 / 2301 / 2804 differing pixels; switching the
   mode or repainting writes **no** APVTS value; a 40 Hz tone lands on its row and the axis
-  reaches the 20 Hz display floor. New snapshots at 800x450 / 1120x640 / 1600x900:
+  reached the then-20 Hz display floor (task 33: now 5 Hz). New snapshots at 800x450 / 1120x640 / 1600x900:
   `editor_<w>x<h>_stress.png`, `_tone.png`, `_low.png` (the stress stripe is gated
   gap-free after the ~20 Hz acquisition, which the 42.6 ms window cannot resolve — task 33
   extends the low end). No engine DSP changed: the oracle stays at **152 PASS / 0 FAIL**,

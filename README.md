@@ -91,7 +91,10 @@ Three things worth knowing before you touch anything:
   starts a new line and a death ends it, so a partial starting or stopping (an amen break at
   2 % speed) is an honest gap, never a vertical bar. The connection follows the engine's
   **Interp** setting: **Linear** draws straight chords, **Cubic** a smooth Catmull-Rom curve,
-  and **Off (stepped)** holds each value (no diagonal join).
+  and **Off (stepped)** holds each value (no diagonal join). The frequency axis starts at
+  **5 Hz** (was 20 Hz), so sub-20 Hz content is visible; a steady 10 Hz tone is a steady line
+  just above the floor, not an intermittent block at the bottom edge. The engine tracks such
+  a tone with a dedicated longer analysis window, so it is a real partial even at Auto.
 
 Building from source, running the tests and the project layout are covered in
 [DEVELOPING.md](DEVELOPING.md). Cross-platform builds, packaging and the CI setup are in
@@ -263,7 +266,10 @@ resynthesiser**:
 - **Analysis.** Per channel, a Hann-windowed STFT of 1024 to 32768 points (hop = N/32,
   Auto picks 2048 at 44.1/48 kHz and doubles with the sample rate). Peaks are picked per
   frame, corrected for the window's leakage, and then *tracked* from hop to hop: each live
-  partial carries a frequency, an amplitude and a phase, smoothed over time.
+  partial carries a frequency, an amplitude and a phase, smoothed over time. Sub-20 Hz tones
+  get a dedicated longer analysis window (about 0.17 s) at the small FFT sizes, because a
+  10 Hz tone is less than half a cycle of the normal 42.6 ms frame; it is then carried by
+  the ordinary sine bank as a normal partial.
 - **Resynthesis.** A SIMD sine bank renders those partials with per-partial complex rotors.
   A phase lock keeps neighbouring partials coherent, so the result is a tone, not a swarm of
   independent oscillators. A separate, measured residual layer carries the non-sine part of

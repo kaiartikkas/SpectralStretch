@@ -3481,15 +3481,15 @@ int main()
         profileTone (40.0, 0.6f, topL, bottomL, runsL, coreL, litL);
         const int centreRow = topL >= 0 ? (topL + bottomL) / 2 : -1;
         const int expectRow = spec->rowForHz (40.0);
-        const int floorRow = spec->rowForHz (20.0);
+        const int floorRow = spec->rowForHz (5.0);
         std::printf ("info : task32/3 40 Hz tone: centre row %d (expected %d), rows %d..%d, "
-                     "20 Hz floor row %d of %d\n",
+                     "5 Hz floor row %d of %d\n",
                      centreRow, expectRow, topL, bottomL, floorRow, spec->getTrailHeight() - 1);
         check (litL > 0 && std::abs (centreRow - expectRow) <= 2,
                "task32/3: a 40 Hz tone is drawn at its renderFreq row ("
                    + juce::String (centreRow) + " vs " + juce::String (expectRow) + ")");
         check (floorRow == spec->getTrailHeight() - 1,
-               "task32/3: the log axis reaches the display floor (20 Hz -> row "
+               "task33: the log axis reaches the 5 Hz display floor (5 Hz -> row "
                    + juce::String (floorRow) + " of "
                    + juce::String (spec->getTrailHeight() - 1) + ")");
     }
@@ -3751,6 +3751,61 @@ int main()
         restoreDefaults();
         editor->setSize (1120, 640);
         paintToImage (*spec);
+    }
+
+    //======================================================================
+    // 9e. Task 33 — the spectrograph's 5 Hz floor and a steady 10 Hz trace.
+    //     (Display only: the engine's dedicated sub-cut path supplies the
+    //     partial; the axis must no longer clamp it to a 20 Hz edge.)
+    {
+        restoreDefaults();
+        editor->setSize (1120, 640);
+        setTiltTo (0.0f);
+        setBiasTo (0.0f);
+        setSpeedTo (1);
+        setInterpTo (1);
+        proc.prepareToPlay (kTestSampleRate, kTestBlock);
+        paintToImage (*spec);
+
+        const int h = spec->getTrailHeight() > 0 ? spec->getTrailHeight()
+                                                 : spec->getPlotBounds().getHeight();
+        const int row5 = spec->rowForHz (5.0);
+        const int row10 = spec->rowForHz (10.0);
+        std::printf ("info : task33 axis: 5 Hz row %d (bottom %d), 10 Hz row %d, height %d\n",
+                     row5, h - 1, row10, h);
+        check (row5 == h - 1, "task33/display: the log axis floor is 5 Hz (row "
+                                  + juce::String (row5) + " of " + juce::String (h - 1) + ")");
+        check (row10 < h - 1 - 8, "task33/display: 10 Hz sits above the floor, not clamped (row "
+                                      + juce::String (row10) + " of " + juce::String (h - 1) + ")");
+
+        processSine (10.0, 2.0, 0.5f, 0);   // long enough for the sub-cut path to settle
+        spec->clearTrail();
+        int cols = 0, minR = 1 << 30, maxR = -1;
+        for (int t = 0; t < 12; ++t)
+        {
+            spec->advanceTrail();
+            bool got = false;
+            for (int i = 0; i < spec->getLastPartialCount (0); ++i)
+            {
+                const float hz = spec->getLastDrawnHz (0, i);
+                const int r = spec->getLastDrawnRow (0, i);
+                if (r >= 0 && std::fabs (hz - 10.0f) <= 0.8f)
+                {
+                    got = true;
+                    minR = juce::jmin (minR, r);
+                    maxR = juce::jmax (maxR, r);
+                }
+            }
+            if (got) ++cols;
+        }
+        std::printf ("info : task33 10 Hz trace drawn in %d/12 columns, rows %d..%d (10 Hz row %d)\n",
+                     cols, maxR >= 0 ? minR : -1, maxR, row10);
+        check (cols >= 10, "task33/display: a tracked 10 Hz tone is a steady trace (drawn in "
+                               + juce::String (cols) + "/12 columns)");
+        check (cols >= 10 && maxR - minR <= 3,
+               "task33/display: the 10 Hz trace is flat (row span "
+                   + juce::String (maxR - minR) + " rows)");
+        restoreDefaults();
     }
 
     //======================================================================

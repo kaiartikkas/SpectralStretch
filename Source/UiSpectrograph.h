@@ -53,6 +53,13 @@ class SpectralStretchAudioProcessor;
 //     fractional columns/second accumulator (20 * speed columns/s), so
 //     0.25x pushes one column every four 20 Hz ticks and 10x ten per tick.
 //
+// task 33 (low-frequency support):
+//   * the log-frequency axis floor is 5 Hz (was 20 Hz), so a tracked 10 Hz
+//     tone is a steady trace a little above the bottom instead of being
+//     clamped to a 20 Hz edge; the 100 Hz / 1 kHz / 10 kHz markers still
+//     use the same mapping. Display only: the engine's dedicated sub-cut
+//     path supplies the low partial (LowBand.cpp).
+//
 // Test seams (read-only display state; no audio involvement):
 //   `advanceTrail()` is the tick the timer runs — the headless tests call it to
 //   build a time history; `getTrailImage()`/`getTrailWidth()` expose the trail,

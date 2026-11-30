@@ -1,0 +1,285 @@
+// LowBand.cpp
+// ----------------------------------------------------------------------------
+// SpectralStretch engine: (task 33) the dedicated sub-cut low-band tracker.
+//
+// The main analyser's peak scan starts at kLo = ceil(5 Hz / binHz). At the Auto FFT
+// (2048 @ 48 kHz, 23.4 Hz/bin) every partial below ~23 Hz lies inside the DC bin, and the
+// 42.6 ms frame covers less than half a cycle of a 10 Hz tone: its amplitude and phase are
+// not separable from DC within that window. This module analyses a longer PAST-only window
+// (kLowBandWindowSeconds, ~0.17 s) that resolves 10 Hz, detects one strong stable line below
+// the main low cut, and carries it into the ordinary peak list as a measured partial. The
+// rest of the pipeline (tracking, amplitude ramps, rotor, spectrograph identity) is unchanged.
+//
+// It is enabled only when the main low cut is above ~8 Hz (small N / Auto); at larger FFTs
+// the lowered main cut already reaches the band. A line is only injected after
+// kLowBandStableUpdates consecutive detections at the same frequency, with an absolute level
+// and a band-purity gate, so noise/click low-band content is never turned into a tone. The
+// window is past-only because the main frame has only M samples of future available; its
+// long-window phase is extrapolated to the main frame centre with the measured frequency.
+// A steady low tone is reconstructed; a fast low transient is not (documented limitation).
+// ----------------------------------------------------------------------------
+
+#include "SpectralEngine.h"
+
+#include <algorithm>
+#include <cmath>
+
+namespace ss
+{
+
+// Builds the optional sub-cut analyser. Called from allocate(), so it is rebuilt with the
+// FFT size / sample rate and freed with the rest of the N-dependent state.
+void SpectralEngine::prepareLowBand()
+{
+    lowN = 0;
+    const float mainCut = static_cast<float> (kLo) * binHz;
+    if (! (mainCut > 8.0f)) return;   // large FFT: the lowered main cut already reaches the band
+
+    const int target = static_cast<int> (std::lround (fs * static_cast<double> (kLowBandWindowSeconds)));
+    int order = 10;                   // 1024
+    while (order < 17 && (1 << order) < target) ++order;
+    lowN = 1 << order;
+    if (lowN <= N) return;            // no resolution gain (cannot happen with mainCut > 8 Hz)
+
+    lowM = lowN / 2;
+    lowBinHz = static_cast<float> (fs / static_cast<double> (lowN));
+    lowFft.init (order);
+
+    lowWin.resize (static_cast<size_t> (lowN));
+    for (int i = 0; i < lowN; ++i)
+        lowWin[static_cast<size_t> (i)] = 0.5f * (1.0f - std::cos (kTwoPi * static_cast<float> (i)
+                                                                  / static_cast<float> (lowN)));
+
+    lowFrame.assign (static_cast<size_t> (lowN + 8), 0.0f);
+    lowTmp.assign (static_cast<size_t> (lowN + 8), 0.0f);
+    lowRe.assign (static_cast<size_t> (lowM + 2), 0.0f);
+    lowIm.assign (static_cast<size_t> (lowM + 2), 0.0f);
+    lowMag2.assign (static_cast<size_t> (lowM + 2), 0.0f);
+
+    lowKLo = std::clamp (static_cast<int> (std::ceil (5.0 / static_cast<double> (lowBinHz))), 1, lowM - 2);
+    lowKHi = std::clamp (static_cast<int> (std::ceil (static_cast<double> (mainCut) / lowBinHz)),
+                         lowKLo + 1, lowM - 2);
+    if (lowKHi - lowKLo < 1) lowN = 0;
+}
+
+// Local copy of loadFrameN's interpolation for the longer low window: loadFrameN's scratch
+// (`tmp`) is sized for the main N, and the low window is deliberately longer.
+int SpectralEngine::appendLowPeak (Channel& ch, int np, float& ePart, double center, const Params& p)
+{
+    if (lowN <= 0) return np;
+    // pkLow is only written by this method; clear the previous hop's flags before any main
+    // peak can inherit one from a shifted slot.
+    for (int j = 0; j < np; ++j) pkLow[static_cast<size_t> (j)] = 0;
+
+    // ---- 1. measure (once every kLowBandUpdateHops hops) ---------------------------------
+    if ((ch.lowTick++ % kLowBandUpdateHops) == 0)
+    {
+        const double centerLow = center + 0.5 * static_cast<double> (N - lowN);
+        const double startLow = centerLow - 0.5 * static_cast<double> (lowN);
+        if (startLow >= 0.0)
+        {
+            const double base = std::floor (centerLow);
+            const float frac = static_cast<float> (centerLow - base);
+            const int64_t i0 = static_cast<int64_t> (base) - lowN / 2;
+            copyRange (ch, i0 - 1, lowN + 3, lowTmp.data());
+            const float* t = lowTmp.data();
+            if (p.interpolation == Interp::off || frac < 1.0e-6f)
+                for (int i = 0; i < lowN; ++i) lowFrame[static_cast<size_t> (i)] = t[i + 1] * lowWin[static_cast<size_t> (i)];
+            else if (p.interpolation == Interp::linear)
+                for (int i = 0; i < lowN; ++i)
+                    lowFrame[static_cast<size_t> (i)] = (t[i] * (1.0f - frac) + t[i + 1] * frac) * lowWin[static_cast<size_t> (i)];
+            else
+            {
+                const float t2 = frac * frac, t3 = t2 * frac;
+                const float c0 = -0.5f * t3 + t2 - 0.5f * frac;
+                const float c1 = 1.5f * t3 - 2.5f * t2 + 1.0f;
+                const float c2 = -1.5f * t3 + 2.0f * t2 + 0.5f * frac;
+                const float c3 = 0.5f * t3 - 0.5f * t2;
+                for (int i = 0; i < lowN; ++i)
+                    lowFrame[static_cast<size_t> (i)] = (c0 * t[i] + c1 * t[i + 1] + c2 * t[i + 2] + c3 * t[i + 3])
+                                                        * lowWin[static_cast<size_t> (i)];
+            }
+
+            lowFft.forward (lowFrame.data(), lowRe.data(), lowIm.data());
+            // Search a little ABOVE the main cut as well: the strongest low-band line tells us
+            // whether the energy is a real sub-cut tone or the window lobe of a main partial
+            // that the main scan already tracks (e.g. 25 Hz at Auto leaks to ~21 Hz).
+            const float mainCut = static_cast<float> (kLo) * binHz;
+            const int searchHi = std::min (lowM - 2, static_cast<int> (std::ceil (
+                (static_cast<double> (mainCut) + 4.0 * lowBinHz) / lowBinHz)));
+            float sumP = 0.0f;
+            const int fillLo = std::max (0, lowKLo - 1);
+            const int fillHi = std::min (lowM - 1, searchHi + 1);
+            for (int k = fillLo; k <= fillHi; ++k)
+            {
+                const float pr = lowRe[static_cast<size_t> (k)], pi = lowIm[static_cast<size_t> (k)];
+                lowMag2[static_cast<size_t> (k)] = pr * pr + pi * pi;
+                if (k >= lowKLo && k <= searchHi) sumP += lowMag2[static_cast<size_t> (k)];
+            }
+
+            int best = -1;
+            float bestP = 0.0f;
+            for (int k = lowKLo; k <= searchHi; ++k)
+            {
+                const float v = lowMag2[static_cast<size_t> (k)];
+                if (v > lowMag2[static_cast<size_t> (k - 1)] && v >= lowMag2[static_cast<size_t> (k + 1)]
+                    && v > bestP)
+                {
+                    best = k;
+                    bestP = v;
+                }
+            }
+            // Robust "tonal vs noise" floor: the median of the band OUTSIDE the peak's own
+            // ±2-bin main lobe. A tone leaves near-zero bins there; broadband low-band noise
+            // fills them, so the peak/floor ratio separates them by orders of magnitude.
+            float bandFloor = 0.0f;
+            if (best > 0)
+            {
+                float band[64];
+                int nb = 0;
+                for (int k = lowKLo; k <= searchHi && nb < 64; ++k)
+                    if (k < best - 2 || k > best + 2) band[nb++] = lowMag2[static_cast<size_t> (k)];
+                if (nb == 0)
+                    for (int k = lowKLo; k <= searchHi && nb < 64; ++k) band[nb++] = lowMag2[static_cast<size_t> (k)];
+                if (nb > 0)
+                {
+                    std::nth_element (band, band + nb / 2, band + nb);
+                    bandFloor = band[nb / 2];
+                }
+            }
+
+            float candHz = 0.0f, candAmp = 0.0f, candCr = 0.0f, candCi = 0.0f;
+            bool found = false;
+            if (best > 0 && sumP > 0.0f && bestP >= kLowBandPurity * sumP
+                && bestP >= kLowBandPeakToMedian * bandFloor)
+            {
+                const float l0 = fastLog (lowMag2[static_cast<size_t> (best - 1)] + 1.0e-30f);
+                const float l1 = fastLog (bestP + 1.0e-30f);
+                const float l2 = fastLog (lowMag2[static_cast<size_t> (best + 1)] + 1.0e-30f);
+                const float den = l0 - 2.0f * l1 + l2;
+                float delta = 0.0f, gain = 1.0f;
+                if (den < -1.0e-6f)
+                {
+                    const float pb = std::clamp (0.5f * (l0 - l2) / den, -0.5f, 0.5f);
+                    const float pos = (pb + 0.5f) * static_cast<float> (kCalibPoints - 1);
+                    const int i0c = std::min (static_cast<int> (pos), kCalibPoints - 2);
+                    const float tt = pos - static_cast<float> (i0c);
+                    delta = calibDelta[static_cast<size_t> (i0c)] * (1.0f - tt) + calibDelta[static_cast<size_t> (i0c + 1)] * tt;
+                    gain = calibGain[static_cast<size_t> (i0c)] * (1.0f - tt) + calibGain[static_cast<size_t> (i0c + 1)] * tt;
+                }
+                candHz = (static_cast<float> (best) + delta) * lowBinHz;
+                // The strongest line must be BELOW the main cut; above it, the main tracker
+                // owns the partial and the sub-cut shoulder is its window lobe.
+                found = candHz < mainCut && candHz >= 5.0f;
+                const float mag = std::sqrt (bestP);
+                candAmp = mag * gain * (4.0f / static_cast<float> (lowN));
+                candCr = lowRe[static_cast<size_t> (best)] / mag;
+                candCi = lowIm[static_cast<size_t> (best)] / mag;
+                if (best & 1) { candCr = -candCr; candCi = -candCi; }
+                found = found && candAmp >= kLowBandMinAmp;
+            }
+
+
+            if (found)
+            {
+                // stability: the same frequency (within 0.6 Hz) and level (within ~3 dB) on
+                // consecutive updates. Random low-band noise does not survive this.
+                const bool same = ch.lowStable > 0
+                    && std::fabs (candHz - ch.lowCandHz) < 0.6f
+                    && candAmp > 0.5f * ch.lowCandAmp && candAmp < 2.0f * ch.lowCandAmp;
+                ch.lowStable = same ? ch.lowStable + 1 : 1;
+                ch.lowCandHz = candHz;
+                ch.lowCandAmp = candAmp;
+                ch.lowMiss = 0;
+                if (ch.lowStable >= kLowBandStableUpdates)
+                {
+                    ch.lowValid = true;
+                    ch.lowHz = ch.lowStable == kLowBandStableUpdates ? candHz
+                                                                     : 0.5f * (ch.lowHz + candHz);
+                    ch.lowAmp = ch.lowStable == kLowBandStableUpdates ? candAmp
+                                                                      : 0.5f * (ch.lowAmp + candAmp);
+                    ch.lowCr = candCr;
+                    ch.lowCi = candCi;
+                    ch.lowCenter = centerLow;
+                }
+            }
+            else
+            {
+                ch.lowStable = 0;
+                // Hold a confirmed line through a few missed updates (its phase keeps
+                // free-running from the last measurement); drop it after ~kLowBandUpdateHops*4.
+                if (ch.lowValid && ++ch.lowMiss > 4) ch.lowValid = false;
+            }
+        }
+    }
+
+    // ---- 2. replace the main scan's near-cut partials with the accurate line -------------
+    if (!ch.lowValid) return np;
+    // The main scan can still report a peak in its first bin for a tone below the cut (e.g.
+    // 20 Hz at Auto lands on bin 1). That estimate is amplitude/phase biased, and keeping it
+    // alongside the long-window line doubles the tone (measured +2.4 dB). Drop every main
+    // peak the long-window band covers once a line is confirmed; subtract its energy from the
+    // step-5 reference so the other partials' compensation is not inflated by it.
+    {
+        const float mainCut = static_cast<float> (kLo) * binHz;
+        int w = 0;
+        for (int j = 0; j < np; ++j)
+        {
+            const float f = pkFreq[static_cast<size_t> (j)];
+            if (f < mainCut && pkLow[static_cast<size_t> (j)] == 0 && pkGhost[static_cast<size_t> (j)] == 0)
+            {
+                ePart = std::max (0.0f, ePart - 0.5f * pkAmp[static_cast<size_t> (j)]
+                                                         * pkAmp[static_cast<size_t> (j)]);
+                continue;
+            }
+            if (w != j)
+            {
+                const size_t d = static_cast<size_t> (w), s = static_cast<size_t> (j);
+                pkFreq[d] = pkFreq[s]; pkAmp[d] = pkAmp[s]; pkAmpRaw[d] = pkAmpRaw[s];
+                pkAmpMeas[d] = pkAmpMeas[s]; pkCr[d] = pkCr[s]; pkCi[d] = pkCi[s];
+                pkBin[d] = pkBin[s]; pkBand[d] = pkBand[s]; pkGateTarget[d] = pkGateTarget[s];
+                pkMag[d] = pkMag[s]; pkScore[d] = pkScore[s]; pkGhost[d] = pkGhost[s];
+                pkLow[d] = pkLow[s]; pkBorn[d] = pkBorn[s]; pkSlot[d] = pkSlot[s];
+            }
+            ++w;
+        }
+        np = w;
+    }
+
+    // ---- 3. inject the tracked line into this hop's peak list -----------------------------
+    if (np >= bankSize || np + 1 > static_cast<int> (pkFreq.size())) return np;
+
+    const int bin = std::clamp (static_cast<int> (std::lround (ch.lowHz / binHz)), 0, M);
+    const double dt = center - ch.lowCenter;
+    float sr, crr;
+    fastSinCos (static_cast<float> (kTwoPi * static_cast<double> (ch.lowHz) * dt / fs), sr, crr);
+    const float cr = ch.lowCr * crr - ch.lowCi * sr;
+    const float ci = ch.lowCr * sr + ch.lowCi * crr;
+
+    // The peak list is ascending in frequency and the low line is below every main peak.
+    for (int j = np; j > 0; --j)
+    {
+        const size_t d = static_cast<size_t> (j), s = static_cast<size_t> (j - 1);
+        pkFreq[d] = pkFreq[s]; pkAmp[d] = pkAmp[s]; pkAmpRaw[d] = pkAmpRaw[s];
+        pkAmpMeas[d] = pkAmpMeas[s]; pkCr[d] = pkCr[s]; pkCi[d] = pkCi[s];
+        pkBin[d] = pkBin[s]; pkBand[d] = pkBand[s]; pkGateTarget[d] = pkGateTarget[s];
+        pkMag[d] = pkMag[s]; pkScore[d] = pkScore[s]; pkGhost[d] = pkGhost[s]; pkLow[d] = pkLow[s];
+        pkBorn[d] = pkBorn[s]; pkSlot[d] = pkSlot[s];
+    }
+    pkFreq[0] = ch.lowHz;
+    pkAmp[0] = pkAmpRaw[0] = pkAmpMeas[0] = ch.lowAmp;
+    pkCr[0] = cr;
+    pkCi[0] = ci;
+    pkBin[0] = bin;
+    pkBand[0] = -1;
+    pkGateTarget[0] = 1.0f;
+    pkMag[0] = 0.0f;
+    pkScore[0] = 0.0f;
+    pkGhost[0] = 0;
+    pkLow[0] = 1;
+    pkBorn[0] = 0;
+    pkSlot[0] = -1;
+    return np + 1;
+}
+
+} // namespace ss
