@@ -3278,7 +3278,7 @@ int main()
     //      partial tap in host-block batches, so between two blocks the newest drained
     //      frame does not move. The old span/steps then gave a whole run of columns the
     //      SAME content time (flat treads) and the next block a vertical jump. This runs
-    //      the user's 60 Hz -> 1 kHz log sweep with a 1 Hz vibrato through the real
+    //      the user's 60 Hz -> 4 kHz log sweep with a 1 Hz vibrato through the real
     //      processor with a deliberately large host block (4096: a block every 5.1 display
     //      ticks at 60 Hz), then gates the stored per-column float drawn row.
     {
@@ -3292,7 +3292,7 @@ int main()
         auto analyticHz = [&] (double t)
         {
             const double u = juce::jlimit (0.0, 1.0, t / sweepSeconds);
-            return 60.0 * std::pow (1000.0 / 60.0, u)
+            return 60.0 * std::pow (4000.0 / 60.0, u)
                  * std::exp2 (0.5 * std::sin (twoPi * t));
         };
 
@@ -3404,7 +3404,7 @@ int main()
                        + "x (max dy " + juce::String (maxDy, 2) + " <= 4 x p90 "
                        + juce::String (p90, 2) + " px)");
             check (maxErr <= 1.0f,
-                   "task42: the drawn row tracks the analytic 60 Hz -> 1 kHz + 1 Hz vibrato at "
+                   "task42: the drawn row tracks the analytic 60 Hz -> 4 kHz + 1 Hz vibrato at "
                        + juce::String (factors[mi]) + "x (max row error "
                        + juce::String (maxErr, 2) + " px)");
         }
