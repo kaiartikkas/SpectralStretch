@@ -45,7 +45,7 @@ namespace UiHelpText
         { "fftSize",                 "The analysis window. Bigger hears finer detail but reacts slower and adds latency; Auto follows the sample rate." },
         { "interpolationMode",       "How analysis frames are joined: Linear, Cubic for smooth, or Off for stepped." },
         { "seed",                    "Fixes the randomness used by Spread and Phase Decorr, so the same settings give the same result every time." },
-        { "freeRunning",             "Ignores the host transport and keeps running through the input history; off follows play, pause and locate." },
+        { "freeRunning",             "Ignores the host transport and keeps running through the input history; off follows play, pause and locate. In FREE RUN a click on the waveform seeks." },
         { "mix",                     "Dry/wet. 0 % is the input, 100 % is the full resynthesis." },
         { "gain",                    "Output trim in dB." },
     };
