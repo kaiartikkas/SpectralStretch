@@ -5123,7 +5123,7 @@ int main (int argc, char** argv)
     // peaks (a uniform band gain) instead. These gates therefore measure the BAND BALANCE of
     // the sine model:
     //  * the 2-10 kHz band stays within ~1.5 dB of the 2048 render at 16384/32768;
-    //  * every octave band from 125 Hz to 16 kHz stays within 2 dB of dry (the fold preserves
+    //  * every octave band from 125 Hz to 16 kHz stays within 2.5 dB of dry (the fold preserves
     //    the band power and the per-octave selection keeps the lines);
     //  * the POWER-weighted spectral centroid (the standard band-balance measure) stays within
     //    10 % of dry. The amplitude-weighted centroid is printed too but it is not a
