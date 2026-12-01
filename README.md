@@ -316,7 +316,7 @@ resynthesiser**:
   floor, never lower one. Structural invariants (channel swap, gain linearity, seed
   independence, true mono) and diagnostics (per-band SNR, AM envelope, gap/echo, IMD) run
   alongside. The current suite is **181 PASS / 0 FAIL** in `engine_tests` plus
-  **626 `ok`** lines in `gui_tests` (3/3 `ctest`).
+  **628 `ok`** lines in `gui_tests` (3/3 `ctest`).
 - **The fast path.** AVX2/FMA on x86-64, with a scalar fallback. It is built at `-O3` with
   `-ffp-contract=off` and **without** fast-math, so the optimised build reproduces the
   unoptimised one bit for bit and the golden floors stay meaningful.

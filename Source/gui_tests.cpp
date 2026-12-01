@@ -199,6 +199,83 @@ namespace
         return count;
     }
 
+    // (task 50 follow-up) Pixel-level 8-connectivity of the RENDERED trail. A column is
+    // "dotted" when it has a visible lit pixel but no visible lit pixel in column x+1
+    // within +/-1 row. "Visible" is >= 60 % of that column's brightest pixel (the old
+    // 0.45-alpha connector was ~46 % next to a 0 dB white core and read as no line), so
+    // the metric tracks what the user sees rather than the 2/255 presence floor.
+    int countPixelDottedColumns (const juce::Image& img, juce::Colour base,
+                                 int x0, int x1, int* traceColumnsOut = nullptr,
+                                 int* rawLitDottedOut = nullptr)
+    {
+        if (traceColumnsOut != nullptr) *traceColumnsOut = 0;
+        if (rawLitDottedOut != nullptr) *rawLitDottedOut = 0;
+        if (! img.isValid())
+            return 0;
+        const int h = img.getHeight();
+        const int w = img.getWidth();
+        x0 = juce::jmax (0, x0);
+        x1 = juce::jmin (w, x1);
+        std::vector<float> colMax ((size_t) juce::jmax (0, w), 0.0f);
+        for (int x = 0; x < w; ++x)
+        {
+            float m = 0.0f;
+            for (int y = 0; y < h; ++y)
+                m = juce::jmax (m, img.getPixelAt (x, y).getPerceivedBrightness());
+            colMax[(size_t) x] = m;
+        }
+        auto visible = [&] (int x, int y)
+        {
+            const float m = colMax[(size_t) x];
+            const auto p = img.getPixelAt (x, y);
+            return m > 0.0f && maxChannelDifference (p, base) > 2
+                && p.getPerceivedBrightness() >= 0.60f * m;
+        };
+        int dotted = 0, traceColumns = 0, rawDotted = 0;
+        for (int x = x0; x + 1 < x1; ++x)
+        {
+            bool any = false, connected = false, rawAny = false, rawConnected = false;
+            for (int y = 0; y < h; ++y)
+            {
+                const bool rawLit = maxChannelDifference (img.getPixelAt (x, y), base) > 2;
+                if (rawLit)
+                {
+                    rawAny = true;
+                    for (int dy = -1; dy <= 1 && ! rawConnected; ++dy)
+                    {
+                        const int yy = y + dy;
+                        if (yy >= 0 && yy < h
+                            && maxChannelDifference (img.getPixelAt (x + 1, yy), base) > 2)
+                            rawConnected = true;
+                    }
+                }
+                if (connected || ! visible (x, y))
+                    continue;
+                any = true;
+                for (int dy = -1; dy <= 1; ++dy)
+                {
+                    const int yy = y + dy;
+                    if (yy >= 0 && yy < h && visible (x + 1, yy))
+                    {
+                        connected = true;
+                        break;
+                    }
+                }
+            }
+            if (rawAny && ! rawConnected)
+                ++rawDotted;
+            if (any)
+            {
+                ++traceColumns;
+                if (! connected)
+                    ++dotted;
+            }
+        }
+        if (traceColumnsOut != nullptr) *traceColumnsOut = traceColumns;
+        if (rawLitDottedOut != nullptr) *rawLitDottedOut = rawDotted;
+        return dotted;
+    }
+
     // (task 30) Minimal mock transport for the processor's getPlayHead() path.
     class MockPlayHead : public juce::AudioPlayHead
     {
@@ -5175,10 +5252,23 @@ int main (int argc, char* argv[])
             }
             return isolated;
         };
+        // (task 50 follow-up) PIXEL-LEVEL 8-connectivity on the RENDERED trail. The
+        // stored-interval metric above is vacuous for a dropped connector: two columns'
+        // bands can overlap while the drawn line between them is missing. For every
+        // column that has a visible lit pixel, require a visible lit pixel in column x+1
+        // within +/-1 row; a column with none is "dotted". The file-scope helper uses
+        // >= 60 % of the column's brightest pixel as "visible" (a 2/255 floor is too low
+        // to represent a line the user can see).
+        auto countPixelDotted = [&] (int x0, int x1, int& traceColumns) -> int
+        {
+            return countPixelDottedColumns (spec->getTrailImage(), baseColour,
+                                            x0, x1, &traceColumns, nullptr);
+        };
 
         struct TraceStats
         {
             int columns = 0, lit = 0, isolated = 0, maxRun = 0;
+            int dotted = 0, traceColumns = 0;
             float d2p90 = 0.0f, d2max = 0.0f, maxErr = 0.0f;
             double headLagMs = 0.0, worstLagMs = 0.0;
             int advancing = 0, steps = 0;
@@ -5235,6 +5325,7 @@ int main (int argc, char* argv[])
             const int W = spec->getTrailWidth();
             s.columns = spec->getHistorySize();
             s.isolated = countIsolated (0, W);
+            s.dotted = countPixelDotted (0, W, s.traceColumns);
             std::vector<float> rows;
             for (int back = 0; back < s.columns; ++back)
             {
@@ -5286,37 +5377,44 @@ int main (int argc, char* argv[])
         {
             const TraceStats s = runTrace (false, 1, 120);
             std::printf ("info : task50 connectivity 0 dB 2x: %d lit columns, %d isolated, "
-                         "max run %d\n", s.lit, s.isolated, s.maxRun);
-            check (s.lit > 60 && s.isolated == 0,
-                   "task50: the 0 dB 2x trace is horizontally connected ("
-                       + juce::String (s.isolated) + " isolated of "
-                       + juce::String (s.lit) + " lit columns)");
+                         "%d pixel-dotted of %d, max run %d\n",
+                         s.lit, s.isolated, s.dotted, s.traceColumns, s.maxRun);
+            check (s.lit > 60 && s.isolated == 0 && s.dotted == 0,
+                   "task50: the 0 dB 2x trace is connected ("
+                       + juce::String (s.isolated) + " isolated / "
+                       + juce::String (s.dotted) + " pixel-dotted of "
+                       + juce::String (s.traceColumns) + " trace columns)");
         }
         // (b) short 60 Hz <-> 4 kHz vibrato at 2x and 10x.
         for (int mode = 1; mode <= 2; ++mode)
         {
             const TraceStats s = runTrace (true, mode, 120);
             std::printf ("info : task50 connectivity vibrato %s: %d lit columns, %d isolated, "
-                         "max run %d\n", mode == 1 ? "2x" : "10x", s.lit, s.isolated, s.maxRun);
-            check (s.lit > 60 && s.isolated == 0,
+                         "%d pixel-dotted of %d, max run %d\n",
+                         mode == 1 ? "2x" : "10x", s.lit, s.isolated, s.dotted,
+                         s.traceColumns, s.maxRun);
+            check (s.lit > 60 && s.isolated == 0 && s.dotted == 0,
                    juce::String ("task50: the vibrato ") + (mode == 1 ? "2x" : "10x")
-                       + " trace is horizontally connected (" + juce::String (s.isolated)
-                       + " isolated of " + juce::String (s.lit) + " lit columns)");
+                       + " trace is pixel-connected (" + juce::String (s.isolated)
+                       + " isolated / " + juce::String (s.dotted) + " pixel-dotted of "
+                       + juce::String (s.traceColumns) + " trace columns)");
         }
         // (c) 10 s (600 ticks) at 10x: steady tone and vibrato. Connectivity, a bounded
         // second difference (no kinks) and the head within 50 ms of readPos (no drift).
         {
             const TraceStats tone = runTrace (false, 2, 600);
-            std::printf ("info : task50 10 s 0 dB 2x/10x tone: %d lit, %d isolated, d2 p90 %.3f "
-                         "max %.3f, row error %.2f px, max run %d, head lag %.1f ms "
-                         "(worst recent %.1f), %d/%d advancing\n",
-                         tone.lit, tone.isolated, tone.d2p90, tone.d2max, tone.maxErr,
+            std::printf ("info : task50 10 s 0 dB 2x/10x tone: %d lit, %d isolated, "
+                         "%d pixel-dotted of %d, d2 p90 %.3f max %.3f, row error %.2f px, "
+                         "max run %d, head lag %.1f ms (worst recent %.1f), %d/%d advancing\n",
+                         tone.lit, tone.isolated, tone.dotted, tone.traceColumns,
+                         tone.d2p90, tone.d2max, tone.maxErr,
                          tone.maxRun, tone.headLagMs, tone.worstLagMs,
                          tone.advancing, tone.steps);
-            check (tone.lit > 300 && tone.isolated == 0,
-                   "task50: the 10 s 10x tone trace is horizontally connected ("
-                       + juce::String (tone.isolated) + " isolated of "
-                       + juce::String (tone.lit) + " columns)");
+            check (tone.lit > 300 && tone.isolated == 0 && tone.dotted == 0,
+                   "task50: the 10 s 10x tone trace is pixel-connected ("
+                       + juce::String (tone.isolated) + " isolated / "
+                       + juce::String (tone.dotted) + " pixel-dotted of "
+                       + juce::String (tone.traceColumns) + " trace columns)");
             check (tone.d2max <= 0.5f,
                    "task50: the 10 s 10x tone has no kinks (second difference max "
                        + juce::String (tone.d2max, 3) + " <= 0.5 px, p90 "
@@ -5330,16 +5428,18 @@ int main (int argc, char* argv[])
                        + juce::String (tone.worstLagMs, 1) + " ms)");
 
             const TraceStats vib = runTrace (true, 2, 600);
-            std::printf ("info : task50 10 s vibrato 10x: %d lit, %d isolated, d2 p90 %.3f "
-                         "max %.3f, row error %.2f px, max run %d, head lag %.1f ms "
-                         "(worst recent %.1f), %d/%d advancing\n",
-                         vib.lit, vib.isolated, vib.d2p90, vib.d2max, vib.maxErr,
+            std::printf ("info : task50 10 s vibrato 10x: %d lit, %d isolated, "
+                         "%d pixel-dotted of %d, d2 p90 %.3f max %.3f, row error %.2f px, "
+                         "max run %d, head lag %.1f ms (worst recent %.1f), %d/%d advancing\n",
+                         vib.lit, vib.isolated, vib.dotted, vib.traceColumns,
+                         vib.d2p90, vib.d2max, vib.maxErr,
                          vib.maxRun, vib.headLagMs, vib.worstLagMs,
                          vib.advancing, vib.steps);
-            check (vib.lit > 300 && vib.isolated == 0,
-                   "task50: the 10 s 10x vibrato trace is horizontally connected ("
-                       + juce::String (vib.isolated) + " isolated of "
-                       + juce::String (vib.lit) + " columns)");
+            check (vib.lit > 300 && vib.isolated == 0 && vib.dotted == 0,
+                   "task50: the 10 s 10x vibrato trace is pixel-connected ("
+                       + juce::String (vib.isolated) + " isolated / "
+                       + juce::String (vib.dotted) + " pixel-dotted of "
+                       + juce::String (vib.traceColumns) + " trace columns)");
             check (vib.maxErr <= 1.5f,
                    "task50: the 10 s 10x vibrato tracks its analytic row (max error "
                        + juce::String (vib.maxErr, 2) + " px)");
@@ -5798,6 +5898,60 @@ int main (int argc, char* argv[])
             const auto img = renderToImage (*editor, 1120, 640);
             writeSnapshot ("editor_1120x640_0db.png", img);
         }
+
+        // (b2) (task 50 follow-up) The REPORTED dotted case, as a user snapshot: a 0 dB
+        // 60 Hz <-> 4 kHz 1 Hz vibrato at 2x, fed at the true 60 Hz tick rate so the
+        // whole strip is one real sloped trace. Gated pixel-level so the bright-core /
+        // dim-connector regression cannot come back.
+        restoreDefaults();
+        setSpeedTo (1);
+        setTiltTo (0.0f);
+        setAxisTo (0.0f);
+        proc.prepareToPlay (kTestSampleRate, 800);
+        if (auto* ui = dynamic_cast<SpectralStretchEditor*> (editor.get()))
+            ui->refreshReadouts();
+        spec->onDisplayTick();              // consume the prepare epoch
+        spec->clearTrail();
+        {
+            double vibT = 0.0, vibPhase = 0.0;
+            juce::AudioBuffer<float> vibBuf (2, 800);
+            juce::MidiBuffer vibMidi;
+            for (int tick = 0; tick < 680; ++tick)     // ~11 s of real content
+            {
+                for (int n = 0; n < 800; ++n)
+                {
+                    const double u = 0.5 * (1.0 - std::cos (juce::MathConstants<double>::twoPi * vibT));
+                    const double hz = 60.0 * std::pow (4000.0 / 60.0, u);
+                    const float s = (float) std::sin (vibPhase);
+                    vibPhase += juce::MathConstants<double>::twoPi * hz / kTestSampleRate;
+                    vibT += 1.0 / kTestSampleRate;
+                    vibBuf.setSample (0, n, s);
+                    vibBuf.setSample (1, n, s);
+                }
+                vibPhase = std::fmod (vibPhase, juce::MathConstants<double>::twoPi);
+                proc.processBlock (vibBuf, vibMidi);
+                spec->onDisplayTick();
+                if (tick % 3 == 2)
+                    wave->sampleData();
+                wave->onDisplayTick();
+            }
+        }
+        paintToImage (*spec);
+        {
+            int traceColumns = 0, rawDotted = 0;
+            const int dotted = countPixelDottedColumns (spec->getTrailImage(), baseColour,
+                                                        0, spec->getTrailWidth(),
+                                                        &traceColumns, &rawDotted);
+            std::printf ("info : task50 trace_2x snapshot: %d pixel-dotted of %d trace "
+                         "columns (raw-lit dotted %d)\n", dotted, traceColumns, rawDotted);
+            check (traceColumns > 300 && dotted == 0,
+                   "snapshot: the 0 dB 2x vibrato trace is pixel-connected ("
+                       + juce::String (dotted) + " pixel-dotted of "
+                       + juce::String (traceColumns) + " trace columns)");
+            const auto img = renderToImage (*editor, 1120, 640);
+            writeSnapshot ("editor_1120x640_trace_2x.png", img);
+        }
+        setSpeedTo (1);
 
         // (c) A linear-axis snapshot: content and markers move with the axis blend.
         restoreDefaults();

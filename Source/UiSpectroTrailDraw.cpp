@@ -116,6 +116,16 @@ void UiSpectrograph::drawColumn (juce::Graphics& g, int x, int width, int height
             constexpr int kGlowLayerCount = (int) (sizeof (kGlowLayers) / sizeof (kGlowLayers[0]));
             constexpr float kConnectorAlpha = 0.45f;   // dimmer than the point core, so
                                                        // the current partial stays brightest
+            // (task 50 follow-up) The 0.45-alpha connector next to a 0 dB white core was
+            // ~46 % brightness, so a steep vibrato read as bright dots on a line that
+            // vanished in a downscaled screenshot (the user's "white dots along the
+            // sine"). The connector now follows the level: 0.45 at low levels, 0.65 at
+            // full level, so a 0 dB trace is a continuous, clearly visible line while the
+            // 2-px core stays the brightest part.
+            auto connectorAlpha = [] (float levelT)
+            {
+                return kConnectorAlpha + 0.20f * juce::jlimit (0.0f, 1.0f, levelT);
+            };
 
             // (task 48) Sub-path collectors, batched per colour bucket so a column costs a
             // bounded number of strokePath calls instead of six per partial. The CORE keeps
@@ -276,12 +286,12 @@ void UiSpectrograph::drawColumn (juce::Graphics& g, int x, int width, int height
                 auto& nextPath = scratch.nextConn[(size_t) b];
                 if (! prevPath.isEmpty())
                 {
-                    cg.setColour (colour.withAlpha (kConnectorAlpha));
+                    cg.setColour (colour.withAlpha (connectorAlpha (connT[(size_t) b])));
                     cg.strokePath (prevPath, stroke);
                 }
                 if (! nextPath.isEmpty())
                 {
-                    cg.setColour (colour.withAlpha (kConnectorAlpha));
+                    cg.setColour (colour.withAlpha (connectorAlpha (connT[(size_t) b])));
                     cg.strokePath (nextPath, stroke);
                 }
             }
