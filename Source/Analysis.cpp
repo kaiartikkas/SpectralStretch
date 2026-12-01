@@ -112,7 +112,7 @@ void SpectralEngine::estimateNoiseShape (Channel& ch, int np)
 void SpectralEngine::subtractSinusoid (int n, float freq, float amp, float cr, float ci,
                                        float advSamples, float* specRe, float* specIm) const noexcept
 {
-    if (!(std::fabs (amp) > 0.0f)) return;   // amp < 0 ADDS the sinusoid (task 56 spill)
+    if (!(std::fabs (amp) > 0.0f)) return;
 
     const float x = freq * static_cast<float> (n) / static_cast<float> (fs);   // bins
     const float a = 0.25f * static_cast<float> (n) * amp;   // (A/2) · W(0), W(0) = n/2
@@ -169,8 +169,7 @@ void SpectralEngine::subtractSinusoid (int n, float freq, float amp, float cr, f
 
 // (task 05a) The MEASURED residual spectrum for one hop, written into nsRe/nsIm and blended to
 // the residual control's energy share (amplitude sqrt(residual)). Split out of updateNoise by
-// task 56 so a spill-only hop (residual 0, some peaks over the bank cap) can drive the same
-// layer without building the measured residual.
+// task 56; task 57 made it the layer's single builder again (the only texture layer).
 void SpectralEngine::buildMeasuredResidual (Channel& ch, int np, double center, double nCenter,
                                             const Params& p)
 {
@@ -197,17 +196,6 @@ void SpectralEngine::buildMeasuredResidual (Channel& ch, int np, double center, 
                           pkCr[static_cast<size_t> (j)], pkCi[static_cast<size_t> (j)], advSamples,
                           nsRe.data(), nsIm.data());
     }
-    // (task 56) The peaks the bank cap spilled are MODEL content too (addSpillLayer
-    // re-synthesises them at full level), so they must leave the measured residual just like
-    // the emitted partials - otherwise the layer would carry them twice. spillActive() is
-    // false at residual 1, where the spill is skipped and they stay in the residual.
-    if (spillActive())
-        for (int j = 0; j < npSpill; ++j)
-        {
-            const size_t sj = static_cast<size_t> (j);
-            subtractSinusoid (nsN, spillFreq[sj], spillAmp[sj], spillCr[sj], spillCi[sj], advSamples,
-                              nsRe.data(), nsIm.data());
-        }
     // ---- (task 12) the residual follows pitch / formant -------------------
     // The measured residual is synthesised in the ANALYSIS domain, while pitch/formant act
     // on the rotors (step 8) / the step-4 envelope warp. Left unshifted, the layer would be
@@ -307,11 +295,7 @@ void SpectralEngine::buildMeasuredResidual (Channel& ch, int np, double center, 
             eSpec += 2.0 * (static_cast<double> (nsRe[static_cast<size_t> (k)]) * nsRe[static_cast<size_t> (k)]
                           + static_cast<double> (nsIm[static_cast<size_t> (k)]) * nsIm[static_cast<size_t> (k)]);
         const double eRes = eSpec / (static_cast<double> (nsN) * 0.375 * static_cast<double> (nsN));
-        // (task 56) the spilled peaks are re-added by addSpillLayer at full level, so they
-        // are not part of the measured residual's energy target.
-        double target = eSrc - eModel;
-        if (spillActive()) target -= static_cast<double> (spillEnergy);
-        target = std::max (target, 0.0);
+        const double target = std::max (eSrc - eModel, 0.0);
         if (eRes > 1.0e-18)
         {
             const double ratio = target / eRes;
@@ -408,12 +392,10 @@ void SpectralEngine::updateNoise (Channel& ch, int np, double center, double nCe
 {
     auto& nz = ch.noise;
     const int ringHops = nsN / hop + 2;
-    const int m = nsN / 2;
 
-    // (task 56) A hop that spilled nothing into the layer keeps the original exact-no-op
-    // path at residual 0: let the frames already queued play out, then switch off.
-    const bool spillOn = spillActive();
-    if (residual <= 0.0f && ! spillOn)
+    // residual 0 is the exact-no-op path: let the frames already queued play out, then switch
+    // off. (task 57) It is the only path that can switch the layer off: nothing else writes it.
+    if (residual <= 0.0f)
     {
         if (nz.live && ++nz.fadeHops >= ringHops)
             nz.clear();
@@ -427,20 +409,7 @@ void SpectralEngine::updateNoise (Channel& ch, int np, double center, double nCe
     // longer drives the synthesis.
     estimateNoiseShape (ch, np);
 
-    if (residual > 0.0f)
-        buildMeasuredResidual (ch, np, center, nCenter, p);
-    else
-    {
-        // (task 56) Spill-only hop: the layer carries just the peaks the bank cap dropped, so
-        // there is no measured residual spectrum to subtract from.
-        std::fill (nsRe.begin(), nsRe.begin() + m + 1, 0.0f);
-        std::fill (nsIm.begin(), nsIm.begin() + m + 1, 0.0f);
-    }
-
-    // (task 56) the peaks the bank cap dropped are carried by the same layer, so a saturated
-    // hop keeps the band it could not fit in the bank.
-    if (spillOn)
-        addSpillLayer (np, center, nCenter, p);
+    buildMeasuredResidual (ch, np, center, nCenter, p);
 
     nsFFT.inverse (nsRe.data(), nsIm.data(), nsOut.data());
 
@@ -484,92 +453,6 @@ float SpectralEngine::modelEnvelopeAt (float f, int ne) const noexcept
     const float l1 = fastLog (envFreq[static_cast<size_t> (i1)]);
     const float t = (lf - l0) / std::max (l1 - l0, 1.0e-30f);
     return envAmp[static_cast<size_t> (i0)] + t * (envAmp[static_cast<size_t> (i1)] - envAmp[static_cast<size_t> (i0)]);
-}
-
-// (task 56) Bank-cap spill: add the measured peaks that did not fit in the bank to the
-// residual spectrum (nsRe/nsIm), so a hop that resolved more peaks than the bank has slots
-// still keeps the band it could not track.
-//
-// The spilled peaks are ordinary measured sinusoids (frequency, amplitude and phase from
-// refineMeasuredPeak) that the sine bank does not emit. They are MODEL content, not residual
-// error: buildMeasuredResidual subtracts them from the measured layer exactly like an emitted
-// partial, and this block adds them back at their full measured amplitude. The dropped band
-// is therefore present at EVERY residual setting (at the default residual 0, this block is
-// the only reason the layer exists at all), and the total level is unchanged: the step-5
-// compensation drops spillEnergy from the sines' target (applySpectralGate) and the
-// residual's energy match excludes it (buildMeasuredResidual).
-//
-// The spill follows the same laws as the measured layer: the pitch transform re-synthesises
-// the line at f * r_pitch with amplitude / sqrt(r_pitch) (an energy-preserving frequency
-// scale), the formant transform multiplies the amplitude by the model envelope ratio
-// Env(f / r_formant) / Env(f), and the spectral gate applies its per-peak strong/weak law to
-// the measured amplitude (the layer must not re-add what the sine gate removes).
-void SpectralEngine::addSpillLayer (int np, double center, double nCenter, const Params& p)
-{
-    if (npSpill <= 0)
-        return;
-
-    const float advSamples = static_cast<float> (nCenter - center);
-
-    // ---- (task 12) pitch / formant follow, same laws as the measured layer
-#if defined(__GNUC__)
-#pragma GCC diagnostic push
-#pragma GCC diagnostic ignored "-Wfloat-equal"
-#endif
-    // Host-supplied APVTS values where exactly 0.0 means "transform off / no-op".
-    const bool pitchOn = (p.pitchSemis != 0.0f);
-    const bool formantOn = (p.formantSemis != 0.0f);
-#if defined(__GNUC__)
-#pragma GCC diagnostic pop
-#endif
-    const float rp = pitchOn ? std::exp2 (p.pitchSemis * (1.0f / 12.0f)) : 1.0f;
-    const float ampP = pitchOn ? 1.0f / std::sqrt (rp) : 1.0f;
-    const float rf = formantOn ? std::exp2 (p.formantSemis * (1.0f / 12.0f)) : 1.0f;
-    // The measured layer builds the envelope from the kept peaks; the spill only needs it
-    // when the formant warp is active.
-    const int ne = formantOn ? buildModelEnvelope (np) : 0;
-
-    // ---- (task 05b) spectral gate: the per-peak strong/weak law on the measured amplitude
-    const bool gateOn = (p.cutoff > 0.0f);
-    float gateHigh = 1.0f, gateLow = 0.0f, strong = 1.0f, weak = 1.0f;
-    if (gateOn)
-    {
-        const float c = std::clamp (p.cutoff, 0.0f, 1.0f);
-        const float b = std::clamp (p.balance, 0.0f, 1.0f);
-        const float c2 = c * c, c4 = c2 * c2;
-        gateHigh = c4 * c4 * c2;                       // cutoff^10
-        gateLow = c * 0.6f;
-        strong = b * b * b;                            // balance^3
-        const float w1 = 1.0f - b, w2 = w1 * w1;
-        weak = w2 * w2;                                // (1 - balance)^4
-    }
-
-    for (int j = 0; j < npSpill; ++j)
-    {
-        const size_t sj = static_cast<size_t> (j);
-        float amp = spillAmp[sj];
-        if (!(amp > 0.0f)) continue;
-
-        if (gateOn)
-        {
-            const float g = (amp >= gateHigh) ? strong : (amp < gateLow ? weak : 0.0f);
-            amp *= g;
-            if (!(amp > 0.0f)) continue;
-        }
-        if (formantOn && ne > 0)
-        {
-            const float e0 = modelEnvelopeAt (spillFreq[sj], ne);
-            if (e0 > 1.0e-20f)
-                amp *= std::clamp (modelEnvelopeAt (spillFreq[sj] / rf, ne) / e0, 1.0e-3f, 1.0e3f);
-        }
-        amp *= ampP;
-
-        // A negative amp ADDS the sinusoid: the spill is the model's own content, not an
-        // error to cancel. It is added at the measured amplitude (the measured residual has
-        // already had it subtracted), so the dropped band is present at every residual value.
-        subtractSinusoid (nsN, spillFreq[sj] * rp, -amp, spillCr[sj], spillCi[sj],
-                          advSamples, nsRe.data(), nsIm.data());
-    }
 }
 
 // ------------------------------------------------------- one-time setup

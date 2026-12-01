@@ -89,9 +89,7 @@ void SpectralEngine::analyseFrame (Channel& ch, double center, const Params& p, 
     // (task 05a) the residual layer's model uses the measured, unshaped and pre-gate
     // amplitudes; copy them before the spectral gate reduces the shaped ones. residual == 0
     // is the default and skips the copy entirely (the layer's exact-no-op path).
-    // (task 56) the spill block also needs them (the dropped peaks join the layer), so keep
-    // the copy whenever this hop spilled something.
-    if (residual > 0.0f || npSpill > 0)
+    if (residual > 0.0f)
         for (int j = 0; j < np; ++j) pkAmpMeas[static_cast<size_t> (j)] = pkAmpRaw[static_cast<size_t> (j)];
     applySpectralGate (ch, P, np, ePart, p);
     envelopeLock (ch, center, np, p);
@@ -168,9 +166,8 @@ int SpectralEngine::pickPeaks()
 {
     const float* P = m2.data();
 
-    // (task 56) Nothing is spilled until this hop's step 3 decides to drop a peak.
-    npSpill = 0;
-    spillEnergy = 0.0f;
+    // (task 57) Nothing is folded until this hop's step 3 drops a peak.
+    foldActive = false;
 
     // ---- 1. local maxima above the gate
     // (task 14 run 2) The scan is 8 bins wide with AVX2. The comparisons are the same IEEE
@@ -273,18 +270,23 @@ int SpectralEngine::pickPeaks()
 //     (found - kept) / (kept + 1), so the dense top bands (which hold most of the extra
 //     resolution) get the extra slots;
 //   * within a band the strongest peaks by the existing score (magnitude * selTilt) are kept.
-// The peaks that do not fit are measured exactly like the kept ones (refineMeasuredPeak) and
-// stored in the spill arrays; updateNoise() re-synthesises their measured energy in the
-// residual layer, so a hard bank cap no longer loses the band. Their measured model energy
-// is accumulated in spillEnergy, which the step-5 compensation subtracts from the sines'
-// target (the layer supplies that share instead of a global boost).
 //
-// A hop that fits the bank never reaches here: the default material (Auto 2048) is
-// bit-identical, and residual 0 with nothing dropped stays an exact no-op.
+// (task 57) The peaks that do not fit are NOT a hidden layer. Their measured power (0.5 A^2,
+// measured exactly like a kept peak with refineMeasuredPeak) is summed per band into
+// foldDrop[], and applyBankFold - after this hop's step-4 measurement - scales that band's
+// kept amplitudes by sqrt(1 + P_drop/P_keep). The band's spectral SHAPE is the kept peaks'
+// shape (a uniform band gain), the band's POWER is exact, and the energy lives in the sines
+// the bank actually emits: a lowered bank is a genuinely smaller model, not a reconstruction.
+// The total model energy is unchanged by the fold, so the step-5 comp needs no extra term.
+// A band with no kept peak simply loses its energy (a real bank limit: no cross-band
+// invention). A hop that fits the bank never reaches here: the default material (Auto 2048)
+// is bit-identical, and residual 0 with nothing dropped stays an exact no-op.
 int SpectralEngine::selectBankPeaks (int np)
 {
     const int nB = std::min (nQuotaBands, kQuotaBands);
-    for (int b = 0; b < nB; ++b) quotaQuota[static_cast<size_t> (b)] = 0;
+    for (int b = 0; b < nB; ++b) { quotaQuota[static_cast<size_t> (b)] = 0;
+                                   foldDrop[static_cast<size_t> (b)] = 0.0f; }
+    foldActive = false;
 
     // ---- band ranges: the peak list is ascending in bin, so each band is a contiguous run
     int bandFirst[kQuotaBands], bandN[kQuotaBands];
@@ -328,7 +330,7 @@ int SpectralEngine::selectBankPeaks (int np)
         ++assigned;
     }
 
-    // ---- per band: keep the strongest `quota` by score, mark the rest for the spill
+    // ---- per band: keep the strongest `quota` by score, mark the rest as dropped
     for (int b = 0; b < nB; ++b)
     {
         const int lo = bandFirst[b];
@@ -354,7 +356,7 @@ int SpectralEngine::selectBankPeaks (int np)
         }
     }
 
-    // ---- compact the kept peaks in frequency order; measure the dropped ones for the spill
+    // ---- compact the kept peaks in frequency order; sum the dropped power per band
     int w = 0;
     for (int j = 0; j < np; ++j)
     {
@@ -367,18 +369,71 @@ int SpectralEngine::selectBankPeaks (int np)
             pkScore[d] = pkScore[sj];
             continue;
         }
-        if (npSpill >= static_cast<int> (spillFreq.size())) continue;   // defensive (size == maxPk)
 
+        // The dropped peak's MEASURED power (same estimator as a kept peak) joins its band's
+        // fold, so the kept peaks of that band carry it after applyBankFold.
+        const int b = std::min (static_cast<int> (quotaBandOf[static_cast<size_t> (pkBin[sj])]), nB - 1);
         float freq, amp, cr, ci;
         refineMeasuredPeak (m2.data(), re.data(), im.data(), pkBin[sj], pkMag[sj], freq, amp, cr, ci);
-        const size_t d = static_cast<size_t> (npSpill++);
-        spillFreq[d] = freq;
-        spillAmp[d] = amp;
-        spillCr[d] = cr;
-        spillCi[d] = ci;
-        spillEnergy += 0.5f * amp * amp;
+        foldDrop[static_cast<size_t> (b)] += 0.5f * amp * amp;
+        foldActive = true;
     }
     return w;
+}
+
+// (task 57) Step 4b: fold the power the bank cap had to drop into the peaks it kept.
+//
+// Every step before this measured the kept peaks exactly like the input (pass 1 + the joint
+// leakage correction); the per-octave selection in step 3 already put the dropped power into
+// foldDrop[]. For each band,
+//     g = sqrt(1 + P_drop/P_keep)         (P = sum of the measured 0.5 A^2)
+// and every kept peak of that band is scaled by g. The amplitude scaling preserves the band's
+// spectral shape (one gain for the whole band), makes the band's power exact, and keeps the
+// total model energy unchanged, so ePart, the step-5 comp, the envelope lock, the gate,
+// formant, clones and blur all see ordinary measured partials - no separate energy term and
+// no hidden layer. A band with nothing kept simply loses its dropped energy (a real bank
+// limit; no cross-band invention).
+//
+// P_drop is each dropped peak's PASS-1 estimate (step 3 measures the dropped peaks while the
+// kept set has not been re-estimated yet); on the frames where the cap binds at the large
+// FFT sizes the joint leakage correction is skipped anyway (> kLeakageMaxActive active peaks),
+// so the two estimators agree there. A band whose kept power is effectively zero (all of its
+// kept lines were corrected into silence) is left alone rather than given an unbounded gain:
+// it behaves like a band with no kept peak.
+//
+// foldActive is false on every hop that fits the bank (the default Auto 2048 render), where
+// this returns immediately and the pipeline is bit-identical.
+void SpectralEngine::applyBankFold (int np)
+{
+    if (!foldActive) return;
+    foldActive = false;   // consumed: every later step uses the folded amplitudes
+
+    const int nB = std::min (nQuotaBands, kQuotaBands);
+    for (int b = 0; b < nB; ++b) foldKeep[static_cast<size_t> (b)] = 0.0f;
+
+    for (int j = 0; j < np; ++j)
+    {
+        const size_t sj = static_cast<size_t> (j);
+        const int b = std::min (static_cast<int> (quotaBandOf[static_cast<size_t> (pkBin[sj])]), nB - 1);
+        const float a = pkAmpRaw[sj];
+        foldKeep[static_cast<size_t> (b)] += 0.5f * a * a;
+    }
+
+    // foldKeep now holds the per-band gain (one sqrt per band, not per peak).
+    for (int b = 0; b < nB; ++b)
+    {
+        const float drop = foldDrop[static_cast<size_t> (b)];
+        const float keep = foldKeep[static_cast<size_t> (b)];
+        foldKeep[static_cast<size_t> (b)] = (drop > 0.0f && keep > 1.0e-20f)
+            ? std::sqrt (1.0f + drop / keep) : 1.0f;
+    }
+
+    for (int j = 0; j < np; ++j)
+    {
+        const size_t sj = static_cast<size_t> (j);
+        const int b = std::min (static_cast<int> (quotaBandOf[static_cast<size_t> (pkBin[sj])]), nB - 1);
+        pkAmpRaw[sj] *= foldKeep[static_cast<size_t> (b)];
+    }
 }
 
 // append one ghost at f_j * 2^(cloneShift/12), amplitude pkAmp[j] * cloneAmount, inheriting

@@ -124,15 +124,13 @@ void SpectralEngine::allocate (int fftSize)
     pkGhostQi.assign (maxPk, 0.0f);
     pkGhostQOk.assign (maxPk, 0);
     pkLow.assign (maxPk, 0);          // (task 33) 1 = sub-cut low-band line
-    // (task 56) bank-cap distribution + spill scratch (one entry per detected peak / per bin)
+    // (task 56/57) bank-cap distribution scratch: one keep flag per detected peak, one quota
+    // per octave band, one dropped-power / kept-power accumulator per band.
     pkKeep.assign (maxPk, 0);
     quotaQuota.assign (static_cast<size_t> (kQuotaBands), 0);
-    spillFreq.assign (maxPk, 0.0f);
-    spillAmp.assign (maxPk, 0.0f);
-    spillCr.assign (maxPk, 0.0f);
-    spillCi.assign (maxPk, 0.0f);
-    npSpill = 0;
-    spillEnergy = 0.0f;
+    foldDrop.assign (static_cast<size_t> (kQuotaBands), 0.0f);
+    foldKeep.assign (static_cast<size_t> (kQuotaBands), 0.0f);
+    foldActive = false;
     cloneSrc.assign (maxPk, 0);       // (task 03) slot-budget candidate scratch
     mergePeaks.assign (maxPk, MergePeak {});   // (task 03) ascending merge buffer
     // (task 52) blur plan: one source entry / count per measured peak, one ghost entry and
@@ -388,8 +386,7 @@ void SpectralEngine::resetSynth()
         ch.compInit = false;
         ch.loopCount = roundUp8 (bankSize);
     }
-    npSpill = 0;       // (task 56) nothing to spill until the next saturated hop
-    spillEnergy = 0.0f;
+    foldActive = false;   // (task 57) no fold until the next hop's step 3 drops a peak
     readPos = static_cast<double> (writeCount - 1 - latency);
     effSpeed = 1.0;
     hopCounter = hop;   // analyse immediately

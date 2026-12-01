@@ -272,9 +272,10 @@ public:
     // which reads as a spectral cutoff. The peak list is therefore split into OCTAVE bands
     // from the scan's low cut up, every non-empty band keeps an equal share of the bank and
     // the remainder goes to the band with the largest relative deficit (so no decade is
-    // dropped and the dense top bands still get the most slots). The peaks that do not fit
-    // are SPILLED into the residual layer (see addSpillLayer) so the wet keeps their energy
-    // even at residual 0. A hop that fits the bank is untouched (exact no-op).
+    // dropped and the dense top bands still get the most slots). (task 57) The peaks that do
+    // not fit are not spilled anywhere: their measured POWER is folded into the band's kept
+    // peaks (applyBankFold), so the energy stays in the sines the bank actually emits. A hop
+    // that fits the bank is untouched (exact no-op).
     static constexpr int    kQuotaBands  = 16;   // >= ceil(log2(Nyquist / 5 Hz)) = 14 at 192 kHz
     static constexpr float  kReleaseMaxSecs = 10.0f;  // release = 1 -> this time constant (task 53; the control is squared: tau = release^2 * this)
     // (task 08) Bloom curve: the per-rank release multiplier reaches its maximum at this
@@ -631,8 +632,13 @@ private:
     void lockStereoImage (Channel& ref, Channel& dst, const Params& p);   // caller: stereoFixApplies
     int  pickPeaks();
     // (task 56) step 3: keep `bankSize` of `np` detected peaks with the per-octave
-    // distribution described at kQuotaBands, spilling the rest into the residual layer.
+    // distribution described at kQuotaBands; (task 57) the dropped peaks' power is summed
+    // per band into foldDrop.
     int  selectBankPeaks (int np);
+    // (task 57) step 4b: fold each band's dropped power into its kept peaks (uniform band
+    // gain sqrt(1 + P_drop/P_keep)). Called from refinePeaks right after the step-4
+    // measurement, so the folded amplitudes are ordinary measured peaks for every later step.
+    void applyBankFold (int np);
     // (task 03) step 6b: append one ghost peak per (budgeted) live peak, at cloneShift.
     int  appendClonePeaks (int np, const Params& p);
     // (task 52) step 6a: spawn the blur-diffusion ghost cloud around every measured peak.
@@ -665,9 +671,9 @@ private:
 
     // Shaping.cpp
     void refinePeaks (const float* P, const float* R, const float* I, int np, const Params& p, float& ePart);
-    // (task 56) Step-4 pass 1 for ONE measured peak (sub-bin frequency + calibrated amplitude
-    // + phase at the window centre). Shared by refinePeaks (kept peaks) and the bank-cap spill
-    // (dropped peaks), so a spilled partial is measured exactly like a kept one.
+    // Step-4 pass 1 for ONE measured peak (sub-bin frequency + calibrated amplitude
+    // + phase at the window centre). Shared by refinePeaks (kept peaks) and the bank-cap
+    // distribution (selectBankPeaks measures the dropped peaks' power with it - task 57).
     void refineMeasuredPeak (const float* P, const float* R, const float* I, int k, float mag,
                              float& freq, float& ampRaw, float& cr, float& ci) const noexcept;
     void leakageCorrect (int np);   // (task 13) step 4 pass 1b: joint (leakage-corrected) re-estimation
@@ -681,19 +687,14 @@ private:
     void shortBandPower (const Channel& ch, double center, float* out, Interp interp = Interp::cubic);
     void estimateNoiseShape (Channel& ch, int np);
     // (task 05a) Subtract one sinusoid's complex Hann-lobe spectrum from a spectrum of length n
-    // (measured freq/amp/phase, phase advanced by advSamples from the analysis centre). A
-    // NEGATIVE amp adds the sinusoid instead (task 56 bank-cap spill).
+    // (measured freq/amp/phase, phase advanced by advSamples from the analysis centre).
     void subtractSinusoid (int n, float freq, float amp, float cr, float ci, float advSamples,
                            float* specRe, float* specIm) const noexcept;
     void updateNoise (Channel& ch, int np, double center, double nCenter, const Params& p);
     // (task 05a) Build the measured residual spectrum (input short frame minus the emitted
     // partials) into nsRe/nsIm and blend it to the residual energy share. Split out of
-    // updateNoise by task 56 so a spill-only hop can drive the same layer.
+    // updateNoise by task 56 as the layer's single builder (task 57: the only texture layer).
     void buildMeasuredResidual (Channel& ch, int np, double center, double nCenter, const Params& p);
-    // (task 56) Add the peaks that did not fit in the bank (spillFreq/spillAmp/spillCr/spillCi,
-    // npSpill of them) to the residual spectrum nsRe/nsIm at their full measured amplitude,
-    // following the same pitch/formant/gate laws as the measured layer.
-    void addSpillLayer (int np, double center, double nCenter, const Params& p);
     // (task 12) Value of the measured model envelope (envFreq/envAmp, `ne` entries) at f:
     // piecewise-linear in log frequency, flat-extrapolated outside the measured range.
     float modelEnvelopeAt (float f, int ne) const noexcept;
@@ -788,23 +789,19 @@ private:
     // default path is untouched.
     std::vector<uint8_t> pkLow;
 
-    // (task 56) Bank-cap spectral distribution + spill. quotaBandOf[bin] = octave band index
+    // (task 56) Bank-cap spectral distribution. quotaBandOf[bin] = octave band index
     // (bands are contiguous bin ranges from kLo up, one octave each). pkKeep[j] = 1 keeps a
-    // detected peak in the bank; the dropped peaks' measured parameters go to spillFreq/
-    // spillAmp/spillCr/spillCi and their summed model energy (0.5 A^2, the same units as
-    // ePart/eFrame) to spillEnergy, which the step-5 compensation excludes from the sines.
+    // detected peak in the bank. (task 57) The peaks that do not fit are measured like a kept
+    // peak (refineMeasuredPeak) and their power (0.5 A^2, the ePart/eFrame unit) is summed per
+    // band into foldDrop; applyBankFold then scales the band's kept amplitudes by
+    // sqrt(1 + foldDrop/foldKeep), so the band's power is exact and no hidden layer exists.
     std::vector<uint8_t> quotaBandOf;
     std::vector<uint8_t> pkKeep;
     std::vector<int> quotaQuota;
     int nQuotaBands = 0;
-    std::vector<float> spillFreq, spillAmp, spillCr, spillCi;
-    int npSpill = 0;
-    float spillEnergy = 0.0f;
-    // (task 56) Is the spill needed for this hop? At residual 1 the measured residual IS the
-    // input minus the emitted sines, so the over-cap peaks are already inside the layer at full
-    // level: spilling them would add them and then subtract them again (pure CPU). Every other
-    // residual value uses the spill.
-    bool spillActive() const noexcept { return npSpill > 0 && residual < 1.0f; }
+    std::vector<float> foldDrop;   // per band: dropped model energy this hop
+    std::vector<float> foldKeep;   // per band: kept model energy, then the band gain (applyBankFold)
+    bool foldActive = false;       // something was dropped this hop (selectBankPeaks)
 
     // (task 33) optional sub-cut low-band analyser (see prepareLowBand/LowBand.cpp)
     // (task 46) The update cadence is kept at a constant TIME (kLowBandUpdateHops hops at the

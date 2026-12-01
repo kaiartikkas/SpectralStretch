@@ -136,8 +136,8 @@ void SpectralEngine::buildCalibration()
 }
 
 // Step 4, pass 1 for ONE measured peak: sub-bin frequency, calibration-corrected amplitude and
-// the phase at the centre of the (symmetric) window. Split out (task 56) so the peaks that the
-// bank cap spills are measured exactly like the kept ones.
+// the phase at the centre of the (symmetric) window. Shared by refinePeaks (kept peaks) and by
+// step 3's per-octave selection (the dropped peaks' power is measured with it, task 57).
 void SpectralEngine::refineMeasuredPeak (const float* P, const float* R, const float* I, int k, float mag,
                                          float& freq, float& ampRaw, float& cr, float& ci) const noexcept
 {
@@ -222,6 +222,14 @@ void SpectralEngine::refinePeaks (const float* P, const float* R, const float* I
     // ---- pass 1b: joint (leakage-corrected) re-estimation (task 13) ------------------------
     // A neighbour's Hann lobe biases the isolated-peak estimate (see leakageCorrect).
     leakageCorrect (np);
+
+    // ---- (task 57) fold the bank cap's dropped power into the kept peaks -------------------
+    // The step-3 per-octave selection dropped some peaks; their measured power is summed per
+    // band (foldDrop) and is now spread uniformly over the kept peaks of the same band. Runs
+    // AFTER the measurement (pass 1/1b) so the folded value is an ordinary measured amplitude,
+    // and before pass 2 so the formant/tilt/limiter/ePart all see it. No-op when nothing was
+    // dropped (the default Auto 2048 render).
+    applyBankFold (np);
 
     // ---- pass 2: formant envelope warp, tilt, limiter, energy -----------------------------
     // (task 02b) Formant = AMPLITUDE-envelope warp, never a frequency shift: each partial
@@ -428,11 +436,7 @@ void SpectralEngine::applySpectralGate (Channel& ch, const float* P, int np, flo
     {
         // Residual r: the sines make up (1 - r) of the energy the partials do not cover,
         // the noise layer supplies the rest.
-        // (task 56) Peaks the bank cap spilled are re-synthesised by the layer's spill block
-        // at their full measured energy, so the sines must not be compensated for them:
-        // subtract spillEnergy from the frame's unmodelled energy. With nothing dropped
-        // spillEnergy is exactly 0.0 and this is bit-identical to the pre-task-56 compensation.
-        const float wanted = ePart + (1.0f - residual) * ((eFrame - spillEnergy) - ePart);
+        const float wanted = ePart + (1.0f - residual) * (eFrame - ePart);
         const float lo = 0.25f * 0.25f * ePart;
         compTarget = std::clamp (std::sqrt (std::max (wanted, lo) / ePart), 0.25f, 8.0f);
     }

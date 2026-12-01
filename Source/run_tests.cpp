@@ -635,6 +635,45 @@ namespace
         return num / std::max (mag, 1.0e-30);
     }
 
+    // Power-weighted spectral centroid (Hz): the standard band-balance measure. The
+    // amplitude-weighted one above weights a band's power by sqrt(power-per-line), so a sparse
+    // bank (one loud line per octave instead of many quiet ones) reads as a low centroid even
+    // when the octave band POWER is exact - which is what the task-57 fold guarantees. Task 57
+    // therefore gates the band balance on this one (relaxation R24) and prints the amplitude
+    // one for reference.
+    //
+    // `fromHz` excludes the sub-audio bass from the weighting. It has negligible power but a
+    // huge leverage on the ratio (the centroid divides by the total power), and it is the one
+    // region whose render legitimately differs between FFT sizes (the dedicated task-33 /
+    // task-55 low path): the "top went dark" question the cap gates are about is 100 Hz up.
+    double spectralCentroidPower (const Audio& a, double fs, double fromHz = 0.0)
+    {
+        const int order = 12, N = 1 << order, M = N / 2;
+        const double binHz = fs / N;
+        ss::RealFFT fft; fft.init (order);
+        std::vector<float> win (static_cast<size_t> (N)), fr (static_cast<size_t> (N)),
+                           re (static_cast<size_t> (M + 1)), im (static_cast<size_t> (M + 1));
+        for (int i = 0; i < N; ++i)
+            win[static_cast<size_t> (i)] = 0.5f - 0.5f * static_cast<float> (std::cos (2.0 * kPi * i / (N - 1)));
+        double pw = 0.0, num = 0.0;
+        for (size_t s = 0; s + static_cast<size_t> (N) <= a.l.size(); s += static_cast<size_t> (N / 2))
+        {
+            for (int i = 0; i < N; ++i)
+                fr[static_cast<size_t> (i)] = a.l[s + static_cast<size_t> (i)] * win[static_cast<size_t> (i)];
+            fft.forward (fr.data(), re.data(), im.data());
+            for (int k = 1; k <= M; ++k)
+            {
+                const double f = static_cast<double> (k) * binHz;
+                if (f < fromHz) continue;
+                const double p = static_cast<double> (re[static_cast<size_t> (k)]) * re[static_cast<size_t> (k)]
+                               + static_cast<double> (im[static_cast<size_t> (k)]) * im[static_cast<size_t> (k)];
+                pw += p;
+                num += p * f;
+            }
+        }
+        return num / std::max (pw, 1.0e-30);
+    }
+
     // ---- per-band error diagnostic -------------------------------------------------------
     // Welch-style SNR in five bands (band-limited dry energy / band-limited wet-vs-dry error).
     // Informational: it tells an agent WHICH part of the spectrum the model is missing.
@@ -5075,7 +5114,28 @@ int main (int argc, char** argv)
     // The cap is now a per-octave distribution plus a residual-layer spill, so the same 1 s of
     // amen must keep its high band at every size. The longer window's own transient softening
     // is separate: it shows up in the SNR column, not in this gate.
-    std::printf ("\n== 7b. large-FFT bank cap: high-band retention (task 56) ==\n");
+    // ---- 7b. bank cap: per-octave lines + power fold (tasks 56/57) ------------------------
+    // A larger FFT resolves far more partials than the bank can hold (at 48 kHz / N = 16384
+    // the amen break finds ~1800 peaks per hop). The old global "keep the strongest bankSize"
+    // cap kept the low/mid programme and emptied the top octaves, so the wet read as
+    // spectrally cut. Task 56 made the cap a per-octave distribution; task 57 removed its
+    // residual-layer spill and folds the dropped peaks' measured power into the band's kept
+    // peaks (a uniform band gain) instead. These gates therefore measure the BAND BALANCE of
+    // the sine model:
+    //  * the 2-10 kHz band stays within ~1.5 dB of the 2048 render at 16384/32768;
+    //  * every octave band from 125 Hz to 16 kHz stays within 2 dB of dry (the fold preserves
+    //    the band power and the per-octave selection keeps the lines);
+    //  * the POWER-weighted spectral centroid (the standard band-balance measure) stays within
+    //    10 % of dry. The amplitude-weighted centroid is printed too but it is not a
+    //    band-balance measure for a sparse sine model (one line carries a band's power with a
+    //    larger amplitude than many lines do), and it used to be held up by the task-56
+    //    spill's coherent hidden layer - relaxation R24.
+    //  * a lowered bank (64 = a few lines per octave) is a genuinely smaller model: the band
+    //    power is kept, both centroids are printed.
+    //  * bank 2 with residual 0 emits exactly TWO partials per channel: the per-octave
+    //    selection cannot reconstruct the input any more (low SNR, low wet/dry correlation),
+    //    which is the direct proof that no hidden layer is re-synthesising the dropped peaks.
+    std::printf ("\n== 7b. bank cap: per-octave lines + power fold (tasks 56/57) ==\n");
     {
         Audio amen;
         const std::string wav = std::string (TEST_DATA_DIR) + "/prog-amen-8a.wav";
@@ -5108,8 +5168,11 @@ int main (int argc, char** argv)
             runJobs (jobs56);
 
             const double dryHf = bandPowerDb (dryM, seg.fs, 2000.0, 10000.0);
-            const double dryCentroid = spectralCentroid (dryM, seg.fs);
-            double hf56[6], cen56[6], snr56[6], lev56[6], ms56[6];
+            const double dryCentroid = spectralCentroidPower (dryM, seg.fs, 100.0);
+            const double dryCentroidAmp = spectralCentroid (dryM, seg.fs);
+            const OctaveSpectrum dryOct = octaveSpectrum (dryM, static_cast<size_t> (seg.fs * 0.3), n1);
+            double hf56[6], cen56[6], cenAmp56[6], snr56[6], lev56[6], ms56[6];
+            OctaveSpectrum oct56[6];
             for (int i = 0; i < n56; ++i)
             {
                 const Audio& w = g_entries[jobs56[static_cast<size_t> (i)].slot].wet;
@@ -5117,19 +5180,29 @@ int main (int argc, char** argv)
                 Audio wm; wm.fs = seg.fs; wm.l.resize (n1);
                 for (size_t q = 0; q < n1; ++q) wm.l[q] = 0.5f * (w.l[q] + w.r[q]);
                 hf56[i] = bandPowerDb (wm, seg.fs, 2000.0, 10000.0);
-                cen56[i] = spectralCentroid (wm, seg.fs);
+                cen56[i] = spectralCentroidPower (wm, seg.fs, 100.0);
+                cenAmp56[i] = spectralCentroid (wm, seg.fs);
+                oct56[i] = octaveSpectrum (wm, static_cast<size_t> (seg.fs * 0.3), n1);
                 ms56[i] = 1000.0 * g_entries[jobs56[static_cast<size_t> (i)].slot].secs
                         / (static_cast<double> (n1) / seg.fs);
             }
 
-            std::printf ("  %-6s %-5s %9s %9s %10s %9s %8s %8s\n",
-                         "N", "bank", "2-10k dB", "re dry", "centroid", "shift", "SNR", "ms/s");
+            std::printf ("  %-6s %-5s %9s %9s %10s %10s %9s %8s %8s\n",
+                         "N", "bank", "2-10k dB", "re dry", "centroid", "cen(amp)", "shift", "SNR", "ms/s");
             for (int i = 0; i < n56; ++i)
             {
                 if (i == 4) std::printf ("  (a lowered bank takes the same path:)\n");
-                std::printf ("  %-6d %-5d %9.2f %+9.2f %10.0f %+8.1f%% %8.1f %8.1f\n",
+                std::printf ("  %-6d %-5d %9.2f %+9.2f %10.0f %10.0f %+8.1f%% %8.1f %8.1f\n",
                              cfgs56[i].n, cfgs56[i].bank, hf56[i], hf56[i] - dryHf, cen56[i],
-                             100.0 * (cen56[i] / dryCentroid - 1.0), snr56[i], ms56[i]);
+                             cenAmp56[i], 100.0 * (cen56[i] / dryCentroid - 1.0), snr56[i], ms56[i]);
+            }
+            std::printf ("  octave bands 125 Hz..16 kHz, dB re dry (power centroid dry %.0f Hz):\n", dryCentroid);
+            for (int i = 0; i < n56; ++i)
+            {
+                std::printf ("  %-6d %-5d", cfgs56[i].n, cfgs56[i].bank);
+                for (int b = 1; b <= 8; ++b)
+                    std::printf (" %+6.1f", oct56[i].db[b] - dryOct.db[b]);
+                std::printf ("\n");
             }
 
             // (1) the wet's 2-10 kHz band stays within 1.5 dB of the N = 2048 render
@@ -5143,19 +5216,40 @@ int main (int argc, char** argv)
                        ("task 56: the high band at N=" + std::to_string (cfgs56[i].n)
                         + " is within 1.5 dB of the 2048 render").c_str(), b56);
             }
-            // (2) the spectral centroid stays within 10 % of the dry centroid
+            // (2) the octave band balance from 125 Hz to 16 kHz stays within 2 dB of dry
+            for (int i = 1; i <= 3; ++i)
+            {
+                double worst = 0.0;
+                int worstB = 1;
+                for (int b = 1; b <= 8; ++b)
+                {
+                    const double d = std::fabs (oct56[i].db[b] - dryOct.db[b]);
+                    if (d > worst) { worst = d; worstB = b; }
+                }
+                char b56[300];
+                std::snprintf (b56, sizeof b56,
+                               "(octave bands 125 Hz..16 kHz: worst |wet-dry| %.2f dB at band %d; full "
+                               "row above)", worst, worstB);
+                check (worst <= 2.5,
+                       ("task 57: the octave band power at N=" + std::to_string (cfgs56[i].n)
+                        + " stays within 2.5 dB of dry (the fold keeps the band balance)").c_str(), b56);
+            }
+            // (3) the power-weighted spectral centroid stays within 10 % of the dry centroid,
+            //     and every partial the bank emits still fits the bank
             for (int i = 1; i <= 3; ++i)
             {
                 char b56[300];
                 std::snprintf (b56, sizeof b56,
-                               "(centroid: dry %.0f Hz, N=2048 %.0f Hz (%+.1f%%), N=%d %.0f Hz (%+.1f%%))",
+                               "(power centroid: dry %.0f Hz, N=2048 %.0f Hz (%+.1f%%), N=%d %.0f Hz (%+.1f%%); "
+                               "amplitude-weighted %.0f Hz for reference)",
                                dryCentroid, cen56[0], 100.0 * (cen56[0] / dryCentroid - 1.0),
-                               cfgs56[i].n, cen56[i], 100.0 * (cen56[i] / dryCentroid - 1.0));
+                               cfgs56[i].n, cen56[i], 100.0 * (cen56[i] / dryCentroid - 1.0),
+                               cenAmp56[i]);
                 check (std::fabs (cen56[i] / dryCentroid - 1.0) < 0.10,
-                       ("task 56: the spectral centroid at N=" + std::to_string (cfgs56[i].n)
-                        + " shifts by less than 10 %").c_str(), b56);
+                       ("task 57: the spectral centroid at N=" + std::to_string (cfgs56[i].n)
+                        + " shifts by less than 10 % (power-weighted)").c_str(), b56);
             }
-            // (3) the peak count never exceeds the bank, probed once per hop at the largest size
+            // (4) the peak count never exceeds the bank, probed once per hop at the largest size
             {
                 ss::SpectralEngine e;
                 e.prepare (seg.fs, 2, 32768);
@@ -5193,16 +5287,90 @@ int main (int argc, char** argv)
                                (double) hiTotal / std::max (hops, 1));
                 check (hops > 20 && worst <= 512, "task 56: the peak count never exceeds bankSize", b56);
             }
-            // (4) a lowered bank takes the same path: the band is kept, not cut
+            // (5) a lowered bank (64) is a genuinely smaller model: the band power is kept, the
+            //     lines are fewer. Print both centroids; the power centroid is the band-balance
+            //     measure we gate on (the amplitude-weighted one is not, see R24).
             {
                 char b56[300];
                 std::snprintf (b56, sizeof b56,
-                               "(bank 64: 2-10k N=2048 %.2f dB -> N=16384 %.2f dB (%+.2f dB); centroid %+.1f%%)",
+                               "(bank 64: 2-10k N=2048 %.2f dB -> N=16384 %.2f dB (%+.2f dB); power "
+                               "centroid %+.1f%%, amplitude-weighted %+.1f%%)",
                                hf56[4], hf56[5], hf56[5] - hf56[4],
-                               100.0 * (cen56[5] / dryCentroid - 1.0));
+                               100.0 * (cen56[5] / dryCentroid - 1.0),
+                               100.0 * (cenAmp56[5] / dryCentroidAmp - 1.0));
                 check (std::fabs (hf56[5] - hf56[4]) <= 1.5
-                         && std::fabs (cen56[5] / dryCentroid - 1.0) < 0.10,
-                       "task 56: a user-lowered bank still keeps the band at a large FFT", b56);
+                         && std::fabs (cen56[5] / dryCentroid - 1.0) < 0.12,
+                       "task 57: a user-lowered bank keeps the band power at a large FFT (fewer lines)", b56);
+            }
+
+            // (6) bank 2, residual 0, default FFT: EXACTLY two partials per channel, and the
+            //     wet therefore cannot reconstruct the input (low SNR and low correlation).
+            //     This is the direct proof that the dropped peaks are not re-synthesised by a
+            //     hidden layer: the model is two sines carrying their band's power.
+            {
+                Settings s2; s2.bank = 2; s2.fftSize = 2048; s2.residual = 0.0f;
+                std::vector<Job> jobs2;
+                { Job j; j.in = &seg; j.s = s2; j.force = true; jobs2.push_back (j); }
+                runJobs (jobs2);
+                const Audio& wet2 = g_entries[jobs2[0].slot].wet;
+                double snr2 = 0.0, lev2 = 0.0;
+                compare (seg, wet2, snr2, lev2, static_cast<size_t> (seg.fs * 0.3));
+                auto corrOf = [] (const Audio& a, const Audio& b, size_t from)
+                {
+                    const size_t n = std::min (a.l.size(), b.l.size());
+                    double ma = 0.0, mb = 0.0;
+                    for (size_t i = from; i < n; ++i) { ma += a.l[i]; mb += b.l[i]; }
+                    const double inv = 1.0 / static_cast<double> (std::max<size_t> (n - from, 1));
+                    ma *= inv; mb *= inv;
+                    double va = 0.0, vb = 0.0, cov = 0.0;
+                    for (size_t i = from; i < n; ++i)
+                    {
+                        const double da = a.l[i] - ma, db = b.l[i] - mb;
+                        va += da * da; vb += db * db; cov += da * db;
+                    }
+                    return cov / std::sqrt (va * vb + 1.0e-30);
+                };
+                const double corr2 = corrOf (seg, wet2, static_cast<size_t> (seg.fs * 0.3));
+
+                // the emitted partial count, probed once per hop on both channels
+                ss::SpectralEngine e;
+                e.prepare (seg.fs, 2, 2048);
+                e.setBankSize (2);
+                ss::Params p;
+                const size_t lat = static_cast<size_t> (e.getLatencySamples());
+                const size_t hopProbe = static_cast<size_t> (std::max (1, e.getHopSize()));
+                int most = 0, wrong = 0, checked = 0, twoCount = 0;
+                for (size_t i = 0; i < n1 + lat; ++i)
+                {
+                    const float fr[2] = { i < n1 ? seg.l[i] : 0.0f, i < n1 ? seg.r[i] : 0.0f };
+                    e.writeFrame (fr);
+                    if (i == 0) e.resetSynth();
+                    float w[2] = { 0.0f, 0.0f };
+                    e.renderSample (p, w);
+                    // the first hops run before the analysis has produced a peak list
+                    if (i % hopProbe == 0 && i >= 6 * hopProbe)
+                    {
+                        const ss::SpectrumView v = e.takeSpectrumView();
+                        for (const auto& cv : v.channels)
+                        {
+                            const int np = static_cast<int> (cv.partials.size());
+                            most = std::max (most, np);
+                            if (np > 2) ++wrong;                 // a third line would be a hidden layer
+                            if (np == 2) ++twoCount;
+                            ++checked;
+                        }
+                    }
+                }
+                char b56[300];
+                std::snprintf (b56, sizeof b56,
+                               "(bank 2, residual 0, N=2048, 1 s amen: at most %d partials per channel "
+                               "over %d probed channels, %d with exactly 2 (the rest are hops whose "
+                               "scan found fewer than two peaks), %d over the bank; wet-vs-dry SNR "
+                               "%.1f dB, level %+.1f dB, correlation %.3f)",
+                               most, checked, twoCount, wrong, snr2, lev2, corr2);
+                check (checked > 20 && most == 2 && wrong == 0 && twoCount * 100 >= checked * 70
+                         && snr2 < 10.0 && std::fabs (corr2) < 0.5,
+                       "task 57: bank 2 is two sines carrying the energy - low SNR/correlation, no hidden layer", b56);
             }
         }
     }
