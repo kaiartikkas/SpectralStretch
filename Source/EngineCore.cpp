@@ -149,6 +149,7 @@ void SpectralEngine::allocate (int fftSize)
     rotDr.assign (maxPk, 0.0f);
     rotDi.assign (maxPk, 0.0f);
     rotE.assign (maxPk, 0.0f);
+    rotLock.assign (maxPk, 1.0f);   // (task 51) quantization lock scale (1 = untouched)
     // (task 13) step-4 pass-1b leakage-correction scratch
     pkModRe.assign (static_cast<size_t> (M + 2), 0.0f);
     pkModIm.assign (static_cast<size_t> (M + 2), 0.0f);
@@ -181,6 +182,9 @@ void SpectralEngine::allocate (int fftSize)
         ch->bank.init (kMaxPartials);
         ch->trkFreq.assign (kMaxPartials, 0.0f);
         ch->renderFreq.assign (kMaxPartials, 0.0f);   // (task 23) rendered Hz view field
+        ch->holdFreq.assign (kMaxPartials, 0.0f);     // (task 51) time-hold latch state
+        ch->holdAcc.assign (kMaxPartials, 0.0f);
+        ch->holdValid.assign (kMaxPartials, 0);
         ch->prevEffC.assign (kMaxPartials, 0.0f);
         ch->prevEffC2.assign (kMaxPartials, 0.0f);   // (task 45) cubic glide history
         ch->glideAng.assign (static_cast<size_t> (kMaxPartials * kPitchGlideSegments), 0.0f);
@@ -344,6 +348,9 @@ void SpectralEngine::resetSynth()
         ch.glideCount = 0;
         std::fill (ch.trkFreq.begin(), ch.trkFreq.end(), 0.0f);
         std::fill (ch.renderFreq.begin(), ch.renderFreq.end(), 0.0f);   // (task 23)
+        std::fill (ch.holdValid.begin(), ch.holdValid.end(), static_cast<uint8_t> (0));   // (task 51)
+        std::fill (ch.holdAcc.begin(), ch.holdAcc.end(), 0.0f);
+        std::fill (ch.holdFreq.begin(), ch.holdFreq.end(), 0.0f);
         ch.lockPSmooth = 1.0f;   // (task 23) re-seed the smoothed pitch-lock factor
         ch.lockPInit = false;
         std::fill (ch.bandRms.begin(), ch.bandRms.end(), 0.0f);

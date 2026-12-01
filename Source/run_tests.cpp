@@ -3879,6 +3879,281 @@ int main (int argc, char** argv)
                            mean[0], mean[1], mean[2], mean[3]);
             check (hi - lo <= 0.5, "task45: all four pitch-glide modes share the same mean frequency", d);
         }
+
+        // ---- 3i. task 51: pitch grid + time hold ---------------------------------------
+        // Same 440 Hz / +/-6 st / 2 Hz vibrato. The engine's renderFreq (takeSpectrumView) is
+        // sampled once per analysis hop for the dominant partial; that is the frequency the
+        // rotor is asked to render, so the grid/hold gates measure the intended trajectory
+        // directly. The audio is checked against it with the analytic-signal helper above.
+        std::printf ("\n== 3i. pitch grid + time hold (task 51) ==\n");
+        {
+            const int hopI = hop;
+            const size_t nq = n;
+
+            auto renderQuant = [&] (int quant, float hold, ss::PitchGlide mode,
+                                    Audio& wetOut, std::vector<float>& freqs,
+                                    int divisor = ss::SpectralEngine::kHopDivisor)
+            {
+                ss::SpectralEngine e;
+                e.prepare (fs, 2, 32768, 30.0, divisor);   // N = 32768: hop 512/1024/2048
+                e.setBankSize (512);
+                e.setResidual (0.0f);
+                const int ehop = e.getHopSize();
+                const size_t lat = static_cast<size_t> (e.getLatencySamples());
+                wetOut.fs = fs; wetOut.l.assign (nq, 0.0f); wetOut.r.assign (nq, 0.0f);
+                freqs.clear();
+                for (size_t i = 0; i < nq + lat; ++i)
+                {
+                    const float fr[2] = { i < nq ? vib.l[i] : 0.0f, i < nq ? vib.r[i] : 0.0f };
+                    e.writeFrame (fr);
+                    if (i == 0) e.resetSynth();
+                    ss::Params p;
+                    p.pitchSemis = 6.0f * static_cast<float> (std::sin (2.0 * kPi * 2.0
+                                                                        * static_cast<double> (i) / fs));
+                    p.pitchGlide = mode;
+                    p.pitchQuant = quant;
+                    p.timeQuant = hold;
+                    float w[2];
+                    e.renderSample (p, w);
+                    if (i >= lat) { wetOut.l[i - lat] = w[0]; wetOut.r[i - lat] = w[1]; }
+
+                    // One snapshot per analysis hop: updateRotors ran at this sample, so the
+                    // live partials carry that hop's renderFreq.
+                    if (i >= static_cast<size_t> (2 * ehop)
+                        && i % static_cast<size_t> (ehop) == static_cast<size_t> (ehop - 1))
+                    {
+                        const ss::SpectrumView view = e.takeSpectrumView();
+                        float best = -1.0f, hz = 0.0f;
+                        for (const auto& cv : view.channels)
+                            for (const auto& pi : cv.partials)
+                                if (pi.amp > best) { best = pi.amp; hz = pi.renderFreq; }
+                        if (best > 0.0f && hz > 0.0f)
+                            freqs.push_back (hz);
+                    }
+                }
+            };
+
+            const double hopSecs = static_cast<double> (hopI) / fs;
+
+            // Measure the hold from the latch times: consecutive hops with a different
+            // rendered frequency are latches. The first and last (partial) segments are
+            // skipped. Returns the mean period, the worst deviation from T and the count.
+            auto measureHold = [&] (const std::vector<float>& freqs, double hopSeconds,
+                                    double target, double& meanPeriod, double& maxDev,
+                                    int& latches)
+            {
+                std::vector<int> changes;
+                for (size_t i = 1; i < freqs.size(); ++i)
+                    if (std::fabs (freqs[i] - freqs[i - 1])
+                        > 1.0e-6f * std::max (freqs[i], freqs[i - 1]))
+                        changes.push_back (static_cast<int> (i));
+                latches = static_cast<int> (changes.size());
+                meanPeriod = 0.0;
+                maxDev = 0.0;
+                int periods = 0;
+                for (size_t k = 1; k + 1 < changes.size(); ++k)
+                {
+                    const double secs = static_cast<double> (changes[k] - changes[k - 1]) * hopSeconds;
+                    meanPeriod += secs;
+                    maxDev = std::max (maxDev, std::fabs (secs - target));
+                    ++periods;
+                }
+                if (periods > 0) meanPeriod /= static_cast<double> (periods);
+                return periods;
+            };
+
+            // (a) Pitch grid: every rendered frequency lies on the selected grid, and Off is
+            // bit-identical to the unquantized task-45 render.
+            {
+                Audio ref;
+                renderMode (ss::PitchGlide::hold, ref);   // the pre-task-51 per-hop path
+                Audio off; std::vector<float> offFreqs;
+                renderQuant (0, 0.0f, ss::PitchGlide::hold, off, offFreqs);
+                double maxDiff = 0.0;
+                for (size_t i = 0; i < ref.l.size(); ++i)
+                    maxDiff = std::max (maxDiff, (double) std::fabs (ref.l[i] - off.l[i]));
+                char d[220];
+                std::snprintf (d, sizeof d, "(Off vs unquantized: max|diff| %.3g)", maxDiff);
+                check (maxDiff == 0.0, "task51: Pitch Grid Off is bit-identical to the unquantized render", d);
+
+                const char* gridNames[5] = { "off", "octave", "tritone", "major third",
+                                             "minor third" };
+                for (int q = 1; q <= 4; ++q)
+                {
+                    Audio wet; std::vector<float> freqs;
+                    renderQuant (q, 0.0f, ss::PitchGlide::hold, wet, freqs);
+                    double maxErr = 0.0;
+                    int offGrid = 0;
+                    for (float hz : freqs)
+                    {
+                        const double oct = std::log2 (static_cast<double> (hz) / 440.0);
+                        const double snapped = std::round (oct * q) / static_cast<double> (q);
+                        const double errSt = 12.0 * std::fabs (oct - snapped);
+                        maxErr = std::max (maxErr, errSt);
+                        if (errSt > 1.0e-3) ++offGrid;
+                    }
+                    std::snprintf (d, sizeof d, "(%s: %d hops, max grid error %.3g st, %d off-grid)",
+                                   gridNames[q], (int) freqs.size(), maxErr, offGrid);
+                    std::printf ("info : task51 grid %-11s max error %.6f st over %d hops\n",
+                                 gridNames[q], maxErr, (int) freqs.size());
+                    check (freqs.size() > 40 && offGrid == 0,
+                           (std::string ("task51: pitch grid (") + gridNames[q]
+                            + ") snaps every rendered frequency to the grid (< 1e-3 st)").c_str(), d);
+                }
+            }
+
+            // (b) Time hold: the rendered frequency is piecewise constant, with segments of
+            // the requested duration (measured from the latch times), and 0 is continuous.
+            {
+                const float T = 0.2f;
+                Audio wet; std::vector<float> freqs;
+                renderQuant (0, T, ss::PitchGlide::hold, wet, freqs);
+
+                double meanPeriod = 0.0, periodErr = 0.0;
+                int latches = 0;
+                const int periods = measureHold (freqs, hopSecs, static_cast<double> (T),
+                                                 meanPeriod, periodErr, latches);
+
+                char d[260];
+                std::snprintf (d, sizeof d,
+                               "(T %.2f s: %d latches over %.2f s, mean period %.4f s, "
+                               "max deviation %.4f s, one hop %.4f s)",
+                               T, latches,
+                               static_cast<double> (freqs.size()) * hopSecs,
+                               meanPeriod, periodErr, hopSecs);
+                std::printf ("info : task51 hold %s\n", d);
+                // The latch lands on the first hop after T expires (the rotor increment is
+                // per hop), so every segment is within one hop of the requested time.
+                check (latches >= 15 && periods >= 10
+                         && periodErr <= hopSecs + 1.0e-6,
+                       "task51: time hold latches with the requested duration (within one hop)",
+                       d);
+
+                // (task 46) The hold is stored in SECONDS, so a different hop divisor is the
+                // same hold time: Fine (N/64) and Coarse (N/16) both land within one hop.
+                for (int divisor : { 64, 16 })
+                {
+                    Audio wd; std::vector<float> fd;
+                    renderQuant (0, T, ss::PitchGlide::hold, wd, fd, divisor);
+                    const double hs = static_cast<double> (32768 / divisor) / fs;
+                    double mp = 0.0, pe = 0.0;
+                    int lc = 0;
+                    const int ps = measureHold (fd, hs, static_cast<double> (T), mp, pe, lc);
+                    std::snprintf (d, sizeof d,
+                                   "(hop N/%d: %d latches, mean period %.4f s, max deviation "
+                                   "%.4f s, one hop %.4f s)",
+                                   divisor, lc, mp, pe, hs);
+                    std::printf ("info : task51 hold hop N/%d: mean period %.4f s (T %.2f), "
+                                 "max deviation %.4f s, one hop %.4f s\n",
+                                 divisor, mp, T, pe, hs);
+                    check (lc >= 10 && ps >= 6 && pe <= hs + 1.0e-6,
+                           "task51: the hold period is hop-divisor independent (seconds, not hops)",
+                           d);
+                }
+
+                // 0 = off: the rendered frequency follows the vibrato every hop.
+                Audio cont; std::vector<float> contFreqs;
+                renderQuant (0, 0.0f, ss::PitchGlide::hold, cont, contFreqs);
+                int contChanges = 0;
+                for (size_t i = 1; i < contFreqs.size(); ++i)
+                    if (std::fabs (contFreqs[i] - contFreqs[i - 1])
+                        > 1.0e-6f * std::max (contFreqs[i], contFreqs[i - 1]))
+                        ++contChanges;
+                std::snprintf (d, sizeof d,
+                               "(Hold Off: %d frequency changes over %d hops)",
+                               contChanges, (int) contFreqs.size());
+                check (contChanges >= static_cast<int> (0.9 * (double) contFreqs.size()) - 2,
+                       "task51: Hold 0 keeps the frequency continuous (changes every hop)", d);
+            }
+
+            // (c) Combined: Glide + grid + hold. The renderFreq trajectory is the grid values
+            // stepping every T; the AUDIO stays on those grid plateaus and ramps between them
+            // at each step (Glide), so the glide shapes every step instead of smoothing it out.
+            {
+                const float T = 0.2f;
+                const int q = 3;   // major third grid (4 st steps)
+                Audio wet; std::vector<float> freqs;
+                renderQuant (q, T, ss::PitchGlide::linear, wet, freqs);
+
+                std::vector<double> seg;
+                segmentFreqs (wet, hopI, S, seg);
+
+                // Grid snapping in semitones: the major-third grid is the multiples of 4 st
+                // around A4. A sub-block within 0.5 st of a grid point is "on the plateau".
+                auto gridSt = [] (double hz)
+                {
+                    const double st = 12.0 * std::log2 (hz / 440.0);
+                    return 4.0 * std::round (st / 4.0);
+                };
+
+                int onGrid = 0, total = 0;
+                double onErrSum = 0.0, onErrMax = 0.0;
+                for (size_t i = 0; i < seg.size(); ++i)
+                {
+                    const double g = gridSt (seg[i]);
+                    const double err = std::fabs (12.0 * std::log2 (seg[i] / 440.0) - g);
+                    ++total;
+                    if (err < 0.5) { ++onGrid; onErrSum += err; onErrMax = std::max (onErrMax, err); }
+                }
+
+                // Ramp hops: a hop whose 8 sub-blocks span more than a semitone (the glide).
+                // Consecutive ramp hops (the Hilbert measure can smear a step over two hops)
+                // are grouped into one step event; the interval between events must be a whole
+                // number of hold periods, i.e. the audio steps ONLY at latch times.
+                std::vector<int> rampEvents;
+                {
+                    int lastRamp = -10;
+                    for (size_t h = 0; h * static_cast<size_t> (S) + static_cast<size_t> (S) <= seg.size(); ++h)
+                    {
+                        double lo = seg[h * static_cast<size_t> (S)], hi = lo;
+                        for (int k = 1; k < S; ++k)
+                        {
+                            lo = std::min (lo, seg[h * static_cast<size_t> (S) + static_cast<size_t> (k)]);
+                            hi = std::max (hi, seg[h * static_cast<size_t> (S) + static_cast<size_t> (k)]);
+                        }
+                        if (12.0 * std::log2 (hi / lo) > 1.0)
+                        {
+                            const int hh = static_cast<int> (h);
+                            if (rampEvents.empty() || hh - lastRamp > 1)
+                                rampEvents.push_back (hh);
+                            lastRamp = hh;
+                        }
+                    }
+                }
+                double stepErr = 0.0;
+                int stepIntervals = 0;
+                for (size_t i = 1; i < rampEvents.size(); ++i)
+                {
+                    const double interval = static_cast<double> (rampEvents[i] - rampEvents[i - 1]) * hopSecs;
+                    const double periods = std::max (1.0, std::round (interval / static_cast<double> (T)));
+                    stepErr = std::max (stepErr, std::fabs (interval - periods * static_cast<double> (T)));
+                    ++stepIntervals;
+                }
+
+                // Latch count from the renderFreq trajectory (the engine's intended steps).
+                int latches = 0;
+                for (size_t i = 1; i < freqs.size(); ++i)
+                    if (std::fabs (freqs[i] - freqs[i - 1])
+                        > 1.0e-6f * std::max (freqs[i], freqs[i - 1]))
+                        ++latches;
+
+                const double onPct = total ? 100.0 * static_cast<double> (onGrid) / static_cast<double> (total) : 0.0;
+                const double onErrMean = onGrid ? onErrSum / static_cast<double> (onGrid) : 0.0;
+                char d[340];
+                std::snprintf (d, sizeof d,
+                               "(grid+hold+glide: %d latches, %.1f %% of audio sub-blocks on the "
+                               "grid (mean %.3f / max %.3f st), %d audio step events, max "
+                               "interval deviation from a whole T %.4f s)",
+                               latches, onPct, onErrMean, onErrMax,
+                               (int) rampEvents.size(), stepErr);
+                std::printf ("info : task51 combined %s\n", d);
+                check (latches >= 15 && onPct > 65.0 && rampEvents.size() >= 8
+                         && stepIntervals >= 5
+                         && stepErr <= static_cast<double> (hopSecs) * 2.0,
+                       "task51: Glide+Grid+Hold steps the audio between grid points every T",
+                       d);
+            }
+        }
     }
 
     // ---- 4. phase decorrelation (task 04) -------------------------------------------------

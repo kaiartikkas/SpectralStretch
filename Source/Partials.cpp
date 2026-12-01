@@ -891,6 +891,12 @@ void SpectralEngine::updateRotors (Channel& ch, int np, const Params& p)
     // (task 45) Ramped pitch modes install sub-block increments; step/hold keep the single
     // per-hop increment path above untouched.
     const bool glideOn = p.pitchGlide == PitchGlide::linear || p.pitchGlide == PitchGlide::cubic;
+    // (task 51) Quantization. Both controls default off, and the blocks below are then skipped
+    // entirely, so the default rotor path (and its golden render) is exactly today's code.
+    const bool gridOn = p.pitchQuant > 0;
+    const bool holdOn = p.timeQuant > 0.0f;
+    const float holdSecs = holdOn ? std::clamp (p.timeQuant, 0.001f, 10.0f) : 0.0f;
+    const float dtHold = static_cast<float> (hop) * invFs;   // seconds per analysis hop (task 46)
     const float gateSmooth = gateOn
         ? 1.0f - std::exp (-static_cast<float> (hop) / (kGateSmearSeconds * static_cast<float> (fs)))
         : 0.0f;
@@ -949,8 +955,61 @@ void SpectralEngine::updateRotors (Channel& ch, int np, const Params& p)
             fEff *= std::exp2 (semis * (1.0f / 12.0f));
         }
 
+        const bool born = pkBorn[sj] != 0;   // (task 51 moved up: the hold latches births at once)
+        // (task 51) Pitch grid: snap the rendered frequency to a grid anchored at A4 (440 Hz).
+        // The divisions per octave ARE the choice index (1 = octave ... 4 = minor third), so a
+        // grid offset in semitones is 12 * (snapped - log2(f/440)). That offset releases the
+        // hard phase lock exactly like pitchSemis does (same 0.02 st window): a locked partial
+        // would otherwise be pulled straight back onto its measured frequency and the grid
+        // would be inaudible.
+        float lockQ = 1.0f;
+        if (gridOn)
+        {
+            const int div = std::clamp (p.pitchQuant, 1, 4);
+            const float oct = std::log2 (fEff * (1.0f / 440.0f));
+            const float snapped = std::round (oct * static_cast<float> (div)) / static_cast<float> (div);
+            fEff = 440.0f * std::exp2 (snapped);
+            const float gridSemis = 12.0f * (snapped - oct);
+            lockQ = std::clamp (1.0f - std::fabs (gridSemis) / 0.02f, 0.0f, 1.0f);
+        }
+
+        // (task 51) Time hold: latch this slot's rendered frequency every `timeQuant` seconds and
+        // hold it in between. Births latch immediately, and so does a slot that has never been
+        // held (holdValid false after a prepare/reset or when the control is first engaged).
+        // The accumulator is in SECONDS, so the period is hop-divisor independent (task 46);
+        // the latch lands on the first hop after it expires and the remainder is carried, so
+        // the average period stays at the requested value.
+        if (holdOn)
+        {
+            float& latch = ch.holdFreq[static_cast<size_t> (s)];
+            float& acc = ch.holdAcc[static_cast<size_t> (s)];
+            if (born || ch.holdValid[static_cast<size_t> (s)] == 0)
+            {
+                latch = fEff;
+                acc = 0.0f;
+                ch.holdValid[static_cast<size_t> (s)] = 1;
+            }
+            else
+            {
+                acc += dtHold;
+                if (acc >= holdSecs)
+                {
+                    latch = fEff;
+                    acc -= holdSecs;
+                    if (acc >= holdSecs || acc < 0.0f)
+                        acc = 0.0f;
+                }
+            }
+            // Elapsed fraction of the current hold: the lock is full at the latch and fades to
+            // zero just before the next one, so the measured phase error that builds up while
+            // the frequency is held cannot pull the partial into a wobble.
+            const float holdFrac = std::clamp (acc / holdSecs, 0.0f, 1.0f);
+            fEff = latch;
+            lockQ *= (1.0f - holdFrac);
+        }
+        rotLock[sj] = lockQ;
+
         const float fEffC = std::clamp (fEff * invFs, 5.0f * invFs, maxC);
-        const bool born = pkBorn[sj] != 0;
         if (!born && !ghost)
             anyLockable = true;   // (task 23) this hop's lock weight is actually applied
         const float prev = ch.prevEffC[static_cast<size_t> (s)];
@@ -1181,7 +1240,9 @@ void SpectralEngine::updateRotors (Channel& ch, int np, const Params& p)
 
             // (task 03) ghosts free-run: no phase correction (their "measured phase" is the
             // source's, which advances at the wrong rate and would pull the clone off-pitch).
-            delta = ghost ? 0.0f : lockW * e * invHop;
+            // (task 51) rotLock releases the lock for a grid detune / fades it across a hold;
+            // it is exactly 1.0 on the default path, so the arithmetic is unchanged there.
+            delta = ghost ? 0.0f : lockW * rotLock[sj] * e * invHop;
             const float cd = 1.0f - 0.5f * delta * delta;
             const float sd = delta * (1.0f - delta * delta * (1.0f / 6.0f));
             rr = cw * cd - sw * sd;

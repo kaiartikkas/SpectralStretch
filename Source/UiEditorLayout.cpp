@@ -78,8 +78,11 @@ namespace
     // available dial-zone width; the cards stay content-sized and are stacked
     // vertically inside each column.
     const std::array<GroupDef, 9> kGroupDefs {{
+        // (task 51) Pitch Grid / Hold sit under Speed/Pitch in MOTION. They belong with Pitch,
+        // and this column is already knob-wide, so the two controls cost no card width and the
+        // spectrograph keeps the whole display area (a third column would narrow it).
         { "group_motion", "MOTION",
-          { { "speed" }, { "pitch" } } },
+          { { "speed", "pitchQuant" }, { "pitch", "timeQuant" } } },
         // (task 46) Hop joins the Bank/FFT combo column.
         { "group_engine", "ENGINE",
           { { "bankSize", "fftSize", "hopSize" }, { "interpolationMode", "seed" } } },
@@ -440,8 +443,12 @@ void SpectralStretchEditor::resized()
                                            juce::roundToInt (0.22f * (float) H));
     const int preferredZoneH = H - 2 * kPad - kHeaderH - kGap - preferredWaveH;
     const int maxZoneH = H - 2 * kPad - kHeaderH - kGap - kWaveAbsMinH;
+    // (task 51) When the cards themselves set the zone height, leave one kGap for the
+    // inter-card spacing, otherwise the cards touch and the layout's ordering breaks. The
+    // waveform then shrinks towards kWaveAbsMinH (task 54 allows that: the cards need the
+    // space), and only at the minimum window size.
     const int zoneH = juce::jlimit (1, juce::jmax (1, maxZoneH),
-                                    juce::jmax (preferredZoneH, contentH));
+                                    juce::jmax (preferredZoneH, contentH + kGap));
     const int waveH = juce::jmax (1, H - 2 * kPad - kHeaderH - kGap - zoneH);
 
     // Header: product name + live engine status above the displays.

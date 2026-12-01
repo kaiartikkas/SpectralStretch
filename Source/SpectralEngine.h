@@ -202,6 +202,16 @@ struct Params
     float blurTension = 0.0f;      // -1..+1; 0 = symmetric, > 0 = top-biased
     Interp interpolation = Interp::cubic;
     PitchGlide pitchGlide = PitchGlide::hold;   // (task 45) per-hop partial pitch motion
+    // (task 51) Time and pitch quantization, so Pitch Glide steps in audible intervals.
+    // pitchQuant snaps every rendered partial frequency to a grid anchored at A4 = 440 Hz:
+    //     f = 440 * 2^(round(log2(f/440) * d) / d),  d = pitchQuant = 1/2/3/4
+    // (octave / tritone 6 st / major third 4 st / minor third 3 st). 0 = Off = exact no-op.
+    // timeQuant is the HOLD time in seconds: each slot latches its rendered frequency every T
+    // seconds and holds it in between (births latch at once). Expressed in seconds, not hops,
+    // so it is independent of the task-46 hop divisor. 0 = off = exact no-op. The hold is
+    // phase-continuous: only the rotor increment changes at a latch.
+    int   pitchQuant = 0;
+    float timeQuant = 0.0f;
 };
 
 // ============================================================================
@@ -507,6 +517,11 @@ private:
         std::vector<float> glideAng, glideRr, glideRi;
         std::vector<int>   glideSlots;   // slots updated this hop (linear/cubic)
         int                glideCount = 0;
+        // (task 51) Per-slot time hold: the latched rendered Hz and the seconds elapsed in the
+        // current hold segment. holdValid starts false on prepare/reset so enabling the hold
+        // mid-render (or after a seek) latches the first value immediately, like a birth.
+        std::vector<float> holdFreq, holdAcc;
+        std::vector<uint8_t> holdValid;
         std::vector<uint8_t> alive, matched;
         // (task 38) Per-slot birth generation for the read-only UI identity. Incremented when
         // a free slot is re-born (step 7) and bumped on resetSynth so an old trace never
@@ -816,6 +831,10 @@ private:
     // trig results, computed in batches so the 2 fastSinCos + fastAtan2 per peak per hop
     // run through the bit-identical SIMD versions (SpectralMath.h).
     std::vector<float> rotEff, rotAng, rotHop, rotSw, rotCw, rotSp, rotCp, rotDr, rotDi, rotE;
+    // (task 51) Per-peak phase-lock scale for the quantization paths (1.0 = today's lock).
+    // The grid detune releases the lock like pitchSemis does, and a held partial fades its
+    // lock towards the next latch, so the correction cannot fight the intended frequency.
+    std::vector<float> rotLock;
 
     // (task 39) Hop-rate partial-frame ring for the spectrograph. Frames are written by the
     // audio thread and read by the message thread under the plugin's engine lock, so the

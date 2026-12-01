@@ -138,6 +138,8 @@ SpectralStretchAudioProcessor::SpectralStretchAudioProcessor()
     fftSizeParam     = apvts.getRawParameterValue ("fftSize");
     hopSizeParam     = apvts.getRawParameterValue ("hopSize");
     interpolationModeParam   = apvts.getRawParameterValue ("interpolationMode");
+    pitchQuantParam  = apvts.getRawParameterValue ("pitchQuant");
+    timeQuantParam   = apvts.getRawParameterValue ("timeQuant");
     releaseParam     = apvts.getRawParameterValue ("release");
     pluckAmountParam = apvts.getRawParameterValue ("pluckAmount");
     pluckCurveParam  = apvts.getRawParameterValue ("pluckCurve");
@@ -262,6 +264,31 @@ juce::AudioProcessorValueTreeState::ParameterLayout SpectralStretchAudioProcesso
     params.push_back (std::make_unique<juce::AudioParameterChoice> (
         juce::ParameterID { "interpolationMode", 1 }, "Pitch Glide",
         juce::StringArray { "Step", "Hold (mid)", "Glide", "Smooth" }, 1));
+
+    // (task 51) Pitch grid: snap every rendered partial to a consonant grid anchored at A4
+    // (440 Hz). Off (index 0) is the exact no-op default. The choice index IS the number of
+    // grid divisions per octave: 1 octave, 2 tritone (6 st), 3 major third (4 st),
+    // 4 minor third (3 st). Together with the time hold it makes Pitch Glide audible: the
+    // glide interpolates between grid points, the hold steps the target every T seconds.
+    params.push_back (std::make_unique<juce::AudioParameterChoice> (
+        juce::ParameterID { "pitchQuant", 1 }, "Pitch Grid",
+        juce::StringArray { "Off", "Octave (12 st)", "Tritone (6 st)",
+                            "Major third (4 st)", "Minor third (3 st)" }, 0));
+
+    // (task 51) Hold time: each partial latches its rendered frequency every T seconds and
+    // holds it. 0 = Off (exact no-op). Skew < 1 spends most of the travel on 0.05-0.5 s,
+    // where the stepping is musically useful; the engine reads it in SECONDS, not hops.
+    {
+        juce::NormalisableRange<float> quantRange (0.0f, 3.0f, 0.001f, 0.5f);
+        params.push_back (std::make_unique<juce::AudioParameterFloat> (
+            juce::ParameterID { "timeQuant", 1 }, "Hold",
+            quantRange, 0.0f,
+            juce::AudioParameterFloatAttributes().withLabel ("s")
+                .withStringFromValueFunction ([] (float v, int) {
+                    if (v <= 0.0f) return juce::String ("Off");
+                    return juce::String (v, 2) + " s";
+                })));
+    }
 
     params.push_back (std::make_unique<juce::AudioParameterFloat> (
         juce::ParameterID { "release", 1 }, "Partial Release",
@@ -404,6 +431,8 @@ juce::String SpectralStretchAudioProcessor::getParameterTooltip (const juce::Str
     if (parameterID == "fftSize")                return "Analysis FFT size (Auto follows the sample rate).";
     if (parameterID == "hopSize")                return "Analysis hop divisor: Fine N/64 (smoothest motion, shortest PDC, most CPU), Normal N/32 (default), Coarse N/16 (longest PDC, lightest CPU).";
     if (parameterID == "interpolationMode")      return "Pitch glide between analysis hops: Step (per hop) = each hop uses its own measurement; Hold (hop midpoint) = each hop holds the average of the two bracketing measurements (the mid-hop value); Glide (linear) = linear ramp between them; Smooth (cubic) = C1 cubic through the last three measurements.";
+    if (parameterID == "pitchQuant")             return "Snap every rendered partial to a grid anchored at A4 = 440 Hz: Off, Octave (12 st), Tritone (6 st), Major third (4 st) or Minor third (3 st) per step. Off is an exact no-op.";
+    if (parameterID == "timeQuant")              return "Hold time in seconds: each partial latches its rendered frequency every T seconds and holds it in between (0 = Off). Expressed in seconds, so it is independent of the analysis hop divisor. Works with Pitch Grid and Pitch Glide.";
     if (parameterID == "seed")                   return "Determinism seed for clone spread and decorrelation.";
     if (parameterID == "freeRunning")            return "Ignore the host transport and free-run through the input history (default off).";
     if (parameterID == "mix")                    return "Dry/wet mix (%).";
@@ -452,6 +481,7 @@ void SpectralStretchAudioProcessor::prepareToPlay (double sampleRate, int)
     enableSmoothed.reset (sampleRate, kEnableFadeSeconds);
     gainSmoothed.reset (sampleRate, kSmoothSeconds);
     releaseSmoothed.reset (sampleRate, kSmoothSeconds);
+    timeQuantSmoothed.reset (sampleRate, kSmoothSeconds);
     pluckAmountSmoothed.reset (sampleRate, kSmoothSeconds);
     cutoffSmoothed.reset (sampleRate, kSmoothSeconds);
     balanceSmoothed.reset (sampleRate, kSmoothSeconds);
@@ -480,6 +510,7 @@ void SpectralStretchAudioProcessor::prepareToPlay (double sampleRate, int)
     enableSmoothed.setCurrentAndTargetValue (isEnabled ? 1.0f : 0.0f);
     gainSmoothed.setCurrentAndTargetValue (juce::Decibels::decibelsToGain (gainParam->load()));
     releaseSmoothed.setCurrentAndTargetValue (releaseParam->load());
+    timeQuantSmoothed.setCurrentAndTargetValue (timeQuantParam->load());
     pluckAmountSmoothed.setCurrentAndTargetValue (pluckAmountParam->load() * 0.01f);
     cutoffSmoothed.setCurrentAndTargetValue (cutoffParam->load());
     balanceSmoothed.setCurrentAndTargetValue (balanceParam->load());
@@ -576,6 +607,7 @@ void SpectralStretchAudioProcessor::processBlock (juce::AudioBuffer<float>& buff
     enableSmoothed.setTargetValue (isEnabled ? 1.0f : 0.0f);
     gainSmoothed.setTargetValue (juce::Decibels::decibelsToGain (gainParam->load()));
     releaseSmoothed.setTargetValue (releaseParam->load());
+    timeQuantSmoothed.setTargetValue (timeQuantParam->load());
     pluckAmountSmoothed.setTargetValue (pluckAmountParam->load() * 0.01f);
     cutoffSmoothed.setTargetValue (cutoffParam->load());
     balanceSmoothed.setTargetValue (balanceParam->load());
@@ -740,6 +772,8 @@ void SpectralStretchAudioProcessor::processBlock (juce::AudioBuffer<float>& buff
             p.sineLimiterThreshold = sineLimiterThresholdSmoothed.getNextValue();
             p.interpolation = ss::Interp::cubic;   // (task 45) internal analysis resampling
             p.pitchGlide = glide;
+            p.pitchQuant = juce::jlimit (0, 4, static_cast<int> (pitchQuantParam->load() + 0.5f));
+            p.timeQuant = timeQuantSmoothed.getNextValue();
 
             // (task 24) The wet sample is tagged with the engine's ACTUAL analysis
             // position for THIS sample, read BEFORE renderSample(): renderSample()
