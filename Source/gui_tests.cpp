@@ -25,9 +25,10 @@
        no card/control overlap or clipping, and the four columns keep their
        relative order/membership at 800x450, 1120x640, 1600x900, 900x900 and
        1600x600
-   10. geometry (spectrograph >=14 % width, >=90 % height, right; waveform
-       >=20 % height; knobs square, >=48 px at every size; text >=9.5 px; no
-       overlap / zero-size / out-of-bounds visible child). The dial zone is a
+   10. geometry (spectrograph >=14 % width above the minimum and >=12.5 % at
+       800x450 (task 59/R26), >=90 % height, right; waveform >=20 % height and
+       >=14 % at the minimum; knobs square, >=48 px at every size; text >=9.5 px;
+       no overlap / zero-size / out-of-bounds visible child). The dial zone is a
        single bounded, scroll-free region whose size follows the window/content
        (task 54: no fixed 658x305, no exact baseline positions, no maximum
        spacing), two paints at one size are identical, and a resize pass is
@@ -848,7 +849,66 @@ int main (int argc, char* argv[])
     }
 
     //======================================================================
-    // 4g. Group cards (task 21): nine visible headers, every control in
+    // 4g. task 59: the Pitch Grid is a 0..100 % rotary dial, not a choice.
+    {
+        auto* slider = dynamic_cast<juce::Slider*> (findControl ("pitchQuant"));
+        auto* param = dynamic_cast<juce::AudioParameterFloat*> (
+            proc.apvts.getParameter ("pitchQuant"));
+        check (slider != nullptr && isRotary (*slider),
+               "task59: 'pitchQuant' is a rotary Slider (dial)");
+        check (param != nullptr && dynamic_cast<juce::AudioParameterChoice*> (
+                   proc.apvts.getParameter ("pitchQuant")) == nullptr,
+               "task59: 'pitchQuant' is a float parameter (the old choice is gone)");
+        if (param != nullptr)
+        {
+            auto* ranged = static_cast<juce::RangedAudioParameter*> (param);
+            check (std::abs (param->range.start) < 1.0e-6f
+                       && std::abs (param->range.end - 100.0f) < 1.0e-6f
+                       && std::abs (param->range.interval - 0.1f) < 1.0e-6f,
+                   "task59: the dial range is 0..100 % step 0.1");
+            check (std::abs (ranged->getDefaultValue()) < 1.0e-6f,
+                   "task59: the dial defaults to 0 %");
+            check (param->getCurrentValueAsText() == "0 %",
+                   "task59: the dial reads '0 %' at its default");
+            param->setValueNotifyingHost (param->convertTo0to1 (35.0f));
+            pump();
+            check (param->getCurrentValueAsText() == "35 %",
+                   "task59: the dial reads '35 %'");
+            param->setValueNotifyingHost (param->convertTo0to1 (100.0f));
+            pump();
+            check (param->getCurrentValueAsText() == "100 %",
+                   "task59: the dial reads '100 %'");
+            for (auto* p : proc.getParameters())
+                if (auto* rp = dynamic_cast<juce::RangedAudioParameter*> (p))
+                    rp->setValueNotifyingHost (rp->getDefaultValue());
+            pump();
+        }
+        if (slider != nullptr)
+        {
+            check (std::abs (slider->getValue()) < 1.0e-6,
+                   "task59: the dial slider sits at 0 after restoring defaults");
+            const auto tip = slider->getTooltip();
+            check (tip.containsIgnoreCase ("pixelat") && tip.contains ("0 %")
+                       && tip.contains ("coarser") && tip.contains ("octaves"),
+                   "task59: the dial tooltip explains the pixelation");
+            auto* card = findById (all, "group_motion");
+            check (card != nullptr && card->isParentOf (slider),
+                   "task59: the dial lives inside the MOTION card");
+            check (slider->getWidth() >= 48 && slider->getHeight() >= 48,
+                   "task59: the dial is at least 48 px");
+            if (card != nullptr)
+                check (card->getLocalBounds().contains (slider->getBounds()),
+                       "task59: the dial stays inside its card's bounds");
+        }
+        const auto help = UiHelpText::forParameter ("pitchQuant");
+        check (help.containsIgnoreCase ("Pixelates") && help.contains ("0 = off")
+                   && help.contains ("100 % = octaves"),
+               "task59: the technical help text describes the exponential pixelation");
+        check (isAscii (help), "task59: the help text is ASCII");
+    }
+
+    //======================================================================
+    // 4h. Group cards (task 21): nine visible headers, every control in
     //     exactly one group, the four heroes in their groups, and no card /
     //     control overlap or clipping at every contract size.
     struct GroupSpec
@@ -1208,15 +1268,16 @@ int main (int argc, char* argv[])
         {
             // The approved 800x450 baseline: waveform 22 % tall, spectrograph
             // 15 % wide. Above the minimum the displays absorb all extra space.
-            // (task 51) At the minimum the dial zone grows with its cards (task 54's relaxed
-            // layout): with Pitch Grid and Hold the waveform legitimately shrinks towards its
-            // 64 px absolute minimum (14.2 %), so the floor is the minimum, not 20 %.
+            // (task 51, task 59/R26) At the minimum the dial zone grows with its cards (task 54's
+            // relaxed layout). The waveform keeps its 64 px floor; task 59's dial gives MOTION a
+            // third control column, so the room comes from the spectrograph minimum instead
+            // (120 -> 104 px, 13 % at 800x450; every larger window keeps >= 14%).
             check (waveHpct >= 14.0f && waveHpct <= 23.0f,
                    "displays at " + where + ": waveform height " + juce::String (waveHpct, 2)
                        + " % of editor (22 % baseline, >=14 at the minimum)");
-            check (specWpct >= 14.0f && specWpct <= 18.0f,
+            check (specWpct >= 12.5f && specWpct <= 18.0f,
                    "displays at " + where + ": spectrograph width " + juce::String (specWpct, 2)
-                       + " % of editor (15 % baseline, 14-18)");
+                       + " % of editor (15 % baseline, >=12.5 at the minimum)");
         }
         else
         {

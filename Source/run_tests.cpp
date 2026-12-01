@@ -4004,16 +4004,16 @@ int main (int argc, char** argv)
             check (hi - lo <= 0.5, "task45: all four pitch-glide modes share the same mean frequency", d);
         }
 
-        // ---- 3i. task 51: pitch grid + time hold ---------------------------------------
+        // ---- 3i. pitch grid dial + time hold (tasks 51/58/59) -------------------------
         // Same 440 Hz / +/-6 st / 2 Hz vibrato. The engine's renderFreq (takeSpectrumView) is
         // sampled once per analysis hop for the dominant partial; that is the frequency the
         // rotor is asked to render, so the grid/hold gates measure the intended trajectory
         // directly. The audio is checked against it with the analytic-signal helper above.
-        std::printf ("\n== 3i. pitch grid + time hold (task 51) ==\n");
+        std::printf ("\n== 3i. pitch grid dial + time hold (tasks 51/58/59) ==\n");
         {
             const size_t nq = n;
 
-            auto renderQuant = [&] (int quant, float hold, ss::PitchGlide mode,
+            auto renderQuant = [&] (float quantPct, float hold, ss::PitchGlide mode,
                                     Audio& wetOut, std::vector<float>& freqs,
                                     int divisor = ss::SpectralEngine::kHopDivisor)
             {
@@ -4034,7 +4034,7 @@ int main (int argc, char** argv)
                     p.pitchSemis = 6.0f * static_cast<float> (std::sin (2.0 * kPi * 2.0
                                                                         * static_cast<double> (i) / fs));
                     p.pitchGlide = mode;
-                    p.pitchQuant = quant;
+                    p.pitchQuant = quantPct;   // (task 59) 0..100 % dial
                     p.timeQuant = hold;
                     float w[2];
                     e.renderSample (p, w);
@@ -4056,44 +4056,66 @@ int main (int argc, char** argv)
                 }
             };
 
-            // (a) Pitch grid: every rendered frequency lies on the selected grid, and Off is
-            // bit-identical to the unquantized task-45 render.
+            // (a) Pitch grid dial (task 59): 0 % is bit-identical to the unquantized task-45
+            // render; 25/50/75/100 % snap every rendered frequency onto their own grid, and
+            // the snap error against the unquantized trajectory grows with the dial.
             {
                 Audio ref;
-                renderMode (ss::PitchGlide::hold, ref);   // the pre-task-51 per-hop path
+                renderMode (ss::PitchGlide::hold, ref);   // the pre-quantization per-hop path
                 Audio off; std::vector<float> offFreqs;
-                renderQuant (0, 0.0f, ss::PitchGlide::hold, off, offFreqs);
+                renderQuant (0.0f, 0.0f, ss::PitchGlide::hold, off, offFreqs);
                 double maxDiff = 0.0;
                 for (size_t i = 0; i < ref.l.size(); ++i)
                     maxDiff = std::max (maxDiff, (double) std::fabs (ref.l[i] - off.l[i]));
-                char d[220];
-                std::snprintf (d, sizeof d, "(Off vs unquantized: max|diff| %.3g)", maxDiff);
-                check (maxDiff == 0.0, "task51: Pitch Grid Off is bit-identical to the unquantized render", d);
+                char d[260];
+                std::snprintf (d, sizeof d, "(0 %% vs unquantized: max|diff| %.3g)", maxDiff);
+                check (maxDiff == 0.0, "task59: Pitch Grid 0 % is bit-identical to the unquantized render", d);
 
-                const char* gridNames[5] = { "off", "octave", "tritone", "major third",
-                                             "minor third" };
-                for (int q = 1; q <= 4; ++q)
+                const float dials[4] = { 25.0f, 50.0f, 75.0f, 100.0f };
+                double prevSnap = 0.0;
+                bool monotone = true;
+                for (int q = 0; q < 4; ++q)
                 {
+                    const float pct = dials[q];
+                    const int divisions = ss::pitchQuantDivisions (pct);
                     Audio wet; std::vector<float> freqs;
-                    renderQuant (q, 0.0f, ss::PitchGlide::hold, wet, freqs);
-                    double maxErr = 0.0;
-                    int offGrid = 0;
-                    for (float hz : freqs)
+                    renderQuant (pct, 0.0f, ss::PitchGlide::hold, wet, freqs);
+                    double maxErr = 0.0, snapSum = 0.0;
+                    int offGrid = 0, paired = 0;
+                    for (size_t k = 0; k < freqs.size(); ++k)
                     {
-                        const double oct = std::log2 (static_cast<double> (hz) / 440.0);
-                        const double snapped = std::round (oct * q) / static_cast<double> (q);
+                        const double oct = std::log2 (static_cast<double> (freqs[k]) / 440.0);
+                        const double snapped = std::round (oct * divisions) / static_cast<double> (divisions);
                         const double errSt = 12.0 * std::fabs (oct - snapped);
                         maxErr = std::max (maxErr, errSt);
                         if (errSt > 1.0e-3) ++offGrid;
+                        // How far this dial moves the unquantized trajectory (mean |snap|).
+                        if (k < offFreqs.size() && offFreqs[k] > 0.0f)
+                        {
+                            const double rawOct = std::log2 (static_cast<double> (offFreqs[k]) / 440.0);
+                            const double rawSnap = std::round (rawOct * divisions)
+                                                 / static_cast<double> (divisions);
+                            snapSum += 1200.0 * std::fabs (rawSnap - rawOct);
+                            ++paired;
+                        }
                     }
-                    std::snprintf (d, sizeof d, "(%s: %d hops, max grid error %.3g st, %d off-grid)",
-                                   gridNames[q], (int) freqs.size(), maxErr, offGrid);
-                    std::printf ("info : task51 grid %-11s max error %.6f st over %d hops\n",
-                                 gridNames[q], maxErr, (int) freqs.size());
-                    check (freqs.size() > 40 && offGrid == 0,
-                           (std::string ("task51: pitch grid (") + gridNames[q]
-                            + ") snaps every rendered frequency to the grid (< 1e-3 st)").c_str(), d);
+                    const double meanSnap = paired > 0 ? snapSum / static_cast<double> (paired) : 0.0;
+                    const double stepCents = 1200.0 / static_cast<double> (divisions);
+                    std::snprintf (d, sizeof d,
+                                   "(%3.0f %%: d %d, step %.2f cents, %d hops, max grid error %.3g st, "
+                                   "%d off-grid, mean snap %.2f cents)",
+                                   pct, divisions, stepCents, (int) freqs.size(), maxErr, offGrid,
+                                   meanSnap);
+                    std::printf ("info : task59 grid %3.0f %% d %d step %.2f cents, mean snap %.2f cents\n",
+                                 pct, divisions, stepCents, meanSnap);
+                    check (freqs.size() > 40 && offGrid == 0 && maxErr < 1.0e-3,
+                           "task59: the pitch dial snaps every rendered frequency to its grid (< 1e-3 st)",
+                           d);
+                    // Coarser grid = larger displacement of the same trajectory.
+                    if (q > 0 && meanSnap <= prevSnap) monotone = false;
+                    prevSnap = meanSnap;
                 }
+                check (monotone, "task59: the snap error grows monotonically with the dial", d);
             }
 
             // (b) task 58: a GLOBAL frame hold with inter-frame pitch interpolation.
@@ -4149,7 +4171,7 @@ int main (int argc, char** argv)
 
             auto renderHold = [&] (const Audio& in, const std::vector<float>& semis,
                                    ss::PitchGlide mode, float hold, float speed,
-                                   int fftSize, HoldTrace& out)
+                                   int fftSize, HoldTrace& out, float quantPct = 0.0f)
             {
                 ss::SpectralEngine e;
                 e.prepare (fs, 2, fftSize, 30.0);
@@ -4183,6 +4205,7 @@ int main (int argc, char** argv)
                     p.pitchSemis = i < n ? semis[i] : 0.0f;
                     p.pitchGlide = mode;
                     p.timeQuant = hold;
+                    p.pitchQuant = quantPct;   // (task 59) grid snap at the ticks
                     float w[2];
                     e.renderSample (p, w);
                     if (i >= out.latency) { out.wet.l[i - out.latency] = w[0]; out.wet.r[i - out.latency] = w[1]; }
@@ -4350,6 +4373,73 @@ int main (int argc, char** argv)
                          && linMid2 > 1.3 * stepMid1 && linMid2 < 0.85 * stepMid2,
                        "task58: a 3 s frame holds/ramps the 440->880 sweep instead of following the glide",
                        d);
+            }
+
+            // (c2) task 59 combined gate: with a Hold time + Glide (linear), the grid dial
+            // snaps the frame TARGETS at the ticks, and the wet must land on those grid
+            // steps (measured from the audio, not from renderFreq). A slow 440 -> ~660 Hz
+            // Pitch sweep advances under one 80-cent grid step per 0.5 s frame; the wet is
+            // sampled just before each tick, where the linear ramp has reached the tick's
+            // grid value. The raw (unquantized) glide at the same instants is printed for
+            // contrast: the grid, not the continuous sweep, is what the wet follows.
+            {
+                const double secs = 8.0;
+                const size_t ns = static_cast<size_t> (fs * secs);
+                const Audio in = makeTone (secs);
+                std::vector<float> semis (ns, 0.0f);
+                for (size_t i = 0; i < ns; ++i)
+                {
+                    const double t = static_cast<double> (i) / fs;
+                    semis[i] = static_cast<float> (7.0 * std::min (1.0, t / 6.0));   // 440 -> 660
+                }
+                const float dial = 50.0f;
+                const int divisions = ss::pitchQuantDivisions (dial);   // d = 15
+                HoldTrace linT;
+                renderHold (in, semis, ss::PitchGlide::linear, 0.5f, 1.0f, 2048, linT, dial);
+
+                std::vector<double> wf;
+                segmentFreqs (linT.wet, linT.hop, 1, wf);
+                const int skipHops = static_cast<int> (fs * 0.25 / static_cast<double> (linT.hop));
+                const int latHops = static_cast<int> (linT.latency / static_cast<size_t> (linT.hop));
+                const int frameHops = static_cast<int> (std::lround (0.5 / (static_cast<double> (linT.hop) / fs)));
+                const int numHops = static_cast<int> (linT.wet.l.size()) / linT.hop;
+                const int numFrames = frameHops > 0 ? (numHops - 1) / frameHops : 0;
+
+                auto gridCents = [&] (double hz)
+                {
+                    const double oct = std::log2 (hz / 440.0);
+                    return 1200.0 * std::fabs (oct * divisions - std::round (oct * divisions))
+                           / static_cast<double> (divisions);
+                };
+
+                double wetSum = 0.0, rawSum = 0.0, wetMax = 0.0;
+                int count = 0;
+                for (int k = 1; k + 1 < numFrames; ++k)
+                {
+                    const int h = (k + 1) * frameHops - 3;   // three hops before the next tick
+                    const int wi = h - skipHops - latHops;   // wet index at loop hop h
+                    if (wi < 0 || wi >= static_cast<int> (wf.size())) continue;
+                    if (wf[static_cast<size_t> (wi)] <= 0.0) continue;
+                    const double t = static_cast<double> (h) * linT.hop / fs;
+                    const size_t ti = std::min (ns - 1, static_cast<size_t> (t * fs));
+                    const double rawHz = 440.0 * std::pow (2.0, semis[ti] / 12.0);
+                    const double wetC = gridCents (wf[static_cast<size_t> (wi)]);
+                    wetSum += wetC;
+                    rawSum += gridCents (rawHz);
+                    wetMax = std::max (wetMax, wetC);
+                    ++count;
+                }
+                const double wetMean = count > 0 ? wetSum / count : 1.0e9;
+                const double rawMean = count > 0 ? rawSum / count : 0.0;
+                char d[320];
+                std::snprintf (d, sizeof d,
+                               "(Hold 0.5 s + Glide, dial %.0f %% d %d (%.2f-cent steps): wet mean "
+                               "grid error %.2f / max %.2f cents over %d frame ends; raw glide "
+                               "mean %.2f cents)",
+                               dial, divisions, 1200.0 / divisions, wetMean, wetMax, count, rawMean);
+                std::printf ("info : task59 combined %s\n", d);
+                check (count >= 6 && wetMean < 3.0 && wetMax < 10.0 && wetMean < 0.5 * rawMean,
+                       "task59: Hold + Glide lands the wet on the dial's grid steps", d);
             }
 
             // (d) task 58 CPU: at Hold 3 s the analysis (FFT, peak pick, refine, tracking) runs

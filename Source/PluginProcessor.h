@@ -154,7 +154,7 @@ private:
     std::atomic<float>* fftSizeParam     = nullptr;
     std::atomic<float>* hopSizeParam     = nullptr;   // (task 46) N/64, N/32, N/16
     std::atomic<float>* interpolationModeParam = nullptr;
-    std::atomic<float>* pitchQuantParam  = nullptr;   // (task 51) pitch grid choice
+    std::atomic<float>* pitchQuantParam  = nullptr;   // (task 59) pitch grid dial 0..100 %
     std::atomic<float>* timeQuantParam   = nullptr;   // (task 51) hold time in seconds
     std::atomic<float>* releaseParam     = nullptr;
     std::atomic<float>* pluckAmountParam = nullptr;   // (task 08) pluck depth

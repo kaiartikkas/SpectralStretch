@@ -169,11 +169,16 @@ The ranges below are what the knobs show on screen.
 |---|---|---|---|
 | **Speed** | How fast the playhead moves through the captured audio. 100 % is the original speed; lower is slower and longer; 0 holds a single moment frozen; negative plays backwards. | -400 ... 400 % | 100 % |
 | **Pitch** | Transposes the partials in semitones without changing the speed. | -24 ... +24 st | 0 st |
-| **Pitch Grid** | Snaps every rendered partial onto a consonant ladder anchored at A4 = 440 Hz: Octave, Tritone (6 st), Major third (4 st) or Minor third (3 st) steps. Off leaves the pitch free. | Off / Octave / Tritone / Major third / Minor third | Off |
+| **Pitch Grid** | Pixelates the pitch onto a grid anchored at A4 = 440 Hz. The dial is exponential: 0 % is off (the exact unquantized reconstruction), higher is coarser, and 100 % snaps to octave steps. 25 / 50 / 75 / 100 % are about 20 / 80 / 300 / 1200-cent steps. | 0 ... 100 % | 0 % |
 | **Hold** | Freezes the whole analysis update for a set time: once every T seconds the partials, levels and phases refresh, and in between the model holds while Pitch Glide moves the rendered pitch. 0 is off. | 0 ... 3 s | 0 s (Off) |
 
 *Try it:* set Speed to 0 on a sustained chord, then sweep Pitch. You are now playing the
 harmonics of a frozen moment.
+
+**Preset note (Pitch Grid):** before the 0.2 dial this was a 5-item choice (Off / Octave /
+Tritone / Major third / Minor third). A preset saved then stores the old choice index as the
+dial's value, so it loads as 0-4 % (effectively off). This is a beta reset: set the dial again
+after loading an old preset.
 
 ### TONAL
 
@@ -322,8 +327,8 @@ resynthesiser**:
   the committed golden floors in `tests/reconstruction-baseline.txt`; a change may raise a
   floor, never lower one. Structural invariants (channel swap, gain linearity, seed
   independence, true mono) and diagnostics (per-band SNR, AM envelope, gap/echo, IMD) run
-  alongside. The current suite is **218 PASS / 0 FAIL** in `engine_tests` plus
-  **695 `ok`** lines in `gui_tests` (3/3 `ctest`).
+  alongside. The current suite is **220 PASS / 0 FAIL** in `engine_tests` plus
+  **709 `ok`** lines in `gui_tests` (3/3 `ctest`).
 - **The fast path.** AVX2/FMA on x86-64, with a scalar fallback. It is built at `-O3` with
   `-ffp-contract=off` and **without** fast-math, so the optimised build reproduces the
   unoptimised one bit for bit and the golden floors stay meaningful.

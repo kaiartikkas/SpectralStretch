@@ -266,15 +266,18 @@ juce::AudioProcessorValueTreeState::ParameterLayout SpectralStretchAudioProcesso
         juce::ParameterID { "interpolationMode", 1 }, "Pitch Glide",
         juce::StringArray { "Step", "Hold (mid)", "Glide", "Smooth" }, 1));
 
-    // (task 51) Pitch grid: snap every rendered partial to a consonant grid anchored at A4
-    // (440 Hz). Off (index 0) is the exact no-op default. The choice index IS the number of
-    // grid divisions per octave: 1 octave, 2 tritone (6 st), 3 major third (4 st),
-    // 4 minor third (3 st). Together with the time hold it makes Pitch Glide audible: the
-    // glide interpolates between grid points, the hold steps the target every T seconds.
-    params.push_back (std::make_unique<juce::AudioParameterChoice> (
-        juce::ParameterID { "pitchQuant", 1 }, "Pitch Grid",
-        juce::StringArray { "Off", "Octave (12 st)", "Tritone (6 st)",
-                            "Major third (4 st)", "Minor third (3 st)" }, 0));
+    // (task 51, dial task 59) Pitch grid: a 0..100 % EXPONENTIAL dial that pixelates the
+    // rendered pitch onto a grid anchored at A4 (440 Hz). 0 % is the exact no-op default (the
+    // grid block is skipped). Higher = coarser: divisions per octave fall from ~240 (5-cent
+    // pixels) to 1 (octaves) at 100 %; the engine mapping lives in pitchQuantDivisions()
+    // (SpectralEngine.h). Together with the time hold it makes Pitch Glide audible. A preset
+    // saved before task 59 stores the old choice index (0..4) as the dial's value, i.e. 0..4 %
+    // (effectively off): reset the dial after loading an old preset (beta migration, documented).
+    params.push_back (std::make_unique<juce::AudioParameterFloat> (
+        juce::ParameterID { "pitchQuant", 1 }, "Pitch Grid (%)",
+        juce::NormalisableRange<float> (0.0f, 100.0f, 0.1f), 0.0f,
+        juce::AudioParameterFloatAttributes().withLabel ("%")
+            .withStringFromValueFunction ([] (float v, int) { return percentText (v); })));
 
     // (task 51) Hold time: each partial latches its rendered frequency every T seconds and
     // holds it. 0 = Off (exact no-op). Skew < 1 spends most of the travel on 0.05-0.5 s,
@@ -432,7 +435,7 @@ juce::String SpectralStretchAudioProcessor::getParameterTooltip (const juce::Str
     if (parameterID == "fftSize")                return "Analysis FFT size (Auto follows the sample rate).";
     if (parameterID == "hopSize")                return "Analysis hop divisor: Fine N/64 (smoothest motion, shortest PDC, most CPU), Normal N/32 (default), Coarse N/16 (longest PDC, lightest CPU).";
     if (parameterID == "interpolationMode")      return "Pitch glide between analysis hops: Step (per hop) = each hop uses its own measurement; Hold (hop midpoint) = each hop holds the average of the two bracketing measurements (the mid-hop value); Glide (linear) = linear ramp between them; Smooth (cubic) = C1 cubic through the last three measurements.";
-    if (parameterID == "pitchQuant")             return "Snap every rendered partial to a grid anchored at A4 = 440 Hz: Off, Octave (12 st), Tritone (6 st), Major third (4 st) or Minor third (3 st) per step. Off is an exact no-op.";
+    if (parameterID == "pitchQuant")             return "Pixelates the pitch: 0 % = off, higher = coarser grid, 100 % = octaves. Snaps every rendered partial onto a grid anchored at A4 = 440 Hz (divisions per octave fall exponentially from ~240 at the bottom to 1 at the top; 25/50/75 % are about 20/80/300-cent steps).";
     if (parameterID == "timeQuant")              return "Frame hold time in seconds: once every T seconds the whole analysis update runs (partials, tracking, levels, phases), and between updates the model is frozen while the rendered pitch follows Pitch Glide (Hold/Step = flat steps, Glide = a ramp, Smooth = a smooth ramp). 0 = Off. Independent of the FFT/hop divisor; works with Pitch Grid.";
     if (parameterID == "seed")                   return "Determinism seed for clone spread and decorrelation.";
     if (parameterID == "freeRunning")            return "Ignore the host transport and free-run through the input history (default off).";
@@ -773,7 +776,7 @@ void SpectralStretchAudioProcessor::processBlock (juce::AudioBuffer<float>& buff
             p.sineLimiterThreshold = sineLimiterThresholdSmoothed.getNextValue();
             p.interpolation = ss::Interp::cubic;   // (task 45) internal analysis resampling
             p.pitchGlide = glide;
-            p.pitchQuant = juce::jlimit (0, 4, static_cast<int> (pitchQuantParam->load() + 0.5f));
+            p.pitchQuant = juce::jlimit (0.0f, 100.0f, pitchQuantParam->load());   // (task 59) 0..100 % dial
             p.timeQuant = timeQuantSmoothed.getNextValue();
 
             // (task 24) The wet sample is tagged with the engine's ACTUAL analysis

@@ -33,6 +33,22 @@
 namespace ss
 {
 
+// (task 59) Pitch-grid dial -> divisions per octave. 0 % is OFF (the block is skipped,
+// bit-identical); above that the dial is exponential, from ~240 divisions (5-cent pixels)
+// at the bottom to 1 division (octaves) at 100 %:
+//     u = percent/100;  d = round(2^(log2(240) * (1 - u)))
+// so 25/50/75/100 % give d = 61/15/4/1 (19.7/80/300/1200-cent steps). The dial is read once
+// per hop; the grid is anchored at A4 = 440 Hz (see updateRotors step 8).
+constexpr float kPitchQuantMaxDivisions = 240.0f;
+inline int pitchQuantDivisions (float percent)
+{
+    if (! (percent > 0.0f))
+        return 0;
+    const float u = std::clamp (percent * 0.01f, 0.0f, 1.0f);
+    const float k = std::log2 (kPitchQuantMaxDivisions);
+    return static_cast<int> (std::lround (std::exp2 (k * (1.0f - u))));
+}
+
 // All per-sample parameters in one struct. speed/pitch/refractor are v4 controls;
 // every artistic control is an exact identity at its default:
 //   formantSemis (0), release (0), cutoff (0 = spectral gate off),
@@ -210,10 +226,11 @@ struct Params
     float blurTension = 0.0f;      // -1..+1; 0 = symmetric, > 0 = top-biased
     Interp interpolation = Interp::cubic;
     PitchGlide pitchGlide = PitchGlide::hold;   // (task 45) per-hop partial pitch motion
-    // (task 51) pitchQuant (unchanged) snaps every rendered partial frequency to a grid
-    // anchored at A4 = 440 Hz:
-    //     f = 440 * 2^(round(log2(f/440) * d) / d),  d = pitchQuant = 1/2/3/4
-    // (octave / tritone 6 st / major third 4 st / minor third 3 st). 0 = Off = exact no-op.
+    // (task 59, supersedes task 51's choice) pitchQuant is a 0..100 % EXPONENTIAL dial that
+    // pixelates the rendered pitch onto a grid anchored at A4 = 440 Hz:
+    //     f = 440 * 2^(round(log2(f/440) * d) / d),  d = pitchQuantDivisions(pitchQuant)
+    // d falls exponentially from ~240 divisions (5-cent pixels) to 1 (octaves) as the dial
+    // rises; 0 % skips the block entirely (exact no-op = the golden render is bit-identical).
     // (task 58) timeQuant is a GLOBAL frame hold in seconds (0 = off = the per-hop path,
     // bit-identical). Every T seconds one "tick" runs the whole analysis/synthesis update
     // (peaks, close pairs, bank cap/fold, gate/tilt/blur, tracking incl. births/deaths,
@@ -222,7 +239,7 @@ struct Params
     // the last two frame targets over the frame interval: Hold/Step = a flat staircase, Glide =
     // a linear ramp, Smooth = a smoothstep ramp. Expressed in seconds, not hops, so it is
     // independent of the task-46 hop divisor. The first hop after enable/reset/seek is a tick.
-    int   pitchQuant = 0;
+    float pitchQuant = 0.0f;    // 0..100 % dial; 0 = off (exponential grid, see above)
     float timeQuant = 0.0f;
 };
 

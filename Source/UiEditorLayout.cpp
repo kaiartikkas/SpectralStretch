@@ -22,9 +22,12 @@ namespace
     // region below the waveform. The waveform and spectrograph keep sensible
     // minima so both displays stay usable at the minimum window size.
     constexpr int kHeaderH      = 24;
-    constexpr int kSpecMinW     = 120;   // spectrograph minimum (15 % of 800)
+    constexpr int kSpecMinW     = 104;   // spectrograph minimum at 800x450 (13 %; task 59/R26)
     constexpr int kWaveMinH     = 90;    // 20 % of 450
-    constexpr int kWaveAbsMinH  = 64;    // only when the cards need the height
+    // (task 54, restored by task 59) The waveform keeps its 64 px absolute minimum at 800x450;
+    // the task-59 dial made the MOTION card wider instead, so the extra room comes from the
+    // spectrograph minimum (R26), not from the waveform.
+    constexpr int kWaveAbsMinH  = 64;
 
     // (task 21 refinement, task 31 three tiers, task 54) Standard tier
     // diameters 96 / 62 / 48 (small = hero / 2 exactly). They are the minimum
@@ -78,11 +81,12 @@ namespace
     // available dial-zone width; the cards stay content-sized and are stacked
     // vertically inside each column.
     const std::array<GroupDef, 9> kGroupDefs {{
-        // (task 51) Pitch Grid / Hold sit under Speed/Pitch in MOTION. They belong with Pitch,
-        // and this column is already knob-wide, so the two controls cost no card width and the
-        // spectrograph keeps the whole display area (a third column would narrow it).
+        // (task 51, task 59) Speed and Pitch keep a column each; the Pitch Grid dial (task 59)
+        // and Hold share the third column. This keeps the card 142 px tall (the task-51 combo
+        // layout was shorter, but the dial is a real 48 px knob): the card is wider, and R26
+        // gives the spectrograph 104 px at the absolute 800x450 minimum instead of 120.
         { "group_motion", "MOTION",
-          { { "speed", "pitchQuant" }, { "pitch", "timeQuant" } } },
+          { { "speed" }, { "pitch" }, { "pitchQuant", "timeQuant" } } },
         // (task 46) Hop joins the Bank/FFT combo column.
         { "group_engine", "ENGINE",
           { { "bankSize", "fftSize", "hopSize" }, { "interpolationMode", "seed" } } },
@@ -166,6 +170,12 @@ void SpectralStretchEditor::buildLayout()
                 cells.push_back (buildControl (id, *card));
             group.columns.push_back (std::move (cells));
         }
+        // (task 59) Keep the ordered cell list so resized() can reflow MOTION between its
+        // 2-column (normal) and 3-column (800x450 minimum) arrangements without rebuilding
+        // any component or attachment.
+        for (const auto& column : group.columns)
+            for (const auto& cell : column)
+                group.flatCells.push_back (cell);
         groups.push_back (std::move (group));
     }
 }
@@ -395,6 +405,50 @@ void SpectralStretchEditor::prepareCellMetrics()
         }
 }
 
+// (task 59) MOTION carries four cells (Speed, Pitch, Grid, Hold). The normal 2-column
+// packing (Speed/Grid | Pitch/Hold: 158 x 190 px) fits everywhere except the 800x450
+// minimum, where the tallest card column would exceed the zone by 27 px. There the same
+// cells reflow into 3 columns (Speed | Pitch | Grid+Hold: 206 x 142 px), trading 48 px of
+// card width (the spectrograph minimum, R26) for the height. No component is rebuilt: only
+// the Group's column assignment changes, so every attachment and test pointer stays valid.
+void SpectralStretchEditor::reflowMotionColumns (int maxZoneH)
+{
+    Group* motion = nullptr;
+    for (auto& g : groups)
+        if (g.card != nullptr && g.card->getComponentID() == "group_motion")
+            motion = &g;
+    if (motion == nullptr || motion->flatCells.empty())
+        return;
+
+    auto pack = [&] (int n)
+    {
+        std::vector<CellColumn> cols ((size_t) n);
+        std::vector<int> heights ((size_t) n, 0);
+        for (const auto& cell : motion->flatCells)
+        {
+            int best = 0;
+            for (int c = 1; c < n; ++c)
+                if (heights[(size_t) c] < heights[(size_t) best])
+                    best = c;
+            cols[(size_t) best].push_back (cell);
+            heights[(size_t) best] += cellHeightFor (cell);
+        }
+        motion->columns = std::move (cols);
+    };
+
+    pack (2);
+    int tallest = 0;
+    for (int c = 0; c < 4; ++c)
+    {
+        int columnH = 0;
+        for (int g = kColumnStart[c]; g < kColumnStart[c + 1]; ++g)
+            columnH += groupCardHeight (groups[(size_t) g]);
+        tallest = juce::jmax (tallest, columnH);
+    }
+    if (tallest > maxZoneH)
+        pack (3);
+}
+
 void SpectralStretchEditor::resized()
 {
     // (task 54) The dial zone takes the space the window gives it. Its width
@@ -408,6 +462,11 @@ void SpectralStretchEditor::resized()
     const int W = getWidth();
     const int H = getHeight();
     const int leftX = kPad;
+
+    // (task 59) Reflow MOTION before anything measures the cards: 2 columns normally,
+    // 3 only when the 2-column stack cannot fit the tallest zone the window allows.
+    const int maxZoneH = H - 2 * kPad - kHeaderH - kGap - kWaveAbsMinH;
+    reflowMotionColumns (maxZoneH);
 
     // Content-driven width: the four card columns' natural widths, bounded by
     // the room the spectrograph minimum leaves.
@@ -442,7 +501,6 @@ void SpectralStretchEditor::resized()
     const int preferredWaveH = juce::jmax (kWaveMinH,
                                            juce::roundToInt (0.22f * (float) H));
     const int preferredZoneH = H - 2 * kPad - kHeaderH - kGap - preferredWaveH;
-    const int maxZoneH = H - 2 * kPad - kHeaderH - kGap - kWaveAbsMinH;
     // (task 51) When the cards themselves set the zone height, leave one kGap for the
     // inter-card spacing, otherwise the cards touch and the layout's ordering breaks. The
     // waveform then shrinks towards kWaveAbsMinH (task 54 allows that: the cards need the

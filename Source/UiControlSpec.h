@@ -49,7 +49,7 @@ namespace UiControlSpec
         if (id == "fftSize")             return "FFT";
         if (id == "hopSize")             return "Hop";
         if (id == "interpolationMode")   return "Pitch Glide";
-        if (id == "pitchQuant")          return "Pitch Grid";
+        if (id == "pitchQuant")          return "Grid";
         if (id == "timeQuant")           return "Hold";
         if (id == "seed")                return "Seed";
         if (id == "enabled")             return "Enabled";

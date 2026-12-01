@@ -969,12 +969,15 @@ void SpectralEngine::updateRotors (Channel& ch, int np, const Params& p)
     // (task 45) Ramped pitch modes install sub-block increments; step/hold keep the single
     // per-hop increment path above untouched.
     const bool glideOn = p.pitchGlide == PitchGlide::linear || p.pitchGlide == PitchGlide::cubic;
-    // (task 51/58) Quantization. Both controls default off, and the blocks below are then
+    // (task 51/58/59) Quantization. Both controls default off, and the blocks below are then
     // skipped entirely, so the default rotor path (and its golden render) is exactly the
-    // pre-feature code. When holdOn is set the inter-frame pitch lives in renderSample's
-    // applyHeldPitch (single per-hop increment, no sub-block glide, no phase pull), so the
-    // per-hop ramp branch below is bypassed.
-    const bool gridOn = p.pitchQuant > 0;
+    // pre-feature code. The pitch grid dial maps to an integer number of divisions per
+    // octave once per hop (task 59); holdOn is the global frame hold (task 58). When holdOn
+    // is set the inter-frame pitch lives in renderSample's applyHeldPitch (single per-hop
+    // increment, no sub-block glide, no phase pull), so the per-hop ramp branch below is
+    // bypassed.
+    const bool gridOn = p.pitchQuant > 0.0f;
+    const int  quantDiv = gridOn ? pitchQuantDivisions (p.pitchQuant) : 0;
     const bool holdOn = p.timeQuant > 0.0f;
     const float gateSmooth = gateOn
         ? 1.0f - std::exp (-static_cast<float> (hop) / (kGateSmearSeconds * static_cast<float> (fs)))
@@ -1035,18 +1038,17 @@ void SpectralEngine::updateRotors (Channel& ch, int np, const Params& p)
         }
 
         const bool born = pkBorn[sj] != 0;
-        // (task 51) Pitch grid: snap the rendered frequency to a grid anchored at A4 (440 Hz).
-        // The divisions per octave ARE the choice index (1 = octave ... 4 = minor third), so a
-        // grid offset in semitones is 12 * (snapped - log2(f/440)). That offset releases the
-        // hard phase lock exactly like pitchSemis does (same 0.02 st window): a locked partial
-        // would otherwise be pulled straight back onto its measured frequency and the grid
-        // would be inaudible.
+        // (task 51, dial task 59) Pitch grid: snap the rendered frequency to a grid anchored
+        // at A4 (440 Hz). `quantDiv` divisions per octave gives a grid offset in semitones of
+        // 12 * (snapped - log2(f/440)). That offset releases the hard phase lock exactly like
+        // pitchSemis does (same 0.02 st window): a locked partial would otherwise be pulled
+        // straight back onto its measured frequency and the grid would be inaudible.
         float lockQ = 1.0f;
         if (gridOn)
         {
-            const int div = std::clamp (p.pitchQuant, 1, 4);
+            const float d = static_cast<float> (quantDiv);
             const float oct = std::log2 (fEff * (1.0f / 440.0f));
-            const float snapped = std::round (oct * static_cast<float> (div)) / static_cast<float> (div);
+            const float snapped = std::round (oct * d) / d;
             fEff = 440.0f * std::exp2 (snapped);
             const float gridSemis = 12.0f * (snapped - oct);
             lockQ = std::clamp (1.0f - std::fabs (gridSemis) / 0.02f, 0.0f, 1.0f);

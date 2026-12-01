@@ -148,8 +148,8 @@ prints `max|diff vs v4|` for a manual A/B; ctest does not.
 (exit code of the `engine_tests` test). `KNOWN-ISSUE` lines (`checkKnown`) are documented,
 task-owned engine limitations: they print but never fail the suite, and the owning brief must
 promote them to real `check`s (passing) when the limitation is resolved. Observed state
-(oracle v2.1 + tasks 11/12/05b/05/07/08/10/18/37/45/46/51/52/53/55/56/57/58): **218 PASS, 0 FAIL, 0 KNOWN-ISSUE**,
-`ctest` 3/3 in **~31 s** on this machine (engine battery ~11.2 s + vst3smoke 0.16 s + gui_tests ~19.3 s; it was
+(oracle v2.1 + tasks 11/12/05b/05/07/08/10/18/37/45/46/51/52/53/55/56/57/58/59): **220 PASS, 0 FAIL, 0 KNOWN-ISSUE**,
+`ctest` 3/3 in **~29 s** on this machine (engine battery ~11.0 s + vst3smoke 0.15 s + gui_tests ~17.6 s; it was
 ~36 s before task 10's -O3 build, so the wall time also follows the build flags — it is
 machine-dependent, not a contract) — task 11
 fixed the reverse-playback asymmetry on impulse material (§3c/§9) and promoted the suite's
@@ -187,7 +187,7 @@ are the test tools):
 | `UiHelpText.h` | (task 34) musician help map | header-only ASCII one-to-two-sentence text per APVTS parameter ID (`UiHelpText::forParameter`); display metadata only |
 | `UiHelp.{h,cpp}` | (task 34) help-mode components | `UiHelpOverlay` (ID `helpOverlay`, mouse-transparent 2 px magenta rings) and `UiHelpPanel` (ID `helpDialog`, nearby non-interactive title + wrapped text) |
 | `UiEditor.{h,cpp}` | (task 18/19/20/21/34/35/54) the real editor | horizontal header + waveform + spectrograph + bounded `dial_zone` container (task 54: content-driven size, no fixed pixel zone); one bound control per APVTS parameter (`setComponentID(paramID)`), tooltips, readouts, paint; task 34 adds the header `HELP` (`helpMode`) toggle and the overlay/dialog children; task 35 owns the single **60 Hz** display timer (waveform `sampleData()` at 20 Hz + `onDisplayTick()` at 60 Hz; spectrograph `onDisplayTick()` at 60 Hz); task 47 refreshes the cached value readouts from `paint()` as well as the 20 Hz data phase |
-| `UiEditorLayout.cpp` | (task 21, help button task 34, responsive task 54, task 51) dial-zone packing | zone width follows the four card columns' natural content width (clamped to leave the spectrograph >= 120 px), zone height fills the region below the 22 % waveform (shrinking to a 64 px absolute minimum only if the cards need it, and reserving one `kGap` for the inter-card spacing when the cards set the height; task 51's Pitch Grid/Hold live in MOTION under Speed/Pitch so no card width changes); four card columns, content-sized cards, standard dial tiers 96/62/48 (task 31, all >= 48); re-packed on every resize (a few rectangles per group); HELP sits at the right of the header and the overlay tracks the editor bounds |
+| `UiEditorLayout.cpp` | (task 21, help button task 34, responsive task 54, task 51, task 59) dial-zone packing | zone width follows the four card columns' natural content width (clamped to leave the spectrograph >= 104 px at the 800x450 minimum — R26; every larger window keeps >= 14 %), zone height fills the region below the 22 % waveform (shrinking to a 64 px absolute minimum only if the cards need it, and reserving one `kGap` for the inter-card spacing when the cards set the height); **task 59** MOTION carries Speed / Pitch / Grid / Hold and reflows the same cells between 2 columns (158x190, normal) and 3 (206x142, only when the 2-column stack cannot fit the tallest allowed zone); four card columns, content-sized cards, standard dial tiers 96/62/48 (task 31, all >= 48); re-packed on every resize (a few rectangles per group); HELP sits at the right of the header and the overlay tracks the editor bounds |
 | `UiEditorHelp.cpp` | (task 34) help-mode behaviour | mode state, hover hit-testing, highlight-ring refresh, nearby dialog placement (above/below/left/right inside the dial zone, never over the hovered cell), tooltip suppression, mouse-exit/click dismissal |
 | `UiHistory.h` | (task 22; follow copy tasks 27/43) UI-only waveform history, lock-free | 4096-bucket min/max envelope over the engine's 30 s horizon + 4096-sample high-resolution recent rings; task 27 adds `followStart` / `followMono`, a ~2048-sample read-only copy of the engine's real history around the playhead (filled by `SpectralEngine::copyHistoryAt`) that the Follow window draws A from; task 43 adds `waveformFollowWindowSamples` / `waveformFollowCopySamples` (adaptive 10–150 ms span, >= 2 display frames of live motion, +25 % copy margin) and the `FollowWindowInfo` returned by the processor's one-lock live 60 Hz read; task 50 adds `copyWetRange()` (lock-free live wet window, `quiet_NaN` ahead of the playhead); audio thread is the only writer, every value is a relaxed/acquire-release `std::atomic` (no audio-thread lock); `getSnapshot` copies for the message thread |
 | `UiWaveform.{h,cpp}`, `UiWaveformEnvelope.cpp` | (task 22, reworked 24, 27, 35, 43) input history + playhead + A/B + Follow | whole used buffer mapped to width (no zoom), one **adaptive live** `followPlayhead` window (10–150 ms, >= 2 display frames of live playhead motion; footer shows the real `FOLLOW <n> ms`), buffer-relative readout `t <pos> s / <30 s>`, `showWet` A/B overlay drawn as one antialiased envelope in four opaque colours (dry A / wet B / a real 50/50 mixed overlap / an **always-white** playhead), a solid 2-px outline + 2-px minimum band (task 27), a quantised whole-column full-buffer scroll (task 27), faint ASCII `WARMING UP` until the 30 s history is full; **(task 35)** the editor's 20 Hz data tick (`sampleData()`) copies the snapshot and rebuilds the columns, while 60 Hz `paint()` draws the cache (no recompute on an unchanged snapshot; headless paints use the cheap `getUiDataRevision()` only). **(task 43)** `onDisplayTick()` takes the live history copy and the playhead metadata in ONE lock via `getFollowWindow()` (reused member vector), so A is present every frame and the trace is centred on the shown playhead; task 50 draws B from the same live 60 Hz wet-ring copy (never the 20 Hz `hiWet` snapshot). `UiWaveformEnvelope.cpp` holds the sub-column envelope sampling, the dry/wet/overlap split and the filled/stroked envelope Paths |
@@ -703,12 +703,13 @@ gain; the spectral gate still applies).
      change (13.2 vs 25.3 Hz), Linear/Cubic stay continuous at the boundary (3.28/3.31 Hz
      vs 3.31/3.32 Hz intra-hop), Cubic's slope jump is 0.25 Hz vs Linear's 0.88 Hz, and all
      four means agree within 0.08 Hz.
-   * **Time and pitch quantization (task 51 pitch grid, task 58 global frame hold).** Two controls, both default off and both
+   * **Time and pitch quantization (task 51 grid, exponential dial task 59; task 58 global frame hold).** Two controls, both default off and both
      exact no-ops at their defaults (the quant blocks are skipped, so the golden render is
-     bit-identical). **Pitch grid** (`Params::pitchQuant`, choice
-     `Off/Octave/Tritone/Major third/Minor third`, the choice index *is* the number of grid
-     divisions per octave `d = 1/2/3/4`) snaps every rendered frequency to a grid anchored
-     at **A4 = 440 Hz**:
+     bit-identical). **Pitch grid** (`Params::pitchQuant`, a 0..100 % exponential dial,
+     task 59; the old `Off/Octave/Tritone/Major third/Minor third` choice is gone) maps to
+     `d = round(2^(log2(240)·(1−u)))` divisions per octave (`u = pitchQuant/100`), i.e. from
+     ~240 divisions (5-cent pixels) down to 1 (octaves) at 100 %, and snaps every rendered
+     frequency to a grid anchored at **A4 = 440 Hz**:
      `fEff = 440 · 2^(round(log2(fEff/440) · d) / d)`, applied after the
      pitch/refractor/clone-ratio term and inside the existing `5/fs .. 0.49` clamp. The snap
      offset in semitones releases the hard phase lock with the same 0.02 st window as
@@ -1007,7 +1008,7 @@ asserts the expected behaviour.
 | `interpolation` (`enum Interp`) | `cubic` (= v4 behaviour) | `loadFrameN` (`EngineCore.cpp`); also `shortBandPower` (`Analysis.cpp`). **Not user-facing since task 45**: the plugin always passes `cubic`; the offline tests keep the enum | §3 "linear… runs", "stepped runs / differs / == at 100%" |
 | `pitchGlide` (`enum PitchGlide`) | `hold` (today's partial motion; control index 1) | `updateRotors` step 8 (`Partials.cpp`) + the sub-block boundary install in `renderSample` (`EngineCore.cpp`) | §3h four-mode instantaneous-frequency gate: Step/Hold plateaus, Linear/Cubic continuous, Cubic continuous slope, equal means |
 | `hopSize` (choice: Fine `N/64` / Normal `N/32` / Coarse `N/16`; task 46) | index 1 = **Normal `N/32`**, exactly the pre-task-46 `kHopDivisor` (golden baseline unchanged) | plugin maps the choice to `prepare(..., hopDivisor)`; `allocate` sets `hop = max(16, N/divisor)` and `latency = M + hop`; `timerCallback` rebuilds on a change through `buildFftChange`/`commitFftChange` | §7 hop-divisor checks (per divisor: hop and latency, 1 s tone finite/correct level; build+commit carries the divisor); §1/§1b default rows and the golden file unchanged |
-| `pitchQuant` (choice: `Off` / `Octave` 12 st / `Tritone` 6 st / `Major third` 4 st / `Minor third` 3 st; task 51) | index 0 = **Off** (exact no-op: the grid block is skipped) | `updateRotors` step 8 (`Partials.cpp`), after the pitch/refractor/clone ratio and inside the `5/fs .. 0.49` clamp: `fEff = 440·2^(round(log2(fEff/440)·d)/d)`, `d` = choice index; the snap offset scales the phase lock per peak (`rotLock`) | §3i (a): every `renderFreq` of a 440 Hz ±6 st vibrato is on the selected grid (max error < 1e-3 st; measured 1.1e-6 st at `d` 4); Off is bit-identical to the unquantized render |
+| `pitchQuant` (0…100 % exponential dial, task 59; was a 5-item choice in task 51) | 0.0 = **Off** (exact no-op: the grid block is skipped) | `updateRotors` step 8 (`Partials.cpp`), after the pitch/refractor/clone ratio and inside the `5/fs .. 0.49` clamp: `d = round(2^(log2(240)·(1−pitchQuant/100)))`, `fEff = 440·2^(round(log2(fEff/440)·d)/d)`; the snap offset scales the phase lock per peak (`rotLock`) | §3i (a): 0 % is bit-identical to the unquantized render; at 25/50/75/100 % `d` = 61/15/4/1 (19.67/80/300/1200-cent steps), every `renderFreq` on its grid (max error < 1.3e-6 st, 0 off-grid / 202 hops) and the mean snap error grows **5.07 → 21.59 → 64.59 → 382.46 cents** |
 | `timeQuant` (Hold, 0...3 s; skewed so 0.05-0.5 s has resolution; task 58) | 0.0 = **Off** (exact no-op: always ticks, the pre-task-58 per-hop path is bit-identical) | `renderSample` (`EngineCore.cpp`): a global hop clock (`holdPeriodHops = round(T*fs/hop)`) gates the WHOLE update; a tick runs `analyseFrame`/`updateRotors`/`updateNoise` + stores the per-slot frame target (`frameFreq`/`frameFreqPrev`), non-tick hops freeze the model (amplitude steps zeroed) and `applyHeldPitch` sets every live rotor increment + `renderFreq` from the Pitch Glide interpolation (Step/Hold flat, Linear ramp, Smooth smoothstep); the phase lock is released (`lockW = 0`) during a hold | section 3i: 1x/0.5x 60 Hz <-> 4 kHz vibrato -> Step wet-vs-staircase 171 Hz vs wet-vs-ramp 1809 Hz (renderFreq residual 0.00 Hz), Linear wet-vs-ramp 175 Hz vs wet-vs-staircase 2142 Hz; amplitudes/counts frozen between ticks; 440->880 Hold 3 s is a 440 step/jump or a 440->880 ramp; ~30-37x cheaper than Hold 0. `gui_tests`: Step drawn max 1 px / corr 1.000, Linear mean 1.5 px / corr 0.999 at 1x and 0.5x (91 % vs 13 % flat columns) |
 | engine `setBankSize` | 512 (`kMaxPartials`) | `pickPeaks` step 3 + `trackPartials` slot limit | §6 slot budget (bank 6); §7 sample benchmark (banks 32/64/128/256/512) |
 | engine `setResidual` | 0.0 (exact no-op: early return, bit-identical default) | `updateNoise` step 9 (measured residual, amplitude `√residual`; task 12: follows pitch/formant with an energy match; task 05b: gated per bin) + `applySpectralGate` (1−residual) compensation | §3 "spectral gate with residual 50%"; §7 sample benchmark (512 never worse, 32 +7.5 dB, CPU/SNR crossover) + task-12 transform checks |
@@ -1097,8 +1098,9 @@ from small UI modules and adds no engine code:
 * **Controls.** Every APVTS parameter has exactly one bound control and
   `setComponentID(paramID)` on it. Continuous parameters (including **Phase
   Decorrelation**, **Residual** and **Release**) are `Slider`s with a rotary style and no
-  text box; Bank Size / FFT Size / Hop Size / Pitch Glide / Pitch Grid / Pluck Curve are `ComboBox`es populated
-  from the choice parameter and bound with `ComboBoxAttachment`; `enabled` and
+  text box; Bank Size / FFT Size / Hop Size / Pitch Glide / Pluck Curve are `ComboBox`es populated
+  from the choice parameter and bound with `ComboBoxAttachment`; the task-59 Pitch Grid is a
+  regular rotary `Slider` (0..100 %); `enabled` and
   `freeRunning` (task 30) are `ToggleButton`s with `ButtonAttachment`, placed inside
   OUTPUT (not the header); a toggle carries its own button text, so it has no separate
   name label.
@@ -1131,7 +1133,7 @@ from small UI modules and adds no engine code:
   for context: COMB shows `Sweep / Notches / Rate`, BLUR `Amount / Width / Tension`,
   SPECTRAL `Cutoff / Balance / Tilt / Limiter`, TONAL `Formant / Refractor / Release /
   Pluck / Curve`, CLONE `Amount / Shift / Spread`, TEXTURE `Residual / Phase Decorr`,
-  MOTION `Speed / Pitch / Pitch Grid / Hold` (task 51), ENGINE `Bank / FFT / Hop / Pitch Glide / Seed`, OUTPUT `Enabled / Mix / Gain / Free Run`; the tooltips keep the
+  MOTION `Speed / Pitch / Grid / Hold` (task 51/59; the Pitch Grid combo is now the Grid dial), ENGINE `Bank / FFT / Hop / Pitch Glide / Seed`, OUTPUT `Enabled / Mix / Gain / Free Run`; the tooltips keep the
   full parameter names. The combos keep their full choice strings where they fit (`Plucked 1/h`,
   `Bloom linear`); the ENGINE combos use short closed-box labels (`Step`, `Hold (mid)`,
   `Fine`, `Normal`, …) and keep the full technical names in the help text and tooltip.
@@ -2666,7 +2668,7 @@ that size (~0.2–0.5 s @ 48 kHz for a 2–4 s signal), not ~20 s.
   `reports/11-test-relaxations.md` R16. `gui_tests` **628 → 681 ok**, 0 FAIL; golden md5
   `0d3293cd6b0ac0dd54ebecccebaf33ca` is byte-identical.
 
-* **Fork task 51 (2026-12-01) — time/pitch quantization (Pitch Grid + Hold).** (the time-hold half is superseded by task 58 below) Pitch Glide
+* **Fork task 51 (2026-12-01) — time/pitch quantization (Pitch Grid + Hold).** (the time-hold half is superseded by task 58 below; the pitch choice is superseded by the task-59 exponential dial) Pitch Glide
   was inaudible because the engine already interpolated at the hop rate; the new controls
   let the partials step/glide in audible intervals. **Parameters:** `pitchQuant` (choice
   `Off/Octave/Tritone/Major third/Minor third`, index = grid divisions per octave, default
@@ -2746,6 +2748,30 @@ that size (~0.2–0.5 s @ 48 kHz for a 2–4 s signal), not ~20 s.
   staircase vs a zigzag at 1x and 0.5x. **Relaxation:** R25 (the fixed display lag in the UI
   comparison, and the Pitch-driven test vibrato). Oracle **218 PASS**, `gui_tests` **695 ok**,
   ctest 3/3, golden md5 unchanged.
+
+* **Fork task 59 (2026-12-01) — the Pitch Grid becomes an exponential pixelation dial.**
+  User decision after 0.2/51: the 5-item Pitch Grid choice (`Off/Octave/Tritone/Major third/
+  Minor third`) is replaced by a continuous **0..100 %** rotary. **Mapping:** `u =
+  clamp(value/100, 0, 1)`, `d = round(2^(log2(240)·(1−u)))` divisions per octave — ~240
+  divisions (5-cent pixels) at the bottom to 1 (octaves) at 100 %; measured `d` = **61 / 15 /
+  4 / 1** and steps **19.67 / 80 / 300 / 1200 cents** at 25/50/75/100 %. The snap is the
+  unchanged `440·2^(round(log2(f/440)·d)/d)` inside the `5/fs..0.49` clamp; the continuous snap
+  offset still releases the phase lock through `rotLock` (0.02 st window). 0 % skips the block
+  entirely, so the default render and the golden md5 `0d3293cd6b0ac0dd54ebecccebaf33ca` are
+  bit-identical (A/B max|diff| 0 against the unquantized task-45 render). **Gates:** 440 Hz
+  ±6 st vibrato at N = 32768 — 202 hops per dial, every `renderFreq` on its grid (max error
+  1.3e-6 st, 0 off-grid), mean snap error **5.07 → 21.59 → 64.59 → 382.46 cents** (monotone);
+  the combined Hold 0.5 s + Glide(linear) gate (440→660 Hz sweep, dial 50 %, d = 15) measures
+  the **wet's** pitch at 13 frame ends: mean grid error **0.44 cents**, max 0.67, versus
+  **19.84 cents** for the raw glide. **Old presets:** a saved choice index 0..4 loads as that
+  percentage (0..4 %, effectively off); documented as a beta reset. **UI:** the Pitch Grid
+  combo becomes a rotary dial in MOTION (label `Grid`, value `0 %` / `35 %` / `100 %`), help
+  and tooltip explain the pixelation, ASCII. To fit the 48 px cell at the 800x450 minimum the
+  MOTION card reflows its same four cells from 2 columns (158x190, normal) to 3 (206x142,
+  minimum); **relaxation R26** gives the minimum window's spectrograph 104 px (13 %) instead
+  of 120, while the waveform keeps its 64 px floor and every larger window keeps the previous
+  card/spectrograph geometry. Oracle **220 PASS** (+2), `gui_tests` **709 ok** (+14), ctest
+  3/3, golden md5 unchanged.
 
 * **Fork task 56 (2026-12-01) — larger FFT drops the high end (FIXED).**
   User report after 0.2: raising the FFT size on dense material (the amen break) visibly cut
@@ -3852,9 +3878,9 @@ that size (~0.2–0.5 s @ 48 kHz for a 2–4 s signal), not ~20 s.
   `-Wfloat-equal` pragma, declared outside the `#if defined(__GNUC__)` guard so the
   declarations are always visible. (task 36) The test tool's bit-exact determinism checks
   go through one documented `bitIdentical()` helper instead of raw `== 0.0` literals.
-* **Test-suite timing (machine-dependent, and it follows the build flags):** after task 53
-  ctest is **~31 s** on this machine (engine battery **218 PASS** / 0 FAIL /
-  0 KNOWN-ISSUE, ~11.2 s; `vst3smoke` ~0.16 s; `gui_tests` ~18.8 s / **695 ok**). At the old -O0
+* **Test-suite timing (machine-dependent, and it follows the build flags):** after task 59
+  ctest is **~29 s** on this machine (engine battery **220 PASS** / 0 FAIL /
+  0 KNOWN-ISSUE, ~11.0 s; `vst3smoke` ~0.15 s; `gui_tests` ~17.6 s / **709 ok**). At the old -O0
   build it was ~36 s. Re-measure rather than quoting these elsewhere.
 
 ## 10. Build & run quick reference
@@ -3863,7 +3889,7 @@ that size (~0.2–0.5 s @ 48 kHz for a 2–4 s signal), not ~20 s.
 cd SpectralStretch
 cmake -S . -B build -DSPECTRALSTRETCH_BUILD_TESTS=ON  # one-time configure (JUCE via FetchContent; tests default OFF)
 cmake --build build --target SpectralStretchTests -j  # offline engine + tests (no JUCE)
-ctest --test-dir build --output-on-failure             # 3 tests: engine_tests (213 PASS, 0 FAIL, 0 KNOWN-ISSUE) + vst3smoke (host load, 1 s render, real-editor contract) + gui_tests (687 headless GUI gates)
+ctest --test-dir build --output-on-failure             # 3 tests: engine_tests (220 PASS, 0 FAIL, 0 KNOWN-ISSUE) + vst3smoke (host load, 1 s render, real-editor contract) + gui_tests (709 headless GUI gates)
 cmake --build build --target SpectralStretch_All -j   # JUCE plugin (VST3 + Standalone) and install to ~/.vst3
 ```
 

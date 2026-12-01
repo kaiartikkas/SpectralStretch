@@ -112,10 +112,12 @@ private:
     {
         UiGroupCard* card = nullptr;          // owned by groupCards
         std::vector<CellColumn> columns;      // left -> right
+        std::vector<Cell> flatCells;          // (task 59) MOTION reflow source, in order
     };
 
     void buildLayout();
     void prepareCellMetrics();          // (task 54) standard text/tier metrics
+    void reflowMotionColumns (int maxZoneH);
     void layoutDialZone();              // (task 54) reflow from the live zone bounds
     Cell buildControl (const juce::String& paramID, juce::Component& parent);
     void layoutCell (Cell&, juce::Rectangle<int>);
