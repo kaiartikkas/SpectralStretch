@@ -1395,6 +1395,302 @@ int main (int argc, char** argv)
         }
     }
 
+    // ---- 1e. close partials (task 55) -----------------------------------------------------
+    // Two steady sines 10-40 Hz apart sit inside one main-frame lobe at the Auto FFT
+    // (2048 @ 48 kHz, 23.4 Hz/bin): the old engine tracked ONE partial whose measured
+    // amplitude/frequency beat at the difference. The long-window close-pair resolver splits
+    // the merged peak into two measured partials. Gates: two tracked partials within 1 Hz of
+    // the truth, a wet-vs-dry SNR floor, and no beat in the MODEL's partial levels (the audio
+    // itself beats, as two sines must; the tracker must not). 120/160 additionally checks
+    // that the fast pair leaves no click (broadband energy). The 8192 reference confirms the
+    // main frame resolves the pair without the resolver.
+    std::printf ("\n== 1e. CLOSE PARTIALS (task 55) ==\n");
+    {
+        auto pairSig = [&] (double f1, double f2)
+        {
+            return makeSig (fs, 3.0, [&] (size_t i, float& l, float& r)
+            {
+                const double t = static_cast<double> (i) / fs;
+                l = r = static_cast<float> (0.35 * std::sin (2 * kPi * f1 * t)
+                                          + 0.35 * std::sin (2 * kPi * f2 * t));
+            });
+        };
+
+        struct PairGate { double f1, f2, snrFloor; bool click; };
+        const PairGate gates[] = { { 120.0, 140.0, 30.0, false },
+                                   { 120.0, 130.0, 30.0, false },
+                                   { 120.0, 160.0, 30.0, true } };
+        for (const auto& g : gates)
+        {
+            const Audio in = pairSig (g.f1, g.f2);
+            Audio wet;
+            renderNew (in, Settings (), wet);
+            double snr, level;
+            compare (in, wet, snr, level, static_cast<size_t> (fs * 0.3));
+
+            const std::vector<ViewHop> hops = renderViewHops (in, 1.0f, 512, 0, 0.0, 0.3, 2.5);
+            const int first = static_cast<int> (hops.size() / 2);   // steady half only
+            int okHops = 0, total = 0;
+            std::vector<double> a1, a2;
+            double maxE1 = 0.0, maxE2 = 0.0;
+            for (int hi = first; hi < static_cast<int> (hops.size()); ++hi)
+            {
+                const ViewHop& h = hops[static_cast<size_t> (hi)];
+                int i1 = -1, i2 = -1;
+                float d1 = 1.0e9f, d2 = 1.0e9f;
+                for (int p = 0; p < static_cast<int> (h.freq.size()); ++p)
+                {
+                    const float dA = std::fabs (h.freq[static_cast<size_t> (p)] - static_cast<float> (g.f1));
+                    const float dB = std::fabs (h.freq[static_cast<size_t> (p)] - static_cast<float> (g.f2));
+                    if (dA < d1) { d1 = dA; i1 = p; }
+                    if (dB < d2) { d2 = dB; i2 = p; }
+                }
+                ++total;
+                if (i1 >= 0 && i2 >= 0 && i1 != i2 && d1 <= 5.0f && d2 <= 5.0f)
+                {
+                    ++okHops;
+                    maxE1 = std::max (maxE1, static_cast<double> (d1));
+                    maxE2 = std::max (maxE2, static_cast<double> (d2));
+                    a1.push_back (h.amp[static_cast<size_t> (i1)]);
+                    a2.push_back (h.amp[static_cast<size_t> (i2)]);
+                }
+            }
+            const bool twoPartials = total > 0 && okHops >= total * 9 / 10
+                                     && maxE1 <= 1.5 && maxE2 <= 1.5;
+            // Amplitude modulation of each MODEL partial at the difference frequency.
+            auto beatDb = [&] (const std::vector<double>& a)
+            {
+                if (a.size() < 64) return 300.0;
+                double mean = 0.0;
+                for (double v : a) mean += v;
+                mean /= static_cast<double> (a.size());
+                if (! (mean > 1.0e-9)) return 300.0;
+                double re = 0.0, im = 0.0;
+                const double w = 2.0 * kPi * (g.f2 - g.f1) / (fs / 64.0);   // Auto N=2048 -> hop 64
+                for (size_t k = 0; k < a.size(); ++k)
+                {
+                    re += (a[k] - mean) * std::cos (w * static_cast<double> (k));
+                    im += (a[k] - mean) * std::sin (w * static_cast<double> (k));
+                }
+                const double depth = 2.0 * std::hypot (re, im) / (static_cast<double> (a.size()) * mean);
+                return 20.0 * std::log10 (depth + 1.0e-12);
+            };
+            const double beat = std::max (beatDb (a1), beatDb (a2));
+            const double hfRatio = bandPowerDb (wet, fs, 1000.0, 10000.0)
+                                 - bandPowerDb (wet, fs, 100.0, 200.0);
+
+            char d[300];
+            std::snprintf (d, sizeof d,
+                "(SNR %.2f dB [floor %.0f], level %+.2f dB; two partials %d/%d hops, f err <= "
+                "%.2f/%.2f Hz; beat at %.0f Hz %.1f dB [gate < -20]; HF ratio %.1f dB)",
+                snr, g.snrFloor, level, okHops, total, maxE1, maxE2, g.f2 - g.f1, beat, hfRatio);
+            const std::string nm = "task55: " + std::to_string (static_cast<int> (g.f1)) + "+"
+                                 + std::to_string (static_cast<int> (g.f2)) + " Hz resolves into two partials";
+            check (twoPartials && snr >= g.snrFloor && std::fabs (level) <= 1.0 && beat < -20.0
+                   && (! g.click || hfRatio < -35.0),
+                   nm.c_str(), d);
+        }
+
+        // The main frame already resolves 20 Hz at 8192 (5.86 Hz bins): the reference pair
+        // must be two tracked partials there without the resolver (the resolver is inert at
+        // that size: its long path only exists when the main low cut is above ~8 Hz).
+        {
+            const Audio in = pairSig (120.0, 140.0);
+            const std::vector<ViewHop> hops = renderViewHops (in, 1.0f, 512, 8192, 0.0, 0.3, 2.0);
+            int ok = 0, total = 0;
+            for (size_t hi = hops.size() / 2; hi < hops.size(); ++hi)
+            {
+                bool n120 = false, n140 = false;
+                for (float f : hops[hi].freq)
+                {
+                    if (std::fabs (f - 120.0f) <= 1.0f) n120 = true;
+                    if (std::fabs (f - 140.0f) <= 1.0f) n140 = true;
+                }
+                ++total;
+                if (n120 && n140) ++ok;
+            }
+            const bool two = total > 0 && ok >= total * 9 / 10;
+            char d[180];
+            std::snprintf (d, sizeof d, "(FFT 8192 view: two partials near 120/140 on %d/%d steady hops)",
+                           ok, total);
+            check (two, "task55: FFT 8192 already resolves 120+140 without the resolver", d);
+        }
+    }
+
+    // ---- 1f. close-pair stereo coherence (task 55) -----------------------------------------
+    // The channels are analysed independently, so a split must be a SHARED decision: one
+    // channel splitting a pair the other leaves merged would briefly widen the image. The
+    // engine publishes the first channel's confirmed pair and the other channel adopts the
+    // same frequencies (its own phases/amplitudes). Gate on (a) the real stereo amen break:
+    // the side/mid envelope must stay inside the split-disabled render's envelope, with the
+    // mono sum unchanged; and (b) a coherent stereo 120+140 pair: both channels report the
+    // same two partial frequencies and the wet keeps the input's side/mid image.
+    std::printf ("\n== 1f. CLOSE-PAIR STEREO COHERENCE (task 55) ==\n");
+    {
+        auto renderPairs = [&] (const Audio& in, bool on, Audio& wet)
+        {
+            ss::SpectralEngine e;
+            e.prepare (in.fs, 2, 0);
+            e.setBankSize (512);
+            e.setResidual (0.0f);
+            e.setClosePairResolutionForTest (on);
+            const size_t lat = static_cast<size_t> (e.getLatencySamples());
+            const size_t n = in.l.size();
+            wet.fs = in.fs;
+            wet.l.assign (n, 0.0f);
+            wet.r.assign (n, 0.0f);
+            ss::Params p;
+            for (size_t i = 0; i < n + lat; ++i)
+            {
+                const float fr[2] = { i < n ? in.l[i] : 0.0f, i < n ? in.r[i] : 0.0f };
+                e.writeFrame (fr);
+                if (i == 0) e.resetSynth();
+                float w[2];
+                e.renderSample (p, w);
+                if (i >= lat && i - lat < n)
+                {
+                    wet.l[i - lat] = softLimit (w[0]);
+                    wet.r[i - lat] = softLimit (w[1]);
+                }
+            }
+        };
+
+        // (a) the real stereo break (5 s), resolver on vs off.
+        const std::string wav = std::string (TEST_DATA_DIR) + "/prog-amen-8a.wav";
+        Audio amen;
+        if (! readWav (wav, amen) || amen.l.size() < static_cast<size_t> (amen.fs * 5.0))
+        {
+            check (false, "task55 stereo: sample readable", "(could not read prog-amen-8a.wav)");
+        }
+        else
+        {
+            Audio in;
+            in.fs = amen.fs;
+            const size_t len = static_cast<size_t> (amen.fs * 5.0);
+            in.l.assign (amen.l.begin(), amen.l.begin() + static_cast<long> (len));
+            in.r.assign (amen.r.begin(), amen.r.begin() + static_cast<long> (len));
+            Audio on, off;
+            renderPairs (in, true, on);
+            renderPairs (in, false, off);
+
+            const size_t blk = static_cast<size_t> (in.fs * 0.01);   // 10 ms envelope blocks
+            auto envelope = [&] (const Audio& a, std::vector<double>& sm, std::vector<double>& mono)
+            {
+                for (size_t s0 = 0; s0 + blk <= a.l.size(); s0 += blk)
+                {
+                    double es = 0.0, em = 0.0, emono = 0.0;
+                    for (size_t i = s0; i < s0 + blk; ++i)
+                    {
+                        const double mid = 0.5 * (a.l[i] + a.r[i]);
+                        const double side = 0.5 * (a.l[i] - a.r[i]);
+                        es += side * side;
+                        em += mid * mid;
+                        emono += mid * mid;
+                    }
+                    sm.push_back (10.0 * std::log10 ((es + 1e-30) / (em + 1e-30)));
+                    mono.push_back (10.0 * std::log10 (emono + 1e-30));
+                }
+            };
+            std::vector<double> smOn, smOff, monoOn, monoOff;
+            envelope (on, smOn, monoOn);
+            envelope (off, smOff, monoOff);
+            double maxOn = -300.0, maxOff = -300.0, maxDelta = 0.0, maxMonoDelta = 0.0;
+            for (size_t i = 0; i < smOn.size() && i < smOff.size(); ++i)
+            {
+                maxOn = std::max (maxOn, smOn[i]);
+                maxOff = std::max (maxOff, smOff[i]);
+                maxDelta = std::max (maxDelta, std::fabs (smOn[i] - smOff[i]));
+                maxMonoDelta = std::max (maxMonoDelta, std::fabs (monoOn[i] - monoOff[i]));
+            }
+            char d[260];
+            std::snprintf (d, sizeof d,
+                "(5 s amen: max side/mid on %+.2f dB, off %+.2f dB (delta %+.2f); max block "
+                "delta %.2f dB, mono block delta %.2f dB)",
+                maxOn, maxOff, maxOn - maxOff, maxDelta, maxMonoDelta);
+            check (std::isfinite (maxOn) && maxOn <= maxOff + 0.5 && maxDelta <= 1.0
+                   && maxMonoDelta <= 0.5,
+                   "task55 stereo: the shared split does not widen the amen image", d);
+        }
+
+        // (b) a coherent stereo close pair: both channels must split identically.
+        {
+            const double fs2 = 48000.0;
+            const Audio in = makeSig (fs2, 3.0, [&] (size_t i, float& l, float& r)
+            {
+                const double t = static_cast<double> (i) / fs2;
+                const double v = 0.35 * std::sin (2 * kPi * 120.0 * t)
+                               + 0.35 * std::sin (2 * kPi * 140.0 * t);
+                l = static_cast<float> (v);
+                r = static_cast<float> (0.02 * v);  // coherent, but far below the follower's
+                                                    // independent -40 dBFS gate: the master/adopt
+                                                    // split must still be applied to R
+            });
+            ss::SpectralEngine e;
+            e.prepare (fs2, 2, 0);
+            e.setBankSize (512);
+            e.setResidual (0.0f);
+            const size_t lat = static_cast<size_t> (e.getLatencySamples());
+            const size_t n = in.l.size();
+            Audio wet; wet.fs = fs2; wet.l.assign (n, 0.0f); wet.r.assign (n, 0.0f);
+            ss::Params p;
+            for (size_t i = 0; i < n + lat; ++i)
+            {
+                const float fr[2] = { i < n ? in.l[i] : 0.0f, i < n ? in.r[i] : 0.0f };
+                e.writeFrame (fr);
+                if (i == 0) e.resetSynth();
+                float w[2];
+                e.renderSample (p, w);
+                if (i >= lat && i - lat < n)
+                {
+                    wet.l[i - lat] = softLimit (w[0]);
+                    wet.r[i - lat] = softLimit (w[1]);
+                }
+            }
+            const ss::SpectrumView v = e.takeSpectrumView();
+            auto pairIn = [&] (int c, float& f1, float& f2) -> bool
+            {
+                float lo[2] = { 0.0f, 0.0f }, hi[2] = { 0.0f, 0.0f };
+                int nl = 0, nh = 0;
+                if (c < 0 || c >= static_cast<int> (v.channels.size())) return false;
+                for (const auto& part : v.channels[static_cast<size_t> (c)].partials)
+                {
+                    if (part.amp <= 0.003f) continue;
+                    if (std::fabs (part.freq - 120.0f) <= 1.5f) { lo[nl++] = part.freq; }
+                    if (std::fabs (part.freq - 140.0f) <= 1.5f) { hi[nh++] = part.freq; }
+                }
+                if (nl != 1 || nh != 1) return false;
+                f1 = lo[0]; f2 = hi[0];
+                return true;
+            };
+            float l1 = 0, l2 = 0, r1 = 0, r2 = 0;
+            const bool okL = pairIn (0, l1, l2);
+            const bool okR = pairIn (1, r1, r2);
+            // Image: side/mid of the wet over the steady segment vs the dry.
+            auto sideMid = [&] (const Audio& a)
+            {
+                double es = 0.0, em = 0.0;
+                for (size_t i = static_cast<size_t> (a.fs * 0.3); i < a.l.size(); ++i)
+                {
+                    const double mid = 0.5 * (a.l[i] + a.r[i]);
+                    const double side = 0.5 * (a.l[i] - a.r[i]);
+                    es += side * side;
+                    em += mid * mid;
+                }
+                return 10.0 * std::log10 ((es + 1e-30) / (em + 1e-30));
+            };
+            const double smIn = sideMid (in), smWet = sideMid (wet);
+            char d[260];
+            std::snprintf (d, sizeof d,
+                "(coherent stereo 120+140, R=0.02L: L %s %.2f/%.2f, R %s %.2f/%.2f; side/mid in %+.2f "
+                "wet %+.2f dB (delta %+.2f))",
+                okL ? "yes" : "no", l1, l2, okR ? "yes" : "no", r1, r2,
+                smIn, smWet, smWet - smIn);
+            check (okL && okR && std::fabs (l1 - r1) <= 0.05f && std::fabs (l2 - r2) <= 0.05f
+                   && std::fabs (smWet - smIn) <= 1.0,
+                   "task55 stereo: a coherent close pair splits identically in L and R", d);
+        }
+    }
+
     // ---- 2. quality table (informational) -------------------------------------------------
     std::printf ("\n== 2. quality at defaults (bank 512, residual 0) ==\n");
     std::printf ("%-36s %10s %12s %10s\n", "signal", "SNR (dB)", "level (dB)", "CPU v5 %");

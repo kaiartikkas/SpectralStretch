@@ -150,7 +150,7 @@ ctest --test-dir build -C Release --output-on-failure   # Windows (multi-config)
 Expected: **3/3**
 
 1. `engine_tests` — the offline oracle: absolute wet-vs-dry reconstruction against
-   `tests/reconstruction-baseline.txt` (181 PASS lines), per-FFT-size rows, structural
+   `tests/reconstruction-baseline.txt` (187 PASS lines), per-FFT-size rows, structural
    invariants, feature checks, and the real-material benchmark. Only `FAIL` fails the run.
 2. `vst3smoke` — headless in-process VST3 host load: discover, instantiate, parameters,
    1 s render, real editor created/sized/painted.

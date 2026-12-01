@@ -66,13 +66,17 @@ void SpectralEngine::prepareLowBand()
     lowKHi = std::clamp (static_cast<int> (std::ceil (static_cast<double> (mainCut) / lowBinHz)),
                          lowKLo + 1, lowM - 2);
     if (lowKHi - lowKLo < 1) lowN = 0;
+    // (task 55) the close-pair resolver shares this long FFT/window; build its W table.
+    prepareClosePairs();
 }
 
 // Local copy of loadFrameN's interpolation for the longer low window: loadFrameN's scratch
 // (`tmp`) is sized for the main N, and the low window is deliberately longer.
-int SpectralEngine::appendLowPeak (Channel& ch, int np, float& ePart, double center, const Params& p)
+int SpectralEngine::appendLowPeak (Channel& ch, int np, float& ePart, double center, const Params& p,
+                                   bool allowClosePairs)
 {
     if (lowN <= 0) return np;
+    if (! allowClosePairs) { ch.nPairs = 0; ch.nCand = 0; nSharedPairs = 0; }
     // pkLow is only written by this method; clear the previous hop's flags before any main
     // peak can inherit one from a shifted slot.
     for (int j = 0; j < np; ++j) pkLow[static_cast<size_t> (j)] = 0;
@@ -115,13 +119,19 @@ int SpectralEngine::appendLowPeak (Channel& ch, int np, float& ePart, double cen
                 (static_cast<double> (mainCut) + 4.0 * lowBinHz) / lowBinHz)));
             float sumP = 0.0f;
             const int fillLo = std::max (0, lowKLo - 1);
-            const int fillHi = std::min (lowM - 1, searchHi + 1);
+            // (task 55) also fill the close-pair band once per update (the same FFT feeds both).
+            const int pairFillHi = std::min (lowM - 1, static_cast<int> (std::ceil (
+                std::min (kClosePairMaxHz, 0.49f * static_cast<float> (fs)) / lowBinHz)) + 2);
+            const int fillHi = std::max (searchHi + 1, pairFillHi);
             for (int k = fillLo; k <= fillHi; ++k)
             {
                 const float pr = lowRe[static_cast<size_t> (k)], pi = lowIm[static_cast<size_t> (k)];
                 lowMag2[static_cast<size_t> (k)] = pr * pr + pi * pi;
                 if (k >= lowKLo && k <= searchHi) sumP += lowMag2[static_cast<size_t> (k)];
             }
+
+            // (task 55) two-line close pairs in the same long spectrum
+            if (allowClosePairs) measureClosePairs (ch, np, centerLow);
 
             int best = -1;
             float bestP = 0.0f;
@@ -220,6 +230,9 @@ int SpectralEngine::appendLowPeak (Channel& ch, int np, float& ePart, double cen
     }
 
     // ---- 2. replace the main scan's near-cut partials with the accurate line -------------
+    // (task 55) Apply the close-pair split every hop (the measurement is held between long
+    // updates). This runs before the sub-cut removal/injection so both paths are independent.
+    if (allowClosePairs) np = applyClosePairs (ch, np, ePart, center);
     if (!ch.lowValid) return np;
     // The main scan can still report a peak in its first bin for a tone below the cut (e.g.
     // 20 Hz at Auto lands on bin 1). That estimate is amplitude/phase biased, and keeping it

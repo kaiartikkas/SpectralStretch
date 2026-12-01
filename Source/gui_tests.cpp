@@ -3529,6 +3529,88 @@ int main (int argc, char* argv[])
     }
     restoreDefaults();
 
+    // ---- (task 55) close-pair display: two traces, not one beating line -------------------
+    //  The user reported a single spectrograph line whose height spiked at the difference
+    //  frequency for 120 + 140 Hz. After the long-window close-pair resolver the engine has
+    //  two steady partials, so the stored columns must show two distinct rows (one near each
+    //  tone) that do not jump or merge at the beat rate. Headless: drive the real processor
+    //  at a true 60 Hz display tick and read the stored columns (no paint: the headless paint
+    //  refreshes the newest column from the coarser 20 Hz view, a different path).
+    {
+        restoreDefaults();
+        setAxisTo (0.0f);                       // log axis (as the user sees it)
+        setTiltTo (0.0f);
+        // Keep the display speed the previous block left (the state task 49+ expects);
+        // the content-time grid, not the scroll rate, is what the trace gate checks.
+        editor->setSize (800, 450);
+        const int kBlock = 512;
+        const int kTicks = 150;                 // 2.5 s at a 60 Hz display tick
+        proc.prepareToPlay (kTestSampleRate, kBlock);
+        spec->clearTrail();
+        double debt = 0.0, sigT = 0.0;
+        const double twoPi = juce::MathConstants<double>::twoPi;
+        juce::AudioBuffer<float> buf (2, kBlock);
+        juce::MidiBuffer midi;
+        for (int tick = 0; tick < kTicks; ++tick)
+        {
+            debt += kTestSampleRate / 60.0;
+            while (debt >= (double) kBlock)
+            {
+                for (int n = 0; n < kBlock; ++n)
+                {
+                    const double t = sigT + (double) n / kTestSampleRate;
+                    const float s = (float) (0.35 * std::sin (twoPi * 120.0 * t)
+                                           + 0.35 * std::sin (twoPi * 140.0 * t));
+                    buf.setSample (0, n, s);
+                    buf.setSample (1, n, s);
+                }
+                sigT += (double) kBlock / kTestSampleRate;
+                debt -= (double) kBlock;
+                proc.processBlock (buf, midi);
+            }
+            spec->advanceTrail (1.0 / 60.0);
+        }
+        spec->setBulkFeed (false);
+
+        int checked = 0, twoRow = 0, midSpikes = 0;
+        float maxJump = 0.0f, prev120 = -1.0e9f, prev140 = -1.0e9f;
+        for (int back = 0; back < spec->getHistorySize() && checked < 40; ++back)
+        {
+            const int nl = spec->getHistoryLineCount (back);
+            if (nl <= 0) continue;
+            int l120 = -1, l140 = -1;
+            float d120 = 1.0e9f, d140 = 1.0e9f;
+            for (int l = 0; l < nl; ++l)
+            {
+                const float hz = spec->getHistoryHz (back, l);
+                if (hz < 100.0f || hz > 180.0f) continue;
+                const float a = std::fabs (hz - 120.0f), b = std::fabs (hz - 140.0f);
+                if (a < d120) { d120 = a; l120 = l; }
+                if (b < d140) { d140 = b; l140 = l; }
+            }
+            if (l120 < 0 || l140 < 0 || l120 == l140) continue;
+            if (d120 > 2.0f || d140 > 2.0f) { ++midSpikes; continue; }
+            const float r120 = spec->rowForHzFloat ((double) spec->getHistoryHz (back, l120));
+            const float r140 = spec->rowForHzFloat ((double) spec->getHistoryHz (back, l140));
+            ++checked;
+            if (std::fabs (r120 - r140) >= 2.0f) ++twoRow;
+            // (newest -> older) the two rows must stay put, not jump with the beat
+            if (prev120 > -1.0e8f)
+            {
+                maxJump = juce::jmax (maxJump, std::fabs (r120 - prev120),
+                                      std::fabs (r140 - prev140));
+            }
+            prev120 = r120; prev140 = r140;
+        }
+        std::printf ("info : task55 spectrograph: %d/%d columns two rows, %d mid-band spikes, "
+                     "max row jump %.2f px\n", twoRow, checked, midSpikes, maxJump);
+        check (checked >= 20 && twoRow == checked && midSpikes == 0 && maxJump <= 3.0f,
+               "task55: 120+140 draws two distinct, steady spectrograph rows ("
+                   + juce::String (twoRow) + "/" + juce::String (checked)
+                   + " two-row columns, max jump " + juce::String (maxJump, 2) + " px)");
+    }
+    restoreDefaults();
+
     // ---- 49: reverse playback keeps the SAME smooth content-time grid. -------------------
     //  The user reported the sine trace going steppy (flat treads + vertical jumps) at -100 %
     //  and recovering after a while. Reverse frames arrive in DESCENDING content time, so the

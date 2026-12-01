@@ -268,6 +268,31 @@ public:
     // noise is not (measured: 10/15/20 Hz tones ~>900x, white noise ~2-10x). This is the
     // gate that keeps the dedicated path from inventing a tone in broadband noise.
     static constexpr float  kLowBandPeakToMedian = 30.0f;
+    // (task 55) Long-window close-pair resolver (ClosePair.cpp). The main frame at Auto
+    // (2048 @ 48 kHz, 23.4 Hz/bin, Hann main lobe ~94 Hz) merges a pair 10-40 Hz apart into
+    // one local maximum whose measured amplitude/frequency beat at the difference. The same
+    // task-33 long FFT (0.17 s, 5.86 Hz bins) resolves them; this path splits the merged main
+    // peak into two measured partials. It reuses that FFT (no new per-hop cost); the pair is
+    // measured once per kLowBandUpdateHops hops and held between updates, so the split does
+    // not toggle. It only touches the low-mid band, requires exactly one main-frame local
+    // maximum around the pair, and only splits when a two-line least-squares fit (with the
+    // exact Hann response) finds two real lines above the absolute/fit gates: noise and a
+    // single tone's lobe never become a pair. Steady pairs only (the window is past-only).
+    static constexpr float  kClosePairMaxHz          = 500.0f;  // low-mid band top
+    static constexpr float  kClosePairSpanBins       = 4.0f;    // search half-width, main-frame bins
+    static constexpr float  kClosePairMaxSepBins     = 2.0f;    // wider pairs are main-frame resolved
+    static constexpr float  kClosePairMatchPadBins   = 0.75f;   // main-frame peaks covered by a split
+    static constexpr int    kClosePairMax            = 4;       // simultaneous pairs per channel
+    static constexpr float  kClosePairMinSepLowBins  = 0.8f;    // two "distinct" lines, long-frame bins
+    static constexpr float  kClosePairMinAmp         = 0.01f;   // ~-40 dBFS per line
+    static constexpr float  kClosePairFitGain        = 1.005f;  // Q2 >= 1.005 * Q1 (second line is real)
+    static constexpr float  kClosePairEnergyFrac     = 0.80f;   // two-line model explains >= 80 % of the window
+    static constexpr float  kClosePairPurity         = 0.50f;   // pair lobe power share of the window
+    static constexpr int    kClosePairHoldUpdates    = 2;       // updates a matched pair may miss
+    static constexpr float  kClosePairConfirmHz      = 1.0f;    // same line, consecutive updates (birth)
+    static constexpr float  kClosePairConfirmAmp     = 2.5f;    // level ratio allowed while confirming
+    static constexpr float  kClosePairWStepBins      = 0.04f;   // exact-Hann W table resolution
+    static constexpr float  kClosePairWRangeBins     = 64.0f;   // table half-width (long-frame bins)
     // (task 05b) Spectral-gate smear time constant. The per-partial gate gain follows its
     // hard strong/weak decision with a one-pole of this time constant, so the decision is
     // averaged over ~2 analysis windows (kWindowSeconds) instead of stepping in one hop.
@@ -413,6 +438,11 @@ public:
 
     void setSeed (int newSeed, bool force = false);
     void setBankSize (int n) noexcept { bankSize = std::clamp (n, 2, kMaxPartials); }
+    // (task 55, offline oracle only) A/B switch for the close-pair resolver: the stereo-image
+    // gate renders the same material with the split disabled to measure the envelope delta.
+    // The plugin never calls it; resolution is enabled by default and this is not an audio
+    // parameter (a plain field, never read by any control).
+    void setClosePairResolutionForTest (bool on) noexcept { closePairTestOff = ! on; }
     void setResidual (float r01) noexcept { residual = std::clamp (r01, 0.0f, 1.0f); }
 
     // ------------------------------------------------------------------ audio
@@ -436,6 +466,19 @@ public:
     void renderSample (const Params& p, float* wetOut);
 
 private:
+    // (task 55) One measured close pair held between long-window updates. `hz`/`amp` are the
+    // two lines from the two-line fit; `cr`/`ci` are their unit phasors at the long frame's
+    // centre (`center`), extrapolated to the current main centre every hop. Applying the pair
+    // every hop (not only on the measurement update) is what keeps the split from toggling.
+    struct ClosePair
+    {
+        float hz[2] = { 0.0f, 0.0f };
+        float amp[2] = { 0.0f, 0.0f };
+        float cr[2] = { 1.0f, 1.0f };
+        float ci[2] = { 0.0f, 0.0f };
+        double center = 0.0;
+        int miss = 0;
+    };
     struct Channel
     {
         std::vector<float> buf;
@@ -500,6 +543,14 @@ private:
         float  lowCandHz = 0.0f;   // the candidate being confirmed
         float  lowCandAmp = 0.0f;
         std::vector<uint8_t> stLow;
+        // (task 55) Close-pair state measured from the same long FFT (ClosePair.cpp). The
+        // pairs are re-measured every lowUpdateHops hops and applied every hop. `cand` holds
+        // the previous update's unconfirmed detection: a pair must be seen on two consecutive
+        // updates before it is split (a single FM/vibrato line is never accepted).
+        ClosePair pairs[kClosePairMax];
+        int nPairs = 0;
+        ClosePair cand[kClosePairMax];
+        int nCand = 0;
         // (task 16) relative-phase (stereo image) lock state of the DST channel (R): per-slot
         // smoothed measured relative phasor (L->R) and a valid flag (reset on a birth).
         std::vector<float> imgCr, imgCi;
@@ -550,7 +601,17 @@ private:
     // Measures (once every kLowBandUpdateHops hops) and injects (every hop) the single
     // tracked sub-cut line. Returns the peak count, with the low peak inserted at index 0
     // (ascending frequency). np is unchanged when the path is off / no line is tracked.
-    int appendLowPeak (Channel& ch, int np, float& ePart, double center, const Params& p);
+    int appendLowPeak (Channel& ch, int np, float& ePart, double center, const Params& p,
+                       bool allowClosePairs = true);
+
+    // ClosePair.cpp (task 55)
+    void prepareClosePairs();   // (re)builds the exact-Hann W table for the long window
+    // Runs on a long-window update tick (low spectrum already in lowRe/lowIm/lowMag2):
+    // re-fits every held pair and detects new ones from the main peak list.
+    void measureClosePairs (Channel& ch, int np, double centerLow);
+    // Runs EVERY hop: splits each held pair out of the main peak list (replace the merged
+    // peak, or insert both lines when the main frame shows the pair in a beat null).
+    int applyClosePairs (Channel& ch, int np, float& ePart, double center);
 
     // Shaping.cpp
     void refinePeaks (const float* P, const float* R, const float* I, int np, const Params& p, float& ePart);
@@ -604,6 +665,7 @@ private:
     int seed = 42;
     int bankSize = kMaxPartials;
     float residual = 0.0f;
+    bool closePairTestOff = false;   // (task 55) offline A/B only, see setClosePairResolutionForTest
 
     RealFFT fft;
     std::vector<float> window, frame, tmp, re, im, m2, selTilt;
@@ -641,6 +703,18 @@ private:
     int lowKLo = 1, lowKHi = 0;
     RealFFT lowFft;
     std::vector<float> lowWin, lowFrame, lowTmp, lowRe, lowIm, lowMag2;
+    // (task 55) exact-Hann window transform W(+d) table for the long window, used by the
+    // two-line least-squares fit. Index i -> d = (i - pairWHalf) * pairWStepBins.
+    std::vector<float> pairWRe, pairWIm;
+    int pairWHalf = 0;
+    float pairWStepBins = kClosePairWStepBins;
+    // (task 55) Stereo-coherent split. At unit speed the channels are analysed in order, so
+    // channel 0 is the MASTER: its confirmed pairs are published here and every other channel
+    // ADOPTS the same frequencies (measuring its own phases/amplitudes), so one channel can
+    // never split a pair the other leaves merged. Non-unit speed skips the resolver entirely
+    // (the stereo-fix path would otherwise pair different partial sets).
+    ClosePair sharedPairs[kClosePairMax];
+    int nSharedPairs = 0;
 
     // Step-4 sub-bin calibration (task 07): table inversion of the 3-bin log-parabolic fit
     // against the exact periodic-Hann window response (see Shaping.cpp buildCalibration).

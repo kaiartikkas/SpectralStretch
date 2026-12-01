@@ -66,6 +66,9 @@ target_sources(SpectralStretch
         Source/Shaping.cpp
         Source/Leakage.cpp
         Source/LowBand.cpp
+        Source/ClosePair.cpp
+        Source/ClosePairFit.cpp
+        Source/ClosePairFit.h
         Source/UiControlSpec.h
         Source/UiHistory.h
         Source/UiLookAndFeel.h
@@ -176,7 +179,11 @@ if(SPECTRALSTRETCH_BUILD_TESTS)
         Source/Partials.cpp
         Source/Shaping.cpp
         Source/Leakage.cpp
-        Source/LowBand.cpp)
+        Source/LowBand.cpp
+        Source/ClosePair.cpp
+        Source/ClosePairFit.cpp
+        Source/ClosePairFit.h
+    )
     target_link_libraries(SpectralStretchTests
         PRIVATE
             Threads::Threads)
@@ -210,6 +217,9 @@ if(SPECTRALSTRETCH_BUILD_TESTS)
         Source/Shaping.cpp
         Source/Leakage.cpp
         Source/LowBand.cpp
+        Source/ClosePair.cpp
+        Source/ClosePairFit.cpp
+        Source/ClosePairFit.h
         Source/UiControlSpec.h
         Source/UiHistory.h
         Source/UiLookAndFeel.h
@@ -273,6 +283,9 @@ if(SPECTRALSTRETCH_BUILD_TESTS)
         Source/Shaping.cpp
         Source/Leakage.cpp
         Source/LowBand.cpp
+        Source/ClosePair.cpp
+        Source/ClosePairFit.cpp
+        Source/ClosePairFit.h
         Source/UiControlSpec.h
         Source/UiHistory.h
         Source/UiLookAndFeel.h
