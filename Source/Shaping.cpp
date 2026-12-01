@@ -135,6 +135,43 @@ void SpectralEngine::buildCalibration()
     }
 }
 
+// Step 4, pass 1 for ONE measured peak: sub-bin frequency, calibration-corrected amplitude and
+// the phase at the centre of the (symmetric) window. Split out (task 56) so the peaks that the
+// bank cap spills are measured exactly like the kept ones.
+void SpectralEngine::refineMeasuredPeak (const float* P, const float* R, const float* I, int k, float mag,
+                                         float& freq, float& ampRaw, float& cr, float& ci) const noexcept
+{
+    const float l0 = fastLog (P[k - 1] + 1.0e-30f);
+    const float l1 = fastLog (P[k] + 1.0e-30f);
+    const float l2 = fastLog (P[k + 1] + 1.0e-30f);
+    const float den = l0 - 2.0f * l1 + l2;
+
+    // Sub-bin position and peak-amplitude correction via the calibration table
+    // (buildCalibration, task 07): the 3-bin log-parabolic fit below is a monotone
+    // but biased function of the true offset delta; the table inverts it exactly.
+    // Flat profiles (den >= -1e-6, e.g. a noise floor) fall back to the bin centre
+    // with no correction, as before.
+    float delta = 0.0f, gain = 1.0f;
+    if (den < -1.0e-6f)
+    {
+        const float pb = std::clamp (0.5f * (l0 - l2) / den, -0.5f, 0.5f);
+        const float pos = (pb + 0.5f) * static_cast<float> (kCalibPoints - 1);
+        const int i0 = std::min (static_cast<int> (pos), kCalibPoints - 2);   // keep i0+1 in range
+        const float t = pos - static_cast<float> (i0);
+        delta = calibDelta[static_cast<size_t> (i0)] * (1.0f - t) + calibDelta[static_cast<size_t> (i0 + 1)] * t;
+        gain = calibGain[static_cast<size_t> (i0)] * (1.0f - t) + calibGain[static_cast<size_t> (i0 + 1)] * t;
+    }
+
+    const float ampScale = 4.0f / static_cast<float> (N);   // Hann coherent gain
+    freq = (static_cast<float> (k) + delta) * binHz;
+    ampRaw = mag * gain * ampScale;
+
+    // phase of the sinusoid at the CENTRE of the (symmetric) window: arg X[k] + pi*k
+    const float inv = 1.0f / (mag + 1.0e-30f);
+    if (k & 1) { cr = -R[k] * inv; ci = -I[k] * inv; }
+    else       { cr =  R[k] * inv; ci =  I[k] * inv; }
+}
+
 // Step 4: refine frequency / amplitude / phase of each kept peak, then optionally warp the
 // amplitude envelope (formant), smear it across neighbouring harmonics (blur), then apply the
 // Sine Limiter and Spectral Tilt (v5 shaping).
@@ -142,7 +179,6 @@ void SpectralEngine::buildCalibration()
 // energy error, so the lock (like tilt/limiter and blur) does not fight the formant.
 void SpectralEngine::refinePeaks (const float* P, const float* R, const float* I, int np, const Params& p, float& ePart)
 {
-    const float ampScale = 4.0f / static_cast<float> (N);   // Hann coherent gain
     ePart = 0.0f;
     // (task 37) A TRUE PER-PARTIAL CEILING with ONE GLOBAL makeup (the task-01b form, but on
     // top of the task-29 depth blend). Task 15's per-third-octave makeup restored each band's
@@ -175,44 +211,12 @@ void SpectralEngine::refinePeaks (const float* P, const float* R, const float* I
     // The measured peaks are in ascending frequency order (pickPeaks keeps them sorted).
     for (int j = 0; j < np; ++j)
     {
-        const int k = pkBin[static_cast<size_t> (j)];
-        const float l0 = fastLog (P[k - 1] + 1.0e-30f);
-        const float l1 = fastLog (P[k] + 1.0e-30f);
-        const float l2 = fastLog (P[k + 1] + 1.0e-30f);
-        const float den = l0 - 2.0f * l1 + l2;
-
-        // Sub-bin position and peak-amplitude correction via the calibration table
-        // (buildCalibration, task 07): the 3-bin log-parabolic fit below is a monotone
-        // but biased function of the true offset delta; the table inverts it exactly.
-        // Flat profiles (den >= -1e-6, e.g. a noise floor) fall back to the bin centre
-        // with no correction, as before.
-        float delta = 0.0f, gain = 1.0f;
-        if (den < -1.0e-6f)
-        {
-            const float pb = std::clamp (0.5f * (l0 - l2) / den, -0.5f, 0.5f);
-            const float pos = (pb + 0.5f) * static_cast<float> (kCalibPoints - 1);
-            const int i0 = std::min (static_cast<int> (pos), kCalibPoints - 2);   // keep i0+1 in range
-            const float t = pos - static_cast<float> (i0);
-            delta = calibDelta[static_cast<size_t> (i0)] * (1.0f - t) + calibDelta[static_cast<size_t> (i0 + 1)] * t;
-            gain = calibGain[static_cast<size_t> (i0)] * (1.0f - t) + calibGain[static_cast<size_t> (i0 + 1)] * t;
-        }
-
-        const float mag = pkMag[static_cast<size_t> (j)];
-        const float magPk = mag * gain;
-
-        const float freq = (static_cast<float> (k) + delta) * binHz;
-
-        pkFreq[static_cast<size_t> (j)] = freq;
+        const size_t sj = static_cast<size_t> (j);
+        const int k = pkBin[sj];
         // Unwarped measured amplitude (before the formant warp, the Spectral Tilt and the
         // Sine Limiter). At the default settings this is bit-identical to the shaped value.
-        pkAmpRaw[static_cast<size_t> (j)] = magPk * ampScale;
-
-        // phase of the sinusoid at the CENTRE of the (symmetric) window: arg X[k] + pi*k
-        const float inv = 1.0f / (mag + 1.0e-30f);
-        float cr = R[k] * inv, ci = I[k] * inv;
-        if (k & 1) { cr = -cr; ci = -ci; }
-        pkCr[static_cast<size_t> (j)] = cr;
-        pkCi[static_cast<size_t> (j)] = ci;
+        refineMeasuredPeak (P, R, I, k, pkMag[sj],
+                            pkFreq[sj], pkAmpRaw[sj], pkCr[sj], pkCi[sj]);
     }
 
     // ---- pass 1b: joint (leakage-corrected) re-estimation (task 13) ------------------------
@@ -572,7 +576,11 @@ void SpectralEngine::applySpectralGate (Channel& ch, const float* P, int np, flo
     {
         // Residual r: the sines make up (1 - r) of the energy the partials do not cover,
         // the noise layer supplies the rest.
-        const float wanted = ePart + (1.0f - residual) * (eFrame - ePart);
+        // (task 56) Peaks the bank cap spilled are re-synthesised by the layer's spill block
+        // at their full measured energy, so the sines must not be compensated for them:
+        // subtract spillEnergy from the frame's unmodelled energy. With nothing dropped
+        // spillEnergy is exactly 0.0 and this is bit-identical to the pre-task-56 compensation.
+        const float wanted = ePart + (1.0f - residual) * ((eFrame - spillEnergy) - ePart);
         const float lo = 0.25f * 0.25f * ePart;
         compTarget = std::clamp (std::sqrt (std::max (wanted, lo) / ePart), 0.25f, 8.0f);
     }

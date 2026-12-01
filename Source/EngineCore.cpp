@@ -89,6 +89,21 @@ void SpectralEngine::allocate (int fftSize)
         selTilt[static_cast<size_t> (k)] = std::clamp (std::pow (f / 1000.0f, 0.30f), 0.5f, 3.0f);
     }
 
+    // (task 56) Octave band map for the bank-cap distribution: band b covers the contiguous
+    // bins [lo, 2*lo-1] (one octave), from the scan's low cut up to kHi.
+    quotaBandOf.assign (static_cast<size_t> (M + 2), 0);
+    {
+        int b = 0, lo = kLo;
+        while (lo <= kHi && b < kQuotaBands)
+        {
+            const int hi = std::min (kHi, lo * 2 - 1);
+            for (int k = lo; k <= hi; ++k) quotaBandOf[static_cast<size_t> (k)] = static_cast<uint8_t> (b);
+            ++b;
+            lo = hi + 1;
+        }
+        nQuotaBands = b;
+    }
+
     const size_t maxPk = static_cast<size_t> (M);
     candBin.assign (maxPk, 0);
     candMag.assign (maxPk, 0.0f);
@@ -108,6 +123,15 @@ void SpectralEngine::allocate (int fftSize)
     pkBand.assign (maxPk, -1);
     pkGhost.assign (maxPk, 0);        // (task 03) 0 = measured partial, 1 = clone
     pkLow.assign (maxPk, 0);          // (task 33) 1 = sub-cut low-band line
+    // (task 56) bank-cap distribution + spill scratch (one entry per detected peak / per bin)
+    pkKeep.assign (maxPk, 0);
+    quotaQuota.assign (static_cast<size_t> (kQuotaBands), 0);
+    spillFreq.assign (maxPk, 0.0f);
+    spillAmp.assign (maxPk, 0.0f);
+    spillCr.assign (maxPk, 0.0f);
+    spillCi.assign (maxPk, 0.0f);
+    npSpill = 0;
+    spillEnergy = 0.0f;
     cloneSrc.assign (maxPk, 0);       // (task 03) slot-budget candidate scratch
     mergePeaks.assign (maxPk, MergePeak {});   // (task 03) ascending merge buffer
     // (task 05a) residual model: measured pre-gate amplitudes
@@ -341,6 +365,8 @@ void SpectralEngine::resetSynth()
         ch.compInit = false;
         ch.loopCount = roundUp8 (bankSize);
     }
+    npSpill = 0;       // (task 56) nothing to spill until the next saturated hop
+    spillEnergy = 0.0f;
     readPos = static_cast<double> (writeCount - 1 - latency);
     effSpeed = 1.0;
     hopCounter = hop;   // analyse immediately

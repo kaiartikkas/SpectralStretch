@@ -112,7 +112,7 @@ void SpectralEngine::estimateNoiseShape (Channel& ch, int np)
 void SpectralEngine::subtractSinusoid (int n, float freq, float amp, float cr, float ci,
                                        float advSamples, float* specRe, float* specIm) const noexcept
 {
-    if (!(amp > 0.0f)) return;
+    if (!(std::fabs (amp) > 0.0f)) return;   // amp < 0 ADDS the sinusoid (task 56 spill)
 
     const float x = freq * static_cast<float> (n) / static_cast<float> (fs);   // bins
     const float a = 0.25f * static_cast<float> (n) * amp;   // (A/2) · W(0), W(0) = n/2
@@ -167,6 +167,208 @@ void SpectralEngine::subtractSinusoid (int n, float freq, float amp, float cr, f
     }
 }
 
+// (task 05a) The MEASURED residual spectrum for one hop, written into nsRe/nsIm and blended to
+// the residual control's energy share (amplitude sqrt(residual)). Split out of updateNoise by
+// task 56 so a spill-only hop (residual 0, some peaks over the bank cap) can drive the same
+// layer without building the measured residual.
+void SpectralEngine::buildMeasuredResidual (Channel& ch, int np, double center, double nCenter,
+                                            const Params& p)
+{
+    const int m = nsN / 2;
+    // ---- measured residual spectrum, on the same Hann grid as the overlap-add
+    loadFrameN (ch, nCenter, nsN, nsWin.data(), nsFrame.data(), p.interpolation);
+    nsFFT.forward (nsFrame.data(), nsRe.data(), nsIm.data());
+
+    // ---- subtract the partials the bank emits (measured freq / amplitude / phase)
+    const float advSamples = static_cast<float> (nCenter - center);
+    const bool cloneOn = p.cloneAmount > 0.0f;
+    for (int j = 0; j < np; ++j)
+    {
+        if (pkSlot[static_cast<size_t> (j)] < 0) continue;                // not emitted by the bank
+        if (cloneOn && pkGhost[static_cast<size_t> (j)] != 0) continue;   // ghost: not in the input
+        // The residual is "what the analysis model does not capture": the measured amplitude
+        // (pkAmpMeas: pre-gate and unshaped). The step-5 comp, the envelope lock and the
+        // artistic controls are NOT in the model, so they stay deltas on top of the
+        // reconstruction (and the comp can never re-boost the residual - task 05a).
+        const float a = pkAmpMeas[static_cast<size_t> (j)];
+        subtractSinusoid (nsN, pkFreq[static_cast<size_t> (j)], a,
+                          pkCr[static_cast<size_t> (j)], pkCi[static_cast<size_t> (j)], advSamples,
+                          nsRe.data(), nsIm.data());
+    }
+    // (task 56) The peaks the bank cap spilled are MODEL content too (addSpillLayer
+    // re-synthesises them at full level), so they must leave the measured residual just like
+    // the emitted partials - otherwise the layer would carry them twice. spillActive() is
+    // false at residual 1, where the spill is skipped and they stay in the residual.
+    if (spillActive())
+        for (int j = 0; j < npSpill; ++j)
+        {
+            const size_t sj = static_cast<size_t> (j);
+            subtractSinusoid (nsN, spillFreq[sj], spillAmp[sj], spillCr[sj], spillCi[sj], advSamples,
+                              nsRe.data(), nsIm.data());
+        }
+    // ---- (task 12) the residual follows pitch / formant -------------------
+    // The measured residual is synthesised in the ANALYSIS domain, while pitch/formant act
+    // on the rotors (step 8) / the step-4 envelope warp. Left unshifted, the layer would be
+    // the unshifted input's unmodelled content: with a transform it no longer superposes
+    // with the partials (impulse material loses level; the formant never reaches the layer).
+    // Pitch: frequency-scale the residual spectrum by the same ratio as the rotors,
+    //     Residual'(f) = Residual(f / r_pitch).
+    // Formant: the step-4 warp is an AMPLITUDE-envelope warp on the partials (frequencies do
+    // NOT move), so the layer gets the same envelope gain at each fixed frequency,
+    //     G(f) = Env(f / r_formant) / Env(f),
+    // with Env the measured (pkFreq, pkAmpMeas) log-frequency envelope of the model. This
+    // moves the residual's envelope with the partials without shifting its frequencies.
+    // The r factor inherent in the one-sided resample is removed by 1/sqrt(r) so the frame
+    // keeps its energy (a pitch shift is energy-preserving); DC/Nyquist stay zeroed. At
+    // pitch = formant = 0 the block is skipped entirely, so the residual>0 untransformed
+    // render is bit-identical (and residual=0 never gets here). Refractor is a per-slot
+    // seeded detune: it has no global ratio to apply to a broadband layer (the slot detunes
+    // average to zero), so the layer is unchanged by it.
+#if defined(__GNUC__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wfloat-equal"
+#endif
+    // Host-supplied APVTS values where exactly 0.0 means "transform off / no-op".
+    const bool pitchOn = (p.pitchSemis != 0.0f);
+    const bool formantOn = (p.formantSemis != 0.0f);
+#if defined(__GNUC__)
+#pragma GCC diagnostic pop
+#endif
+    if (pitchOn)
+    {
+        const float r = std::exp2 (p.pitchSemis * (1.0f / 12.0f));
+        const float invR = 1.0f / r;
+        const float eScale = 1.0f / std::sqrt (r);
+        nsTmpRe[0] = nsTmpIm[0] = 0.0f;
+        for (int k = 1; k < m; ++k)
+        {
+            const float pos = static_cast<float> (k) * invR;   // source bin k / r
+            if (pos >= static_cast<float> (m)) { nsTmpRe[static_cast<size_t> (k)] = nsTmpIm[static_cast<size_t> (k)] = 0.0f; continue; }
+            const int i0 = static_cast<int> (pos);
+            const float t = pos - static_cast<float> (i0);
+            const int i1 = std::min (i0 + 1, m);
+            nsTmpRe[static_cast<size_t> (k)] = (nsRe[static_cast<size_t> (i0)] * (1.0f - t) + nsRe[static_cast<size_t> (i1)] * t) * eScale;
+            nsTmpIm[static_cast<size_t> (k)] = (nsIm[static_cast<size_t> (i0)] * (1.0f - t) + nsIm[static_cast<size_t> (i1)] * t) * eScale;
+        }
+        std::copy (nsTmpRe.begin(), nsTmpRe.begin() + m, nsRe.begin());
+        std::copy (nsTmpIm.begin(), nsTmpIm.begin() + m, nsIm.begin());
+    }
+    if (formantOn)
+    {
+        const int ne = buildModelEnvelope (np);   // measured model envelope
+        if (ne > 0)
+        {
+            const float rf = std::exp2 (p.formantSemis * (1.0f / 12.0f));
+            const float binHzNs = static_cast<float> (fs / static_cast<double> (nsN));
+            for (int k = 1; k < m; ++k)
+            {
+                const float f = static_cast<float> (k) * binHzNs;
+                const float e0 = modelEnvelopeAt (f, ne);
+                if (e0 <= 1.0e-20f) continue;
+                const float g = std::clamp (modelEnvelopeAt (f / rf, ne) / e0, 1.0e-3f, 1.0e3f);
+                nsRe[static_cast<size_t> (k)] *= g;
+                nsIm[static_cast<size_t> (k)] *= g;
+            }
+        }
+    }
+
+    // ---- (task 12) energy match: keep the wet level at the source's ---------------------
+    // The transformed layer must carry the same share of the source's energy as the measured
+    // residual did before the transform. The step-5 split makes the sines carry
+    // (1 - residual) of the gap at residual < 1; the layer carries the rest, so the layer's
+    // PRE-blend energy target is `eSrc - eModel` (the short-frame source energy minus the
+    // sines' intrinsic, un-compensated energy). This keeps the total at the source energy
+    // even at residual 1 (where the step-5 comp is a no-op) and absorbs the short-frame vs
+    // long-window model mismatch on transients. Only active with a transform, so every
+    // untransformed residual render (and residual = 0) is bit-identical.
+    if (pitchOn || formantOn)
+    {
+        const bool cloneOnN = p.cloneAmount > 0.0f;
+        double eModel = 0.0;
+        for (int j = 0; j < np; ++j)
+        {
+            if (pkSlot[static_cast<size_t> (j)] < 0) continue;                 // not emitted
+            if (cloneOnN && pkGhost[static_cast<size_t> (j)] != 0) continue;   // not in the input
+            const int eb = pkBand[static_cast<size_t> (j)];
+            const double a = static_cast<double> (pkAmp[static_cast<size_t> (j)])
+                             * (eb >= 0 ? envGain[static_cast<size_t> (eb)] : 1.0f);
+            eModel += 0.5 * a * a;
+        }
+        double eSrc = 0.0;
+        for (int i = 0; i < nsN; ++i)
+            eSrc += static_cast<double> (nsFrame[static_cast<size_t> (i)]) * nsFrame[static_cast<size_t> (i)];
+        eSrc /= 0.375 * static_cast<double> (nsN);   // unwindowed short-frame mean-square
+        double eSpec = 0.0;
+        for (int k = 1; k < m; ++k)
+            eSpec += 2.0 * (static_cast<double> (nsRe[static_cast<size_t> (k)]) * nsRe[static_cast<size_t> (k)]
+                          + static_cast<double> (nsIm[static_cast<size_t> (k)]) * nsIm[static_cast<size_t> (k)]);
+        const double eRes = eSpec / (static_cast<double> (nsN) * 0.375 * static_cast<double> (nsN));
+        // (task 56) the spilled peaks are re-added by addSpillLayer at full level, so they
+        // are not part of the measured residual's energy target.
+        double target = eSrc - eModel;
+        if (spillActive()) target -= static_cast<double> (spillEnergy);
+        target = std::max (target, 0.0);
+        if (eRes > 1.0e-18)
+        {
+            const double ratio = target / eRes;
+            const float g = static_cast<float> (std::clamp (std::sqrt (ratio), 0.0, 4.0));
+            for (int k = 1; k < m; ++k)
+            {
+                nsRe[static_cast<size_t> (k)] *= g;
+                nsIm[static_cast<size_t> (k)] *= g;
+            }
+        }
+    }
+
+    // ---- (task 05b) the same spectral gate on the residual / noise layer ---------------
+    // The reference gates EVERY bin, the noise floor included, with the same strong/weak/
+    // middle law. The measured residual's bins are gated by their own magnitude, converted to
+    // the engine's sinusoid-amplitude units (a Hann-windowed sine of amplitude A has
+    // |X| = A·nsN/4 at its peak bin). This makes the layer follow the sine gate: it closes
+    // the noise floor when the gate is on and cannot re-add the gated content. The residual
+    // OLA (hop = N/32 over an nsN frame) already averages the per-bin decision over the
+    // window, so the layer is smeared by construction. Applied AFTER the step-12 transform /
+    // energy match (which would otherwise undo it); cutoff == 0 skips it (exact no-op).
+    if (p.cutoff > 0.0f)
+    {
+        const float c = std::clamp (p.cutoff, 0.0f, 1.0f);
+        const float b = std::clamp (p.balance, 0.0f, 1.0f);
+        const float c2 = c * c, c4 = c2 * c2;
+        const float gateHigh = c4 * c4 * c2;             // cutoff^10
+        const float gateLow = c * 0.6f;
+        const float strong = b * b * b;                  // balance^3
+        const float w1 = 1.0f - b, w2 = w1 * w1;
+        const float weak = w2 * w2;                      // (1 - balance)^4
+        const float ampScale = 4.0f / static_cast<float> (nsN);
+        for (int k = 1; k < m; ++k)
+        {
+            const float rr = nsRe[static_cast<size_t> (k)], ri = nsIm[static_cast<size_t> (k)];
+            const float a = std::sqrt (rr * rr + ri * ri) * ampScale;
+            float g;
+            if (a >= gateHigh)      g = strong;
+            else if (a < gateLow)   g = weak;
+            else                    g = 0.0f;
+            nsRe[static_cast<size_t> (k)] = rr * g;
+            nsIm[static_cast<size_t> (k)] = ri * g;
+        }
+    }
+
+    // DC / Nyquist are not reconstructed: the long-window amplitude/phase measurement is
+    // too biased near DC for the model to cancel them, and the legacy layer zeroed them too.
+    nsRe[0] = nsIm[0] = 0.0f;
+    nsRe[static_cast<size_t> (nsN / 2)] = nsIm[static_cast<size_t> (nsN / 2)] = 0.0f;
+
+    // blend: `residual` scales the layer's ENERGY (amplitude = sqrt(residual)), matching the
+    // step-5 split (the sines keep 1 - residual of the unmodelled energy, the layer adds
+    // residual of it), then inverse FFT.
+    const float scale = std::sqrt (residual);
+    for (int k = 1; k < m; ++k)
+    {
+        nsRe[static_cast<size_t> (k)] *= scale;
+        nsIm[static_cast<size_t> (k)] *= scale;
+    }
+}
+
 // Step 9: the residual layer (task 05a: measured/correlated residual).
 //
 // The legacy layer synthesised a *random-phase* spectrum from a per-band noise-floor
@@ -202,10 +404,13 @@ void SpectralEngine::updateNoise (Channel& ch, int np, double center, double nCe
 {
     auto& nz = ch.noise;
     const int ringHops = nsN / hop + 2;
+    const int m = nsN / 2;
 
-    if (residual <= 0.0f)
+    // (task 56) A hop that spilled nothing into the layer keeps the original exact-no-op
+    // path at residual 0: let the frames already queued play out, then switch off.
+    const bool spillOn = spillActive();
+    if (residual <= 0.0f && ! spillOn)
     {
-        // let the frames already queued play out, then switch off
         if (nz.live && ++nz.fadeHops >= ringHops)
             nz.clear();
         return;
@@ -218,44 +423,91 @@ void SpectralEngine::updateNoise (Channel& ch, int np, double center, double nCe
     // longer drives the synthesis.
     estimateNoiseShape (ch, np);
 
-    // ---- measured residual spectrum, on the same Hann grid as the overlap-add
-    loadFrameN (ch, nCenter, nsN, nsWin.data(), nsFrame.data(), p.interpolation);
-    nsFFT.forward (nsFrame.data(), nsRe.data(), nsIm.data());
+    if (residual > 0.0f)
+        buildMeasuredResidual (ch, np, center, nCenter, p);
+    else
+    {
+        // (task 56) Spill-only hop: the layer carries just the peaks the bank cap dropped, so
+        // there is no measured residual spectrum to subtract from.
+        std::fill (nsRe.begin(), nsRe.begin() + m + 1, 0.0f);
+        std::fill (nsIm.begin(), nsIm.begin() + m + 1, 0.0f);
+    }
 
-    // ---- subtract the partials the bank emits (measured freq / amplitude / phase)
-    const float advSamples = static_cast<float> (nCenter - center);
-    const bool cloneOn = p.cloneAmount > 0.0f;
+    // (task 56) the peaks the bank cap dropped are carried by the same layer, so a saturated
+    // hop keeps the band it could not fit in the bank.
+    if (spillOn)
+        addSpillLayer (np, center, nCenter, p);
+
+    nsFFT.inverse (nsRe.data(), nsIm.data(), nsOut.data());
+
+    // Hann overlap-add, normalised by the sum of squared overlapping windows (3/8 · nsN/hop)
+    const float olaGain = 1.0f / (0.375f * static_cast<float> (nsN) / static_cast<float> (hop));
+    const int64_t start = outCount;
+    for (int i = 0; i < nsN; ++i)
+        nz.ring[static_cast<size_t> ((start + i) & nz.mask)]
+            += nsOut[static_cast<size_t> (i)] * nsWin[static_cast<size_t> (i)] * olaGain;
+}
+
+// (task 12) The measured model envelope: (pkFreq, pkAmpMeas) of every peak that the bank
+// emits, i.e. the pre-gate, unshaped amplitude at the partial's own frequency. Returns the
+// number of entries (ghost slots have pkAmpMeas == 0 and are skipped).
+int SpectralEngine::buildModelEnvelope (int np) noexcept
+{
+    int ne = 0;
     for (int j = 0; j < np; ++j)
     {
-        if (pkSlot[static_cast<size_t> (j)] < 0) continue;                // not emitted by the bank
-        if (cloneOn && pkGhost[static_cast<size_t> (j)] != 0) continue;   // ghost: not in the input
-        // The residual is "what the analysis model does not capture": the measured amplitude
-        // (pkAmpMeas: pre-gate and unshaped). The step-5 comp, the envelope lock and the
-        // artistic controls are NOT in the model, so they stay deltas on top of the
-        // reconstruction (and the comp can never re-boost the residual - task 05a).
-        const float a = pkAmpMeas[static_cast<size_t> (j)];
-        subtractSinusoid (nsN, pkFreq[static_cast<size_t> (j)], a,
-                          pkCr[static_cast<size_t> (j)], pkCi[static_cast<size_t> (j)], advSamples,
-                          nsRe.data(), nsIm.data());
+        if (pkAmpMeas[static_cast<size_t> (j)] > 0.0f)
+        {
+            envFreq[static_cast<size_t> (ne)] = pkFreq[static_cast<size_t> (j)];
+            envAmp[static_cast<size_t> (ne)] = pkAmpMeas[static_cast<size_t> (j)];
+            ++ne;
+        }
     }
-    // ---- (task 12) the residual follows pitch / formant -------------------
-    // The measured residual is synthesised in the ANALYSIS domain, while pitch/formant act
-    // on the rotors (step 8) / the step-4 envelope warp. Left unshifted, the layer would be
-    // the unshifted input's unmodelled content: with a transform it no longer superposes
-    // with the partials (impulse material loses level; the formant never reaches the layer).
-    // Pitch: frequency-scale the residual spectrum by the same ratio as the rotors,
-    //     Residual'(f) = Residual(f / r_pitch).
-    // Formant: the step-4 warp is an AMPLITUDE-envelope warp on the partials (frequencies do
-    // NOT move), so the layer gets the same envelope gain at each fixed frequency,
-    //     G(f) = Env(f / r_formant) / Env(f),
-    // with Env the measured (pkFreq, pkAmpMeas) log-frequency envelope of the model. This
-    // moves the residual's envelope with the partials without shifting its frequencies.
-    // The r factor inherent in the one-sided resample is removed by 1/sqrt(r) so the frame
-    // keeps its energy (a pitch shift is energy-preserving); DC/Nyquist stay zeroed. At
-    // pitch = formant = 0 the block is skipped entirely, so the residual>0 untransformed
-    // render is bit-identical (and residual=0 never gets here). Refractor is a per-slot
-    // seeded detune: it has no global ratio to apply to a broadband layer (the slot detunes
-    // average to zero), so the layer is unchanged by it.
+    return ne;
+}
+
+// (task 12) The envelope at f: piecewise-linear in log frequency, flat-extrapolated outside
+// the measured range. pkFreq is ascending, so this is a pure lookup.
+float SpectralEngine::modelEnvelopeAt (float f, int ne) const noexcept
+{
+    if (f <= envFreq[0]) return envAmp[0];
+    if (f >= envFreq[static_cast<size_t> (ne - 1)]) return envAmp[static_cast<size_t> (ne - 1)];
+    const float* it = std::lower_bound (envFreq.data(), envFreq.data() + ne, f);
+    const int i1 = static_cast<int> (it - envFreq.data());
+    const int i0 = std::max (i1 - 1, 0);
+    const float lf = fastLog (f);
+    const float l0 = fastLog (envFreq[static_cast<size_t> (i0)]);
+    const float l1 = fastLog (envFreq[static_cast<size_t> (i1)]);
+    const float t = (lf - l0) / std::max (l1 - l0, 1.0e-30f);
+    return envAmp[static_cast<size_t> (i0)] + t * (envAmp[static_cast<size_t> (i1)] - envAmp[static_cast<size_t> (i0)]);
+}
+
+// (task 56) Bank-cap spill: add the measured peaks that did not fit in the bank to the
+// residual spectrum (nsRe/nsIm), so a hop that resolved more peaks than the bank has slots
+// still keeps the band it could not track.
+//
+// The spilled peaks are ordinary measured sinusoids (frequency, amplitude and phase from
+// refineMeasuredPeak) that the sine bank does not emit. They are MODEL content, not residual
+// error: buildMeasuredResidual subtracts them from the measured layer exactly like an emitted
+// partial, and this block adds them back at their full measured amplitude. The dropped band
+// is therefore present at EVERY residual setting (at the default residual 0, this block is
+// the only reason the layer exists at all), and the total level is unchanged: the step-5
+// compensation drops spillEnergy from the sines' target (applySpectralGate) and the
+// residual's energy match excludes it (buildMeasuredResidual).
+//
+// The spill follows the same laws as the measured layer: the pitch transform re-synthesises
+// the line at f * r_pitch with amplitude / sqrt(r_pitch) (an energy-preserving frequency
+// scale), the formant transform multiplies the amplitude by the model envelope ratio
+// Env(f / r_formant) / Env(f), and the spectral gate applies its per-peak strong/weak law to
+// the measured amplitude (the layer must not re-add what the sine gate removes).
+void SpectralEngine::addSpillLayer (int np, double center, double nCenter, const Params& p)
+{
+    if (npSpill <= 0)
+        return;
+
+    const float advSamples = static_cast<float> (nCenter - center);
+
+    // ---- (task 12) pitch / formant follow, same laws as the measured layer
 #if defined(__GNUC__)
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wfloat-equal"
@@ -266,170 +518,54 @@ void SpectralEngine::updateNoise (Channel& ch, int np, double center, double nCe
 #if defined(__GNUC__)
 #pragma GCC diagnostic pop
 #endif
-    if (pitchOn)
-    {
-        const float r = std::exp2 (p.pitchSemis * (1.0f / 12.0f));
-        const float invR = 1.0f / r;
-        const float eScale = 1.0f / std::sqrt (r);
-        const int m = nsN / 2;
-        nsTmpRe[0] = nsTmpIm[0] = 0.0f;
-        for (int k = 1; k < m; ++k)
-        {
-            const float pos = static_cast<float> (k) * invR;   // source bin k / r
-            if (pos >= static_cast<float> (m)) { nsTmpRe[static_cast<size_t> (k)] = nsTmpIm[static_cast<size_t> (k)] = 0.0f; continue; }
-            const int i0 = static_cast<int> (pos);
-            const float t = pos - static_cast<float> (i0);
-            const int i1 = std::min (i0 + 1, m);
-            nsTmpRe[static_cast<size_t> (k)] = (nsRe[static_cast<size_t> (i0)] * (1.0f - t) + nsRe[static_cast<size_t> (i1)] * t) * eScale;
-            nsTmpIm[static_cast<size_t> (k)] = (nsIm[static_cast<size_t> (i0)] * (1.0f - t) + nsIm[static_cast<size_t> (i1)] * t) * eScale;
-        }
-        std::copy (nsTmpRe.begin(), nsTmpRe.begin() + m, nsRe.begin());
-        std::copy (nsTmpIm.begin(), nsTmpIm.begin() + m, nsIm.begin());
-    }
-    if (formantOn)
-    {
-        // measured model envelope (skip ghost slots, whose pkAmpMeas is 0)
-        int ne = 0;
-        for (int j = 0; j < np; ++j)
-        {
-            if (pkAmpMeas[static_cast<size_t> (j)] > 0.0f)
-            {
-                envFreq[static_cast<size_t> (ne)] = pkFreq[static_cast<size_t> (j)];
-                envAmp[static_cast<size_t> (ne)] = pkAmpMeas[static_cast<size_t> (j)];
-                ++ne;
-            }
-        }
-        if (ne > 0)
-        {
-            auto envAt = [&] (float f) -> float
-            {
-                if (f <= envFreq[0]) return envAmp[0];
-                if (f >= envFreq[static_cast<size_t> (ne - 1)]) return envAmp[static_cast<size_t> (ne - 1)];
-                const float* it = std::lower_bound (envFreq.data(), envFreq.data() + ne, f);
-                const int i1 = static_cast<int> (it - envFreq.data());
-                const int i0 = std::max (i1 - 1, 0);
-                const float lf = fastLog (f);
-                const float l0 = fastLog (envFreq[static_cast<size_t> (i0)]);
-                const float l1 = fastLog (envFreq[static_cast<size_t> (i1)]);
-                const float t = (lf - l0) / std::max (l1 - l0, 1.0e-30f);
-                return envAmp[static_cast<size_t> (i0)] + t * (envAmp[static_cast<size_t> (i1)] - envAmp[static_cast<size_t> (i0)]);
-            };
-            const float rf = std::exp2 (p.formantSemis * (1.0f / 12.0f));
-            const float binHzNs = static_cast<float> (fs / static_cast<double> (nsN));
-            const int m = nsN / 2;
-            for (int k = 1; k < m; ++k)
-            {
-                const float f = static_cast<float> (k) * binHzNs;
-                const float e0 = envAt (f);
-                if (e0 <= 1.0e-20f) continue;
-                const float g = std::clamp (envAt (f / rf) / e0, 1.0e-3f, 1.0e3f);
-                nsRe[static_cast<size_t> (k)] *= g;
-                nsIm[static_cast<size_t> (k)] *= g;
-            }
-        }
-    }
+    const float rp = pitchOn ? std::exp2 (p.pitchSemis * (1.0f / 12.0f)) : 1.0f;
+    const float ampP = pitchOn ? 1.0f / std::sqrt (rp) : 1.0f;
+    const float rf = formantOn ? std::exp2 (p.formantSemis * (1.0f / 12.0f)) : 1.0f;
+    // The measured layer builds the envelope from the kept peaks; the spill only needs it
+    // when the formant warp is active.
+    const int ne = formantOn ? buildModelEnvelope (np) : 0;
 
-    // ---- (task 12) energy match: keep the wet level at the source's ---------------------
-    // The transformed layer must carry the same share of the source's energy as the measured
-    // residual did before the transform. The step-5 split makes the sines carry
-    // (1 - residual) of the gap at residual < 1; the layer carries the rest, so the layer's
-    // PRE-blend energy target is `eSrc - eModel` (the short-frame source energy minus the
-    // sines' intrinsic, un-compensated energy). This keeps the total at the source energy
-    // even at residual 1 (where the step-5 comp is a no-op) and absorbs the short-frame vs
-    // long-window model mismatch on transients. Only active with a transform, so every
-    // untransformed residual render (and residual = 0) is bit-identical.
-    if (pitchOn || formantOn)
-    {
-        const bool cloneOnN = p.cloneAmount > 0.0f;
-        double eModel = 0.0;
-        for (int j = 0; j < np; ++j)
-        {
-            if (pkSlot[static_cast<size_t> (j)] < 0) continue;                 // not emitted
-            if (cloneOnN && pkGhost[static_cast<size_t> (j)] != 0) continue;   // not in the input
-            const int eb = pkBand[static_cast<size_t> (j)];
-            const double a = static_cast<double> (pkAmp[static_cast<size_t> (j)])
-                             * (eb >= 0 ? envGain[static_cast<size_t> (eb)] : 1.0f);
-            eModel += 0.5 * a * a;
-        }
-        const int m = nsN / 2;
-        double eSrc = 0.0;
-        for (int i = 0; i < nsN; ++i)
-            eSrc += static_cast<double> (nsFrame[static_cast<size_t> (i)]) * nsFrame[static_cast<size_t> (i)];
-        eSrc /= 0.375 * static_cast<double> (nsN);   // unwindowed short-frame mean-square
-        double eSpec = 0.0;
-        for (int k = 1; k < m; ++k)
-            eSpec += 2.0 * (static_cast<double> (nsRe[static_cast<size_t> (k)]) * nsRe[static_cast<size_t> (k)]
-                          + static_cast<double> (nsIm[static_cast<size_t> (k)]) * nsIm[static_cast<size_t> (k)]);
-        const double eRes = eSpec / (static_cast<double> (nsN) * 0.375 * static_cast<double> (nsN));
-        const double target = std::max (eSrc - eModel, 0.0);
-        if (eRes > 1.0e-18)
-        {
-            const double ratio = target / eRes;
-            const float g = static_cast<float> (std::clamp (std::sqrt (ratio), 0.0, 4.0));
-            for (int k = 1; k < m; ++k)
-            {
-                nsRe[static_cast<size_t> (k)] *= g;
-                nsIm[static_cast<size_t> (k)] *= g;
-            }
-        }
-    }
-
-    // ---- (task 05b) the same spectral gate on the residual / noise layer ---------------
-    // The reference gates EVERY bin, the noise floor included, with the same strong/weak/
-    // middle law. The measured residual's bins are gated by their own magnitude, converted to
-    // the engine's sinusoid-amplitude units (a Hann-windowed sine of amplitude A has
-    // |X| = A·nsN/4 at its peak bin). This makes the layer follow the sine gate: it closes
-    // the noise floor when the gate is on and cannot re-add the gated content. The residual
-    // OLA (hop = N/32 over an nsN frame) already averages the per-bin decision over the
-    // window, so the layer is smeared by construction. Applied AFTER the step-12 transform /
-    // energy match (which would otherwise undo it); cutoff == 0 skips it (exact no-op).
-    if (p.cutoff > 0.0f)
+    // ---- (task 05b) spectral gate: the per-peak strong/weak law on the measured amplitude
+    const bool gateOn = (p.cutoff > 0.0f);
+    float gateHigh = 1.0f, gateLow = 0.0f, strong = 1.0f, weak = 1.0f;
+    if (gateOn)
     {
         const float c = std::clamp (p.cutoff, 0.0f, 1.0f);
         const float b = std::clamp (p.balance, 0.0f, 1.0f);
         const float c2 = c * c, c4 = c2 * c2;
-        const float gateHigh = c4 * c4 * c2;             // cutoff^10
-        const float gateLow = c * 0.6f;
-        const float strong = b * b * b;                  // balance^3
+        gateHigh = c4 * c4 * c2;                       // cutoff^10
+        gateLow = c * 0.6f;
+        strong = b * b * b;                            // balance^3
         const float w1 = 1.0f - b, w2 = w1 * w1;
-        const float weak = w2 * w2;                      // (1 - balance)^4
-        const float ampScale = 4.0f / static_cast<float> (nsN);
-        const int m = nsN / 2;
-        for (int k = 1; k < m; ++k)
-        {
-            const float rr = nsRe[static_cast<size_t> (k)], ri = nsIm[static_cast<size_t> (k)];
-            const float a = std::sqrt (rr * rr + ri * ri) * ampScale;
-            float g;
-            if (a >= gateHigh)      g = strong;
-            else if (a < gateLow)   g = weak;
-            else                    g = 0.0f;
-            nsRe[static_cast<size_t> (k)] = rr * g;
-            nsIm[static_cast<size_t> (k)] = ri * g;
-        }
+        weak = w2 * w2;                                // (1 - balance)^4
     }
 
-    // DC / Nyquist are not reconstructed: the long-window amplitude/phase measurement is
-    // too biased near DC for the model to cancel them, and the legacy layer zeroed them too.
-    nsRe[0] = nsIm[0] = 0.0f;
-    nsRe[static_cast<size_t> (nsN / 2)] = nsIm[static_cast<size_t> (nsN / 2)] = 0.0f;
-
-    // blend: `residual` scales the layer's ENERGY (amplitude = sqrt(residual)), matching the
-    // step-5 split (the sines keep 1 - residual of the unmodelled energy, the layer adds
-    // residual of it), then inverse FFT.
-    const float scale = std::sqrt (residual);
-    for (int k = 1; k < nsN / 2; ++k)
+    for (int j = 0; j < npSpill; ++j)
     {
-        nsRe[static_cast<size_t> (k)] *= scale;
-        nsIm[static_cast<size_t> (k)] *= scale;
-    }
-    nsFFT.inverse (nsRe.data(), nsIm.data(), nsOut.data());
+        const size_t sj = static_cast<size_t> (j);
+        float amp = spillAmp[sj];
+        if (!(amp > 0.0f)) continue;
 
-    // Hann overlap-add, normalised by the sum of squared overlapping windows (3/8 · nsN/hop)
-    const float olaGain = 1.0f / (0.375f * static_cast<float> (nsN) / static_cast<float> (hop));
-    const int64_t start = outCount;
-    for (int i = 0; i < nsN; ++i)
-        nz.ring[static_cast<size_t> ((start + i) & nz.mask)]
-            += nsOut[static_cast<size_t> (i)] * nsWin[static_cast<size_t> (i)] * olaGain;
+        if (gateOn)
+        {
+            const float g = (amp >= gateHigh) ? strong : (amp < gateLow ? weak : 0.0f);
+            amp *= g;
+            if (!(amp > 0.0f)) continue;
+        }
+        if (formantOn && ne > 0)
+        {
+            const float e0 = modelEnvelopeAt (spillFreq[sj], ne);
+            if (e0 > 1.0e-20f)
+                amp *= std::clamp (modelEnvelopeAt (spillFreq[sj] / rf, ne) / e0, 1.0e-3f, 1.0e3f);
+        }
+        amp *= ampP;
+
+        // A negative amp ADDS the sinusoid: the spill is the model's own content, not an
+        // error to cancel. It is added at the measured amplitude (the measured residual has
+        // already had it subtracted), so the dropped band is present at every residual value.
+        subtractSinusoid (nsN, spillFreq[sj] * rp, -amp, spillCr[sj], spillCi[sj],
+                          advSamples, nsRe.data(), nsIm.data());
+    }
 }
 
 // ------------------------------------------------------- one-time setup

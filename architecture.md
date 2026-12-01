@@ -208,7 +208,7 @@ canonical — reproduced here:
 
 | Step | Function | File | What it does |
 |---|---|---|---|
-| 1–3 | `pickPeaks` | `Partials.cpp` | local maxima above the gate → window-sidelobe rejection → keep the strongest `bankSize` |
+| 1–3 | `pickPeaks` → `selectBankPeaks` | `Partials.cpp` | local maxima above the gate → window-sidelobe rejection → **(task 56)** per-octave `bankSize` quota + spill of the peaks that do not fit into the residual layer |
 | 4 | `refinePeaks` | `Shaping.cpp` | refine freq/amp/phase (parabolic, window-centre phase); **formant envelope warp + harmonic blur + sine limiter + spectral tilt live here** |
 | 4 (pass 1b) | `leakageCorrect` | `Leakage.cpp` | (task 13) joint re-estimation: subtract the other peaks' exact Hann lobes (+ negative-frequency images) from each peak's 3 measurement bins, then re-estimate; one Jacobi step, plus a second step on the small (≤4-peak) resolvable clusters of a sparse (≤64-active) frame |
 | 4c | `appendLowPeak` | `LowBand.cpp` | (task 33) dedicated sub-cut line: one long-window (~0.17 s) measurement of a strong, stable 10–20 Hz tone below the main cut, gated by level/purity/stability, injected as a measured partial (replacing the main scan's biased near-cut peak) |
@@ -218,7 +218,7 @@ canonical — reproduced here:
 | 6b | `appendClonePeaks` | `Partials.cpp` | (task 03) one ghost per live peak at `cloneShift`, merged ascending; runs after step 6, before step 7 |
 | 7 | `trackPartials` | `Partials.cpp` | match peaks to tracked slots, births, frequency-sorted order, dying-slot fades |
 | 8 | `updateRotors` | `Partials.cpp` | phase lock, amplitude steps (release hook); **the one-pole-smoothed spectral-gate gain (05b), phase decorrelation, the amplitude spectral comb (05/29: a notch gain on the amplitude target, no rotor rotation) and (task 11) the reverse-playback rotor mirror live here** |
-| 9 | `updateNoise` | `Analysis.cpp` | measured residual: input short frame − partial model (exact complex Hann kernel) → iFFT → Hann overlap-add into the ring; **(task 12)** follows pitch (spectral resample) + formant (envelope gain) with an energy match, untransformed path bit-identical; **(task 05b)** the layer is gated per bin with the same strong/weak/middle law |
+| 9 | `updateNoise` → `buildMeasuredResidual` | `Analysis.cpp` | measured residual: input short frame − partial model (exact complex Hann kernel) → iFFT → Hann overlap-add into the ring; **(task 12)** follows pitch (spectral resample) + formant (envelope gain) with an energy match, untransformed path bit-identical; **(task 05b)** the layer is gated per bin with the same strong/weak/middle law; **(task 56)** `addSpillLayer` adds the over-cap peaks the bank could not emit (the layer then exists even at `residual 0`) |
 
 All steps (1–9 plus 4c, 4d and 6b) run from `analyseAndPrepare` (`Partials.cpp`) once per hop, in
 that order. Step 4's pass 1b (`leakageCorrect`, `Leakage.cpp`) runs **inside** step 4, after its
@@ -244,8 +244,35 @@ N/64 gives hop 32 / latency 1056, Coarse N/16 gives hop 128 / latency 1152):
    floor gate is gone: sub-threshold peaks are no longer dropped from the bank, they are
    tracked and shaped by the spectral gate (step 5/8) so content fades instead of vanishing.
    Sidelobes of much stronger neighbours are rejected (≤ 4 bins & > 20×, or within 8 bins &
-   > 100×); the strongest `bankSize` by `selTilt`-weighted score (selection weighting only,
-   never level) are kept, still sorted by frequency.
+   > 100×). **(task 56) The `bankSize` cap is a SPECTRAL DISTRIBUTION, not a global ranking.**
+   A large FFT resolves far more local maxima than the bank has slots (48 kHz / N = 16384 on
+   the amen break: **~1800 peaks found, 512 slots**), and `selTilt = clamp((f/1 kHz)^0.30,
+   0.5, 3)` (≤ +9.5 dB) is far weaker than the programme's 1/f tilt, so keeping the globally
+   strongest `bankSize` peaks emptied the top octaves (10–20 kHz: **123 lines/hop at 2048 →
+   2.3 at 32768**) and the wet, while still carrying the dry's total energy (the step-5 comp
+   re-boosts the kept sines), lost its **spectral centroid** (−22.6 % at 16384, −29.1 % at
+   32768) — the user-visible "spectral cutoff". `selectBankPeaks` therefore splits the peak
+   list into **octave bands** (`quotaBandOf`, contiguous bin ranges from `kLo` up, ≤ 16 bands),
+   gives every non-empty band an equal share of the bank (`bankSize / nBands`, so a sparse
+   bass octave is not outvoted by a dense cymbal octave), distributes the remainder one slot
+   at a time to the band with the largest **relative deficit** `(found−kept)/(kept+1)`, and
+   keeps the strongest peaks by the same `selTilt` score **within** each band. `np <=
+   bankSize` still holds for any user bank (the equal share and the remainder loop both fit
+   the budget). A hop that fits the bank never reaches the function: the default material
+   (Auto 2048) is **bit-identical**, so the golden rows are unchanged.
+   **The peaks that do not fit are SPILLED into the residual layer** (`spillFreq`,
+   `spillAmp`, `spillCr`, `spillCi`, measured with exactly the same pass-1 estimator —
+   `refineMeasuredPeak` is shared with `refinePeaks`): `addSpillLayer` re-synthesises them in
+   step 9 with the exact complex Hann kernel, so the wet keeps their band even at `residual 0`
+   (where the layer would otherwise be off). Their model energy (`0.5·A²`) is `spillEnergy`,
+   which the step-5 compensation subtracts from the sines' target — otherwise the comp would
+   re-boost the kept partials *and* the layer would add the dropped band (double energy).
+   `buildMeasuredResidual` subtracts the spilled peaks from the measured residual like emitted
+   partials, so at `residual 1` (where the layer *is* the input minus the sines) the spill is
+   skipped (`spillActive()`) instead of adding and removing the same content. The spill
+   follows the same pitch/formant/gate laws as the measured layer (frequency-scale `r_pitch`
+   with `1/sqrt(r_pitch)`, the model-envelope ratio `Env(f/r_formant)/Env(f)`, the per-peak
+   strong/weak gate law on the measured amplitude).
 3. **Step 4, refinement + shaping** (`refinePeaks`) — the sub-bin position is a **calibrated unbiased** estimate (task 07): the 3-bin log-parabolic
     fit `pb = 0.5(l0−l2)/(l0−2l1+l2)` is a monotone but *biased* function of the true offset δ
     for the Hann window, so `buildCalibration()` (built in `allocate`, N-dependent) inverts it
@@ -828,6 +855,20 @@ gain; the spectral gate still applies).
    click train under pitch still loses RMS: that is the *partial bank* losing the coherent
    spike when `lockP` releases (measured, §9), not the layer — real drum material
    (`prog-amen-8a`) stays within 1 dB.
+   **(task 56) the layer also carries the bank-cap spill.** A hop that resolved more peaks
+   than `bankSize` cannot emit the extra ones from the sine bank (step 2's per-octave quota
+   chooses which fit), so `addSpillLayer` re-synthesises those measured peaks in this same
+   layer at their **full measured amplitude** (`subtractSinusoid` with a negative amplitude
+   = an exact additive Hann lobe). The layer is therefore active even when `residual == 0`,
+   but only on a saturated hop: with nothing spilled, `updateNoise` keeps the original
+   `residual <= 0` early return, so the default material is **bit-identical**. The measured
+   residual path subtracts the spilled peaks like emitted partials (they are model content,
+   not error) and its energy match excludes `spillEnergy`; the step-5 comp excludes it too
+   (see step 2). The spill is skipped at `residual == 1` (`spillActive()`), where the
+   measured layer already contains every dropped peak. Cost: at N = 32768 the spill adds
+   ~13 ms of CPU per second of audio (~1.3 % of one core) on the dense amen; the alternative
+   (raising the bank to hold all 3032 peaks) costs **52 ms/s at 16384 and 51+ ms/s at 32768**
+   versus **26 ms/s** for the capped + spill path — see §9.
 
 **Per-sample cost model (task 10).** Between hops, `renderSample` does one
 `bank.render(loopCount)` per channel plus one `noise.pop`; everything else
@@ -2436,6 +2477,20 @@ Two modes: the synthetic suite (no args) and a CLI WAV renderer.
   of limiter-off, and the printed octave table shows the source envelope replaced by the flat
   ceiling. The old task-15 octave-envelope gate is retired (R8): preserving the source's
   per-band envelope is exactly the banding the user reported.
+* **7b. large-FFT bank cap (task 56)** — the same amen break, a **1 s** segment (1.0–2.0 s),
+  at N = 2048/8192/16384/32768 (bank 512) plus bank 64 at 2048/16384. Prints, per row, the
+  wet's **2–10 kHz energy** (mono mix) re the dry, the **spectral centroid** and its shift
+  re the dry centroid, the SNR and **ms of CPU per second of audio** (forced serial renders).
+  Gates: the 2–10 kHz band at 8192/16384/32768 within **1.5 dB** of the N = 2048 render
+  (measured +0.70 / +0.55 / +0.53 dB), the centroid within **10 %** of the dry centroid
+  (measured +0.8 / −2.8 / −1.8 %, from −7.5 / −22.6 / −29.1 % before the fix),
+  `np <= bankSize` (the `takeSpectrumView` partial count sampled once per hop at 32768 —
+  measured 512), and a **lowered bank** (64) at 16384 keeping the band (2–10 kHz −0.18 dB vs
+  bank 64 at 2048, centroid −6.5 %). Measured SNR: 9.0 / 7.1 / 6.4 / 7.2 dB (was 9.0 / 6.6 /
+  5.3 / 4.4). CPU 48.7 / 50.2 / 51.5 / **51.8 ms/s** (≈5.2 % of one core at 32768). In mono
+  terms (measured with the same tool) the spill roughly doubles the hop-rate layer cost at
+  these sizes — 11.8 → 25.5 ms/s at 32768 — while holding every found peak instead (bank
+  4096) costs 51.3 ms/s for a slightly better high band.
 
 **`compare()` semantics — precisely.** `compare(dry, wet, &snr, &level, skip)` accumulates
 over sample indices `i ∈ [skip, end)` where `end = dry.length − 4096` (the last 4096 dry
@@ -2483,6 +2538,42 @@ that size (~0.2–0.5 s @ 48 kHz for a 2–4 s signal), not ~20 s.
 
 ## 9. Known issues & parked work
 
+* **Fork task 56 (2026-12-01) — larger FFT drops the high end (FIXED).**
+  User report after 0.2: raising the FFT size on dense material (the amen break) visibly cut
+  the top of the spectrograph, like a spectral filter. **Diagnosis** (1 s amen, mono mix,
+  bank 512, residual 0; peaks found / kept per hop and the wet's high band):
+
+  | N | peaks found | kept | lines/hop 10–20 kHz | wet 2–10 kHz re dry | centroid |
+  |---|---|---|---|---|---|
+  | 2048 | 251 | 251 | 123 | −0.57 dB | +1.3 % |
+  | 8192 | 897 | 491 | 87 | +0.37 dB | −7.5 % |
+  | 16384 | 1801 | 485 | 12 | +0.31 dB | −22.6 % |
+  | 32768 | 3032 | 476 | 2.3 | +0.13 dB | −29.1 % |
+
+  With the cap lifted (bank 4096) the same renders keep 419 / 894 / 1440 lines per hop in that
+  octave and the centroid within 0.5 % — so the **cap is the cause, not the window**. The
+  window's own effect is the transient softening: the same audio at a 341/682 ms analysis
+  window smears attacks, which shows as the SNR drop (9.1 → 5.3 / 4.4 dB) and is expected; the
+  step-5 compensation had been *concealing* the cap in the total energy (it re-boosted the
+  kept sines to the frame energy), which is why the 2–10 kHz number looked healthy while the
+  timbre and the image were cut. **Fix:** step 3 is now `selectBankPeaks` (per-octave quota,
+  §3 step 2) and the over-cap peaks are spilled into the residual layer (`addSpillLayer`,
+  §3 step 9); `residual 0` is still an exact no-op when nothing is dropped, so §1/§1b and the
+  golden md5 `0d3293cd…` are **unchanged**. **Gates:** `run_tests` §7b (2–10 kHz within
+  1.5 dB of the 2048 render, centroid within 10 %, `np <= bankSize`, lowered bank sane) and
+  `gui_tests` task56 (the drawn amen keeps **≥ 90 %** of the 2048 render's lit rows above
+  2 kHz and **≥ 80 %** above 10 kHz: measured 157/152 rows above 2 kHz vs 159 and 46/44 above
+  10 kHz vs 48, from **131/111** and **20/0** before the fix). The engine's own emitted
+  partials above 10 kHz read **5.4/hop before, 272.0/hop after** at 32768 (both channels).
+  The §7b centroid gate fails on the pre-fix engine (−22.9 / −29.3 %), so it is a real
+  regression gate, not a tautology. After the fix the same table reads centroid
+  +0.8 / −2.8 / −1.8 %, SNR 7.1 / 6.4 / 7.2 dB, CPU **51.4 ms/s at 32768** (≈5 % of one core).
+  **Remaining limits:** the spilled peaks are re-synthesised by the *residual* grid
+  (`nsN = 4·hop`, ~93 ms at 32768), so a dropped **transient** is softer in that layer than
+  the sines would be — the long-window softening is inherent to choosing 16384/32768, not a
+  spill artifact; the spill is skipped at `residual == 1` (the measured layer already holds
+  every dropped peak); a heavily lowered bank (e.g. 64) now uses the spill for most of the
+  spectrum, which keeps the band but costs the layer's CPU at the large FFT sizes.
 * **Fork task 55 (2026-12-01) — close partials (FIXED; engine + display + stereo).**
   User report: two sines 10–40 Hz apart (120 + 140) reconstructed as **one** partial whose
   amplitude/frequency beat at the difference (the spectrograph showed a single line with a

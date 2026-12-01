@@ -87,7 +87,9 @@ void SpectralEngine::analyseFrame (Channel& ch, double center, const Params& p, 
     // (task 05a) the residual layer's model uses the measured, unshaped and pre-gate
     // amplitudes; copy them before the spectral gate reduces the shaped ones. residual == 0
     // is the default and skips the copy entirely (the layer's exact-no-op path).
-    if (residual > 0.0f)
+    // (task 56) the spill block also needs them (the dropped peaks join the layer), so keep
+    // the copy whenever this hop spilled something.
+    if (residual > 0.0f || npSpill > 0)
         for (int j = 0; j < np; ++j) pkAmpMeas[static_cast<size_t> (j)] = pkAmpRaw[static_cast<size_t> (j)];
     applySpectralGate (ch, P, np, ePart, p);
     envelopeLock (ch, center, np, p);
@@ -159,6 +161,10 @@ void SpectralEngine::restorePeaks (Channel& ch)
 int SpectralEngine::pickPeaks()
 {
     const float* P = m2.data();
+
+    // (task 56) Nothing is spilled until this hop's step 3 decides to drop a peak.
+    npSpill = 0;
+    spillEnergy = 0.0f;
 
     // ---- 1. local maxima above the gate
     // (task 14 run 2) The scan is 8 bins wide with AVX2. The comparisons are the same IEEE
@@ -234,29 +240,134 @@ int SpectralEngine::pickPeaks()
         }
     }
 
-    // ---- 3. keep the strongest `bankSize` (stays sorted by frequency)
+    // ---- 3. keep `bankSize` (stays sorted by frequency)
     if (np > bankSize)
-    {
-        std::copy (pkScore.begin(), pkScore.begin() + np, scoreTmp.begin());
-        std::nth_element (scoreTmp.begin(), scoreTmp.begin() + (bankSize - 1), scoreTmp.begin() + np,
-                          std::greater<float>());
-        const float thr = scoreTmp[static_cast<size_t> (bankSize - 1)];
-
-        int w = 0;
-        for (int j = 0; j < np && w < bankSize; ++j)
-        {
-            if (pkScore[static_cast<size_t> (j)] >= thr)
-            {
-                pkBin[static_cast<size_t> (w)] = pkBin[static_cast<size_t> (j)];
-                pkMag[static_cast<size_t> (w)] = pkMag[static_cast<size_t> (j)];
-                pkScore[static_cast<size_t> (w)] = pkScore[static_cast<size_t> (j)];
-                ++w;
-            }
-        }
-        np = w;
-    }
+        np = selectBankPeaks (np);
 
     return np;
+}
+
+// Step 3 (task 56): the bank cap is a SPECTRAL DISTRIBUTION, not a global ranking.
+//
+// A large FFT resolves far more local maxima than the bank has slots: at 48 kHz / N = 16384
+// the amen break finds ~1800 peaks per hop for 512 slots, and the global `magnitude *
+// selTilt` ranking keeps the low/mid bands and empties the top (selTilt's 3x boost is only
+// ~9.5 dB, far less than the 1/f programme tilt). The wet then reads as spectrally cut.
+//
+// So the peaks are split into OCTAVE bands (quotaBandOf, built on the same contiguous bin
+// ranges the detector scans):
+//   * every non-empty band first keeps an EQUAL share of the bank (bankSize / nBands), so a
+//     sparse bass octave is not outvoted by a dense cymbal octave;
+//   * the remainder goes, one slot at a time, to the band with the largest RELATIVE deficit
+//     (found - kept) / (kept + 1), so the dense top bands (which hold most of the extra
+//     resolution) get the extra slots;
+//   * within a band the strongest peaks by the existing score (magnitude * selTilt) are kept.
+// The peaks that do not fit are measured exactly like the kept ones (refineMeasuredPeak) and
+// stored in the spill arrays; updateNoise() re-synthesises their measured energy in the
+// residual layer, so a hard bank cap no longer loses the band. Their measured model energy
+// is accumulated in spillEnergy, which the step-5 compensation subtracts from the sines'
+// target (the layer supplies that share instead of a global boost).
+//
+// A hop that fits the bank never reaches here: the default material (Auto 2048) is
+// bit-identical, and residual 0 with nothing dropped stays an exact no-op.
+int SpectralEngine::selectBankPeaks (int np)
+{
+    const int nB = std::min (nQuotaBands, kQuotaBands);
+    for (int b = 0; b < nB; ++b) quotaQuota[static_cast<size_t> (b)] = 0;
+
+    // ---- band ranges: the peak list is ascending in bin, so each band is a contiguous run
+    int bandFirst[kQuotaBands], bandN[kQuotaBands];
+    for (int b = 0; b < nB; ++b) { bandFirst[b] = -1; bandN[b] = 0; }
+    for (int j = 0; j < np; ++j)
+    {
+        const int b = std::min (static_cast<int> (quotaBandOf[static_cast<size_t> (pkBin[static_cast<size_t> (j)])]), nB - 1);
+        if (bandFirst[b] < 0) bandFirst[b] = j;
+        ++bandN[b];
+    }
+    int active = 0;
+    for (int b = 0; b < nB; ++b) if (bandN[b] > 0) ++active;
+    if (active == 0) return np;   // cannot happen (np > bankSize >= 2), defensive
+
+    // ---- quota: equal share per non-empty band, then the remainder by relative deficit
+    // The equal share is exact (bankSize / nBands) and `share == 0` for a very small bank, so
+    // pass 1 can never exceed the bank (some bands stay empty there; the deficit loop below
+    // then hands out the few slots to the most crowded bands). The loop stops at bankSize, so
+    // np <= bankSize holds for any user bank.
+    const int share = bankSize / active;
+    int assigned = 0;
+    for (int b = 0; b < nB; ++b)
+    {
+        if (bandN[b] == 0) continue;
+        quotaQuota[static_cast<size_t> (b)] = std::min (bandN[b], share);
+        assigned += quotaQuota[static_cast<size_t> (b)];
+    }
+    while (assigned < bankSize)
+    {
+        int best = -1;
+        float bestDef = 0.0f;
+        for (int b = 0; b < nB; ++b)
+        {
+            const int q = quotaQuota[static_cast<size_t> (b)];
+            if (q >= bandN[b]) continue;
+            const float def = static_cast<float> (bandN[b] - q) / static_cast<float> (q + 1);
+            if (def > bestDef) { bestDef = def; best = b; }
+        }
+        if (best < 0) break;   // every peak already fits (np <= bankSize)
+        ++quotaQuota[static_cast<size_t> (best)];
+        ++assigned;
+    }
+
+    // ---- per band: keep the strongest `quota` by score, mark the rest for the spill
+    for (int b = 0; b < nB; ++b)
+    {
+        const int lo = bandFirst[b];
+        const int nb = bandN[b];
+        if (lo < 0 || nb == 0) continue;
+        const int keep = std::min (quotaQuota[static_cast<size_t> (b)], nb);
+        float thr = -1.0f;
+        if (keep < nb && keep > 0)
+        {
+            // scoreTmp is free here (detection finished); copy the band's scores and find the
+            // keep-th strongest. Ties are capped by `taken` below, so exactly `keep` survive.
+            std::copy (pkScore.begin() + lo, pkScore.begin() + lo + nb, scoreTmp.begin());
+            std::nth_element (scoreTmp.begin(), scoreTmp.begin() + (keep - 1), scoreTmp.begin() + nb,
+                              std::greater<float>());
+            thr = scoreTmp[static_cast<size_t> (keep - 1)];
+        }
+        int taken = 0;
+        for (int j = lo; j < lo + nb; ++j)
+        {
+            const bool keepIt = (keep >= nb) || (taken < keep && pkScore[static_cast<size_t> (j)] >= thr);
+            pkKeep[static_cast<size_t> (j)] = keepIt ? 1 : 0;
+            if (keepIt) ++taken;
+        }
+    }
+
+    // ---- compact the kept peaks in frequency order; measure the dropped ones for the spill
+    int w = 0;
+    for (int j = 0; j < np; ++j)
+    {
+        const size_t sj = static_cast<size_t> (j);
+        if (pkKeep[sj])
+        {
+            const size_t d = static_cast<size_t> (w++);
+            pkBin[d] = pkBin[sj];
+            pkMag[d] = pkMag[sj];
+            pkScore[d] = pkScore[sj];
+            continue;
+        }
+        if (npSpill >= static_cast<int> (spillFreq.size())) continue;   // defensive (size == maxPk)
+
+        float freq, amp, cr, ci;
+        refineMeasuredPeak (m2.data(), re.data(), im.data(), pkBin[sj], pkMag[sj], freq, amp, cr, ci);
+        const size_t d = static_cast<size_t> (npSpill++);
+        spillFreq[d] = freq;
+        spillAmp[d] = amp;
+        spillCr[d] = cr;
+        spillCi[d] = ci;
+        spillEnergy += 0.5f * amp * amp;
+    }
+    return w;
 }
 
 // Step 6b (task 03): clone ("ghost") peaks. For each live partial j with cloneAmount > 0,

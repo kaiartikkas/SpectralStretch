@@ -5784,6 +5784,100 @@ int main (int argc, char* argv[])
                  (juce::Time::getMillisecondCounterHiRes() - snapshotStartMs) / 1000.0,
                  writeDocs ? "30 s full" : "6 s advisory");
 
+    // ---- (task 56) the spectrograph keeps its high-band lines at the large FFT sizes --------
+    // The user's report after 0.2: raising the FFT size on the amen break cut the top of the
+    // spectrograph image. The engine's bank cap used to keep only the globally strongest
+    // partials, so on a dense break the top octaves of the drawn trace emptied out (the
+    // 10-20 kHz octave held 123 lines/hop at 2048 and 2.3 at 32768). The stored display
+    // columns are read directly (getHistoryLineCount/getHistoryHz) and the trail image is
+    // scanned above the 2/5/10 kHz rows, so this gates the DRAWN trace, not a synthetic column.
+    {
+        restoreDefaults();
+        setSpeedTo (1);
+        editor->setSize (1120, 640);
+        const int fftChoice[3] = { 1, 5, 6 };      // 2048 / 16384 / 32768
+        const int fftValue[3]  = { 2048, 16384, 32768 };
+        long lines2k[3] = { 0, 0, 0 }, lines10k[3] = { 0, 0, 0 }, linesAll[3] = { 0, 0, 0 };
+        int  maxLines[3] = { 0, 0, 0 }, rows2k[3] = { 0, 0, 0 }, rows5k[3] = { 0, 0, 0 },
+             rows10k[3] = { 0, 0, 0 };
+        for (int k = 0; k < 3; ++k)
+        {
+            restoreDefaults();
+            setValue ("fftSize", (float) fftChoice[k]);
+            proc.prepareToPlay (kTestSampleRate, kTestBlock);
+            spec->clearTrail();
+            spec->setBulkFeed (true);
+            amenPos = 0;
+            for (int t = 0; t < 300; ++t)   // 300 display ticks (5 s at 60 Hz), 800 samples each
+            {
+                feedAmenTick();
+                spec->onDisplayTick();
+            }
+            spec->setBulkFeed (false);
+            spec->repaintTrail();
+
+            for (int back = 0; back < spec->getHistorySize(); ++back)
+            {
+                const int nl = spec->getHistoryLineCount (back);
+                maxLines[k] = juce::jmax (maxLines[k], nl);
+                linesAll[k] += nl;
+                for (int i = 0; i < nl; ++i)
+                {
+                    const float hz = spec->getHistoryHz (back, i);
+                    if (hz > 2000.0f)  ++lines2k[k];
+                    if (hz > 10000.0f) ++lines10k[k];
+                }
+            }
+
+            // distinct lit pixel rows in the newest 60 columns, per high-band range
+            const int row2k = spec->rowForHz (2000.0);
+            const int row5k = spec->rowForHz (5000.0);
+            const int row10k = spec->rowForHz (10000.0);
+            const auto& img = spec->getTrailImage();
+            const int w = img.getWidth(), h = img.getHeight();
+            std::vector<uint8_t> litRow (static_cast<size_t> (juce::jmax (h, 1)), 0);
+            const juce::Colour bg (0xff0a0710);
+            for (int x = juce::jmax (0, w - 60); x < w; ++x)
+                for (int y = 0; y < juce::jmin (row2k, h); ++y)
+                    if (maxChannelDifference (img.getPixelAt (x, y), bg) > 2)
+                        litRow[static_cast<size_t> (y)] = 1;
+            for (int y = 0; y < h; ++y)
+            {
+                if (! litRow[static_cast<size_t> (y)]) continue;
+                ++rows2k[k];
+                if (y < row5k)  ++rows5k[k];
+                if (y < row10k) ++rows10k[k];
+            }
+
+            std::printf ("info : task56 N=%-5d lines > 2k %ld (%.1f %% of %ld) > 10k %ld | "
+                         "lit rows above 2k %d, 5k %d, 10k %d | max lines/column %d\n",
+                         fftValue[k], lines2k[k],
+                         100.0 * (double) lines2k[k] / (double) juce::jmax<long> (linesAll[k], 1),
+                         linesAll[k], lines10k[k], rows2k[k], rows5k[k], rows10k[k], maxLines[k]);
+        }
+
+        // Comparable, not a collapse: the large sizes must keep at least 90 % of the 2048
+        // render's lit rows above 2 kHz and 80 % above 10 kHz (the octave the cap emptied),
+        // and no column may hold more partials than the two channels' banks.
+        for (int k = 1; k < 3; ++k)
+        {
+            check (rows2k[k] * 100 >= rows2k[0] * 90,
+                   "task56: the drawn high band at N=" + juce::String (fftValue[k])
+                       + " keeps " + juce::String (rows2k[k]) + " lit rows above 2 kHz vs "
+                       + juce::String (rows2k[0]) + " at 2048");
+            check (rows10k[k] * 100 >= rows10k[0] * 80,
+                   "task56: the drawn top octave at N=" + juce::String (fftValue[k])
+                       + " keeps " + juce::String (rows10k[k]) + " lit rows above 10 kHz vs "
+                       + juce::String (rows10k[0]) + " at 2048 ("
+                       + juce::String (lines10k[k]) + " stored lines > 10 kHz)");
+            check (maxLines[k] <= 2 * 512,
+                   "task56: N=" + juce::String (fftValue[k]) + " never draws more than the two"
+                       " channels' banks per column (" + juce::String (maxLines[k]) + ")");
+        }
+        restoreDefaults();
+        setSpeedTo (1);
+    }
+
     // Extra snapshots (task 28): a continuous vibrato trace, a 0 dB (white)
     // tone, and a non-zero frequency bias. The scroll-speed control is visible
     // in the strip header of every snapshot.

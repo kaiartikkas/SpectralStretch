@@ -607,6 +607,34 @@ namespace
         return s;
     }
 
+    // Spectral centroid (Hz) of a signal: amplitude-weighted mean frequency over Hann-windowed
+    // frames. Informational diagnostic for the task-56 large-FFT bank-cap section.
+    double spectralCentroid (const Audio& a, double fs)
+    {
+        const int order = 12, N = 1 << order, M = N / 2;
+        const double binHz = fs / N;
+        ss::RealFFT fft; fft.init (order);
+        std::vector<float> win (static_cast<size_t> (N)), fr (static_cast<size_t> (N)),
+                           re (static_cast<size_t> (M + 1)), im (static_cast<size_t> (M + 1));
+        for (int i = 0; i < N; ++i)
+            win[static_cast<size_t> (i)] = 0.5f - 0.5f * static_cast<float> (std::cos (2.0 * kPi * i / (N - 1)));
+        double mag = 0.0, num = 0.0;
+        for (size_t s = 0; s + static_cast<size_t> (N) <= a.l.size(); s += static_cast<size_t> (N / 2))
+        {
+            for (int i = 0; i < N; ++i)
+                fr[static_cast<size_t> (i)] = a.l[s + static_cast<size_t> (i)] * win[static_cast<size_t> (i)];
+            fft.forward (fr.data(), re.data(), im.data());
+            for (int k = 1; k <= M; ++k)
+            {
+                const double m = std::sqrt (static_cast<double> (re[static_cast<size_t> (k)]) * re[static_cast<size_t> (k)]
+                                          + static_cast<double> (im[static_cast<size_t> (k)]) * im[static_cast<size_t> (k)]);
+                mag += m;
+                num += m * static_cast<double> (k) * binHz;
+            }
+        }
+        return num / std::max (mag, 1.0e-30);
+    }
+
     // ---- per-band error diagnostic -------------------------------------------------------
     // Welch-style SNR in five bands (band-limited dry energy / band-limited wet-vs-dry error).
     // Informational: it tells an agent WHICH part of the spectrum the model is missing.
@@ -4673,6 +4701,147 @@ int main (int argc, char** argv)
                                100.0 * secsUp / segSecs, 100.0 * secsDn / segSecs);
                 check (secsZero <= secsOff * 1.10 + 0.02,
                        "task 17: no measurable CPU cost when Blur is 0", buf);
+            }
+        }
+    }
+
+    // ---- 7b. large-FFT bank cap: high-band retention (task 56) ----------------------------
+    // A larger FFT resolves far more partials than the 512-slot bank can hold (at 48 kHz /
+    // N = 16384 the amen break finds ~1800 peaks per hop). The old global "keep the strongest
+    // bankSize" cap kept the low/mid programme and emptied the top octaves: the wet's total
+    // energy was preserved (the step-5 compensation re-boosted the kept sines) but its 2-10 kHz
+    // band and its spectral centroid followed, and the spectrograph showed a spectral cutoff.
+    // The cap is now a per-octave distribution plus a residual-layer spill, so the same 1 s of
+    // amen must keep its high band at every size. The longer window's own transient softening
+    // is separate: it shows up in the SNR column, not in this gate.
+    std::printf ("\n== 7b. large-FFT bank cap: high-band retention (task 56) ==\n");
+    {
+        Audio amen;
+        const std::string wav = std::string (TEST_DATA_DIR) + "/prog-amen-8a.wav";
+        if (!readWav (wav, amen) || amen.l.size() < static_cast<size_t> (amen.fs * 2.0))
+        {
+            check (false, "task 56: amen sample readable", "(could not read prog-amen-8a.wav)");
+        }
+        else
+        {
+            const size_t a0 = static_cast<size_t> (amen.fs * 1.0);
+            const size_t n1 = static_cast<size_t> (amen.fs * 1.0);
+            Audio seg; seg.fs = amen.fs;
+            seg.l.assign (amen.l.begin() + static_cast<long> (a0), amen.l.begin() + static_cast<long> (a0 + n1));
+            seg.r.assign (amen.r.begin() + static_cast<long> (a0), amen.r.begin() + static_cast<long> (a0 + n1));
+
+            Audio dryM; dryM.fs = seg.fs; dryM.l.resize (n1);
+            for (size_t i = 0; i < n1; ++i) dryM.l[i] = 0.5f * (seg.l[i] + seg.r[i]);
+
+            struct cfg56 { int n; int bank; };
+            const cfg56 cfgs56[] = { {2048, 512}, {8192, 512}, {16384, 512}, {32768, 512},
+                                     {2048, 64},  {16384, 64} };
+            const int n56 = static_cast<int> (sizeof (cfgs56) / sizeof (cfgs56[0]));
+            std::vector<Job> jobs56;
+            for (const auto& c : cfgs56)
+            {
+                Settings s; s.fftSize = c.n; s.bank = c.bank;
+                Job j; j.in = &seg; j.s = s; j.force = true;   // fresh: the CPU column is this run
+                jobs56.push_back (j);
+            }
+            runJobs (jobs56);
+
+            const double dryHf = bandPowerDb (dryM, seg.fs, 2000.0, 10000.0);
+            const double dryCentroid = spectralCentroid (dryM, seg.fs);
+            double hf56[6], cen56[6], snr56[6], lev56[6], ms56[6];
+            for (int i = 0; i < n56; ++i)
+            {
+                const Audio& w = g_entries[jobs56[static_cast<size_t> (i)].slot].wet;
+                compare (seg, w, snr56[i], lev56[i], static_cast<size_t> (seg.fs * 0.3));
+                Audio wm; wm.fs = seg.fs; wm.l.resize (n1);
+                for (size_t q = 0; q < n1; ++q) wm.l[q] = 0.5f * (w.l[q] + w.r[q]);
+                hf56[i] = bandPowerDb (wm, seg.fs, 2000.0, 10000.0);
+                cen56[i] = spectralCentroid (wm, seg.fs);
+                ms56[i] = 1000.0 * g_entries[jobs56[static_cast<size_t> (i)].slot].secs
+                        / (static_cast<double> (n1) / seg.fs);
+            }
+
+            std::printf ("  %-6s %-5s %9s %9s %10s %9s %8s %8s\n",
+                         "N", "bank", "2-10k dB", "re dry", "centroid", "shift", "SNR", "ms/s");
+            for (int i = 0; i < n56; ++i)
+            {
+                if (i == 4) std::printf ("  (a lowered bank takes the same path:)\n");
+                std::printf ("  %-6d %-5d %9.2f %+9.2f %10.0f %+8.1f%% %8.1f %8.1f\n",
+                             cfgs56[i].n, cfgs56[i].bank, hf56[i], hf56[i] - dryHf, cen56[i],
+                             100.0 * (cen56[i] / dryCentroid - 1.0), snr56[i], ms56[i]);
+            }
+
+            // (1) the wet's 2-10 kHz band stays within 1.5 dB of the N = 2048 render
+            for (int i = 1; i <= 3; ++i)
+            {
+                char b56[300];
+                std::snprintf (b56, sizeof b56,
+                               "(2-10k: N=2048 %.2f dB, N=%d %.2f dB, delta %+.2f dB; dry %.2f dB)",
+                               hf56[0], cfgs56[i].n, hf56[i], hf56[i] - hf56[0], dryHf);
+                check (std::fabs (hf56[i] - hf56[0]) <= 1.5,
+                       ("task 56: the high band at N=" + std::to_string (cfgs56[i].n)
+                        + " is within 1.5 dB of the 2048 render").c_str(), b56);
+            }
+            // (2) the spectral centroid stays within 10 % of the dry centroid
+            for (int i = 1; i <= 3; ++i)
+            {
+                char b56[300];
+                std::snprintf (b56, sizeof b56,
+                               "(centroid: dry %.0f Hz, N=2048 %.0f Hz (%+.1f%%), N=%d %.0f Hz (%+.1f%%))",
+                               dryCentroid, cen56[0], 100.0 * (cen56[0] / dryCentroid - 1.0),
+                               cfgs56[i].n, cen56[i], 100.0 * (cen56[i] / dryCentroid - 1.0));
+                check (std::fabs (cen56[i] / dryCentroid - 1.0) < 0.10,
+                       ("task 56: the spectral centroid at N=" + std::to_string (cfgs56[i].n)
+                        + " shifts by less than 10 %").c_str(), b56);
+            }
+            // (3) the peak count never exceeds the bank, probed once per hop at the largest size
+            {
+                ss::SpectralEngine e;
+                e.prepare (seg.fs, 2, 32768);
+                e.setBankSize (512);
+                ss::Params p;
+                const size_t lat = static_cast<size_t> (e.getLatencySamples());
+                const size_t hopProbe = static_cast<size_t> (std::max (1, e.getHopSize()));
+                int worst = 0, hops = 0;
+                long hiTotal = 0, liveTotal = 0;
+                for (size_t i = 0; i < n1 + lat; ++i)
+                {
+                    const float fr[2] = { i < n1 ? seg.l[i] : 0.0f, i < n1 ? seg.r[i] : 0.0f };
+                    e.writeFrame (fr);
+                    if (i == 0) e.resetSynth();
+                    float w[2] = { 0.0f, 0.0f };
+                    e.renderSample (p, w);
+                    if (i % hopProbe == 0)
+                    {
+                        const ss::SpectrumView v = e.takeSpectrumView();
+                        for (const auto& cv : v.channels)
+                        {
+                            worst = std::max (worst, static_cast<int> (cv.partials.size()));
+                            liveTotal += static_cast<long> (cv.partials.size());
+                            for (const auto& pi : cv.partials)
+                                if (pi.renderFreq > 10000.0f) ++hiTotal;
+                        }
+                        ++hops;
+                    }
+                }
+                char b56[300];
+                std::snprintf (b56, sizeof b56,
+                               "(worst live partial count %d over %d probed hops, bank 512; %.1f live "
+                               "partials/hop, %.1f above 10 kHz)",
+                               worst, hops, (double) liveTotal / std::max (hops, 1),
+                               (double) hiTotal / std::max (hops, 1));
+                check (hops > 20 && worst <= 512, "task 56: the peak count never exceeds bankSize", b56);
+            }
+            // (4) a lowered bank takes the same path: the band is kept, not cut
+            {
+                char b56[300];
+                std::snprintf (b56, sizeof b56,
+                               "(bank 64: 2-10k N=2048 %.2f dB -> N=16384 %.2f dB (%+.2f dB); centroid %+.1f%%)",
+                               hf56[4], hf56[5], hf56[5] - hf56[4],
+                               100.0 * (cen56[5] / dryCentroid - 1.0));
+                check (std::fabs (hf56[5] - hf56[4]) <= 1.5
+                         && std::fabs (cen56[5] / dryCentroid - 1.0) < 0.10,
+                       "task 56: a user-lowered bank still keeps the band at a large FFT", b56);
             }
         }
     }
