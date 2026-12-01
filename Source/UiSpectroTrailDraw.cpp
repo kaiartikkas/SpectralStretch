@@ -122,7 +122,7 @@ void UiSpectrograph::drawColumn (juce::Graphics& g, int x, int width, int height
             // sine"). The connector now follows the level: 0.45 at low levels, 0.65 at
             // full level, so a 0 dB trace is a continuous, clearly visible line while the
             // 2-px core stays the brightest part.
-            auto connectorAlpha = [] (float levelT)
+            auto connectorAlpha = [kConnectorAlpha] (float levelT)
             {
                 return kConnectorAlpha + 0.20f * juce::jlimit (0.0f, 1.0f, levelT);
             };

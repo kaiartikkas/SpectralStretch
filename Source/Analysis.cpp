@@ -182,10 +182,12 @@ void SpectralEngine::buildMeasuredResidual (Channel& ch, int np, double center, 
     // ---- subtract the partials the bank emits (measured freq / amplitude / phase)
     const float advSamples = static_cast<float> (nCenter - center);
     const bool cloneOn = p.cloneAmount > 0.0f;
+    const bool blurOn = p.blurAmount > 0.0f;
+    const bool anyGhost = cloneOn || blurOn;
     for (int j = 0; j < np; ++j)
     {
         if (pkSlot[static_cast<size_t> (j)] < 0) continue;                // not emitted by the bank
-        if (cloneOn && pkGhost[static_cast<size_t> (j)] != 0) continue;   // ghost: not in the input
+        if (anyGhost && pkGhost[static_cast<size_t> (j)] != 0) continue;   // ghost: not in the input
         // The residual is "what the analysis model does not capture": the measured amplitude
         // (pkAmpMeas: pre-gate and unshaped). The step-5 comp, the envelope lock and the
         // artistic controls are NOT in the model, so they stay deltas on top of the
@@ -288,7 +290,9 @@ void SpectralEngine::buildMeasuredResidual (Channel& ch, int np, double center, 
         for (int j = 0; j < np; ++j)
         {
             if (pkSlot[static_cast<size_t> (j)] < 0) continue;                 // not emitted
-            if (cloneOnN && pkGhost[static_cast<size_t> (j)] != 0) continue;   // not in the input
+            // (task 52) Only CLONE ghosts are extra energy (not in the input). Blur ghosts are
+            // part of the source's redistributed power, so they ARE in eModel.
+            if (cloneOnN && pkGhost[static_cast<size_t> (j)] == 1) continue;
             const int eb = pkBand[static_cast<size_t> (j)];
             const double a = static_cast<double> (pkAmp[static_cast<size_t> (j)])
                              * (eb >= 0 ? envGain[static_cast<size_t> (eb)] : 1.0f);

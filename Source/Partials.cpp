@@ -11,6 +11,7 @@
 //   4p  leakageCorrect()       Leakage.cpp (task 13: pass 1b, joint leakage-corrected re-estimation)
 //   5   applySpectralGate()    Shaping.cpp (spectral gate target + energy compensation)
 //   6   envelopeLock()         Shaping.cpp (short-window energy lock)
+//   6a  appendBlurGhosts()     Blur.cpp (task 52: blur-diffusion ghost cloud, stereo-mastered)
 //   6b  appendClonePeaks()     Partials.cpp (task 03: clone ghost peaks, slot-budgeted)
 //   7   trackPartials()        Partials.cpp
 //   7b  coupleStereoFrequencies() Partials.cpp (task 16: common L/R frequency per matched pair)
@@ -28,6 +29,7 @@
 #include "SpectralEngine.h"
 
 #include <cmath>
+#include <cstdio>
 
 #if defined(_MSC_VER)
  #include <intrin.h>   // (task 25) _BitScanForward for the portable countTrailingZeros()
@@ -93,10 +95,14 @@ void SpectralEngine::analyseFrame (Channel& ch, double center, const Params& p, 
         for (int j = 0; j < np; ++j) pkAmpMeas[static_cast<size_t> (j)] = pkAmpRaw[static_cast<size_t> (j)];
     applySpectralGate (ch, P, np, ePart, p);
     envelopeLock (ch, center, np, p);
-    // (task 03) step 6b: insert the clone ("ghost") peaks. Deliberately AFTER step 6 so the
-    // envelope lock (and the originals' amplitude targets, which come from it) see only the
-    // measured partials: cloning adds energy on top and never steals level from them.
-    // cloneAmount == 0 returns np unchanged (no ghost spawn: the exact no-op path).
+    // (task 52) step 6a: the blur-diffusion cloud, then (task 03) step 6b: the clone ghosts.
+    // Deliberately AFTER step 6 so the envelope lock (and the originals' amplitude targets,
+    // which come from it) see only the measured partials. Blur runs first because its cloud
+    // must stay inside the bank and clones take what is left; both are exact no-ops at their
+    // default amounts. Channel 0 is the master for the blur cloud (the other channel adopts
+    // its ghost frequencies/phases), which keeps the diffusion stereo-coherent.
+    const bool blurMaster = (nCh < 2) || (&ch == chan[0].get());
+    np = appendBlurGhosts (np, p, blurMaster);
     np = appendClonePeaks (np, p);
     trackPartials (ch, np, p);
     ch.npPeaks = np;
@@ -244,6 +250,11 @@ int SpectralEngine::pickPeaks()
     if (np > bankSize)
         np = selectBankPeaks (np);
 
+    // (task 52) A fresh peak list means every kept peak is a MEASURED partial: clear the ghost
+    // markers left by the previous hop here, before appendLowPeak/appendClosePairs read them.
+    // The ghost spawners (step 6a/6b) rewrite the markers for the peaks they emit.
+    for (int j = 0; j < np; ++j) pkGhost[static_cast<size_t> (j)] = 0;
+
     return np;
 }
 
@@ -370,7 +381,6 @@ int SpectralEngine::selectBankPeaks (int np)
     return w;
 }
 
-// Step 6b (task 03): clone ("ghost") peaks. For each live partial j with cloneAmount > 0,
 // append one ghost at f_j * 2^(cloneShift/12), amplitude pkAmp[j] * cloneAmount, inheriting
 // the source's measured phase and coarse envelope band. The ghosts are merged into the peak
 // list in ascending frequency, so steps 7/8 treat them exactly like measured partials for
@@ -398,9 +408,13 @@ int SpectralEngine::appendClonePeaks (int np, const Params& p)
     const float fMax = static_cast<float> (kHi) * binHz;
 
     // ---- candidate sources (valid shifted frequency, audible)
+    // (task 52) When the blur cloud is on, only the measured peaks may be cloned: the cloud is
+    // already a synthesised copy, and copying it again would square the ghost count.
+    const bool blurOn = p.blurAmount > 0.0f;
     int ncand = 0;
     for (int j = 0; j < np; ++j)
     {
+        if (blurOn && pkGhost[static_cast<size_t> (j)] != 0) continue;
         const float f = pkFreq[static_cast<size_t> (j)] * ratio;
         if (f >= fMin && f <= fMax && pkAmp[static_cast<size_t> (j)] > 0.0f)
             cloneSrc[static_cast<size_t> (ncand++)] = j;
@@ -430,8 +444,11 @@ int SpectralEngine::appendClonePeaks (int np, const Params& p)
     int a = 0, b = 0, w = 0;
     auto emitOriginal = [&] (int j) {
         const size_t si = static_cast<size_t> (j), di = static_cast<size_t> (w++);
+        // (task 52) With the blur cloud active, carry its ghost marker through this merge;
+        // with blur off every current peak is measured (any flag is stale from an older hop).
+        const uint8_t origGhost = blurOn ? pkGhost[si] : static_cast<uint8_t> (0);
         mergePeaks[di] = MergePeak { pkFreq[si], pkAmp[si], pkCr[si], pkCi[si],
-                                     pkAmpMeas[si], pkGateTarget[si], pkBin[si], pkBand[si], 0,
+                                     pkAmpMeas[si], pkGateTarget[si], pkBin[si], pkBand[si], origGhost,
                                      pkLow[si] };
     };
     auto emitGhost = [&] (int j) {
@@ -468,6 +485,9 @@ int SpectralEngine::appendClonePeaks (int np, const Params& p)
         pkLow[si] = m.low;
         pkAmpMeas[si] = m.ampMeas;
         pkGateTarget[si] = m.gate;
+        pkGhostQr[si] = m.gqr;
+        pkGhostQi[si] = m.gqi;
+        pkGhostQOk[si] = m.gqOk;
     }
     return w;
 }
@@ -481,18 +501,20 @@ void SpectralEngine::trackPartials (Channel& ch, int np, const Params& p)
     uint8_t* alive = ch.alive.data();
     uint8_t* matched = ch.matched.data();
 
-    // (task 03) pkGhost is only rewritten by appendClonePeaks when cloning is on; at
-    // cloneAmount 0 every peak is a measured partial (the guard also keeps the default path
-    // independent of any stale flags from an earlier cloning hop).
+    // (task 03) pkGhost is only rewritten by appendBlurGhosts/appendClonePeaks when one of
+    // them is on; with both off every peak is a measured partial (the guard also keeps the
+    // default path independent of any stale flags from an earlier ghost hop).
     const bool cloneOn = p.cloneAmount > 0.0f;
-    auto isGhost = [&] (int j) { return cloneOn && pkGhost[static_cast<size_t> (j)] != 0; };
+    const bool blurOn  = p.blurAmount > 0.0f;   // (task 52)
+    const bool anyGhost = cloneOn || blurOn;
+    auto isGhost = [&] (int j) { return anyGhost && pkGhost[static_cast<size_t> (j)] != 0; };
 
     // slots beyond the (possibly reduced) bank size die
     int oc = 0;
     for (int i = 0; i < ch.orderCount; ++i)
     {
         const int s = ch.order[static_cast<size_t> (i)];
-        if (s >= bankSize) alive[s] = 0;
+        if (s >= bankSize) { alive[s] = 0; ch.slotGhost[static_cast<size_t> (s)] = 0; }
         else ch.order[static_cast<size_t> (oc++)] = s;
     }
     ch.orderCount = oc;
@@ -500,9 +522,9 @@ void SpectralEngine::trackPartials (Channel& ch, int np, const Params& p)
 
     // (task 03) A clone that lands exactly on an existing harmonic puts two peaks at
     // (nearly) the same frequency; their order can flip between hops. Keep the original
-    // matcher untouched at cloneAmount 0 (bit-identical no-op path) and use the
-    // duplicate-tolerant walk only while cloning is on.
-    const bool cloneMatch = p.cloneAmount > 0.0f;
+    // matcher untouched at the default (bit-identical no-op path) and use the
+    // duplicate-tolerant walk only while a ghost feature is on.
+    const bool cloneMatch = anyGhost;
 
     int tp = 0;
     for (int j = 0; j < np; ++j)
@@ -555,7 +577,7 @@ void SpectralEngine::trackPartials (Channel& ch, int np, const Params& p)
     for (int i = 0; i < oc; ++i)
     {
         const int s = ch.order[static_cast<size_t> (i)];
-        if (!matched[s]) alive[s] = 0;
+        if (!matched[s]) { alive[s] = 0; ch.slotGhost[static_cast<size_t> (s)] = 0; }
     }
 
     // births take free (silent) slots. (task 03) Measured partials birth FIRST, then the
@@ -843,7 +865,6 @@ void SpectralEngine::lockStereoImage (Channel& ref, Channel& dst, const Params&)
     }
 }
 
-// Step 8: rotors / amplitude ramps for every kept peak.
 void SpectralEngine::updateRotors (Channel& ch, int np, const Params& p)
 {
     auto& bank = ch.bank;
@@ -870,6 +891,8 @@ void SpectralEngine::updateRotors (Channel& ch, int np, const Params& p)
     // The != 0.0f tests are intentional: pitchSemis/refractor are host-supplied APVTS
     // values where exactly 0.0 means "feature off / no-op" — not float-math results.
     const bool cloneOn = p.cloneAmount > 0.0f;   // (task 03)
+    const bool blurOn  = p.blurAmount > 0.0f;     // (task 52)
+    const bool anyGhost = cloneOn || blurOn;
 #if defined(__GNUC__)
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wfloat-equal"
@@ -936,9 +959,9 @@ void SpectralEngine::updateRotors (Channel& ch, int np, const Params& p)
         }
 
         // (task 03) A ghost peak has no measured phase of its own (it is a synthesised
-        // copy), so its rotor free-runs at the shifted frequency: the phase lock is disabled
-        // below. Without this the lock would pull the clone back onto its source's phase/freq.
-        const bool ghost = cloneOn && pkGhost[sj] != 0;
+        // copy), so its rotor free-runs at its own frequency: the phase lock is disabled
+        // below. (task 52) This applies to blur-diffusion ghosts too, hence anyGhost.
+        const bool ghost = anyGhost && pkGhost[sj] != 0;
 
         const float f = pkFreq[sj];
         float fEff = f;
@@ -950,7 +973,7 @@ void SpectralEngine::updateRotors (Channel& ch, int np, const Params& p)
             // (task 03) ghost clones add their seeded spread detune here (mirrored per
             // channel by ch.cloneSign); originals keep the exact same operand.
             float semis = p.pitchSemis + detune[static_cast<size_t> (s)] * p.refractor * 36.0f;
-            if (ghost && p.cloneSpread > 0.0f)
+            if (pkGhost[sj] == 1 && p.cloneSpread > 0.0f)
                 semis += detune[static_cast<size_t> (s)] * p.cloneSpread * kCloneMaxDetuneSt * ch.cloneSign;
             fEff *= std::exp2 (semis * (1.0f / 12.0f));
         }
@@ -1032,8 +1055,11 @@ void SpectralEngine::updateRotors (Channel& ch, int np, const Params& p)
             fAvgC = fEffC;
             cyc = static_cast<double> (fEffC) * hop;
         }
-        else if (p.pitchGlide == PitchGlide::hold)
+        else if (p.pitchGlide == PitchGlide::hold || ghost)
         {
+            // (task 52) A blur/clone ghost always takes the constant per-hop increment: its
+            // phase is re-anchored to the source every hop, so a ramped sub-block increment
+            // would fight that anchor. (The default hold path is unchanged.)
             fAvgC = born ? fEffC : 0.5f * (prev + fEffC);
             cyc = static_cast<double> (fAvgC) * hop;
         }
@@ -1213,8 +1239,13 @@ void SpectralEngine::updateRotors (Channel& ch, int np, const Params& p)
         const int s = pkSlot[sj];
         if (s < 0) continue;
 
-        const bool ghost = cloneOn && pkGhost[sj] != 0;
+        const bool ghost = anyGhost && pkGhost[sj] != 0;
         const bool born = pkBorn[sj] != 0;
+        // (task 52) Display metadata for takeSpectrumView (never read by the audio path).
+        ch.slotGhost[static_cast<size_t> (s)] = ghost ? pkGhost[sj] : static_cast<uint8_t> (0);
+        ch.ghostQr[static_cast<size_t> (s)] = pkGhostQr[sj];
+        ch.ghostQi[static_cast<size_t> (s)] = pkGhostQi[sj];
+        ch.ghostQOk[static_cast<size_t> (s)] = pkGhostQOk[sj];
 
         // (task 11) Reverse playback: the conjugated rotor sin values were applied to the
         // batches in pass B, so the phase lock and the born state see the same values as the
@@ -1225,9 +1256,10 @@ void SpectralEngine::updateRotors (Channel& ch, int np, const Params& p)
         const float cr = pkCr[sj];
         const float ci = pkCi[sj];
 
+        const bool seedPhase = born;   // (task 52) blur ghosts free-run like clones; the image lock fixes only R
         float rr, ri;
         float delta = 0.0f;
-        if (born)
+        if (seedPhase)
         {
             // start so that the state at the END of the hop equals the measured phase
             bank.zr[static_cast<size_t> (s)] = cr * cp + ci * sp;
@@ -1240,6 +1272,7 @@ void SpectralEngine::updateRotors (Channel& ch, int np, const Params& p)
 
             // (task 03) ghosts free-run: no phase correction (their "measured phase" is the
             // source's, which advances at the wrong rate and would pull the clone off-pitch).
+            // (task 52) a blur ghost is re-anchored above, so its phase is not corrected here.
             // (task 51) rotLock releases the lock for a grid detune / fades it across a hold;
             // it is exactly 1.0 on the default path, so the arithmetic is unchanged there.
             delta = ghost ? 0.0f : lockW * rotLock[sj] * e * invHop;
@@ -1248,7 +1281,7 @@ void SpectralEngine::updateRotors (Channel& ch, int np, const Params& p)
             rr = cw * cd - sw * sd;
             ri = cw * sd + sw * cd;
         }
-        if (glideOn)
+        if (glideOn && ! ghost)
         {
             // (task 45) One unit increment per sub-block. The phase-lock correction is the
             // same constant per-sample delta as the hold path, so its total over the hop

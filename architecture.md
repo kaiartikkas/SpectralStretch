@@ -148,8 +148,8 @@ prints `max|diff vs v4|` for a manual A/B; ctest does not.
 (exit code of the `engine_tests` test). `KNOWN-ISSUE` lines (`checkKnown`) are documented,
 task-owned engine limitations: they print but never fail the suite, and the owning brief must
 promote them to real `check`s (passing) when the limitation is resolved. Observed state
-(oracle v2.1 + tasks 11/12/05b/05/07/08/10/18/37/45/46/51/55): **205 PASS, 0 FAIL, 0 KNOWN-ISSUE**,
-`ctest` 3/3 in **~32 s** on this machine (engine battery ~12.5 s + vst3smoke 0.16 s + gui_tests ~19.2 s; it was
+(oracle v2.1 + tasks 11/12/05b/05/07/08/10/18/37/45/46/51/52/55): **212 PASS, 0 FAIL, 0 KNOWN-ISSUE**,
+`ctest` 3/3 in **~30 s** on this machine (engine battery ~10.9 s + vst3smoke 0.16 s + gui_tests ~19.1 s; it was
 ~36 s before task 10's -O3 build, so the wall time also follows the build flags — it is
 machine-dependent, not a contract) — task 11
 fixed the reverse-playback asymmetry on impulse material (§3c/§9) and promoted the suite's
@@ -167,12 +167,13 @@ are the test tools):
 | File | Role | Key functions |
 |---|---|---|
 | `SpectralEngine.h` | API surface, `Params` struct, per-channel `Channel` state, tuning constants | `prepare` / `reprepare`, `buildFftChange` / `commitFftChange` (task 10: split mid-playback FFT change), `renderSample`, `setSeed` / `setBankSize` / `setResidual`, `autoFFTSize`, `writeFrame` / `delayedDry`, `resetSynth`, `SpectrumView` / `takeSpectrumView()` (task 17, const pure-read UI snapshot; task 23 adds `PartialInfo::renderFreq`) / `extendWithPlayhead()` (task 18, const pure-read playhead/buffer snapshot extension), `getReadPos` / `getWriteCount` (task 23, pure playhead getters for the UI) |
-| `SpectralMath.h` | Fast math + real FFT (stable, rarely touched) | `fastSinCos`, `fastAtan2`, `fastLog`, `fastExpSmall` (task 07 blur kernel), `softLimit` (sine limiter), `RealFFT` (radix-2 + split, `forward`/`inverse`; task 14: AVX2 butterflies + 8-wide split post-process, bit-identical) |
+| `SpectralMath.h` | Fast math + real FFT (stable, rarely touched) | `fastSinCos`, `fastAtan2`, `fastLog`, `fastExpSmall` (kept; task 52 removed its last audio caller, the old blur kernel), `softLimit` (sine limiter), `RealFFT` (radix-2 + split, `forward`/`inverse`; task 14: AVX2 butterflies + 8-wide split post-process, bit-identical) |
 | `PartialBank.h` | Per-channel synthesis voices | `PartialBank::render` (AVX2/FMA or scalar; renders `loopCount` slots — task 10 makes that the live/fading prefix, not `bankSize`), `NoiseLayer` (residual overlap-add ring, `pop`) |
 | `EngineCore.cpp` | Setup, reset, per-sample render, playhead, frame loading | `allocate`, `prepare`, `reprepare` (= build + commit), `buildFftChange` / `commitFftChange` (task 10), `autoFFTSize`, `resetSynth`, `renderSample`, `advancePlayhead`, `copyRange`, `loadFrameN` |
 | `Analysis.cpp` | Short-window + measured-residual analysis | `prepareShortAnalysis`, `prepareNoise` (fine bands, residual frame, exact complex Hann kernel), `hannKernelLut`, `shortBandPower`, `estimateNoiseShape` (view), `subtractSinusoid` (05a), `updateNoise` (step 9) |
-| `Partials.cpp` | Per-hop orchestrator, peak picking, cloning, tracking, rotor/amplitude updates | `analyseAndPrepare` (orchestrator), `pickPeaks` (steps 1–3), `appendClonePeaks` (6b), `trackPartials` (7), `updateRotors` (8) |
-| `Shaping.cpp` | The v5 artistic stages + sub-bin calibration | `buildCalibration` (task 07; task 10: 30 warm-bracketed bisection steps, ~20 ms at N=32768), `refinePeaks` (4, sub-bin + **formant envelope warp** + **harmonic blur** + sine limiter + tilt; task 13: calls `leakageCorrect` (pass 1b) after pass 1), `applySpectralGate` (5, task 05b: gate target + compensation), `envelopeLock` (6) |
+| `Partials.cpp` | Per-hop orchestrator, peak picking, clone ghosts, tracking, rotor/amplitude updates | `analyseAndPrepare` (orchestrator), `pickPeaks` (steps 1–3), `appendClonePeaks` (6b), `trackPartials` (7), `updateRotors` (8) |
+| `Blur.cpp` | (task 52) blur as visible ghost diffusion (step 6a) | `appendBlurGhosts` (master-channel frequency plan, K-ghost pairs, Gaussian/tension kernel, power-preserving amplitudes, deterministic phase, slot budget), `lockBlurGhostImage` (unit-speed ghost-only stereo image lock) |
+| `Shaping.cpp` | The v5 artistic stages + sub-bin calibration | `buildCalibration` (task 07; task 10: 30 warm-bracketed bisection steps, ~20 ms at N=32768), `refinePeaks` (4, sub-bin + **formant envelope warp** + sine limiter + tilt; task 13: calls `leakageCorrect` (pass 1b) after pass 1; task 52 removed the old blur pass), `applySpectralGate` (5, task 05b: gate target + compensation), `envelopeLock` (6) |
 | `Leakage.cpp` | (task 13) step-4 pass 1b: joint leakage-corrected re-estimation | `buildLongKernel` (exact periodic-Hann transform of the LONG window, `Ŵ = W/(N/2)`), `leakageCorrect` (subtract the other peaks' lobes + all images from each peak's 3 bins, re-estimate; one Jacobi step, plus a second step on the small resolvable clusters only) |
 | `LowBand.cpp` | (task 33) dedicated sub-cut low-band path (step 4c); shares its long FFT with the task-55 close-pair resolver | `prepareLowBand` (optional longer past-only analyser, enabled when the main cut is > 8 Hz), `appendLowPeak` (long-window 3-bin estimate of one strong stable sub-cut line, stability/purity/level gates, main near-cut partial replacement, phase extrapolated to the main frame centre; also fills the low-mid band and calls 4d) |
 | `ClosePair.cpp` | (task 55) long-window close-pair resolver (step 4d) | `prepareClosePairs` (W table sizing from the shared long window), `measureClosePairs` (per-update two-line fit of the long spectrum, steady-pair confirmation over two updates, stereo master/follower decision), `applyClosePairs` (every hop: replace/insert the two measured partials with per-channel phases and the pair's frame-energy cross term) |
@@ -212,22 +213,23 @@ canonical — reproduced here:
 | Step | Function | File | What it does |
 |---|---|---|---|
 | 1–3 | `pickPeaks` → `selectBankPeaks` | `Partials.cpp` | local maxima above the gate → window-sidelobe rejection → **(task 56)** per-octave `bankSize` quota + spill of the peaks that do not fit into the residual layer |
-| 4 | `refinePeaks` | `Shaping.cpp` | refine freq/amp/phase (parabolic, window-centre phase); **formant envelope warp + harmonic blur + sine limiter + spectral tilt live here** |
+| 4 | `refinePeaks` | `Shaping.cpp` | refine freq/amp/phase (parabolic, window-centre phase); **formant envelope warp + sine limiter + spectral tilt live here** (blur moved out in task 52) |
 | 4 (pass 1b) | `leakageCorrect` | `Leakage.cpp` | (task 13) joint re-estimation: subtract the other peaks' exact Hann lobes (+ negative-frequency images) from each peak's 3 measurement bins, then re-estimate; one Jacobi step, plus a second step on the small (≤4-peak) resolvable clusters of a sparse (≤64-active) frame |
 | 4c | `appendLowPeak` | `LowBand.cpp` | (task 33) dedicated sub-cut line: one long-window (~0.17 s) measurement of a strong, stable 10–20 Hz tone below the main cut, gated by level/purity/stability, injected as a measured partial (replacing the main scan's biased near-cut peak) |
 | 4d | `measureClosePairs` / `applyClosePairs` | `ClosePair.cpp` (+ `ClosePairFit.cpp`) | (task 55) two long-frame lines inside one main-frame lobe are split into two measured partials (shared decision across the channels; per-channel amplitude/phase; held between updates) |
 | 5 | `applySpectralGate` | `Shaping.cpp` | (task 05b) spectral-gate per-peak target (`cutoff`/`balance` law) + output energy compensation `ch.comp` |
 | 6 | `envelopeLock` | `Shaping.cpp` | short-window band-energy lock (attack boost / echo cut) → per-band `envGain` |
-| 6b | `appendClonePeaks` | `Partials.cpp` | (task 03) one ghost per live peak at `cloneShift`, merged ascending; runs after step 6, before step 7 |
+| 6a | `appendBlurGhosts` | `Blur.cpp` | (task 52) blur-diffusion cloud: K ghosts per measured peak, master-channel frequencies, power-preserving, stereo image locked; runs after step 6, before 6b |
+| 6b | `appendClonePeaks` | `Partials.cpp` | (task 03) one ghost per live peak at `cloneShift`, merged ascending; runs after step 6a, before step 7 |
 | 7 | `trackPartials` | `Partials.cpp` | match peaks to tracked slots, births, frequency-sorted order, dying-slot fades |
 | 8 | `updateRotors` | `Partials.cpp` | phase lock, amplitude steps (release hook); **the one-pole-smoothed spectral-gate gain (05b), phase decorrelation, the amplitude spectral comb (05/29: a notch gain on the amplitude target, no rotor rotation) and (task 11) the reverse-playback rotor mirror live here** |
 | 9 | `updateNoise` → `buildMeasuredResidual` | `Analysis.cpp` | measured residual: input short frame − partial model (exact complex Hann kernel) → iFFT → Hann overlap-add into the ring; **(task 12)** follows pitch (spectral resample) + formant (envelope gain) with an energy match, untransformed path bit-identical; **(task 05b)** the layer is gated per bin with the same strong/weak/middle law; **(task 56)** `addSpillLayer` adds the over-cap peaks the bank could not emit (the layer then exists even at `residual 0`) |
 
-All steps (1–9 plus 4c, 4d and 6b) run from `analyseAndPrepare` (`Partials.cpp`) once per hop, in
+All steps (1–9 plus 4c, 4d, 6a and 6b) run from `analyseAndPrepare` (`Partials.cpp`) once per hop, in
 that order. Step 4's pass 1b (`leakageCorrect`, `Leakage.cpp`) runs **inside** step 4, after its
-sub-bin measurement pass and before the formant warp/blur/tilt/limiter pass; step 4c
+sub-bin measurement pass and before the formant warp/tilt/limiter pass; step 4c
 (`appendLowPeak`) and 4d (`measureClosePairs`/`applyClosePairs`) run after step 4 and before
-step 5.
+step 5; step 6a (blur cloud) runs before step 6b (clones).
 Per-sample synthesis is separate: `renderSample` (`EngineCore.cpp`) renders the sine bank
 plus one ring sample per channel.
 
@@ -351,43 +353,51 @@ N/64 gives hop 32 / latency 1056, Coarse N/16 gives hop 128 / latency 1152):
     residual (input minus the *unwarped* model) could not compensate it without becoming a
     noise booster. `formantSemis == 0` skips the normalisation too (exact no-op). The residual
     **layer now follows the formant and pitch** as well — see step 9 and §9.
-   4a. **Harmonic blur (task 07; directional tension kernel task 17).** `blurAmount > 0`
-    redistributes every measured partial's **energy** across the live peaks in the same frame,
-    using a frequency-proportional Gaussian kernel. For source peak `j` and destination `i`:
-    ```
-    s    = blurWidth · f_j                       (Gaussian σ, Hz)
-    u    = (f_i − f_j) / s                       (support |u| ≤ 3, i.e. ±3·blurWidth·f_j)
-    K(u) = exp(−u²/2) · exp(2·blurTension·u/3)   (Gaussian × top/bottom tilt)   [T = 0]
-    ```
-    At `blurTension == 0` (the default, and every existing render) this original symmetric
-    kernel runs verbatim, so the render stays bit-identical to task 07. At nonzero tension the
-    kernel keeps its Gaussian shape but makes the **width asymmetric**:
-    ```
-    s_up   = s · (1 + k·T),   s_down = s · (1 − k·T)      (k = 0.9, task 17)
-    support  [f_j − 3·s_down,  f_j + 3·s_up]
-    u       = (f_i − f_j) / (f_i ≥ f_j ? s_up : s_down)
-    K       = exp(−u²/2)                                  (no extra tilt term)
-    ```
-    Widening the chosen side does two things at once: the support reaches further in that
-    direction, and every existing peak on that side gets a *larger* Gaussian weight at the same
-    frequency distance than its mirror on the other side. The source's energy therefore lands
-    further up (T > 0, bright/airy) or down (T < 0, dark/warm) instead of only being re-weighted
-    inside a symmetric window — a directional **smear tail**, not a frequency gain. It reaches
-    every existing neighbouring peak (no new slots), and a lone source with no neighbour in its
-    support is unchanged. The tension-0 comparison is the intentional
-    `tension != 0.0f` guard (scoped `-Wfloat-equal`, like `blurAmount`), so the default path is
-    untouched. `K` is row-normalised over the peaks inside the support, so each source
-    contributes exactly `A_j²` in energy (unity gain — a redistribution, not a gain);
-    `pkBlur_i` accumulates the contributions and the output amplitude is `√(energy)`. The
-    dry/blurred crossfade is in the energy domain
-    (`A_out² = (1−a)·A_j² + a·blurred²`), so the total partial energy is invariant at every
-    amount. `blurWidth` is in harmonic units (the σ is `w·f_j`, so the same fractional width at
-    every pitch; default 2); `blurTension` −1…+1 (default 0 = symmetric). The pass runs
-    **after** the formant warp and **before** the tilt/limiter, so those act on the blurred
-    spectrum; it does not touch `pkAmpRaw`, so the envelope lock, the step-5 compensation
-    (unity gain ⇒ `ePart` is unchanged) and the residual model all keep referencing the
-    measured/unblurred amplitudes (like the formant). `blurAmount == 0` skips the pass entirely
-    (Width/Tension inert).
+  4a. **Blur = ghost diffusion (task 52), not an amplitude cross-blur.**
+    The old task-07/17 pass-2a amplitude redistribution inside `refinePeaks` is **gone**.
+    `blurAmount > 0` now spawns a real, tracked cloud of **ghost partials** in step 6a
+    (`appendBlurGhosts`, `Blur.cpp`), after the envelope lock and before the task-03
+    clones. It is a power-preserving redistribution, but the diffusion is *visible*: the
+    ghosts are bank slots and appear in `takeSpectrumView` at their `renderFreq`.
+    * **Frequency law.** For each measured source `j`, `K = blurWidth` ghosts in pairs at
+      `f_j · 2^(±m·kBlurStepOct)`, `m = 1 … K/2` (`kBlurStepOct = 1/6` octave, i.e. one whole
+      tone per step); an odd `K` leaves one extra upper ghost at `m = K/2+1`. The kernel is
+      Gaussian in `m` (`σ = K/2`): `g_m = exp(−m²/(2σ²))`. `blurTension` tilts **both** the
+      weights (`w_up = g·exp(+kT·T·m/σ)`, `w_dn = g·exp(−kT·T·m/σ)`, `kT = 2/3`) and the
+      step (up `kBlurStepOct·(1 + 0.9T)`, down `·(1 − 0.9T)`), like the task-17 asymmetric
+      width. `T = 0` is the symmetric cloud; `blurAmount = 0` is the exact no-op path.
+    * **Power.** With `W = Σ w²`, the emitted count `c`, and the energy crossfade `a`:
+      `ghost_i = A·a·w_i/√(1+W)`, `source *= √(1 − a²W/(1+W))`. Then
+      `source² + Σ ghost² = A²` exactly at every amount: per-source power is preserved, the
+      source keeps the rest. The total partial energy is therefore unchanged and the step-5
+      comp/step-6 lock (which ran before the cloud) still reference it.
+    * **Phase / stereo.** Ghosts get a deterministic golden-ratio phase offset (shared L/R) so
+      the cloud **adds power** rather than forming a coherent copy (a coherent input-phase rule
+      measured +2.5 dB on the dense amen). The ghost frequencies come from the **master
+      channel 0** source list; channel 1 adopts them, and each ghost's R rotor is set to
+      `L · q`, where `q = X_R(f_g)/X_L(f_g)` is the **input's own stereo image at the ghost's
+      frequency** (unit-speed `lockBlurGhostImage`; non-unit speed uses the task-16
+      `lockStereoImage`). A source-bin `q` would be wrong for a delay/polarity image, which
+      rotates with frequency; measured on the amen, the source-bin rule added ~+5 dB of side.
+      The cloud's own interference still changes the total side/mid by ~+4 dB and the dense
+      level by ~+1.1 dB (R19/R20): a full-power diffusion of a stereo source is a new signal,
+      not a copy, and the only way to force the *total* image back would be a stereo-width
+      control, which AGENTS.md assigns to the DAW.
+    * **Slot budget.** Measured partials always win: `room = cap − np` (`cap = min(bankSize,
+      M)`), the cloud is allocated in pairs to the **loudest** sources first and K is scaled
+      down when the bank is full; a source is never dropped. The emitted count is recomputed
+      with its own weights, so a truncated cloud is still exactly power-preserving. Ghosts are
+      marked `pkGhost = 2` (free-running, no phase lock, excluded from the residual model) and
+      appear in `takeSpectrumView` with `ghost = 2`.
+    * **CPU (measured, 48 kHz, N=2048, bank 512, 1 s amen):** blur 0 **47.0 ms/s**, blur 100 %
+      K=8 **75.9 ms/s (1.62×)**, 487 live slots = 181 measured + 306 ghosts (last hop); the
+      full 56-harmonic probe (475 live slots) is 87 vs 26 ms/s (the SIMD bank scales with the
+      slot count). K=8 on the dense break is slot-limited to one pair per loudest source
+      (181 measured peaks leave room for 306 ghosts); the small-FFT default leaves the cap
+      below 512 so a normal mix gets the full cloud.
+    * `blurWidth` still means K (1…8 ghosts per source), `blurTension` still ±1; both are inert
+      at amount 0.
+
   4b. **Sine Limiter knee + ONE global makeup (task 01, range capped in task 01b, per-band
      makeup tried in task 15 and removed in task 37, depth behaviour added in task 29).** The
      plugin range is **-96…0 dB** (`PluginProcessor.cpp`; task 01b capped the earlier -128 dB
@@ -957,9 +967,9 @@ asserts the expected behaviour.
 | `combSweep` (Comb Sweep %, 0…1) | 0.0 (exact no-op: gain block skipped, Notches/Rate inert) | `updateRotors` step 8 (`Partials.cpp`): amplitude gain `1 - sweep·0.5·(1 - cos(2π·notches·log2(fEff/kCombRefHz) + combPhase))` on the target; no rotor rotation | §3 task-29 comb block (Sweep 75 % / Notches 4: 622/1759 Hz 0.0 dB, 1299 Hz -4.1 dB, 959/1919 Hz -12.0 dB; law within 0.03 dB; view shows the same; Sweep 0 bit-identical with Notches 7 / Rate 10 Hz) |
 | `combNotches` (Int 1…16) | 2 | same hook: comb cycles per octave (notch spacing `1/notches` octave); peaks at `2^(k/notches)`, notches between | §3 task-29 comb block (Notches 4 law + notch contrast ≥ 8 dB; Notches 1 moves 1759 Hz peak -> notch and 1919 Hz notch -> mid) |
 | `combRate` (0…10 Hz; inert while `combSweep == 0`) | 0.0 (static) | `combPhase += 2π·rate·hop/fs` once per hop in `renderSample` (`EngineCore.cpp`), shared by L/R; moves the notch pattern, no frequency shift | §3 task-29 comb block (Rate 1 Hz: mid-slope 1299 Hz moves -8.43 dB between windows, static -0.03 dB; deterministic) |
-| `blurAmount` (Blur %, 0…1) | 0.0 (exact no-op: blur pass skipped, Width/Tension inert) | `refinePeaks` step 4a (`Shaping.cpp`): energy-domain Gaussian redistribution across the live peaks, row-normalised (unity gain) | §3 task-07 blur block (saw Blur 50 % / W2: level ±0.00 dB, upper 2–10 kHz +2.4 dB; two-tone Blur 50 % / W8: level ±0.00 dB, 3k–440 ratio +34.4 dB; Amount 0 bit-identical with Width 7 / Tension +1); §7 task-17 sample block |
-| `blurWidth` (Int 1…8; inert while `blurAmount == 0`) | 2 | same hook: Gaussian σ = `blurWidth · f_j` (frequency-proportional), support ±3σ | §3 task-07 blur block (Width 2 saw; Width 8 two-tone) |
-| `blurTension` (−1…+1; inert while `blurAmount == 0`) | 0.0 (symmetric; original kernel, bit-identical) | same hook: asymmetric width `σ_up = σ·(1 + 0.9·T)`, `σ_down = σ·(1 − 0.9·T)` (task 17; support ±3σ on each side), tension-0 guard keeps the task-07 symmetric kernel | §3 task-17 saw: T+1 vs T−1 upper 2–10 kHz **+6.53 dB** (from +2.39), levels ±0.00 dB; 4-partial centroid T+1/T−1 **1.77×**; §7 sample centroid **2.07×** and 16k−63 Hz **+14.09 dB** (from ~3.2), levels within 0.21 dB; extremes level within 0.4 dB |
+| `blurAmount` (Blur %, 0…1; task 52) | 0.0 (exact no-op: no ghost is spawned, Width/Tension inert) | `appendBlurGhosts` step 6a (`Blur.cpp`): K-ghost diffusion cloud after the envelope lock; source+ghosts carry exactly the source's power, `a` is an energy crossfade | §7c task-52 gates (1 kHz tone, blur 100 % K=4: 5 view lines = 1 measured + 4 ghosts, cloud power **−0.00 dB** vs the source, log centroid unchanged, Hz centroid +0.9 %; dense amen K=8: 487 live = 181 measured + 306 ghosts / 512 slots, total level **+1.08 dB**, side/mid +4.06 dB; CPU 75.9 vs 47.0 ms/s); Amount 0 bit-identical with Width 7 / Tension +1 |
+| `blurWidth` (Int 1…8; inert while `blurAmount == 0`) | 2 | K = ghosts per measured source, in pairs at `f·2^(±m·kBlurStepOct)` (`kBlurStepOct = 1/6` octave), Gaussian kernel σ = K/2; a full bank scales K down and evicts the quietest cloud pairs first | §7c task 52 (K=4 tone, K=8 amen) |
+| `blurTension` (−1…+1; inert while `blurAmount == 0`) | 0.0 (symmetric; bit-identical to the T=0 cloud) | same hook: tilts the side weights (`exp(±kT·T·m/σ)`) **and** the side step (up `·(1+0.9T)`, down `·(1−0.9T)`) | §3 task-17 saw: T+1 vs T−1 upper 2–10 kHz **+0.51 dB** (the new cloud is local, not the old ±6·f cross-blur); 4-partial centroid **1.06×**; §7 sample centroid **1.14×**, 16k−63 Hz **+1.58 dB**, levels within 1.5 dB (R19/R20) |
 | `sineLimiterThreshold` (linear amp; dB also sets depth `d = -T_dB/96`) | 1.0 (off; ≥ 1 or ≤ 0 = off) | `refinePeaks` step 4 via `softLimit` (`Shaping.cpp` / `SpectralMath.h`) + depth blend + **ONE global makeup** `clamp(sqrt(ePre/ePost), 1, 1e7)`; comp exemption in step 5 | §3 "0 dB: exact no-op (bit-identical)"; task-37 two-tone: spread 40 → 32.15/11.62/0.24 dB at -24/-46/-96, RMS ±0.02 dB; cluster: spread reduction 5.07/6.68/11.89 dB, total +0.00 dB; synthetic 12-partial view: 27.26 → 0.08 dB at -96; §7 sample: live-view 1/3-octave band-mean spread 2.56 → 0.00 dB at -96, RMS +0.11 dB |
 | `freeRunning` (bool, plugin-only; task 30) | **false** = follow the host transport: start/locate snaps the engine playhead to `writeCount-1-latency`, pause/stop fades only the wet path to silence over 50 ms; **true** = ignore the transport and keep the old continuous free-run (defaults are the transport-follow path, but a missing playhead is also free-run) | `processBlock` (`PluginProcessor.cpp`): `getPlayHead()->getPosition()` + start/locate detection; `engine.resetSynth()` for the snap; `wetGateSmoothed` ramp on the wet mix only | `gui_tests` §11 (task 30) mock `AudioPlayHead`: start/locate snap within a sample, pause fade to < 1e-5 within ~150 ms, restart restores, `freeRunning=true` ignores events, default false, null playhead free-runs; the engine oracle stays host-free |
 | `interpolation` (`enum Interp`) | `cubic` (= v4 behaviour) | `loadFrameN` (`EngineCore.cpp`); also `shortBandPower` (`Analysis.cpp`). **Not user-facing since task 45**: the plugin always passes `cubic`; the offline tests keep the enum | §3 "linear… runs", "stepped runs / differs / == at 100%" |
@@ -990,12 +1000,11 @@ fully attenuated); `combNotches` is "Comb Notches" Int 1…16 (default **2**, re
 `seed`) = pattern cycles per octave (peaks at `ref·2^(k/notches)`, notches halfway between);
 `combRate` is "Comb Rate (Hz)" 0…10 step 0.05 (default **0** = static; inert while Sweep is 0)
 = how fast the notch pattern moves. Sweep and Rate are 20 ms-smoothed.
-**Blur (task 07):** `blurAmount` is "Blur (%)" 0…100 step 1 (×0.01, default **0 = off**),
-`blurWidth` is "Blur Width (harmonics)" Int 1…8 (default **2**, read per block like `combNotches`),
-`blurTension` is "Blur Tension" −1…+1 step 0.01 (default **0** = symmetric; the task-07
-symmetric kernel then runs verbatim, bit-identical — task 17 makes nonzero tension an
-asymmetric-width directional smear, see step 4a);
-Amount and Tension are 20 ms-smoothed (Width is an Int, block-rate like `seed`).
+**Blur (task 07, ghost diffusion task 52):** `blurAmount` is "Blur (%)" 0…100 step 1 (×0.01,
+default **0 = off**), `blurWidth` is "Blur Width (harmonics)" Int 1…8 (default **2**, read per
+block like `combNotches`) = the number of ghosts per source, and `blurTension` is "Blur Tension"
+−1…+1 step 0.01 (default **0** = symmetric; nonzero tension tilts and widens one side, see
+step 4a). Amount and Tension are 20 ms-smoothed (Width is an Int, block-rate like `seed`).
 **Pluck (task 08):** `pluckAmount` is "Pluck (%)" 0…100 step 1 (×0.01, default **0 = off**,
 20 ms-smoothed); `pluckCurve` is "Pluck Curve" choice `Plucked 1/h` /
 `Bloom linear` (default index **0**, block-rate), inert while Amount is 0. Pluck
@@ -2461,20 +2470,18 @@ Two modes: the synthetic suite (no args) and a CLI WAV renderer.
   and 440/3 k/5 k originals are unchanged; (7) level ceiling — Clone/Spread 100 % on the
   two-tone and the saw → wet ≤ no-clone wet + 6 dB (documented: a coherent equal-amplitude
   copy adds at most 6.02 dB).
-* **6b. harmonic blur (task 07; tension kernel task 17)** — on the 40-harmonic saw, Blur 50 % /
-  Width 2: total RMS within 0.5 dB of the no-blur render and the 2–10 kHz band moved by
-  **+2.4 dB** (energy leaked upward from the strong low harmonics); Blur **tension +1 vs −1**:
-  both finite and level-invariant (RMS −11.39 / −11.40 dB), with the 2–10 kHz band differing by
-  **6.53 dB** (task 17; was 2.39 dB with the symmetric-support tilt); a forced re-render is
-  **bit-identical** (determinism); two-tone 440 + 3 kHz, Blur 50 % / Width 8: RMS within 0.5 dB
-  and the 3k−440 ratio moved **−40.00 → −5.57 dB** (+34.43 dB shift, the peaks are reachable at
-  Width 8); and Blur 0 % with Width 7 / Tension +1 is **bit-identical** to the default
-  (max|diff| 0). **(task 17)** a sparse 220/550/1210/2662 Hz probe: the power centroid moves
-  418 Hz (no blur) → **646 Hz at T+1 / 364 Hz at T−1 (1.77×)**, both renders finite and
-  level-neutral; and on the real sample (§7) the centroid moves **3101 → 3956 / 1908 Hz
-  (2.07×)**, the 16k−63 Hz octave difference moves **+1.47 / −12.63 dB (+14.09 dB span, from
-  ~3.2)**, every render stays within 1 dB of the no-blur level, and Blur 100 / Width 8 / T ±1
-  stays finite within 1.5 dB. Blur is also included in the all-controls-extreme battery
+* **6b. blur as ghost diffusion (task 52; replaces the task-07/17 cross-blur)** — a 1 kHz
+  tone at Blur 100 % / K=4 shows **1 + K = 5** spectrum-view lines (1 measured + 4 ghosts), the
+  cloud's power equals the source's within **-0.00 dB**, the log-frequency centroid is exactly
+  unchanged and the Hz centroid moves only **+0.9 %**; Width 4 is the pair cloud at +/-1, +/-2
+  steps. The dense amen (1 s, N=2048, bank 512, K=8) keeps **487 live slots = 181 measured +
+  306 ghosts** (never > 512), total level **+1.08 dB** vs blur 0 (R19), side/mid **+4.06 dB**
+  (R20; the source layer's own image is unchanged), and **75.9 ms/s vs 47.0 ms/s** (1.62x).
+  Tension on the 40-harmonic saw T+/-1 moves the 2-10 kHz band by **0.51 dB** (the new cloud is
+  local, not the old +/-6*f cross-blur; R21), the 4-partial centroid by **1.06x**, and the sample
+  by **1.14x** / **1.58 dB** 16k-63 Hz, levels within 1.5 dB. Blur Amount 0 with Width 7 /
+  Tension +1 is bit-identical; a forced re-render is bit-identical.
+  Blur is also included in the all-controls-extreme battery
   (every signal finite).
 * **6c. pluck (task 08)** — on a **decaying** 220 Hz harmonic stack (10 harmonics, 1/h;
   smooth −48 dB decay over 0.5…0.8 s) at `release = 0.5`: the 2200/220 Hz ratio at Pluck 0
@@ -3304,12 +3311,11 @@ that size (~0.2–0.5 s @ 48 kHz for a 2–4 s signal), not ~20 s.
   Parked: multithreading (a per-channel worker pool would need a block-based engine API —
   `renderSample` is per sample, so the sync cost would swamp the win; measured single-threaded
   RT factors are already ×87/×66/×14), report 09's P2-1/P2-3/P2-4/P1-1 (not in the plan row).
-* **`fastExpSmall` decision (task 10).** It is **live** in `Source/` — the task-07 harmonic
-  blur kernel uses it twice per kernel tap in the symmetric path (`exp(-u²/2)` via `^8`, and
-  the tension tilt), and once in the task-17 asymmetric-tension path (no tilt term; the
-  asymmetry supplies the direction).
-  The brief's "dead in the fork's Source/" note is stale (it applies to the pre-07 tree). It
-  is therefore **kept, and not wired into the spectral tilt**: tilt's `pow(f·1e-3, tilt)` only
+* **`fastExpSmall` decision (task 10, revisited by task 52).** It is **no longer used by the
+  engine**: task 52 removed the task-07/17 blur kernel, which was its only live caller. The
+  header helper stays (the frozen reference/older branches and the tests still name it, and it
+  is a zero-risk inline), but the fork's `Source/` has no audio call site.
+  It is **not wired into the spectral tilt**: tilt's `pow(f·1e-3, tilt)` only
   runs when `spectralTilt != 0` (never at the default, so it is outside the CPU gate), and its
   exponent `tilt·log2(f·1e-3)` spans ±29, which would need a range reduction around
   `fastExpSmall`'s |arg| ≤ 0.7 domain — an unmotivated audio change in a non-default path.
@@ -3697,8 +3703,7 @@ that size (~0.2–0.5 s @ 48 kHz for a 2–4 s signal), not ~20 s.
   uniform bg + 18×18 grip = the user's screenshot). Full walkthrough: Appendix §5
   "Rendering & resize (task 01)".
 * **Intentional `-Wfloat-equal` comparisons** — the `!= 0.0f` / `> 0.0f` fast-path guards:
-  `Shaping.cpp::refinePeaks` (`formantSemis`, `blurAmount`, `blurTension` — task 17's
-  symmetric-kernel guard — and `spectralTilt`), `Partials.cpp::updateRotors`
+  `Shaping.cpp::refinePeaks` (`formantSemis` and `spectralTilt`), `Partials.cpp::updateRotors`
   (`pitchSemis`/`refractor`/`cloneSpread` `needRatio` guard plus `pluckAmount`) and
   `Partials.cpp::stereoFixApplies` (`refractor`/`phaseDecorrelation`/`cloneSpread`
   divergence test), and `Analysis.cpp::updateNoise` (`pitchSemis`/`formantSemis`). They are
@@ -3708,8 +3713,8 @@ that size (~0.2–0.5 s @ 48 kHz for a 2–4 s signal), not ~20 s.
   declarations are always visible. (task 36) The test tool's bit-exact determinism checks
   go through one documented `bitIdentical()` helper instead of raw `== 0.0` literals.
 * **Test-suite timing (machine-dependent, and it follows the build flags):** after task 51
-  ctest is **~32 s** on this machine (engine battery **205 PASS** / 0 FAIL /
-  0 KNOWN-ISSUE, ~12.5 s; `vst3smoke` ~0.16 s; `gui_tests` ~19.2 s / **683 ok**). At the old -O0
+  ctest is **~30 s** on this machine (engine battery **212 PASS** / 0 FAIL /
+  0 KNOWN-ISSUE, ~10.9 s; `vst3smoke` ~0.16 s; `gui_tests` ~19.1 s / **686 ok**). At the old -O0
   build it was ~36 s. Re-measure rather than quoting these elsewhere.
 
 ## 10. Build & run quick reference
@@ -3718,7 +3723,7 @@ that size (~0.2–0.5 s @ 48 kHz for a 2–4 s signal), not ~20 s.
 cd SpectralStretch
 cmake -S . -B build -DSPECTRALSTRETCH_BUILD_TESTS=ON  # one-time configure (JUCE via FetchContent; tests default OFF)
 cmake --build build --target SpectralStretchTests -j  # offline engine + tests (no JUCE)
-ctest --test-dir build --output-on-failure             # 3 tests: engine_tests (205 PASS, 0 FAIL, 0 KNOWN-ISSUE) + vst3smoke (host load, 1 s render, real-editor contract) + gui_tests (683 headless GUI gates)
+ctest --test-dir build --output-on-failure             # 3 tests: engine_tests (212 PASS, 0 FAIL, 0 KNOWN-ISSUE) + vst3smoke (host load, 1 s render, real-editor contract) + gui_tests (686 headless GUI gates)
 cmake --build build --target SpectralStretch_All -j   # JUCE plugin (VST3 + Standalone) and install to ~/.vst3
 ```
 

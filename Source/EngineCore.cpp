@@ -114,14 +114,15 @@ void SpectralEngine::allocate (int fftSize)
     pkFreq.assign (maxPk, 0.0f);
     pkAmp.assign (maxPk, 0.0f);
     pkAmpRaw.assign (maxPk, 0.0f);
-    pkBlur.assign (maxPk, 0.0f);      // (task 07) harmonic blur output
-    blurWeight.assign (maxPk, 0.0f);  // (task 07) per-source kernel weights
     pkCr.assign (maxPk, 0.0f);
     pkCi.assign (maxPk, 0.0f);
     pkSlot.assign (maxPk, -1);
     pkBorn.assign (maxPk, 0);
     pkBand.assign (maxPk, -1);
     pkGhost.assign (maxPk, 0);        // (task 03) 0 = measured partial, 1 = clone
+    pkGhostQr.assign (maxPk, 1.0f);   // (task 52) blur ghost stereo image q (R = L * q)
+    pkGhostQi.assign (maxPk, 0.0f);
+    pkGhostQOk.assign (maxPk, 0);
     pkLow.assign (maxPk, 0);          // (task 33) 1 = sub-cut low-band line
     // (task 56) bank-cap distribution + spill scratch (one entry per detected peak / per bin)
     pkKeep.assign (maxPk, 0);
@@ -134,6 +135,15 @@ void SpectralEngine::allocate (int fftSize)
     spillEnergy = 0.0f;
     cloneSrc.assign (maxPk, 0);       // (task 03) slot-budget candidate scratch
     mergePeaks.assign (maxPk, MergePeak {});   // (task 03) ascending merge buffer
+    // (task 52) blur plan: one source entry / count per measured peak, one ghost entry and
+    // one emitted MergePeak per ghost (never more than the bank), plus a stable order scratch.
+    blurSrc.assign (kMaxPartials, BlurSrc {});
+    blurGhost.assign (kMaxPartials, BlurGhost {});
+    blurCloud.assign (kMaxPartials, MergePeak {});
+    blurCount.assign (kMaxPartials, 0);
+    blurOrder.assign (kMaxPartials, 0);
+    nBlurSrc = 0;
+    nBlurGhost = 0;
     // (task 05a) residual model: measured pre-gate amplitudes
     pkAmpMeas.assign (maxPk, 0.0f);
     // (task 05b) spectral-gate target gain per peak (step 5 -> step 8)
@@ -194,6 +204,10 @@ void SpectralEngine::allocate (int fftSize)
         ch->glideCount = 0;
         ch->alive.assign (kMaxPartials, 0);
         ch->matched.assign (kMaxPartials, 0);
+        ch->slotGhost.assign (kMaxPartials, 0);   // (task 52) display metadata
+        ch->ghostQr.assign (kMaxPartials, 1.0f);  // (task 52) blur ghost stereo image
+        ch->ghostQi.assign (kMaxPartials, 0.0f);
+        ch->ghostQOk.assign (kMaxPartials, 0);
         ch->birthGen.assign (kMaxPartials, 0u);   // (task 38) UI identity only
         ch->order.assign (kMaxPartials, 0);
         ch->newOrder.assign (kMaxPartials, 0);
@@ -337,6 +351,8 @@ void SpectralEngine::resetSynth()
         ch.bank.clear();
         std::fill (ch.alive.begin(), ch.alive.end(), static_cast<uint8_t> (0));
         std::fill (ch.matched.begin(), ch.matched.end(), static_cast<uint8_t> (0));
+        std::fill (ch.slotGhost.begin(), ch.slotGhost.end(), static_cast<uint8_t> (0));   // (task 52)
+        std::fill (ch.ghostQOk.begin(), ch.ghostQOk.end(), static_cast<uint8_t> (0));     // (task 52)
         // (task 38) A reset ends every displayed trace: bumping the per-slot birth
         // generation makes the UI treat any later partial as a new identity.
         for (auto& g : ch.birthGen) ++g;
@@ -476,6 +492,10 @@ void SpectralEngine::renderSample (const Params& p, float* wetOut)
                 updateRotors (ch, ch.npPeaks, p);
                 updateNoise (ch, ch.npPeaks, center, nCenter, p);
             }
+            // (task 52) The measured partials are phase-locked at unit speed, so their image
+            // is already right; the free-running blur ghosts need the explicit ghost image lock.
+            if (nCh == 2 && p.blurAmount > 0.0f)
+                lockBlurGhostImage (*chan[0], *chan[1]);
         }
         else
         {
@@ -736,6 +756,7 @@ SpectrumView SpectralEngine::takeSpectrumView() const noexcept
             pi.amp = ch->bank.amp[static_cast<size_t> (s)];
             pi.slot = s;                                               // (task 38) stable bank slot
             pi.birth = ch->birthGen[static_cast<size_t> (s)];          // (task 38) birth generation
+            pi.ghost = ch->slotGhost[static_cast<size_t> (s)];          // (task 52) display metadata
             cv.partials.push_back (pi);
         }
 

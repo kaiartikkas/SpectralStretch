@@ -68,6 +68,10 @@ struct PartialInfo
     // partial starts a new trace instead of drawing a vertical bar across the discontinuity.
     int slot = -1;
     uint32_t birth = 0;
+    // (task 52) Display metadata: 0 = measured input partial, 1 = task-03 clone ghost,
+    // 2 = task-52 blur-diffusion ghost. Never read by the audio path; it lets the
+    // spectrograph (and the oracle) tell the synthesised cloud from the measured lines.
+    int ghost = 0;
 };
 
 struct ChannelView
@@ -190,15 +194,16 @@ struct Params
     float combSweep = 0.0f;        // 0..1 (plugin % · 0.01); 0 = off
     int   combNotches = 2;         // 1..16; comb cycles per octave (frequency spacing)
     float combRate = 0.0f;         // 0..10 Hz sweep rate; 0 = static (inert while sweep == 0)
-    // (task 07) Harmonic blur: an ENERGY-preserving redistribution of each measured partial's
-    // energy across the live peaks with a frequency-proportional Gaussian (σ = blurWidth · f_j,
-    // truncated at 3σ). The kernel is row-normalised, optionally tilted towards higher
-    // frequencies (blurTension > 0) or lower (blurTension < 0). Because the kernel sums to 1
-    // and the redistribution is in the energy domain, every source's energy is conserved
-    // exactly (unity gain); blurAmount crossfades dry/blurred energy. blurAmount == 0 skips the
-    // whole pass (exact no-op; width/tension are inert).
+    // (task 07, reworked task 52) Harmonic blur is now a GHOST-DIFFUSION spawner (step 6b in
+    // Partials.cpp), not a pass-2 cross-blur of the existing peak amplitudes. For every
+    // measured partial it spawns a deterministic cloud of K = blurWidth ghosts at
+    //     f_j * 2^(+/-m * kBlurStepOct)   (pairs, m = 1..K/2)
+    // with a Gaussian kernel (blurTension tilts the two sides). The cloud + its source carry
+    // exactly the source's power, so this is a redistribution, not a gain. blurAmount is the
+    // energy crossfade: 0 = exact no-op (no ghost is spawned and the path is bit-identical),
+    // 100 % = the full cloud. blurTension == 0 is the symmetric kernel.
     float blurAmount = 0.0f;       // 0..1 (plugin % · 0.01); 0 = off
-    int   blurWidth = 2;           // 1..8; Gaussian σ = blurWidth · f_j
+    int   blurWidth = 2;           // 1..8; number of ghost partials per source
     float blurTension = 0.0f;      // -1..+1; 0 = symmetric, > 0 = top-biased
     Interp interpolation = Interp::cubic;
     PitchGlide pitchGlide = PitchGlide::hold;   // (task 45) per-hop partial pitch motion
@@ -343,6 +348,15 @@ public:
     // (task 03) Clone spread: max detune (semitones) at cloneSpread 1. Drawn from the seeded
     // per-slot detune[] stream, mirrored per channel (ch.cloneSign) so L != R when spread > 0.
     static constexpr float  kCloneMaxDetuneSt = 0.5f;
+    // (task 52) Blur ghost cloud. kBlurMaxGhosts is the control's maximum (K = blurWidth).
+    // kBlurStepOct is the per-step ratio in octaves (one whole tone, so the K=8 cloud spans
+    // +/- 8 semitones and the K=4 cloud stays within 1.5 % of the source's Hz centroid).
+    // The kernel is Gaussian in the step index, sigma = K/2; blurTension multiplies the upper
+    // ghosts by exp(+kTilt*T*m/sigma) and the lower ones by the reciprocal, so +1 strongly
+    // biases the cloud upward (like the task-07/17 tilt) without changing the total power.
+    static constexpr int    kBlurMaxGhosts = 8;
+    static constexpr float  kBlurStepOct   = 1.0f / 6.0f;
+    static constexpr float  kBlurTilt      = 2.0f / 3.0f;
     // (task 01b / 37) Sine-limiter global makeup-gain cap. At the deepest setting (-96 dB,
     // threshold 10^(-96/20) = 1.585e-5) a full-scale partial is limited to ~0.1*t = 1.585e-6,
     // so the amplitude ratio can reach ~6.3e5 (~116 dB). 1e7 (140 dB) leaves margin for a
@@ -523,10 +537,15 @@ private:
         std::vector<float> holdFreq, holdAcc;
         std::vector<uint8_t> holdValid;
         std::vector<uint8_t> alive, matched;
-        // (task 38) Per-slot birth generation for the read-only UI identity. Incremented when
-        // a free slot is re-born (step 7) and bumped on resetSynth so an old trace never
-        // reconnects to a post-reset partial. Never read by the audio path.
+        // (task 38) Per-slot birth generation for the read-only UI identity (never read by audio).
         std::vector<uint32_t> birthGen;
+        // (task 52) Per-slot ghost kind of the last rotor update (0 measured, 1 clone,
+        // 2 blur). Display metadata only: takeSpectrumView reports it, the audio path never
+        // reads it.
+        std::vector<uint8_t> slotGhost;
+        // (task 52) Per-slot blur ghost stereo image q (R = L * q) for the ghost image lock.
+        std::vector<float> ghostQr, ghostQi;
+        std::vector<uint8_t> ghostQOk;
         std::vector<int> order, newOrder;
         int orderCount = 0;
         int loopCount = 8;
@@ -537,36 +556,27 @@ private:
         bool compInit = false;
         std::vector<float> bandRms;     // smoothed noise-floor shape (fine bands)
         std::vector<float> envSlow;     // slow average of the short-window band energy
-        // (task 13) Consecutive hops the band's model overshoot has persisted (step 6); an
-        // attenuation is applied only once it reaches kEnvPersistHops (or is deep enough).
+        // (task 13) Consecutive hops the band's model overshoot has persisted (step 6).
         std::vector<int> envBelow;
         // (task 05b) Spectral-gate gain per slot, one-pole-smoothed over hops (1 = open).
-        // Kept per SLOT so a tracked partial's gate decision is averaged over time; a birth
-        // starts at its own frame's target (no fade-in on a new peak).
         std::vector<float> gateGain;
-        // (task 16) Step-8 staging: a channel's step-1..7 peak list is kept here while the
-        // other channel is analysed (the pk* arrays are shared scratch), so the frequencies of
-        // matched L/R partials can be coupled before either rotor update (step 8).
+        // (task 16) Step-8 staging: a channel's step-1..7 peak list while the other channel is
+        // analysed (the pk* arrays are shared scratch).
         int npPeaks = 0;
         std::vector<float> stFreq, stAmp, stCr, stCi, stGate;
-        // (task 16) the step-6 envelope-lock gain bank is shared scratch too; the deferred
-        // rotor update needs this channel's copy (step 6 of the other channel overwrites it).
         std::vector<float> stEnvGain;
         std::vector<int>   stBand, stSlot;
         std::vector<uint8_t> stBorn, stGhost;
-        // (task 33) Dedicated sub-cut low-band tracker state. `lowValid` means a stable line
-        // has been detected and is injected every hop; `lowCenter` is the frame centre the
-        // measured phasor (`lowCr`, `lowCi`) refers to, so it can be advanced to the current
-        // centre. All of this is inert unless prepareLowBand() enabled the path.
+        // (task 33) dedicated sub-cut low-band tracker state (LowBand.cpp)
         bool   lowValid = false;
-        int    lowTick = 0;        // hop counter for the update cadence
-        int    lowStable = 0;      // consecutive stable detections
-        int    lowMiss = 0;        // consecutive updates without a matching candidate
+        int    lowTick = 0;
+        int    lowStable = 0;
+        int    lowMiss = 0;
         float  lowHz = 0.0f;
         float  lowAmp = 0.0f;
         float  lowCr = 1.0f, lowCi = 0.0f;
         double lowCenter = 0.0;
-        float  lowCandHz = 0.0f;   // the candidate being confirmed
+        float  lowCandHz = 0.0f;
         float  lowCandAmp = 0.0f;
         std::vector<uint8_t> stLow;
         // (task 55) Close-pair state measured from the same long FFT (ClosePair.cpp). The
@@ -622,6 +632,14 @@ private:
     int  selectBankPeaks (int np);
     // (task 03) step 6b: append one ghost peak per (budgeted) live peak, at cloneShift.
     int  appendClonePeaks (int np, const Params& p);
+    // (task 52) step 6a: spawn the blur-diffusion ghost cloud around every measured peak.
+    // Runs BEFORE the clones (both consume the bank; measured partials always win, the cloud
+    // is bounded by the remaining slots). Channel 0 publishes the plan and the other channel
+    // adopts the same ghost frequencies/phases, so L/R stay coherent (no image widening).
+    int  appendBlurGhosts (int np, const Params& p, bool master);
+    // (task 52) Ghost-only stereo image lock at unit speed: R's blur ghosts adopt L's rotor
+    // rotated by the measured input image at their own frequency.
+    void lockBlurGhostImage (Channel& ref, Channel& dst);
     void trackPartials (Channel& ch, int np, const Params& p);
     void updateRotors (Channel& ch, int np, const Params& p);
 
@@ -720,9 +738,6 @@ private:
 
     std::vector<int> candBin, pkBin, pkSlot, pkBand;
     std::vector<float> candMag, pkMag, pkScore, scoreTmp, pkFreq, pkAmp, pkAmpRaw, pkCr, pkCi;
-    // (task 07) Harmonic blur scratch: pkBlur = output amplitude per peak; blurWeight =
-    // per-source kernel weights (row-normalised before use).
-    std::vector<float> pkBlur, blurWeight;
     std::vector<uint8_t> pkBorn;
     std::vector<float> detune;
 
@@ -730,10 +745,39 @@ private:
     // (a free-running clone; step 8 disables its phase lock), 0 = a measured live partial.
     // cloneSrc is the candidate-source scratch for the slot budget; mergePeaks is the
     // ascending-frequency merge buffer (originals + ghosts) copied back into the pk* arrays.
-    struct MergePeak { float freq, amp, cr, ci, ampMeas, gate; int bin, band; uint8_t ghost, low; };
+    struct MergePeak { float freq, amp, cr, ci, ampMeas, gate; int bin, band; uint8_t ghost, low;
+                       // (task 52) blur ghost stereo image at its own frequency (R = L * q).
+                       float gqr = 1.0f, gqi = 0.0f; uint8_t gqOk = 0; };
     std::vector<uint8_t> pkGhost;
+    // (task 52) blur ghost stereo image q (R = L * q), copied to the bank slot each hop.
+    std::vector<float> pkGhostQr, pkGhostQi;
+    std::vector<uint8_t> pkGhostQOk;
     std::vector<int> cloneSrc;
     std::vector<MergePeak> mergePeaks;
+    // (task 52) Blur-diffusion plan. Channel 0 (the master) fills blurSrc/blurGhost for the
+    // sources that receive a cloud this hop; the other channel matches its measured peaks to
+    // blurSrc and adopts the SAME ghost frequencies and deterministic phase offsets, so the
+    // cloud cannot widen the stereo image. Counts are per source and already fit the bank.
+    struct BlurSrc
+    {
+        float freq = 0.0f;
+        int first = 0;
+        int count = 0;
+    };
+    struct BlurGhost
+    {
+        float freq = 0.0f;
+        float weight = 0.0f;
+        float phi = 0.0f;       // deterministic decorrelation offset (same L/R)
+        float sre = 0.0f, sim = 0.0f;   // master's spectral value at freq (for the R image)
+    };
+    std::vector<BlurSrc> blurSrc;
+    std::vector<BlurGhost> blurGhost;
+    std::vector<MergePeak> blurCloud;      // emitted ghosts, sorted by frequency
+    std::vector<int> blurCount;            // per measured source: ghosts to spawn
+    std::vector<int> blurOrder;            // source indices by descending amplitude
+    int nBlurSrc = 0;
+    int nBlurGhost = 0;
     // (task 33) 1 marks a peak injected by the dedicated sub-cut low-band tracker: it renders
     // at the measured amplitude (the global step-5 comp is not applied to it, because its
     // energy lies outside the main frame's compensated band) and the low bins are excluded

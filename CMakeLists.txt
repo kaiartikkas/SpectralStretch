@@ -63,6 +63,7 @@ target_sources(SpectralStretch
         Source/EngineCore.cpp
         Source/Analysis.cpp
         Source/Partials.cpp
+        Source/Blur.cpp
         Source/Shaping.cpp
         Source/Leakage.cpp
         Source/LowBand.cpp
@@ -177,6 +178,7 @@ if(SPECTRALSTRETCH_BUILD_TESTS)
         Source/EngineCore.cpp
         Source/Analysis.cpp
         Source/Partials.cpp
+        Source/Blur.cpp
         Source/Shaping.cpp
         Source/Leakage.cpp
         Source/LowBand.cpp
@@ -214,6 +216,7 @@ if(SPECTRALSTRETCH_BUILD_TESTS)
         Source/EngineCore.cpp
         Source/Analysis.cpp
         Source/Partials.cpp
+        Source/Blur.cpp
         Source/Shaping.cpp
         Source/Leakage.cpp
         Source/LowBand.cpp
@@ -280,6 +283,7 @@ if(SPECTRALSTRETCH_BUILD_TESTS)
         Source/EngineCore.cpp
         Source/Analysis.cpp
         Source/Partials.cpp
+        Source/Blur.cpp
         Source/Shaping.cpp
         Source/Leakage.cpp
         Source/LowBand.cpp
