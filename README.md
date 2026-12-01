@@ -179,12 +179,17 @@ harmonics of a frozen moment.
 |---|---|---|---|
 | **Formant** | Warps the spectral envelope (the resonances and body of the sound) while every partial keeps its own frequency, so the pitch does not move. | -12 ... +12 st | 0 st |
 | **Refractor** | A seeded random detune spread across the partials: a smeared, shimmering, less "locked" version of the tone. | 0 ... 100 % | 0 % |
-| **Release** | Gives partials a decay tail when the input stops or a partial disappears. | 0 ... 1.5 s | 0 s |
+| **Release** | Gives partials a decay tail when the input stops or a partial disappears. | 0 ... 10 s (squared curve) | 0 s |
 | **Pluck** | Turns Release into a per-harmonic decay, so the sound behaves like a struck string instead of fading evenly. | 0 ... 100 % | 0 % |
 | **Curve** | Which harmonics decay first when Pluck is up: **Plucked 1/h** kills the highs first (bright, then dull) or **Bloom linear** lets the highs ring longest. | Plucked 1/h / Bloom linear | Plucked 1/h |
 
 *Try it:* 10-30 % Refractor on a pad gives a wide, drifting halo that still follows the
-input. Release 0.5 s plus Pluck 60 % turns a held note into a plucked one.
+input. A short Release plus Pluck 60 % turns a held note into a plucked one. Long Release
+times (5-10 s) deliberately overlap new notes, so transients smear into a wash.
+
+> Release was extended in 0.3: the same knob now reaches 10 s and is skewed, so its seconds
+> read `release² × 10 s` (0.5 = 2.5 s). Presets saved before 0.3 that use Release will
+> therefore ring longer than they used to.
 
 ### TEXTURE
 
@@ -315,8 +320,8 @@ resynthesiser**:
   the committed golden floors in `tests/reconstruction-baseline.txt`; a change may raise a
   floor, never lower one. Structural invariants (channel swap, gain linearity, seed
   independence, true mono) and diagnostics (per-band SNR, AM envelope, gap/echo, IMD) run
-  alongside. The current suite is **187 PASS / 0 FAIL** in `engine_tests` plus
-  **629 `ok`** lines in `gui_tests` (3/3 `ctest`).
+  alongside. The current suite is **213 PASS / 0 FAIL** in `engine_tests` plus
+  **687 `ok`** lines in `gui_tests` (3/3 `ctest`).
 - **The fast path.** AVX2/FMA on x86-64, with a scalar fallback. It is built at `-O3` with
   `-ffp-contract=off` and **without** fast-math, so the optimised build reproduces the
   unoptimised one bit for bit and the golden floors stay meaningful.

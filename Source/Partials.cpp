@@ -1355,7 +1355,10 @@ void SpectralEngine::updateRotors (Channel& ch, int np, const Params& p)
                 else
                     pluckShape = 1.0f / (1.0f + amount * static_cast<float> (j));
             }
-            const float tau = p.release * kReleaseMaxSecs * static_cast<float> (fs) * pluckShape;   // samples
+            // (task 53) The control is squared so 0..1 maps to 0..10 s while the short end keeps
+            // resolution: 0.5 -> 2.5 s, 1.0 -> 10 s. release == 0 never enters this branch.
+            const float tau = p.release * p.release * kReleaseMaxSecs
+                              * static_cast<float> (fs) * pluckShape;   // samples
             const float decay = std::exp (-static_cast<float> (hop) / tau);
             ampEnd = target + (ampStart - target) * decay;
         }

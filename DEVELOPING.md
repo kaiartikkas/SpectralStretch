@@ -131,7 +131,7 @@ check (the fresh SpectralStretch editor opens).
 ctest --test-dir build --output-on-failure
 ```
 
-Expected: **3/3** — `engine_tests` **187 PASS / 0 FAIL** and `gui_tests` **629 `ok`** lines.
+Expected: **3/3** — `engine_tests` **213 PASS / 0 FAIL** and `gui_tests` **687 `ok`** lines.
 
 1. `engine_tests` — the engine battery: absolute wet-vs-dry reconstruction against
    `tests/reconstruction-baseline.txt`, per-FFT-size rows, multi-rate, structural invariants,

@@ -148,8 +148,8 @@ prints `max|diff vs v4|` for a manual A/B; ctest does not.
 (exit code of the `engine_tests` test). `KNOWN-ISSUE` lines (`checkKnown`) are documented,
 task-owned engine limitations: they print but never fail the suite, and the owning brief must
 promote them to real `check`s (passing) when the limitation is resolved. Observed state
-(oracle v2.1 + tasks 11/12/05b/05/07/08/10/18/37/45/46/51/52/55): **212 PASS, 0 FAIL, 0 KNOWN-ISSUE**,
-`ctest` 3/3 in **~30 s** on this machine (engine battery ~10.9 s + vst3smoke 0.16 s + gui_tests ~19.1 s; it was
+(oracle v2.1 + tasks 11/12/05b/05/07/08/10/18/37/45/46/51/52/53/55): **213 PASS, 0 FAIL, 0 KNOWN-ISSUE**,
+`ctest` 3/3 in **~31 s** on this machine (engine battery ~11.2 s + vst3smoke 0.16 s + gui_tests ~19.3 s; it was
 ~36 s before task 10's -O3 build, so the wall time also follows the build flags — it is
 machine-dependent, not a contract) — task 11
 fixed the reverse-playback asymmetry on impulse material (§3c/§9) and promoted the suite's
@@ -734,12 +734,14 @@ gain; the spectral gate still applies).
      Attacks always reach the
      target within the hop (linear one-hop ramp, exactly v4). **Decays** (target < current)
      follow an exponential release when `release > 0`:
-     `ampEnd = target + (ampStart − target)·exp(−hop/τ)` with `τ = release × 1.5 s`
-     (`kReleaseMaxSecs`) — re-targeted every hop, so a hard-gated tone leaves a smooth,
-     longer tail; `release = 0` is the exact v4 linear ramp. **(task 08)** Pluck makes the
+     `ampEnd = target + (ampStart − target)·exp(−hop/τ)` with
+     `τ = release² × 10 s` (`kReleaseMaxSecs = 10`, **task 53**: the 0..1 control is squared so
+     the short end keeps resolution — 0.5 = 2.5 s, 1.0 = 10 s) — re-targeted every hop, so a
+     hard-gated tone leaves a smooth, longer tail; `release = 0` is the exact v4 linear ramp.
+     **(task 08)** Pluck makes the
      time constant a function of the partial's **rank** `h` (its index in the ascending-
      frequency peak list, so `h = 0` is the lowest tracked partial):
-     `τ(h) = release · 1.5 s · pluckShape(h)`, with **Plucked**
+     `τ(h) = release² · 10 s · pluckShape(h)`, with **Plucked**
      `pluckShape = 1/(1 + amount·h)` (high ranks decay faster — a struck string bright then
      dull) and **Bloom** `pluckShape = 1 + 3·amount·min(h, 8)/8`
      (`kPluckBloomRankSpan = 8`, `kPluckBloomGain = 3`: capped at ×4 at amount 1, the highs
@@ -749,6 +751,15 @@ gain; the spectral gate still applies).
      lock (step 6) keeps refilling a *sustaining* source's band energy every hop, so a pluck
      applied to a held tone fights the lock — correct and intended: pluck is for when the
      tone should die.
+     **Very long tails (task 53).** A 5–10 s `release` is deliberately audible as overlap:
+     the tail of a previous note keeps sounding (and keeps its own partials) while new notes
+     start, smearing transients — that is the effect, not a bug. Cost is unchanged: the bank
+     keeps the decaying slots alive with no extra rotors, and a dead slot is still cleaned up
+     by the one-hop fade (step 7) once its partial disappears from the input. A seek, an FFT
+     change or `resetSynth()` clears the tail as it clears everything else. **Saved presets
+     change meaning (beta):** the control is still 0..1, but it now maps to `release² · 10 s`
+     instead of `release · 1.5 s`, so a stored `release = 0.5` means 2.5 s now (it was 0.75 s);
+     re-save presets made before 0.3. `release = 0` is unchanged (the v4 one-hop ramp).
    * **Phase decorrelation** (task 04). If `phaseDecorrelation > 0`, each partial's unit
      rotor state is rotated by a draw from this channel's own xorshift stream
      (`ch.phaseRng`), uniform in `[−0.8·depth, +0.8·depth]` rad (`kPhaseJitterRad` ×
@@ -957,8 +968,8 @@ asserts the expected behaviour.
 | `cloneShift` (st, −24…24; inert while `cloneAmount == 0`) | +12.0 (octave up) | `appendClonePeaks` ghost frequency `f·2^(shift/12)` (step 6b) | §6 (880 Hz clone for a 440 Hz source; L/R; determinism) |
 | `cloneSpread` (0…1; max detune `kCloneMaxDetuneSt = 0.5 st`) | 0.15 (15 %) | `updateRotors` `fEff` ghost term × `ch.cloneSign` (step 8) | §6 (Spread 15 % → L≠R, Spread 0 % → L==R; deterministic) |
 | `refractor` | 0.0 | `updateRotors` `fEff` (per-slot detune, step 8) | §3 "refractor 30% spreads a steady tone while keeping the level" |
-| `release` | 0.0 (v4 one-hop ramp) | `updateRotors` amplitude ramp (step 8) | §3 "partial release: gated tone leaves a longer exponential tail" |
-| `pluckAmount` (Pluck %, 0…1) | 0.0 (exact no-op: `pluckShape` stays exactly 1.0) | `updateRotors` amplitude ramp (step 8, `Partials.cpp`): scales the release time constant by the partial's rank, `τ(h) = release·kReleaseMaxSecs·fs·pluckShape(h)` | §3 task-08 pluck block (decaying 10-harmonic 220 Hz stack, release 0.5 / Pluck 50 %: 220/2200 ratio −0.01 dB at Pluck 0 but **−20.02 dB** with Plucked; Bloom **+2.84 dB** (rings); battery level ≤ +0.20 dB both curves; amount 0 bit-identical; release 0 bit-identical) |
+| `release` (0…1 control; displayed as **release² × 10 s**, task 53) | 0.0 (v4 one-hop ramp; exact no-op, the tau branch is never entered) | `updateRotors` amplitude ramp (step 8): `τ = release²·kReleaseMaxSecs·fs` | §3 task-53 long-tail block (release 1.0: **τ 9.999 s**, measured −60 dB at 69.07 s; release 0.5: **τ 2.500 s**, −60 dB at 17.27 s; both within 3 %; release 0 stays the one-hop ramp) + "partial release: gated tone leaves a longer exponential tail" |
+| `pluckAmount` (Pluck %, 0…1) | 0.0 (exact no-op: `pluckShape` stays exactly 1.0) | `updateRotors` amplitude ramp (step 8, `Partials.cpp`): scales the release time constant by the partial's rank, `τ(h) = release²·kReleaseMaxSecs·fs·pluckShape(h)` | §3 task-08 pluck block (decaying 10-harmonic 220 Hz stack, release 0.5 / Pluck 50 %: 220/2200 ratio −0.00 dB at Pluck 0 but **−12.48 dB** with Plucked; Bloom **+1.69 dB** (rings); battery level ≤ +0.20 dB both curves; amount 0 bit-identical; release 0 bit-identical) |
 | `pluckCurve` (choice: Plucked / Bloom) | 0 = Plucked (inert while amount is 0) | same hook: Plucked `1/(1+amount·h)` = highs die first; Bloom `1 + 3·amount·min(h, 8)/8` = highs ring (capped ×4 at amount 1) | §3 task-08 pluck block (both curves measured; Plucked ratio drop vs Bloom ratio rise) |
 | `cutoff` (0…1 linear amplitude, 0…1; **SpectralSuite spectral gate**, task 05b; shown in dB via `Decibels::gainToDecibels`, skew 2; replaces the old `floorGate`/`loudnessGate`) | 0.0 (exact no-op: the gain law is not evaluated) | target in `applySpectralGate` step 5 (`Shaping.cpp`), applied as a one-pole-smoothed per-slot gain in `updateRotors` step 8 (`Partials.cpp`); residual layer gated per bin in `updateNoise` step 9 | §3 gate-law checks (cutoff 0.7 × balance 0.6/0.4 exact `balance^3` / `(1−balance)^4`; middle zone at cutoff 1; cutoff 0 bit-identical; +residual 50%) + the N=2048/32768 smear checks |
 | `balance` (0…1, weak/strong crossfade; inert while `cutoff == 0`) | 0.5 | same as `cutoff` (`balance^3` strong scale, `(1−balance)^4` weak scale) | §3 gate law (balance 0.4 flips the crossfade: weak louder than strong) |
@@ -1106,7 +1117,8 @@ from small UI modules and adds no engine code:
 * **Units and tooltips (task 19).** The value line uses the parameter's own
   `getCurrentValueAsText()` (display-only `withStringFromValueFunction` lambdas, no
   range/default/ID/behaviour change): semitones read `0.0 st` / `+12.0 st`, Release reads
-  seconds (`0.00 s`; engine 0–1 maps to 0–1.5 s), Cutoff and Sine Limiter read `Off` at 0
+  seconds (`0.00 s`; the engine's 0–1 control is squared onto 0–10 s, task 53), Cutoff and
+  Sine Limiter read `Off` at 0
   and dB otherwise, Spectral Tilt reads `dB/oct` (6.02 × the engine power law), percentages
   read `%`, Comb Rate reads `Hz`, and the integer parameters read as integers. Every
   interactive control (and its name label) carries a one-line ASCII tooltip from
@@ -1126,8 +1138,9 @@ from small UI modules and adds no engine code:
   mode off or resizing dismisses it; when the mode is off the standard
   `getParameterTooltip()` strings are restored.
 * **Pluck curve names (task 20).** The two display strings now name the actual per-rank
-  time-constant shapes — `Plucked 1/h` (`tau(h) = release/(1 + a*h)`) and `Bloom linear`
-  (`tau(h) = release*(1 + 3a*min(h,8)/8)`); the amplitude decay is exponential in both.
+  time-constant shapes — `Plucked 1/h` (`tau(h) = R/(1 + a*h)`) and `Bloom linear`
+  (`tau(h) = R*(1 + 3a*min(h,8)/8)`), with `R` the release time in seconds (task 53:
+  `release² × 10 s`); the amplitude decay is exponential in both.
   IDs, indices and engine behaviour are unchanged (`pluckCurve` 0/1).
 * **Combo sync.** `ComboBoxAttachment` sets `selectedId = index + 1` from the APVTS value
   on construction and on every parameter change, so bank 512 (index 8 → ID 9) and FFT
@@ -2399,7 +2412,11 @@ Two modes: the synthetic suite (no args) and a CLI WAV renderer.
   bug**), tilt (exact −1 and −2
   shifts, +1 brightens), partial release (a smoothly decaying 440 Hz tone: release 0.5 keeps
   a > 20 dB longer tail than release 0 — task 05b re-based this on a plain amplitude decay
-  because the loudness gate it used to trigger on is gone), pitch (+12 st moves a 440 Hz tone
+  because the loudness gate it used to trigger on is gone; **task 53** adds the long-tail
+  block: a 440 Hz tone steps down to a still-tracked −80 dBFS floor and the measured −60 dB
+  times of the exponential excess are **69.07 s** at release 1.0 (τ 9.999 s) and **17.27 s**
+  at release 0.5 (τ 2.500 s), both within 3 % of `ln(1000)·τ`; release 0 stays the one-hop
+  ramp and the golden md5 is unchanged), pitch (+12 st moves a 440 Hz tone
   to 880 Hz, 440 drops > 20 dB), refractor
   30 % (a steady tone spreads while the level stays within 1.5 dB), all controls extreme at
   once (finite, including the −96 dB limiter, cutoff 0.85/balance 1 and cloning).
@@ -2484,10 +2501,12 @@ Two modes: the synthetic suite (no args) and a CLI WAV renderer.
   Blur is also included in the all-controls-extreme battery
   (every signal finite).
 * **6c. pluck (task 08)** — on a **decaying** 220 Hz harmonic stack (10 harmonics, 1/h;
-  smooth −48 dB decay over 0.5…0.8 s) at `release = 0.5`: the 2200/220 Hz ratio at Pluck 0
-  is **−19.78 → −19.79 dB** (constant); Pluck 50 % **Plucked** drives it **−21.90 → −41.92 dB**
-  (−20.02 dB change), i.e. the highs die measurably faster, and **Bloom** moves it
-  **−19.30 → −16.47 dB** (+2.84 dB change: the highs ring longer). Energy: over all 12
+  smooth −48 dB decay over 0.5…0.8 s) at `release = 0.5` (task 53: τ 2.5 s): the 2200/220 Hz
+  ratio at Pluck 0 is **−19.64 → −19.64 dB** (constant); Pluck 50 % **Plucked** drives it
+  **−20.64 → −33.12 dB** (−12.48 dB change), i.e. the highs die measurably faster, and
+  **Bloom** moves it **−19.47 → −17.78 dB** (+1.69 dB change: the highs ring longer). The
+  "late" window is 1.35…1.45 s (task 53 re-based it from 0.95…1.05 s for the longer 2.5 s
+  reference tau; the > 2 dB / > +1 dB gates are unchanged). Energy: over all 12
   standard (steady) battery signals at release 0.5 the worst wet-level change is
   **+0.00 dB (Plucked) / +0.09 dB (Bloom)** (gate ≤ +0.2 dB — a decay can only remove
   energy; a steady signal has no decay to shape). A forced Plucked re-render is
@@ -2578,6 +2597,33 @@ a check reusing existing renders is ~free; a new (signal, settings) pair costs o
 that size (~0.2–0.5 s @ 48 kHz for a 2–4 s signal), not ~20 s.
 
 ## 9. Known issues & parked work
+
+* **Fork task 53 (2026-12-01) — Release up to 10 s (skewed).** User request after 0.2: a
+  longer release tail. `kReleaseMaxSecs` is **10 s** and the single 0..1 `release` control is
+  now mapped as **`release² × 10 s`** (a square skew so 0…1.5 s keeps resolution: 0.5 = 2.5 s,
+  1.0 = 10 s), applied as `τ = release²·10 s·fs·pluckShape(h)` in `updateRotors` step 8.
+  `releaseText` and the tooltip/help text show the new seconds (`0.00 s` … `10.00 s`).
+  `release = 0` never enters the tau branch, so the default render and the golden baseline
+  are byte-identical (md5 `0d3293cd6b0ac0dd54ebecccebaf33ca`). **Gates:** a 440 Hz tone steps
+  down to a still-tracked −80 dBFS floor; the measured −60 dB time of the exponential excess
+  is **69.07 s** at release 1.0 (τ **9.999 s**) and **17.27 s** at release 0.5 (τ **2.500 s**),
+  both within 3 %; `gui_tests` reads `0.00 s` / `2.50 s` / `10.00 s`, ASCII. **Known
+  behaviour:** 5–10 s tails deliberately overlap new notes and smear transients (the effect);
+  the bank keeps the partials alive with no extra rotors (CPU unchanged); a seek / FFT change
+  / reset clears them; a saved preset with a non-zero release changes meaning (a stored 0.5
+  was 0.75 s, now 2.5 s) — documented as a beta change. The old release/pluck tests were
+  updated to the new mapping, not deleted (the pluck "late" window moved to 1.35…1.45 s).
+  Oracle **213 PASS** (+2 checks, 0 FAIL); `gui_tests` **687 ok** (+1); ctest 3/3.
+  **CI gates fixed in the same run.** (1) task48's live-tail-vs-exact gate: the incremental
+  rasteriser keeps a column's last pixels when it reaches the image's left edge, where it
+  still has the connector/curvature of the column that has scrolled out. On an ODD trail
+  width (the CI Linux font gives 439) that is exactly the **oldest two columns: 80 px, max
+  delta 33 (x=0 48 px, x=1 32 px)**; even widths are 0 px. The gate now excludes those two
+  columns (coverage rule, **R22**) and requires an exact 0 px from x=2; the two-exact-render
+  determinism gate stays full-image 0 px, and the block deliberately runs at an odd trail
+  width so the rule is exercised locally too. (2) task38/2's slow-sine sub-pixel gate was
+  0.45 mean / 0.90 max against CI's 0.49 / 0.84 (local 0.44 / 0.75); it is now 0.55 / 1.00
+  (**R23**, the task-42 1 px bound), still strictly sub-pixel.
 
 * **Fork task 54 (2026-12-01) — responsive dial zone (FIXED; UI only, no DSP change).**
   The fixed **658x305 px** zone and the frozen card/dial positions (task 21/31/41) were the
@@ -3712,9 +3758,9 @@ that size (~0.2–0.5 s @ 48 kHz for a 2–4 s signal), not ~20 s.
   `-Wfloat-equal` pragma, declared outside the `#if defined(__GNUC__)` guard so the
   declarations are always visible. (task 36) The test tool's bit-exact determinism checks
   go through one documented `bitIdentical()` helper instead of raw `== 0.0` literals.
-* **Test-suite timing (machine-dependent, and it follows the build flags):** after task 51
-  ctest is **~30 s** on this machine (engine battery **212 PASS** / 0 FAIL /
-  0 KNOWN-ISSUE, ~10.9 s; `vst3smoke` ~0.16 s; `gui_tests` ~19.1 s / **686 ok**). At the old -O0
+* **Test-suite timing (machine-dependent, and it follows the build flags):** after task 53
+  ctest is **~31 s** on this machine (engine battery **213 PASS** / 0 FAIL /
+  0 KNOWN-ISSUE, ~11.2 s; `vst3smoke` ~0.16 s; `gui_tests` ~19.3 s / **687 ok**). At the old -O0
   build it was ~36 s. Re-measure rather than quoting these elsewhere.
 
 ## 10. Build & run quick reference
@@ -3723,7 +3769,7 @@ that size (~0.2–0.5 s @ 48 kHz for a 2–4 s signal), not ~20 s.
 cd SpectralStretch
 cmake -S . -B build -DSPECTRALSTRETCH_BUILD_TESTS=ON  # one-time configure (JUCE via FetchContent; tests default OFF)
 cmake --build build --target SpectralStretchTests -j  # offline engine + tests (no JUCE)
-ctest --test-dir build --output-on-failure             # 3 tests: engine_tests (212 PASS, 0 FAIL, 0 KNOWN-ISSUE) + vst3smoke (host load, 1 s render, real-editor contract) + gui_tests (686 headless GUI gates)
+ctest --test-dir build --output-on-failure             # 3 tests: engine_tests (213 PASS, 0 FAIL, 0 KNOWN-ISSUE) + vst3smoke (host load, 1 s render, real-editor contract) + gui_tests (687 headless GUI gates)
 cmake --build build --target SpectralStretch_All -j   # JUCE plugin (VST3 + Standalone) and install to ~/.vst3
 ```
 

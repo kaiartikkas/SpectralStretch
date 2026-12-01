@@ -1781,7 +1781,7 @@ int main (int argc, char** argv)
     });
     // partial-release probe: a 440 Hz tone decays smoothly (exponentially) from -6 dBFS to
     // -54 dBFS over 0.4..0.7 s. release 0 makes the bank follow the target within one hop;
-    // release 0.5 (tau 0.75 s) leaves a long exponential tail. No gate is involved
+    // release 0.5 (task 53: tau 2.5 s) leaves a long exponential tail. No gate is involved
     // (cutoff 0). A smooth decay keeps ONE tracked peak (a hard step excites a second peak
     // and churns slots, which would mask the release).
     const Audio stepDown = makeSig (fs, 1.2, [&] (size_t i, float& l, float& r)
@@ -1795,6 +1795,25 @@ int main (int argc, char** argv)
         }
         l = r = static_cast<float> (a * std::sin (2 * kPi * 440.0 * t));
     });
+    // (task 53) long-release probe: a 440 Hz tone at 0.5 (-6 dBFS) for 0.4 s, then a low but
+    // still-tracked tone at 1e-4 (-80 dBFS; the pick gate is ~-90 dBFS) held for the rest of
+    // the render. The measured amplitude target drops by ~74 dB and the bank then decays
+    // exponentially with tau = release^2 * 10 s; the -60 dB time of the EXCESS over that
+    // floor is ln(1000)*tau = 69.08 s at release 1 and 17.27 s at release 0.5. The render is
+    // long enough (72 s) to actually observe the release-1 crossing rather than infer it.
+    const Audio longTail = makeSig (fs, 72.0, [&] (size_t i, float& l, float& r)
+    {
+        const double t = static_cast<double> (i) / fs;
+        const double a = t < 0.4 ? 0.5 : 1.0e-4;
+        l = r = static_cast<float> (a * std::sin (2 * kPi * 440.0 * t));
+    });
+    // The steady -80 dBFS tone on its own: its bank amplitude is the release tail's asymptote
+    // (the target floor), measured rather than assumed so the -60 dB crossing is unbiased.
+    const Audio lowFloor = makeSig (fs, 1.0, [&] (size_t i, float& l, float& r)
+    {
+        const double t = static_cast<double> (i) / fs;
+        l = r = static_cast<float> (1.0e-4 * std::sin (2 * kPi * 440.0 * t));
+    });
     // (task 05b) smear probe: a 2 kHz tone steps from 0.5 (strong at cutoff 0.7) to 0.02
     // (weak) at 0.6 s. The analysis window (42.6 ms at N=2048, 683 ms at N=32768) and the
     // one-pole gate gain spread the gate crossing over many hops.
@@ -1807,7 +1826,8 @@ int main (int argc, char** argv)
     const size_t from = static_cast<size_t> (fs * 1.5), to = static_cast<size_t> (fs * 2.9);
     // (task 08) pluck probe: a 220 Hz harmonic stack (10 harmonics, 1/h amplitudes) decays
     // smoothly to -48 dB over 0.5..0.8 s, so every partial's target falls and the per-partial
-    // release ramp is what holds the bank up. At Pluck 0 every rank shares tau = 0.75 s, so
+    // release ramp is what holds the bank up. At Pluck 0 every rank shares tau = 2.5 s (task
+    // 53's release-0.5 mapping), so
     // the high/low balance stays put; Plucked shortens the high ranks' tau (they die first),
     // Bloom lengthens it (they ring).
     const Audio pluckDecay = makeSig (fs, 2.0, [&] (size_t i, float& l, float& r)
@@ -1885,6 +1905,10 @@ int main (int argc, char** argv)
     { Settings s; s.cutoff = 0.7f; s.balance = 0.6f; s.residual = 0.5f; addJob (two, s); }
     { Settings s0; s0.release = 0.0f; addJob (stepDown, s0); }                  // release reference
     { Settings s5; s5.release = 0.5f; addJob (stepDown, s5); }                  // longer exponential tail
+    // (task 53) the long tails: measured -60 dB times at release 1.0 / 0.5, plus the floor
+    { Settings s1; s1.release = 1.0f; addJob (longTail, s1); }
+    { Settings s5l; s5l.release = 0.5f; addJob (longTail, s5l); }
+    addJob (lowFloor, Settings ());                                             // tail asymptote
     { Settings s; s.sineLimiter = std::pow (10.0f, -24.0f / 20.0f); addJob (two, s); }
     { Settings s; s.sineLimiter = std::pow (10.0f, -46.0f / 20.0f); addJob (two, s); }    // (task 29)
     { Settings s; s.sineLimiter = std::pow (10.0f, -96.0f / 20.0f); addJob (two, s); }    // deepest (task 01b)
@@ -2195,7 +2219,7 @@ int main (int argc, char** argv)
     }
     { // partial release (task 05b test update: the old loudness gate is gone, so exercise the
       // release on a plain amplitude step). A 440 Hz tone steps from -6 dBFS to -54 dBFS at
-      // 0.5 s. release 0 reaches the new target within one hop; release 0.5 (tau = 0.75 s)
+      // 0.5 s. release 0 reaches the new target within one hop; release 0.5 (task 53: tau = 2.5 s)
       // leaves a long exponential tail: 60-100 ms after the step it is still near its
       // pre-step level, while release 0 has already dropped to the target.
         Audio& w0 = res ().wet;
@@ -2208,7 +2232,58 @@ int main (int argc, char** argv)
         std::snprintf (buf, sizeof buf,
             "(440 Hz 0.8-0.85 s: release 0 %.1f dB, release 0.5 %+.1f dB [pre-decay %+.1f])", l0, l5, pre);
         check (allFinite (w0) && allFinite (w5) && l5 > l0 + 20.0 && l5 > pre - 6.0,
-               "partial release: a stepped-down tone leaves a longer exponential tail (release 0.5 vs 0)", buf);
+               "partial release: release 0 keeps the one-hop (old default) ramp, release 0.5 leaves an exponential tail", buf);
+    }
+    { // (task 53) long release: release is a single 0..1 control mapped to seconds with a square
+      // skew (release^2 * 10 s), so 1.0 is tau = 10 s and 0.5 is tau = 2.5 s. The tail's EXCESS
+      // over the input's own (-80 dBFS) floor therefore reaches -60 dB at ln(1000)*tau =
+      // 69.08 s / 17.27 s. The floor is MEASURED from a steady -80 dBFS tone (same analysis
+      // bias as the long-tail target), not assumed, and 1200-sample windows are exactly 11
+      // cycles at 440 Hz / 48 kHz, so the toneDb amplitude is leakage-free. release 0 never
+      // enters the tau branch: the default render is the untouched v4 one-hop ramp and the
+      // golden file stays byte-identical (section 1 + the md5 gate).
+        Audio& w1  = res ().wet;   // release 1.0 -> tau 10 s
+        Audio& w05 = res ().wet;   // release 0.5 -> tau 2.5 s
+        Audio& wF  = res ().wet;   // steady -80 dBFS tone: the tail's asymptote
+
+        const double floorAmp = std::pow (10.0, toneDb (wF, 440.0, 24000, 43200) / 20.0);
+        auto ampAt = [] (const Audio& a, double t)
+        {
+            const size_t c = static_cast<size_t> (t * a.fs);
+            return std::pow (10.0, toneDb (a, 440.0, c - 600, c + 600) / 20.0);
+        };
+        auto t60Of = [&] (const Audio& w) -> double
+        {
+            const double t0 = 0.8;                          // after the 0.4 s step's window has drained
+            const double a0 = ampAt (w, t0) - floorAmp;     // exponential excess at t0
+            const double thr = 0.001 * a0 + floorAmp;       // -60 dB of that excess
+            double prevT = t0, prevA = a0 + floorAmp;
+            const double end = static_cast<double> (w.l.size()) / w.fs - 0.02;
+            for (double t = t0 + 0.05; t <= end; t += 0.05)
+            {
+                const double a = ampAt (w, t);
+                if (a <= thr)
+                {
+                    const double frac = (prevA - thr) / std::max (prevA - a, 1.0e-30);
+                    return prevT + frac * (t - prevT) - t0;   // first crossing, seconds after t0
+                }
+                prevT = t; prevA = a;
+            }
+            return -1.0;
+        };
+
+        const double t60a = t60Of (w1), t60b = t60Of (w05);
+        const double l1000 = std::log (1000.0);
+        std::snprintf (buf, sizeof buf,
+            "(release 1.0: -60 dB at %.2f s -> tau %.3f s [expected 69.08 s / 10.00 s]; tail floor %.1f dBFS)",
+            t60a, t60a / l1000, toneDb (wF, 440.0, 24000, 43200));
+        check (allFinite (w1) && t60a > 0.0 && std::fabs (t60a - 69.079) <= 0.03 * 69.079,
+               "task 53: release 1.0 is a 10 s time constant (measured -60 dB time within 3 %)", buf);
+        std::snprintf (buf, sizeof buf,
+            "(release 0.5: -60 dB at %.2f s -> tau %.3f s [expected 17.27 s / 2.50 s])",
+            t60b, t60b / l1000);
+        check (allFinite (w05) && t60b > 0.0 && std::fabs (t60b - 17.269) <= 0.03 * 17.269,
+               "task 53: release 0.5 is a 2.5 s time constant (measured -60 dB time within 3 %)", buf);
     }
     // (task 37) The Sine Limiter is a TRUE PER-PARTIAL CEILING with ONE global makeup: at a
     // deep setting every partial converges to the same capped amplitude (flat spectrum), and a
@@ -2904,9 +2979,11 @@ int main (int argc, char** argv)
         Audio& wR0P  = res ().wet;   // release 0, pluck 50 % (documented no-effect)
         Audio& wOffC = res ().wet;   // release 0.5, amount 0, curve Bloom (inert)
 
-        // decay starts at 0.5 s: "early" = 50..100 ms in, "late" = 450..550 ms in.
+        // decay starts at 0.5 s: "early" = 50..100 ms in, "late" = 850..950 ms in (task 53
+        // lengthened the release-0.5 tau from 0.75 s to 2.5 s, so the rank separation builds
+        // over a longer window; the feature and its 2 dB gate are unchanged).
         const size_t e0 = static_cast<size_t> (fs * 0.55), e1 = static_cast<size_t> (fs * 0.60);
-        const size_t l0 = static_cast<size_t> (fs * 0.95), l1 = static_cast<size_t> (fs * 1.05);
+        const size_t l0 = static_cast<size_t> (fs * 1.35), l1 = static_cast<size_t> (fs * 1.45);
         const double lowF = 220.0, highF = 2200.0;   // fundamental (rank 0) vs harmonic 10
 
         const double refEarly = toneDb (wRef, highF, e0, e1) - toneDb (wRef, lowF, e0, e1);

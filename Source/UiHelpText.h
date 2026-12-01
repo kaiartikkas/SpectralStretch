@@ -23,7 +23,7 @@ namespace UiHelpText
         { "pitch",                   "Transposes the sound in semitones without changing its speed." },
         { "formantSemis",            "Shifts the body and resonance of the sound without moving its pitch." },
         { "refractor",               "A seeded random detune that makes the tone shimmer and drift instead of sitting still." },
-        { "release",                 "Adds a decay tail after the input stops or a partial disappears; longer is smoother." },
+        { "release",                 "Adds a decay tail after the input stops or a partial disappears; up to 10 s, longer is smoother." },
         { "pluckAmount",             "Turns Release into a per-harmonic decay, like a struck string rather than an even fade." },
         { "pluckCurve",              "Chooses which harmonics fade first when Pluck is up: Plucked 1/h dulls the highs, Bloom linear lets them ring." },
         { "residual",                "Brings the measured noise, breath and grit back in, so stretched material still sounds like the input." },

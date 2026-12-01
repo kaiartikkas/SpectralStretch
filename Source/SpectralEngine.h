@@ -151,11 +151,14 @@ struct Params
     float formantSemis = 0.0f;   // (task 02b) amplitude-envelope warp in st; 0 = exact no-op (no frequency change)
     float refractor = 0.0f;
     float release = 0.0f;
+    // (task 53) The 0..1 control maps to seconds with a SQUARE skew: release^2 · 10 s. The
+    // long end reaches a 10 s time constant while the short end keeps fine resolution
+    // (0.5 = 2.5 s, not 5 s). release = 0 still skips the branch entirely (the v4 ramp).
     // (task 08) Pluck / per-harmonic decay: the release time becomes a function of the
     // partial's RANK h (0 = lowest tracked peak, ascending frequency). It SHAPES an existing
     // release — it never creates one — so release == 0 keeps the exact v4 linear ramp and
     // Pluck has no effect there (documented composition rule):
-    //     tau(h) = release · kReleaseMaxSecs · fs · pluckShape(h)
+    //     tau(h) = release^2 · kReleaseMaxSecs · fs · pluckShape(h)
     // Plucked (curve 0): pluckShape = 1 / (1 + amount·h)            -> highs decay faster
     // Bloom   (curve 1): pluckShape = 1 + 3·amount·min(h, span)/span -> highs ring longer
     //                    (span = kPluckBloomRankSpan, capped at 1 + 3 = 4 at amount 1)
@@ -273,7 +276,7 @@ public:
     // are SPILLED into the residual layer (see addSpillLayer) so the wet keeps their energy
     // even at residual 0. A hop that fits the bank is untouched (exact no-op).
     static constexpr int    kQuotaBands  = 16;   // >= ceil(log2(Nyquist / 5 Hz)) = 14 at 192 kHz
-    static constexpr float  kReleaseMaxSecs = 1.5f;   // release = 1 -> this exponential decay time constant
+    static constexpr float  kReleaseMaxSecs = 10.0f;  // release = 1 -> this time constant (task 53; the control is squared: tau = release^2 * this)
     // (task 08) Bloom curve: the per-rank release multiplier reaches its maximum at this
     // rank (all higher partials get `1 + kPluckBloomGain·amount`), capped at 4 at amount 1.
     static constexpr float  kPluckBloomRankSpan = 8.0f;

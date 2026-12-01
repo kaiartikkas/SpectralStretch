@@ -104,7 +104,8 @@ namespace
 
     inline juce::String releaseText (float value)
     {
-        return juce::String (value * ss::SpectralEngine::kReleaseMaxSecs, 2) + " s";
+        // (task 53) Squared skew: the engine time constant is release^2 · kReleaseMaxSecs.
+        return juce::String (value * value * ss::SpectralEngine::kReleaseMaxSecs, 2) + " s";
     }
 
     inline juce::String tiltText (float value)
@@ -409,7 +410,7 @@ juce::String SpectralStretchAudioProcessor::getParameterTooltip (const juce::Str
     if (parameterID == "pitch")                  return "Transpose the partials in semitones (st).";
     if (parameterID == "formantSemis")           return "Shift the spectral envelope in semitones (st); pitch stays put.";
     if (parameterID == "refractor")              return "Per-partial frequency refraction amount (%).";
-    if (parameterID == "release")                return "Exponential partial release time in seconds (0-1.5 s).";
+    if (parameterID == "release")                return "Exponential partial release time in seconds (0-10 s, squared curve: the short end keeps fine resolution).";
     if (parameterID == "pluckAmount")            return "Pluck depth: rank-dependent partial decay (%).";
     if (parameterID == "pluckCurve")             return "Pluck curve: tau(h)=release/(1+a*h) (Plucked 1/h) or release*(1+3a*min(h,8)/8) (Bloom linear); amplitude decay is exponential in both.";
     if (parameterID == "residual")               return "Measured residual noise layer level (%).";
