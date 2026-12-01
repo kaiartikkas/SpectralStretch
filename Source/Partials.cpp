@@ -969,12 +969,13 @@ void SpectralEngine::updateRotors (Channel& ch, int np, const Params& p)
     // (task 45) Ramped pitch modes install sub-block increments; step/hold keep the single
     // per-hop increment path above untouched.
     const bool glideOn = p.pitchGlide == PitchGlide::linear || p.pitchGlide == PitchGlide::cubic;
-    // (task 51) Quantization. Both controls default off, and the blocks below are then skipped
-    // entirely, so the default rotor path (and its golden render) is exactly today's code.
+    // (task 51/58) Quantization. Both controls default off, and the blocks below are then
+    // skipped entirely, so the default rotor path (and its golden render) is exactly the
+    // pre-feature code. When holdOn is set the inter-frame pitch lives in renderSample's
+    // applyHeldPitch (single per-hop increment, no sub-block glide, no phase pull), so the
+    // per-hop ramp branch below is bypassed.
     const bool gridOn = p.pitchQuant > 0;
     const bool holdOn = p.timeQuant > 0.0f;
-    const float holdSecs = holdOn ? std::clamp (p.timeQuant, 0.001f, 10.0f) : 0.0f;
-    const float dtHold = static_cast<float> (hop) * invFs;   // seconds per analysis hop (task 46)
     const float gateSmooth = gateOn
         ? 1.0f - std::exp (-static_cast<float> (hop) / (kGateSmearSeconds * static_cast<float> (fs)))
         : 0.0f;
@@ -1033,7 +1034,7 @@ void SpectralEngine::updateRotors (Channel& ch, int np, const Params& p)
             fEff *= std::exp2 (semis * (1.0f / 12.0f));
         }
 
-        const bool born = pkBorn[sj] != 0;   // (task 51 moved up: the hold latches births at once)
+        const bool born = pkBorn[sj] != 0;
         // (task 51) Pitch grid: snap the rendered frequency to a grid anchored at A4 (440 Hz).
         // The divisions per octave ARE the choice index (1 = octave ... 4 = minor third), so a
         // grid offset in semitones is 12 * (snapped - log2(f/440)). That offset releases the
@@ -1050,41 +1051,6 @@ void SpectralEngine::updateRotors (Channel& ch, int np, const Params& p)
             const float gridSemis = 12.0f * (snapped - oct);
             lockQ = std::clamp (1.0f - std::fabs (gridSemis) / 0.02f, 0.0f, 1.0f);
         }
-
-        // (task 51) Time hold: latch this slot's rendered frequency every `timeQuant` seconds and
-        // hold it in between. Births latch immediately, and so does a slot that has never been
-        // held (holdValid false after a prepare/reset or when the control is first engaged).
-        // The accumulator is in SECONDS, so the period is hop-divisor independent (task 46);
-        // the latch lands on the first hop after it expires and the remainder is carried, so
-        // the average period stays at the requested value.
-        if (holdOn)
-        {
-            float& latch = ch.holdFreq[static_cast<size_t> (s)];
-            float& acc = ch.holdAcc[static_cast<size_t> (s)];
-            if (born || ch.holdValid[static_cast<size_t> (s)] == 0)
-            {
-                latch = fEff;
-                acc = 0.0f;
-                ch.holdValid[static_cast<size_t> (s)] = 1;
-            }
-            else
-            {
-                acc += dtHold;
-                if (acc >= holdSecs)
-                {
-                    latch = fEff;
-                    acc -= holdSecs;
-                    if (acc >= holdSecs || acc < 0.0f)
-                        acc = 0.0f;
-                }
-            }
-            // Elapsed fraction of the current hold: the lock is full at the latch and fades to
-            // zero just before the next one, so the measured phase error that builds up while
-            // the frequency is held cannot pull the partial into a wobble.
-            const float holdFrac = std::clamp (acc / holdSecs, 0.0f, 1.0f);
-            fEff = latch;
-            lockQ *= (1.0f - holdFrac);
-        }
         rotLock[sj] = lockQ;
 
         const float fEffC = std::clamp (fEff * invFs, 5.0f * invFs, maxC);
@@ -1097,6 +1063,20 @@ void SpectralEngine::updateRotors (Channel& ch, int np, const Params& p)
         // new measurement, exactly like prevEffC (whose born path is fAvgC = fEffC).
         ch.prevEffC2[static_cast<size_t> (s)] = born ? fEffC : prev;
         ch.trkFreq[static_cast<size_t> (s)] = f;
+        // (task 58) Store the frame target per partial. Between ticks the rendered pitch is
+        // interpolated between the last two of these. Hold's staircase lands on the mid-hop
+        // average (0.5*(prev tick + this tick)); Step/Glide/Smooth land on the raw rendered
+        // measurement. A born slot (or the first tick after enable/reset/seek) seeds the
+        // previous endpoint from itself, so no bogus ramp is heard from 0 Hz.
+        if (holdOn)
+        {
+            float targetHz = fEff;
+            if (p.pitchGlide == PitchGlide::hold && !born && prev > 0.0f)
+                targetHz = 0.5f * (prev * static_cast<float> (fs) + fEff);
+            const bool seed = born || !holdFramesValid;
+            ch.frameFreqPrev[static_cast<size_t> (s)] = seed ? targetHz : ch.frameFreq[static_cast<size_t> (s)];
+            ch.frameFreq[static_cast<size_t> (s)] = targetHz;
+        }
         ch.renderFreq[static_cast<size_t> (s)] = fEff;   // (task 23) UI view: the rendered Hz
 
         // (task 45) Per-hop pitch path. `cyc` is the total phase advance over the hop in
@@ -1110,11 +1090,13 @@ void SpectralEngine::updateRotors (Channel& ch, int np, const Params& p)
             fAvgC = fEffC;
             cyc = static_cast<double> (fEffC) * hop;
         }
-        else if (p.pitchGlide == PitchGlide::hold || ghost)
+        else if (p.pitchGlide == PitchGlide::hold || ghost || holdOn)
         {
             // (task 52) A blur/clone ghost always takes the constant per-hop increment: its
             // phase is re-anchored to the source every hop, so a ramped sub-block increment
-            // would fight that anchor. (The default hold path is unchanged.)
+            // would fight that anchor. (The default hold path is unchanged.) (task 58) With a
+            // frame hold on, the per-hop glide is replaced by the inter-frame interpolation in
+            // applyHeldPitch; this branch just keeps a plain per-hop increment.
             fAvgC = born ? fEffC : 0.5f * (prev + fEffC);
             cyc = static_cast<double> (fAvgC) * hop;
         }
@@ -1211,7 +1193,7 @@ void SpectralEngine::updateRotors (Channel& ch, int np, const Params& p)
     }
     else
         ch.lockPSmooth += lockSmear * (lockP - ch.lockPSmooth);
-    const float lockW = lockS * ch.lockPSmooth * lockR;
+    const float lockW = holdOn ? 0.0f : (lockS * ch.lockPSmooth * lockR);
 
     // ---- B. trig batches -------------------------------------------------------------------
 #if defined(__AVX2__)

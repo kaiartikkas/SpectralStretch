@@ -210,14 +210,18 @@ struct Params
     float blurTension = 0.0f;      // -1..+1; 0 = symmetric, > 0 = top-biased
     Interp interpolation = Interp::cubic;
     PitchGlide pitchGlide = PitchGlide::hold;   // (task 45) per-hop partial pitch motion
-    // (task 51) Time and pitch quantization, so Pitch Glide steps in audible intervals.
-    // pitchQuant snaps every rendered partial frequency to a grid anchored at A4 = 440 Hz:
+    // (task 51) pitchQuant (unchanged) snaps every rendered partial frequency to a grid
+    // anchored at A4 = 440 Hz:
     //     f = 440 * 2^(round(log2(f/440) * d) / d),  d = pitchQuant = 1/2/3/4
     // (octave / tritone 6 st / major third 4 st / minor third 3 st). 0 = Off = exact no-op.
-    // timeQuant is the HOLD time in seconds: each slot latches its rendered frequency every T
-    // seconds and holds it in between (births latch at once). Expressed in seconds, not hops,
-    // so it is independent of the task-46 hop divisor. 0 = off = exact no-op. The hold is
-    // phase-continuous: only the rotor increment changes at a latch.
+    // (task 58) timeQuant is a GLOBAL frame hold in seconds (0 = off = the per-hop path,
+    // bit-identical). Every T seconds one "tick" runs the whole analysis/synthesis update
+    // (peaks, close pairs, bank cap/fold, gate/tilt/blur, tracking incl. births/deaths,
+    // amplitudes, phases, grid snap, frame targets). Between ticks the model is frozen; the
+    // only thing that moves is the rendered PITCH, which follows the Pitch Glide mode between
+    // the last two frame targets over the frame interval: Hold/Step = a flat staircase, Glide =
+    // a linear ramp, Smooth = a smoothstep ramp. Expressed in seconds, not hops, so it is
+    // independent of the task-46 hop divisor. The first hop after enable/reset/seek is a tick.
     int   pitchQuant = 0;
     float timeQuant = 0.0f;
 };
@@ -535,11 +539,11 @@ private:
         std::vector<float> glideAng, glideRr, glideRi;
         std::vector<int>   glideSlots;   // slots updated this hop (linear/cubic)
         int                glideCount = 0;
-        // (task 51) Per-slot time hold: the latched rendered Hz and the seconds elapsed in the
-        // current hold segment. holdValid starts false on prepare/reset so enabling the hold
-        // mid-render (or after a seek) latches the first value immediately, like a birth.
-        std::vector<float> holdFreq, holdAcc;
-        std::vector<uint8_t> holdValid;
+        // (task 58) Global frame hold: the rendered frequency target at the current tick
+        // (frameFreq) and at the previous tick (frameFreqPrev). Between ticks these two are
+        // the endpoints of the Pitch Glide interpolation; renderFreq is the interpolated
+        // value the rotor actually plays. Cleared by resetSynth.
+        std::vector<float> frameFreq, frameFreqPrev;
         std::vector<uint8_t> alive, matched;
         // (task 38) Per-slot birth generation for the read-only UI identity (never read by audio).
         std::vector<uint32_t> birthGen;
@@ -605,6 +609,11 @@ private:
     // EngineCore.cpp
     void allocate (int fftSize);   // (re)creates all N-dependent state; leaves history/playhead alone
     void advancePlayhead (double speed) noexcept;
+    // (task 58) Between ticks: set every live rotor's increment and renderFreq from the
+    // Pitch Glide interpolation between the last two frame targets. `progress` is the elapsed
+    // fraction of the current frame interval (0 at a tick, ->1 just before the next one).
+    // freezeAmp also zeroes bank.step so the amplitudes hold between ticks.
+    void applyHeldPitch (Channel& ch, const Params& p, float progress, bool freezeAmp);
     void publishPartialFrame (double center) noexcept;   // (task 39) hop-rate UI tap
     void copyRange (const Channel& ch, int64_t start, int count, float* dst) const noexcept;
     void loadFrameN (const Channel& ch, double center, int n, const float* win, float* dst, Interp interp);
@@ -730,6 +739,14 @@ private:
     // same notch pattern. It moves the amplitude notches in log-frequency (it is not a rotor
     // phase). Deterministic: reset by resetSynth() and advanced only from hop count / rate / fs.
     float combPhase = 0.0f;
+    // (task 58) Global frame-hold clock. holdHopCount is the number of output hops since the
+    // last tick (the period is recomputed from timeQuant in hops each hop, so the average is
+    // within half a hop of the requested seconds and hop-divisor independent); holdActive is
+    // false after reset/a disable so the next hold hop is a tick; holdFramesValid gates the
+    // first-tick seeding of frameFreqPrev (no bogus ramp from 0).
+    int   holdHopCount = 0;
+    bool  holdActive = false;
+    bool  holdFramesValid = false;
 
     int seed = 42;
     int bankSize = kMaxPartials;

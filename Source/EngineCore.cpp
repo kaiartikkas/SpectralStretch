@@ -190,9 +190,8 @@ void SpectralEngine::allocate (int fftSize)
         ch->bank.init (kMaxPartials);
         ch->trkFreq.assign (kMaxPartials, 0.0f);
         ch->renderFreq.assign (kMaxPartials, 0.0f);   // (task 23) rendered Hz view field
-        ch->holdFreq.assign (kMaxPartials, 0.0f);     // (task 51) time-hold latch state
-        ch->holdAcc.assign (kMaxPartials, 0.0f);
-        ch->holdValid.assign (kMaxPartials, 0);
+        ch->frameFreq.assign (kMaxPartials, 0.0f);     // (task 58) frame-hold endpoints
+        ch->frameFreqPrev.assign (kMaxPartials, 0.0f);
         ch->prevEffC.assign (kMaxPartials, 0.0f);
         ch->prevEffC2.assign (kMaxPartials, 0.0f);   // (task 45) cubic glide history
         ch->glideAng.assign (static_cast<size_t> (kMaxPartials * kPitchGlideSegments), 0.0f);
@@ -362,9 +361,8 @@ void SpectralEngine::resetSynth()
         ch.glideCount = 0;
         std::fill (ch.trkFreq.begin(), ch.trkFreq.end(), 0.0f);
         std::fill (ch.renderFreq.begin(), ch.renderFreq.end(), 0.0f);   // (task 23)
-        std::fill (ch.holdValid.begin(), ch.holdValid.end(), static_cast<uint8_t> (0));   // (task 51)
-        std::fill (ch.holdAcc.begin(), ch.holdAcc.end(), 0.0f);
-        std::fill (ch.holdFreq.begin(), ch.holdFreq.end(), 0.0f);
+        std::fill (ch.frameFreq.begin(), ch.frameFreq.end(), 0.0f);      // (task 58)
+        std::fill (ch.frameFreqPrev.begin(), ch.frameFreqPrev.end(), 0.0f);
         ch.lockPSmooth = 1.0f;   // (task 23) re-seed the smoothed pitch-lock factor
         ch.lockPInit = false;
         std::fill (ch.bandRms.begin(), ch.bandRms.end(), 0.0f);
@@ -391,6 +389,11 @@ void SpectralEngine::resetSynth()
     effSpeed = 1.0;
     hopCounter = hop;   // analyse immediately
     combPhase = 0.0f;   // (task 05) comb sweep restarts with the synthesis state
+    // (task 58) The first hop after a reset (and after a seek, which calls resetSynth) is a
+    // tick: clear the global frame clock and force the next hold hop to run the full pipeline.
+    holdHopCount = 0;
+    holdActive = false;
+    holdFramesValid = false;
 }
 
 // (task 40) Audible locate within the retained input history. resetSynth() clears the
@@ -424,6 +427,46 @@ void SpectralEngine::setSeed (int newSeed, bool force)
 }
 
 // ------------------------------------------------------------------ audio
+// (task 58) Inter-frame pitch. The tick wrote frameFreq (this frame's rendered target) and
+// frameFreqPrev (the previous tick's target). Between ticks the model is frozen; only the
+// rotor frequency follows the Pitch Glide mode:
+//   Hold / Step : f = frameFreq                 (a zero-order hold -> a staircase)
+//   Glide       : f = lerp(prev, cur, progress) (a one-frame-delayed linear ramp -> a zigzag)
+//   Smooth      : the smoothstep of the same endpoints
+// This is the same frequency the tap publishes (renderFreq) and the rotor plays, so the
+// spectrograph cannot show anything the audio is not doing.
+void SpectralEngine::applyHeldPitch (Channel& ch, const Params& p, float progress, bool freezeAmp)
+{
+    const bool ramp = p.pitchGlide == PitchGlide::linear || p.pitchGlide == PitchGlide::cubic;
+    float u = std::clamp (progress, 0.0f, 1.0f);
+    if (p.pitchGlide == PitchGlide::cubic)
+        u = u * u * (3.0f - 2.0f * u);
+    const float invFs = static_cast<float> (1.0 / fs);
+    const float minC = 5.0f * invFs;
+    constexpr float maxC = 0.49f;
+
+    for (int s = 0; s < ch.loopCount; ++s)
+    {
+        const size_t ss = static_cast<size_t> (s);
+        if (freezeAmp)
+            ch.bank.step[ss] = 0.0f;   // amplitudes (and dying fades) hold between ticks
+        if (ch.alive[ss] == 0)
+            continue;
+        const float cur = ch.frameFreq[ss];
+        float f = cur;
+        if (ramp)
+            f = ch.frameFreqPrev[ss] + (cur - ch.frameFreqPrev[ss]) * u;
+        if (f <= 0.0f)
+            continue;
+        const float fC = std::clamp (f * invFs, minC, maxC);
+        float sn, cs;
+        fastSinCos (kTwoPi * fC, sn, cs);
+        ch.bank.rr[ss] = cs;
+        ch.bank.ri[ss] = sn;
+        ch.renderFreq[ss] = f;
+    }
+}
+
 void SpectralEngine::renderSample (const Params& p, float* wetOut)
 {
     if (hopCounter >= hop)
@@ -479,45 +522,108 @@ void SpectralEngine::renderSample (const Params& p, float* wetOut)
         // two-pass order below: both channels' analyses first (each peak list staged in its
         // Channel, shared scratch), then the common-frequency coupling (step 7b), then each
         // rotor update (step 8) and finally the relative-phase image lock (step 8b).
-        const bool stereoFix = (nCh == 2) && stereoFixApplies (p);
-        if (!stereoFix)
+        //
+        // (task 58) The frame hold gates the WHOLE update: every T output seconds is a tick
+        // that runs this block unchanged; the hops in between skip it and only re-install the
+        // interpolated pitch (applyHeldPitch below). timeQuant == 0 always ticks, so the
+        // default path is exactly the pre-task-58 code.
+        const bool holdOn = p.timeQuant > 0.0f;
+        const float holdSecs = holdOn ? std::clamp (p.timeQuant, 0.001f, 10.0f) : 0.0f;
+        const int holdPeriodHops = holdOn
+            ? std::max (1, static_cast<int> (std::lround (static_cast<double> (holdSecs) * fs
+                                                          / static_cast<double> (hop))))
+            : 0;
+        bool tick = true;
+        float interp = 0.0f;
+        if (holdOn)
         {
-            for (int c = 0; c < nCh; ++c)
+            if (!holdActive)
             {
-                auto& ch = *chan[static_cast<size_t> (c)];
-                analyseFrame (ch, center, p, false);
-                updateRotors (ch, ch.npPeaks, p);
-                updateNoise (ch, ch.npPeaks, center, nCenter, p);
+                // First hold hop after enable/reset/seek: a full tick.
+                holdActive = true;
+                holdFramesValid = false;
+                holdHopCount = 0;
+                tick = true;
+                interp = 0.0f;
             }
-            // (task 52) The measured partials are phase-locked at unit speed, so their image
-            // is already right; the free-running blur ghosts need the explicit ghost image lock.
-            if (nCh == 2 && p.blurAmount > 0.0f)
-                lockBlurGhostImage (*chan[0], *chan[1]);
+            else if (holdHopCount >= holdPeriodHops)
+            {
+                tick = true;
+                interp = 0.0f;
+                holdHopCount -= holdPeriodHops;
+                if (holdHopCount < 0) holdHopCount = 0;
+            }
+            else
+            {
+                tick = false;
+                interp = holdPeriodHops > 1
+                    ? static_cast<float> (holdHopCount) / static_cast<float> (holdPeriodHops)
+                    : 0.0f;
+            }
         }
         else
         {
-            for (int c = 0; c < nCh; ++c)
-            {
-                auto& ch = *chan[static_cast<size_t> (c)];
-                analyseFrame (ch, center, p, true);
-                updateNoise (ch, ch.npPeaks, center, nCenter, p);
-            }
-            coupleStereoFrequencies (*chan[0], *chan[1], p);
-            for (int c = 0; c < nCh; ++c)
-            {
-                auto& ch = *chan[static_cast<size_t> (c)];
-                restorePeaks (ch);
-                updateRotors (ch, ch.npPeaks, p);
-            }
-            lockStereoImage (*chan[0], *chan[1], p);
+            holdActive = false;
+            holdFramesValid = false;
+            holdHopCount = 0;
         }
 
+        if (tick)
+        {
+            const bool stereoFix = (nCh == 2) && stereoFixApplies (p);
+            if (!stereoFix)
+            {
+                for (int c = 0; c < nCh; ++c)
+                {
+                    auto& ch = *chan[static_cast<size_t> (c)];
+                    analyseFrame (ch, center, p, false);
+                    updateRotors (ch, ch.npPeaks, p);
+                    updateNoise (ch, ch.npPeaks, center, nCenter, p);
+                }
+                // (task 52) The measured partials are phase-locked at unit speed, so their image
+                // is already right; the free-running blur ghosts need the explicit ghost image lock.
+                if (nCh == 2 && p.blurAmount > 0.0f)
+                    lockBlurGhostImage (*chan[0], *chan[1]);
+            }
+            else
+            {
+                for (int c = 0; c < nCh; ++c)
+                {
+                    auto& ch = *chan[static_cast<size_t> (c)];
+                    analyseFrame (ch, center, p, true);
+                    updateNoise (ch, ch.npPeaks, center, nCenter, p);
+                }
+                coupleStereoFrequencies (*chan[0], *chan[1], p);
+                for (int c = 0; c < nCh; ++c)
+                {
+                    auto& ch = *chan[static_cast<size_t> (c)];
+                    restorePeaks (ch);
+                    updateRotors (ch, ch.npPeaks, p);
+                }
+                lockStereoImage (*chan[0], *chan[1], p);
+            }
+            if (holdOn)
+                holdFramesValid = true;   // this tick's targets are the new "current" frame
+        }
+
+        // (task 58) Between ticks the model is frozen; only the rendered pitch moves. This
+        // runs on the tick hop too, so the inter-frame ramp starts exactly at the previous
+        // frame's target (a continuous one-frame-delayed glide) instead of jumping to the
+        // fresh measurement for one hop.
+        if (holdOn)
+            for (int c = 0; c < nCh; ++c)
+                applyHeldPitch (*chan[static_cast<size_t> (c)], p, interp, !tick);
+
         // (task 39) Publish the live partials at ~250 Hz for the spectrograph. This is a
-        // read-only tap of the state just computed; no audio value is touched.
+        // read-only tap of the state just computed (or held); no audio value is touched.
         if ((partialFrameHop++ % static_cast<uint64_t> (std::max (1, partialFrameStride))) == 0)
             publishPartialFrame (center);
 
         hopCounter = 0;
+        // (task 58) Advance the frame clock by one output hop (holdPeriodHops is recomputed
+        // from the current timeQuant every hop).
+        if (holdOn)
+            ++holdHopCount;
     }
     ++hopCounter;
 
@@ -525,9 +631,11 @@ void SpectralEngine::renderSample (const Params& p, float* wetOut)
     // the hop, while the rotor state itself stays continuous (only the increment changes).
     // `hopCounter - 1` is the sample index inside the hop; updateRotors installed segment 0
     // in bank.rr/ri, so segment k (k >= 1) is installed just before sample index k*hop/S.
-    // step/hold never touch this path (the default hold render is bit-identical).
+    // step/hold never touch this path (the default hold render is bit-identical). (task 58)
+    // A frame-held hop uses a single interpolated increment, so the per-hop sub-block glide
+    // is bypassed while the hold is on.
     const bool glideOn = p.pitchGlide == PitchGlide::linear || p.pitchGlide == PitchGlide::cubic;
-    if (glideOn && hopCounter > 1)
+    if (!(p.timeQuant > 0.0f) && glideOn && hopCounter > 1)
     {
         const int idx = hopCounter - 1;
         if (idx % (hop / kPitchGlideSegments) == 0)

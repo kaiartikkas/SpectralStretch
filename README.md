@@ -169,6 +169,8 @@ The ranges below are what the knobs show on screen.
 |---|---|---|---|
 | **Speed** | How fast the playhead moves through the captured audio. 100 % is the original speed; lower is slower and longer; 0 holds a single moment frozen; negative plays backwards. | -400 ... 400 % | 100 % |
 | **Pitch** | Transposes the partials in semitones without changing the speed. | -24 ... +24 st | 0 st |
+| **Pitch Grid** | Snaps every rendered partial onto a consonant ladder anchored at A4 = 440 Hz: Octave, Tritone (6 st), Major third (4 st) or Minor third (3 st) steps. Off leaves the pitch free. | Off / Octave / Tritone / Major third / Minor third | Off |
+| **Hold** | Freezes the whole analysis update for a set time: once every T seconds the partials, levels and phases refresh, and in between the model holds while Pitch Glide moves the rendered pitch. 0 is off. | 0 ... 3 s | 0 s (Off) |
 
 *Try it:* set Speed to 0 on a sustained chord, then sweep Pitch. You are now playing the
 harmonics of a frozen moment.
@@ -252,7 +254,7 @@ Limiter (-10 dB) gives a dense, saturated spectral tone that still holds its pit
 | **Bank** | How many sine partials the engine tracks. More is more detailed and more expensive; fewer is cheaper and more smeared. | 2 ... 512 | 512 |
 | **FFT** | The analysis window. Bigger hears finer frequency detail but responds more slowly and adds latency. **Auto** follows the sample rate (2048 at 44.1/48 kHz, 4096 at 88.2/96 kHz, 8192 at 192 kHz). | 1024, 2048, 4096, 8192, 16384, 32768, Auto | Auto |
 | **Hop** | How often the analysis runs inside the window. **Fine** (N/64) is the smoothest and has the shortest latency but costs the most CPU; **Normal** (N/32) is the original behaviour; **Coarse** (N/16) is lightest but has the longest latency. A change is a host latency (PDC) jump. | Fine (N/64) / Normal (N/32) / Coarse (N/16) | Normal (N/32) |
-| **Pitch Glide** | How the partials move in pitch *inside* each analysis hop. **Step** uses each hop's own measurement; **Hold** (the default) holds the average of the two bracketing measurements (the mid-hop value); **Glide** ramps linearly between them; **Smooth** follows a continuous cubic through the last three measurements. | Step / Hold / Glide / Smooth | Hold |
+| **Pitch Glide** | How the partials move in pitch *inside* each analysis hop, and between tick frames when **Hold** is on. **Step** uses each hop's own measurement; **Hold** (the default) holds the average of the two bracketing measurements (the mid-hop value); **Glide** ramps linearly between them; **Smooth** follows a continuous cubic through the last three measurements. | Step / Hold / Glide / Smooth | Hold |
 | **Seed** | Fixes the randomness used by Spread and Phase Decorr, so the same settings always give the same result. Change it for a different "take". | 0 ... 999999 | 42 |
 
 ### OUTPUT
@@ -320,8 +322,8 @@ resynthesiser**:
   the committed golden floors in `tests/reconstruction-baseline.txt`; a change may raise a
   floor, never lower one. Structural invariants (channel swap, gain linearity, seed
   independence, true mono) and diagnostics (per-band SNR, AM envelope, gap/echo, IMD) run
-  alongside. The current suite is **213 PASS / 0 FAIL** in `engine_tests` plus
-  **687 `ok`** lines in `gui_tests` (3/3 `ctest`).
+  alongside. The current suite is **218 PASS / 0 FAIL** in `engine_tests` plus
+  **695 `ok`** lines in `gui_tests` (3/3 `ctest`).
 - **The fast path.** AVX2/FMA on x86-64, with a scalar fallback. It is built at `-O3` with
   `-ffp-contract=off` and **without** fast-math, so the optimised build reproduces the
   unoptimised one bit for bit and the golden floors stay meaningful.

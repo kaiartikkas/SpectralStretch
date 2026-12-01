@@ -4118,6 +4118,188 @@ int main (int argc, char* argv[])
     }
     setSpeedTo (1);
 
+    // ---- task 58: the Hold trace reads the engine's real interpolated renderFreq ----------
+    // A steady 440 Hz tone is pitch-modulated so the RENDERED pitch sweeps 60 Hz <-> 4 kHz at
+    // 1 Hz while Hold = 0.5 s. With Pitch Glide = Step the drawn row is flat within each frame
+    // and jumps at the frame boundaries (a staircase); with Glide = Linear it ramps across the
+    // whole frame (a zigzag). The newest drawn row must equal rowForHz(engine renderFreq) at
+    // every display tick - the UI only reads the tap's renderFreq, it does not smooth it.
+    // The vibrato is driven through Pitch (not an input-frequency sweep) so the partial keeps
+    // one identity across the held frames, which is the case the inter-frame pitch is for.
+    for (int si = 0; si < 2; ++si)
+    {
+        const float audioSpeed = (si == 0) ? 100.0f : 50.0f;
+        for (int modeIdx = 0; modeIdx < 2; ++modeIdx)
+        {
+            const ss::PitchGlide mode = (modeIdx == 0) ? ss::PitchGlide::step : ss::PitchGlide::linear;
+            const char* modeName = (modeIdx == 0) ? "Step" : "Linear";
+            const double twoPi = juce::MathConstants<double>::twoPi;
+            const int tickSamples = 2400;   // 0.05 s; 10 ticks per 0.5 s frame
+            const int ticks = 100;          // 5 s
+            auto pitchAt = [&] (double t)
+            {
+                const double u = 0.5 * (1.0 - std::cos (twoPi * 1.0 * t));
+                const double hz = 60.0 * std::pow (4000.0 / 60.0, u);
+                return (float) (12.0 * std::log2 (hz / 440.0));
+            };
+
+            restoreDefaults();
+            setSpeedTo (1);
+            setAxisTo (0.0f);
+            setTiltTo (0.0f);
+            setValue ("speed", audioSpeed);
+            setValue ("timeQuant", 0.5f);
+            setValue ("interpolationMode", (float) static_cast<int> (mode));
+            setValue ("pitch", pitchAt (0.0));      // seed the first tick at 60 Hz
+            editor->setSize (1120, 640);
+            proc.prepareToPlay (kTestSampleRate, kTestBlock);
+            spec->clearTrail();
+
+            std::vector<float> pixRow, refRow, engHz;
+            double phase = 0.0;
+            juce::AudioBuffer<float> buf (2, tickSamples);
+            juce::MidiBuffer midi;
+            for (int k = 0; k < ticks; ++k)
+            {
+                const double t = (double) k * (double) tickSamples / kTestSampleRate;
+                setValue ("pitch", pitchAt (t));
+                for (int i = 0; i < tickSamples; ++i)
+                {
+                    const float s = 0.4f * (float) std::sin (phase);
+                    buf.setSample (0, i, s);
+                    buf.setSample (1, i, s);
+                    phase += twoPi * 440.0 / kTestSampleRate;
+                    if (phase > twoPi) phase -= twoPi;
+                }
+                proc.processBlock (buf, midi);
+                spec->advanceTrail();
+
+                int row = -1, h = 0;
+                const bool lit = latestTrailTick (row, h);
+                const auto view = proc.getEngineSpectrumView();
+                float best = -1.0f, hzBest = 0.0f;
+                for (const auto& ch : view.channels)
+                    for (const auto& p : ch.partials)
+                        if (p.amp > best) { best = p.amp; hzBest = p.renderFreq > 0.0f ? p.renderFreq : p.freq; }
+                if (! lit || row < 0 || hzBest <= 0.0f) continue;
+                pixRow.push_back ((float) (h - 1 - row));
+                refRow.push_back ((float) (h - 1 - spec->rowForHz ((double) hzBest)));
+                engHz.push_back (hzBest);
+            }
+
+            // (1) The drawn row is the engine's renderFreq row at every tap line. The trail's
+            // column pipeline has a small fixed delay (the newest stored column is a tap frame
+            // or two behind the live view), so compare with the best fractional display-tick
+            // lag; the residual must still be tiny (the UI neither smooths nor re-interpolates).
+            int bestLag = 0;
+            double bestLagF = 0.0, bestMean = 1.0e30, bestMax = 1.0e30;
+            for (int lag4 = 0; lag4 <= 12; ++lag4)
+            {
+                const double lag = (double) lag4 * 0.25;
+                double sum = 0.0, mx = 0.0;
+                int n = 0;
+                for (size_t i = 0; i < pixRow.size(); ++i)
+                {
+                    const double src = (double) i - lag;
+                    if (src < 0.0) continue;
+                    const int i0 = (int) std::floor (src);
+                    const int i1 = std::min (i0 + 1, (int) refRow.size() - 1);
+                    const double f = src - (double) i0;
+                    const double rr = refRow[(size_t) i0] + (refRow[(size_t) i1] - refRow[(size_t) i0]) * f;
+                    const double e = std::fabs (pixRow[i] - rr);
+                    sum += e; mx = std::max (mx, e); ++n;
+                }
+                if (n > 0 && sum / n < bestMean - 1.0e-9)
+                {
+                    bestMean = sum / n; bestMax = mx; bestLag = lag4; bestLagF = lag;
+                }
+            }
+            double sxx = 0.0, sxy = 0.0, syy = 0.0, mp = 0.0, mr = 0.0;
+            int used = 0;
+            for (size_t i = 0; i < pixRow.size(); ++i)
+            {
+                const double src = (double) i - bestLagF;
+                if (src < 0.0) continue;
+                const int i0 = (int) std::floor (src);
+                const int i1 = std::min (i0 + 1, (int) refRow.size() - 1);
+                const double rr = refRow[(size_t) i0] + (refRow[(size_t) i1] - refRow[(size_t) i0])
+                                  * (src - (double) i0);
+                mp += pixRow[i]; mr += rr; ++used;
+            }
+            if (used > 0) { mp /= used; mr /= used; }
+            for (size_t i = 0; i < pixRow.size(); ++i)
+            {
+                const double src = (double) i - bestLagF;
+                if (src < 0.0) continue;
+                const int i0 = (int) std::floor (src);
+                const int i1 = std::min (i0 + 1, (int) refRow.size() - 1);
+                const double rr = refRow[(size_t) i0] + (refRow[(size_t) i1] - refRow[(size_t) i0])
+                                  * (src - (double) i0);
+                const double a = pixRow[i] - mp;
+                const double b = rr - mr;
+                sxx += a * a; syy += b * b; sxy += a * b;
+            }
+            const double corr = (sxx > 0.0 && syy > 0.0) ? sxy / std::sqrt (sxx * syy) : 0.0;
+            // 95th-percentile error at the best lag: a couple of columns at the vibrato reversal
+            // carry the connected-trace vertex, which is a drawing artefact, not a pitch value.
+            std::vector<double> errs;
+            for (size_t i = 0; i < pixRow.size(); ++i)
+            {
+                const double src = (double) i - bestLagF;
+                if (src < 0.0) continue;
+                const int i0 = (int) std::floor (src);
+                const int i1 = std::min (i0 + 1, (int) refRow.size() - 1);
+                const double rr = refRow[(size_t) i0] + (refRow[(size_t) i1] - refRow[(size_t) i0])
+                                  * (src - (double) i0);
+                errs.push_back (std::fabs (pixRow[i] - rr));
+            }
+            std::sort (errs.begin(), errs.end());
+            const double p95 = errs.empty() ? 1.0e30 : errs[(size_t) ((errs.size() * 95) / 100)];
+            const double span = refRow.empty() ? 0.0
+                : (*std::max_element (refRow.begin(), refRow.end())
+                   - *std::min_element (refRow.begin(), refRow.end()));
+            char d[400];
+            std::snprintf (d, sizeof d,
+                           "(%s %s: %d ticks, drawn-vs-engine lag %.2f ticks, mean %.2f px, p95 %.1f px, max %.1f px, corr %.3f, row span %.0f px)",
+                           (si == 0 ? "1x" : "0.5x"), modeName, used, bestLagF, bestMean, p95, bestMax, corr, span);
+            std::printf ("info : task58 UI match %s\n", d);
+            check (used >= 80 && bestLag <= 12 && corr >= 0.98 && bestMean <= 2.0 && p95 <= 4.0,
+                   std::string ("task58: the ") + (si == 0 ? "1x" : "0.5x") + " " + modeName
+                   + " drawn row equals the engine's renderFreq at every tap line " + d);
+
+            // (2) Per-column slope/step pattern of the DRAWN row: a staircase is mostly flat
+            // with a few frame jumps; a zigzag changes a little almost every column.
+            int flat = 0, moves = 0;
+            double maxD = 0.0, sumD = 0.0;
+            for (size_t i = 1; i < pixRow.size(); ++i)
+            {
+                const double delta = std::fabs (pixRow[i] - pixRow[i - 1]);
+                maxD = std::max (maxD, delta);
+                if (delta <= 1.0) ++flat;
+                else { ++moves; sumD += delta; }
+            }
+            const double flatFrac = pixRow.size() > 1
+                ? (double) flat / (double) (pixRow.size() - 1) : 0.0;
+            const double meanMove = moves ? sumD / moves : 0.0;
+            std::snprintf (d, sizeof d,
+                           "(%s %s drawn rows: flat columns %.0f %%, %d moving columns, "
+                           "max step %.0f px, mean moving step %.1f px, span %.0f px)",
+                           (si == 0 ? "1x" : "0.5x"), modeName, 100.0 * flatFrac, moves,
+                           maxD, meanMove, span);
+            std::printf ("info : task58 UI shape %s\n", d);
+            if (modeIdx == 0)   // Step: a staircase -> mostly flat, a few large frame jumps
+                check (flatFrac > 0.6 && maxD > 0.35 * span && span > 8.0,
+                       std::string ("task58: the ") + (si == 0 ? "1x" : "0.5x")
+                       + " Step drawn row is flat per frame (a staircase) " + d);
+            else                // Linear: a zigzag -> moves nearly every column, no big jump
+                check (flatFrac < 0.4 && maxD < 0.45 * span && span > 8.0,
+                       std::string ("task58: the ") + (si == 0 ? "1x" : "0.5x")
+                       + " Linear drawn row ramps between the frame values (a zigzag) " + d);
+        }
+    }
+    restoreDefaults();
+    setSpeedTo (1);
+
     // ---- 39/refractor: the reported sine + vibrato + refractor case must be ONE
     //      trace. The engine is expected to keep one identity; the hop-rate tap then
     //      interpolates it without gaps. ---------------------------------------
