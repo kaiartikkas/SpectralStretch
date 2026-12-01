@@ -168,6 +168,9 @@ private:
     int64_t playWriteCount = 0;
     double playEffSpeed = 1.0;
     std::vector<float> liveFollowMono;
+    // (task 50) Live 60 Hz WET window copy (lock-free wet-ring read, same range as
+    // liveFollowMono). Positions ahead of the playhead are NaN -> absent.
+    std::vector<float> liveFollowWet;
     int64_t liveFollowStart = 0;
     bool followPlayhead = false;
     bool showWet = false;

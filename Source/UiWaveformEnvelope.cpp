@@ -124,32 +124,51 @@ UiWaveform::Envelope UiWaveform::envelopeAt (double pos, bool wet) const
         // SAME lock as readPos (liveFollowMono), so it always covers the live
         // window and is aligned with the drawn playhead. The 20 Hz snapshot copy
         // remains a fallback for a headless paint before any tick.
-        // The wet (B) is generated AT the playhead, so its tags are always
-        // around it and B deliberately stays on the tag path.
+        // (task 50) The wet (B) gets the same live treatment from the lock-free
+        // wet ring (liveFollowWet). B is only generated up to the playhead, so
+        // the ring copy marks not-yet-rendered positions as NaN and they read
+        // as absent, never as silence.
+        const auto sampleCopy = [&] (const std::vector<float>& mono, int64_t start,
+                                     bool nanMeansMissing) -> bool
+        {
+            if (mono.empty())
+                return false;
+            const double rel = pos - (double) start;
+            if (rel < 0.0 || rel > (double) (mono.size() - 1))
+                return false;
+            const int64_t i0 = (int64_t) std::floor (rel);
+            const int64_t i1 = juce::jmin (i0 + 1, (int64_t) mono.size() - 1);
+            const float f = (float) (rel - (double) i0);
+            const auto get = [&] (int64_t i, float& v)
+            {
+                v = mono[(size_t) i];
+                return ! (nanMeansMissing && std::isnan (v));
+            };
+            float v0 = 0.0f, v1 = 0.0f;
+            const bool ok0 = get (i0, v0);
+            const bool ok1 = get (i1, v1);
+            if (ok0 && ok1) { e.lo = e.hi = v0 + f * (v1 - v0); e.has = true; }
+            else if (ok0)   { e.lo = e.hi = v0; e.has = true; }
+            else if (ok1)   { e.lo = e.hi = v1; e.has = true; }
+            return e.has;
+        };
+
         if (! wet)
         {
-            const auto sampleCopy = [&] (const std::vector<float>& mono, int64_t start) -> bool
-            {
-                if (mono.empty())
-                    return false;
-                const double rel = pos - (double) start;
-                if (rel < 0.0 || rel > (double) (mono.size() - 1))
-                    return false;
-                const int64_t i0 = (int64_t) std::floor (rel);
-                const int64_t i1 = juce::jmin (i0 + 1, (int64_t) mono.size() - 1);
-                const float f = (float) (rel - (double) i0);
-                const float v0 = mono[(size_t) i0];
-                const float v1 = mono[(size_t) i1];
-                e.lo = e.hi = v0 + f * (v1 - v0);
-                e.has = true;
-                return true;
-            };
-            if (sampleCopy (liveFollowMono, liveFollowStart))
+            if (sampleCopy (liveFollowMono, liveFollowStart, false))
                 return e;
-            if (sampleCopy (snap.followMono, snap.followStart))
+            if (sampleCopy (snap.followMono, snap.followStart, false))
                 return e;
             // Outside both copies (only possible at the buffer edges): fall back
             // to the high-resolution ring below.
+        }
+        else
+        {
+            if (sampleCopy (liveFollowWet, liveFollowStart, true))
+                return e;
+            // The 20 Hz snapshot's wet ring is a headless/edge fallback only; it
+            // is stale by up to three display frames, so it never defines the
+            // live trace on its own.
         }
 
         const auto& data = wet ? snap.hiWet : snap.hiIn;

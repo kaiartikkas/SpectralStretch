@@ -906,26 +906,40 @@ ss::PlaybackInfo SpectralStretchAudioProcessor::getPlaybackInfo() const
     return ss::PlaybackInfo { meta.readPos, meta.writeCount, meta.effSpeed };
 }
 
-ss::FollowWindowInfo SpectralStretchAudioProcessor::getFollowWindow (std::vector<float>& monoOut) const
+ss::FollowWindowInfo SpectralStretchAudioProcessor::getFollowWindow (std::vector<float>& monoOut,
+                                                                    std::vector<float>* wetOut) const
 {
     // (task 43) The 60 Hz live Follow read. readPos, the live span and the history
     // copy all come from ONE lock, so the copy is centred on exactly the playhead the
     // UI draws (the old 20 Hz snapshot copy was up to 50 ms behind, which both
     // misaligned the trace and let it leave the copy after one frame).
-    juce::ScopedLock lock (engineLock);
-    ss::SpectrumView meta;
-    engine.extendWithPlayhead (meta, 0);
-
     ss::FollowWindowInfo fw;
-    fw.readPos = meta.readPos;
-    fw.writeCount = meta.writeCount;
-    fw.effSpeed = meta.effSpeed;
-    fw.samples = ss::waveformFollowWindowSamples (preparedSampleRate, meta.effSpeed);
+    int copy = 0;
+    int64_t copyStart = 0;
+    {
+        juce::ScopedLock lock (engineLock);
+        ss::SpectrumView meta;
+        engine.extendWithPlayhead (meta, 0);
 
-    const int copy = ss::waveformFollowCopySamples (fw.samples);
-    const int64_t centre = (int64_t) std::llround (meta.readPos);
-    fw.start = centre - (int64_t) (copy / 2);
-    engine.copyHistoryAt (fw.start, copy, monoOut);   // const pure read, zero-fills edges
+        fw.readPos = meta.readPos;
+        fw.writeCount = meta.writeCount;
+        fw.effSpeed = meta.effSpeed;
+        fw.samples = ss::waveformFollowWindowSamples (preparedSampleRate, meta.effSpeed);
+
+        copy = ss::waveformFollowCopySamples (fw.samples);
+        const int64_t centre = (int64_t) std::llround (meta.readPos);
+        fw.start = centre - (int64_t) (copy / 2);
+        copyStart = fw.start;
+        engine.copyHistoryAt (fw.start, copy, monoOut);   // const pure read, zero-fills edges
+    }
+
+    // (task 50) The wet ring is plain atomics, so this lock-free live copy runs after
+    // the engine lock is released and never delays the audio thread. It is centred on
+    // the SAME readPos, so B moves with A at 60 Hz instead of blinking with the 20 Hz
+    // snapshot. Positions ahead of the playhead are NaN (the wet does not exist there
+    // yet) and the display leaves B out of them.
+    if (wetOut != nullptr)
+        uiHistory.copyWetRange (copyStart, copy, *wetOut);
     return fw;
 }
 

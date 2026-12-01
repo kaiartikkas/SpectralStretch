@@ -88,8 +88,10 @@ struct PlaybackInfo
     double effSpeed = 1.0;
 };
 
-// (task 43) One-lock live Follow read: the playhead metadata plus the span the
-// UI should draw and the absolute history start of the caller's mono copy.
+// (task 43; task 50) One-lock live Follow read: the playhead metadata plus the span
+// the UI should draw and the absolute history start of the caller's mono copy.
+// Task 50 adds the same live read for the WET ring (a lock-free atomic copy at
+// 60 Hz), so B no longer depends on the 20 Hz snapshot.
 struct FollowWindowInfo
 {
     double readPos = 0.0;
@@ -206,6 +208,26 @@ public:
             out.hiWetTag[(size_t) i] = hiWetTag[i].load (std::memory_order_acquire);
             out.hiIn[(size_t) i] = hiIn[i].load (std::memory_order_relaxed);
             out.hiWet[(size_t) i] = hiWet[i].load (std::memory_order_relaxed);
+        }
+    }
+
+    // (task 50) Copies the wet ring over an absolute input range. The wet output is
+    // only generated up to the playhead, so positions not yet rendered are left as
+    // quiet_NaN (the display treats them as absent, never as silence). Every value is
+    // a plain atomic read: the audio thread never waits, and a torn sample only shows
+    // for one 60 Hz frame (the next read corrects it).
+    void copyWetRange (int64_t start, int length, std::vector<float>& out) const
+    {
+        const int n = std::max (0, length);
+        out.assign ((size_t) n, std::numeric_limits<float>::quiet_NaN());
+        for (int i = 0; i < n; ++i)
+        {
+            const int64_t pos = start + (int64_t) i;
+            if (pos < 0)
+                continue;
+            const int idx = (int) (pos & (int64_t) (kHiRes - 1));
+            if (hiWetTag[(size_t) idx].load (std::memory_order_acquire) == pos)
+                out[(size_t) i] = hiWet[(size_t) idx].load (std::memory_order_relaxed);
         }
     }
 

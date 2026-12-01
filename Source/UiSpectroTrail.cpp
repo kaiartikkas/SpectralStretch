@@ -372,11 +372,20 @@ void UiSpectrograph::appendRecentFrames (const std::vector<ss::PartialLineView>&
     for (const auto& l : lines)
     {
         // (task 44) The tap publishes a zero-amplitude time marker for a frame with no
-        // partials. It is accepted only while a seek needs to re-anchor the column grid;
-        // in normal playback the pre-task-44 behaviour (drop empty frames) is kept, so a
-        // momentary all-empty analysis hop does not open a hole in a continuous trace.
-        if (! keepEmptyFrames && l.key == 0 && l.hz <= 0.0f && l.amp <= 0.0f)
-            continue;
+        // partials. Its TIME is real content time and must always advance the column
+        // grid's limit: dropping it in normal playback froze the grid through silence
+        // (a sound after a pause then appeared seconds late while the grid climbed the
+        // gap one column step at a time). (task 50) The marker updates the time only;
+        // it is not stored as a trace frame unless a seek needs the re-anchor.
+        if (l.key == 0 && l.hz <= 0.0f && l.amp <= 0.0f)
+        {
+            if (have)
+                flush();
+            newestFrameTime = l.time;
+            haveNewestFrame = true;
+            if (! keepEmptyFrames)
+                continue;
+        }
 
         if (! have)
         {
@@ -632,6 +641,11 @@ void UiSpectrograph::scrollAndPush (int steps, double stepContent, double conten
 
     for (int k = 0; k < steps; ++k)
     {
+        // (task 39/42/49) The uniform grid advances by one estimated step per column,
+        // and only when the tap has delivered that much content; otherwise the column
+        // holds the last content time (the honest clamped case, never extrapolated).
+        // (task 50) The tap's empty-frame TIME markers now keep the grid advancing
+        // through silence, so a sound after a pause is current instead of seconds late.
         const bool haveNext = stepContent > 0.0
                                 ? (lastColumnTime + stepContent <= contentLimit)
                                 : stepContent < 0.0
@@ -640,6 +654,7 @@ void UiSpectrograph::scrollAndPush (int steps, double stepContent, double conten
         if (haveNext)
             lastColumnTime += stepContent;
         // else: no data yet for the next step -> hold this column's content time.
+
         DisplayColumn column = makeColumnAt (lastColumnTime);
         column.time = lastColumnTime;
 

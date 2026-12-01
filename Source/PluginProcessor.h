@@ -95,7 +95,11 @@ public:
     // covers the returned live span plus 25 %, so the drawn window never leaves it.
     // `monoOut` is reused by the caller (no per-tick allocation of the output vector).
     // Const pure read: copyHistoryAt() is a const read, no DSP state is touched.
-    ss::FollowWindowInfo getFollowWindow (std::vector<float>& monoOut) const;
+    // (task 50) `wetOut`, when supplied, is the same-range live WET copy (lock-free
+    // wet-ring read; positions ahead of the playhead are quiet_NaN). Reused by the
+    // caller, never allocated per tick.
+    ss::FollowWindowInfo getFollowWindow (std::vector<float>& monoOut,
+                                          std::vector<float>* wetOut = nullptr) const;
 
     // (task 40) FREE RUN is the only mode where a manual locate is meaningful (when the
     // host transport is following, the host owns the playhead). The waveform checks this

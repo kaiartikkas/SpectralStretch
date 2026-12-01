@@ -129,7 +129,7 @@ void UiWaveform::onDisplayTick()
     // the trace matches the playhead. The span follows the live playhead motion.
     if (snap.sampleRate <= 0.0 || plotBounds.getWidth() <= 0)
         return;
-    const ss::FollowWindowInfo fw = proc.getFollowWindow (liveFollowMono);
+    const ss::FollowWindowInfo fw = proc.getFollowWindow (liveFollowMono, &liveFollowWet);
     playReadPos = fw.readPos;
     playWriteCount = fw.writeCount;
     playEffSpeed = fw.effSpeed;
@@ -226,7 +226,7 @@ void UiWaveform::refresh()
 
     // (task 43) The live copy is refreshed here too so a headless paint (no 60 Hz
     // tick) still renders a current frame centred on the playhead it draws.
-    const ss::FollowWindowInfo fw = proc.getFollowWindow (liveFollowMono);
+    const ss::FollowWindowInfo fw = proc.getFollowWindow (liveFollowMono, &liveFollowWet);
     playReadPos = fw.readPos;
     playWriteCount = fw.writeCount;
     playEffSpeed = fw.effSpeed;

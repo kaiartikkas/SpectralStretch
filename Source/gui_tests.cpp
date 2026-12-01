@@ -4748,7 +4748,9 @@ int main (int argc, char* argv[])
             const auto plot = wave->getPlotBounds();
             const int w = plot.getWidth();
             const int centre = plot.getX() + w / 2;
-            int missingFrames = 0, worstAlignPx = 0, worstSampleErr = 0;
+            const int playheadColumn = juce::jlimit (0, w - 1, w / 2);
+            int missingFrames = 0, missingBFrames = 0, bAbsentFrames = 0;
+            int worstAlignPx = 0, worstSampleErr = 0;
             double worstMargin = 1.0e9;         // min(span - advance)
             double prevRead = proc.getPlaybackInfo().readPos;
             double worstAdvance = 0.0;
@@ -4763,6 +4765,23 @@ int main (int argc, char* argv[])
                         ++missing;
                 if (missing > 0)
                     ++missingFrames;
+
+                // (task 50) The wet is generated only up to the playhead, so the drawn
+                // right half of the centred window has no wet yet by construction. B must
+                // be present in EVERY column that precedes the playhead in EVERY frame
+                // (the old 20 Hz snapshot copy lost even that half as the window moved).
+                int missingB = 0, bColumns = 0;
+                for (int x = 0; x < w; ++x)
+                    if (wave->columnHasB (x)) ++bColumns;
+                // The wet exists only up to readPos; the playhead column straddles the
+                // boundary, so the strictly-left columns are the wet-guaranteed region.
+                for (int x = 0; x < playheadColumn; ++x)
+                    if (! wave->columnHasB (x))
+                        ++missingB;
+                if (missingB > 0)
+                    ++missingBFrames;
+                if (bColumns == 0)
+                    ++bAbsentFrames;
 
                 const auto info = proc.getPlaybackInfo();
                 worstAlignPx = juce::jmax (worstAlignPx,
@@ -4788,10 +4807,12 @@ int main (int argc, char* argv[])
                 + juce::String (juce::roundToInt (1000.0 * (double) expectedSpan
                                                  / kTestSampleRate))
                 + " ms";
-            std::printf ("info : task43 %s: A missing frames %d/90, playhead-centre %d px, "
+            std::printf ("info : task43/50 %s: A missing frames %d/90, B missing frames "
+                         "%d/90 (wet region), B absent frames %d/90, playhead-centre %d px, "
                          "sample error %d, span %d vs advance %.1f (min margin %.1f), "
                          "footer '%s'\n",
-                         names[si], missingFrames, worstAlignPx, worstSampleErr,
+                         names[si], missingFrames, missingBFrames, bAbsentFrames,
+                         worstAlignPx, worstSampleErr,
                          wave->getFollowWindowSamples(), worstAdvance, worstMargin,
                          wave->getModeText().toRawUTF8());
 
@@ -4799,6 +4820,11 @@ int main (int argc, char* argv[])
                    juce::String ("task43: ") + names[si]
                        + " Follow shows A in every column of every frame (missing in "
                        + juce::String (missingFrames) + "/90 frames)");
+            check (missingBFrames == 0 && bAbsentFrames == 0,
+                   juce::String ("task50: ") + names[si]
+                       + " Follow shows live B every frame (missing in "
+                       + juce::String (missingBFrames) + "/90 wet-region frames, absent in "
+                       + juce::String (bAbsentFrames) + "/90 frames)");
             check (worstAlignPx <= 1,
                    juce::String ("task43: ") + names[si]
                        + " playhead stays centred within 1 px (worst "
@@ -4823,6 +4849,106 @@ int main (int argc, char* argv[])
                        + "' (actual '" + wave->getModeText() + "')");
         }
         setFollow (false);
+        restoreDefaults();
+    }
+
+    //----------------------------------------------------------------------
+    // (task 50) Spectrograph latency: silence, then a 1 kHz burst at a known tick.
+    // The newest column that first carries the burst must sit within 50 ms of the
+    // waveform's readPos time. Runs at 1x / 2x / 10x playback on the default 2x
+    // display, then reports the three DISPLAY scroll speeds too. The old pipeline
+    // dropped the tap's empty-frame TIME markers, so the content grid froze through
+    // silence and then climbed the gap one column at a time: a sound after a pause
+    // appeared SECONDS late. The marker fix makes the grid advance through silence,
+    // so the head is current when the burst arrives.
+    {
+        const double twoPi = juce::MathConstants<double>::twoPi;
+        auto measureBurst = [&] (float playbackPercent, int displayMode,
+                                 int& litTickOut, double& offsetMsOut)
+        {
+            restoreDefaults();
+            editor->setSize (1120, 640);
+            setSpeedTo (displayMode);
+            setValue ("speed", playbackPercent);
+            setTiltTo (0.0f);
+            setAxisTo (0.0f);
+            proc.prepareToPlay (kTestSampleRate, 800);
+            if (auto* ui = dynamic_cast<SpectralStretchEditor*> (editor.get()))
+                ui->refreshReadouts();
+            spec->onDisplayTick();          // consume the prepare epoch
+            spec->clearTrail();
+            constexpr int kBlock = 800;
+            juce::AudioBuffer<float> buf (2, kBlock);
+            juce::MidiBuffer midi;
+            double ph = 0.0;
+            auto feed = [&] (float amp)
+            {
+                for (int n = 0; n < kBlock; ++n)
+                {
+                    const float s = amp * (float) std::sin (ph);
+                    ph += twoPi * 1000.0 / kTestSampleRate;
+                    buf.setSample (0, n, s);
+                    buf.setSample (1, n, s);
+                }
+                ph = std::fmod (ph, twoPi);
+                proc.processBlock (buf, midi);
+                spec->onDisplayTick();
+            };
+            for (int i = 0; i < 90; ++i)        // 1.5 s of real content time
+                feed (0.0f);
+            feed (0.8f);                        // the burst tick
+            bool lit = false;
+            litTickOut = -1;
+            offsetMsOut = 0.0;
+            for (int i = 0; i < 90 && ! lit; ++i)
+            {
+                feed (0.0f);
+                if (spec->getHistorySize() > 0 && spec->getHistoryLineCount (0) > 0)
+                {
+                    lit = true;
+                    litTickOut = i;
+                    offsetMsOut = (spec->getHistoryTime (0)
+                                   - proc.getPlaybackInfo().readPos / kTestSampleRate) * 1000.0;
+                }
+            }
+            return lit;
+        };
+
+        const float playback[3] = { 100.0f, 200.0f, 1000.0f };
+        const char* names[3] = { "1x", "2x", "10x" };
+        for (int i = 0; i < 3; ++i)
+        {
+            int litTick = -1;
+            double offset = 0.0;
+            const bool lit = measureBurst (playback[i], 1, litTick, offset);
+            std::printf ("info : task50 latency %s (2x display): head lit after %d ticks, "
+                         "offset %+.1f ms\n", names[i], litTick, offset);
+            check (lit && std::abs (offset) <= 50.0,
+                   juce::String ("task50: the ") + names[i]
+                       + " spectrograph head lights within 50 ms of readPos after a "
+                         "silence (offset " + juce::String (offset, 1) + " ms)");
+        }
+        // The display scroll speed changes how many columns per second are pushed, so
+        // report the same measurement at 0.25x / 2x / 10x for the record.
+        const int displayModes[3] = { 0, 1, 2 };
+        const char* displayNames[3] = { "0.25x", "2x", "10x" };
+        for (int i = 0; i < 3; ++i)
+        {
+            int litTick = -1;
+            double offset = 0.0;
+            const bool lit = measureBurst (100.0f, displayModes[i], litTick, offset);
+            std::printf ("info : task50 latency display %s: head lit after %d ticks, "
+                         "offset %+.1f ms\n", displayNames[i], litTick, offset);
+            if (displayModes[i] != 0)
+                check (lit && std::abs (offset) <= 50.0,
+                       juce::String ("task50: the ") + displayNames[i]
+                           + " display head lights within 50 ms of readPos (offset "
+                           + juce::String (offset, 1) + " ms)");
+            else
+                check (lit && std::abs (offset) <= 250.0,
+                       "task50: the 0.25x display head lights within one 200 ms column "
+                       "step (offset " + juce::String (offset, 1) + " ms; R15)");
+        }
         restoreDefaults();
     }
 
@@ -5018,6 +5144,218 @@ int main (int argc, char* argv[])
         while (spec->getDisplayTilt() > 0.01f)
             down->onClick();
     restoreDefaults();
+
+    //----------------------------------------------------------------------
+    // (task 50) Trace connectivity + a real 10 s run at 10x.
+    // A dotted trace is not an empty column: every column can have a lit core and
+    // still be separated from its neighbours (the task-48 1-px column image drops
+    // a connector half). The metric is HORIZONTAL: a lit column is isolated when
+    // neither neighbour's lit interval overlaps it (or touches within 1 px). A
+    // continuous trace has 0 isolated columns. The 10 s run catches the slow grid
+    // drift: a steady tone must stay a flat row (bounded second difference) and the
+    // vibrato must track its analytic row with no kinks.
+    {
+        auto overlap = [] (int aT, int aB, int bT, int bB)
+        {
+            return ! (bT > aB + 1 || aT > bB + 1);
+        };
+        auto countIsolated = [&] (int x0, int x1)
+        {
+            int isolated = 0;
+            for (int x = x0; x < x1; ++x)
+            {
+                int t = -1, b = -1, r = 0;
+                if (! columnProfile (x, t, b, r))
+                    continue;
+                int pt = -1, pb = -1, pr = 0, nt = -1, nb = -1, nr = 0;
+                const bool hasP = x > 0 && columnProfile (x - 1, pt, pb, pr);
+                const bool hasN = columnProfile (x + 1, nt, nb, nr);
+                if (! (hasP && overlap (pt, pb, t, b)) && ! (hasN && overlap (nt, nb, t, b)))
+                    ++isolated;
+            }
+            return isolated;
+        };
+
+        struct TraceStats
+        {
+            int columns = 0, lit = 0, isolated = 0, maxRun = 0;
+            float d2p90 = 0.0f, d2max = 0.0f, maxErr = 0.0f;
+            double headLagMs = 0.0, worstLagMs = 0.0;
+            int advancing = 0, steps = 0;
+        };
+
+        const double twoPi = juce::MathConstants<double>::twoPi;
+        auto runTrace = [&] (bool vibrato, int mode, int ticks) -> TraceStats
+        {
+            restoreDefaults();
+            editor->setSize (1120, 640);
+            setSpeedTo (mode);
+            setTiltTo (0.0f);
+            setAxisTo (0.0f);
+            proc.prepareToPlay (kTestSampleRate, 800);
+            spec->onDisplayTick();
+            spec->clearTrail();
+            double ph = 0.0, t = 0.0;
+            TraceStats s;
+            juce::AudioBuffer<float> buf (2, 800);
+            juce::MidiBuffer midi;
+            double worstRecentLag = 0.0;
+            for (int i = 0; i < ticks; ++i)
+            {
+                for (int n = 0; n < 800; ++n)
+                {
+                    double hz = 1000.0;
+                    if (vibrato)
+                    {
+                        const double u = 0.5 * (1.0 - std::cos (twoPi * t));
+                        hz = 60.0 * std::pow (4000.0 / 60.0, u);
+                    }
+                    const float sample = 1.0f * (float) std::sin (ph);
+                    ph += twoPi * hz / kTestSampleRate;
+                    t += 1.0 / kTestSampleRate;
+                    buf.setSample (0, n, sample);
+                    buf.setSample (1, n, sample);
+                }
+                ph = std::fmod (ph, twoPi);
+                proc.processBlock (buf, midi);
+                spec->onDisplayTick();
+                if (spec->getHistorySize() > 0)
+                {
+                    const double lag = (proc.getPlaybackInfo().readPos / kTestSampleRate
+                                        - spec->getHistoryTime (0)) * 1000.0;
+                    if (i >= ticks - 120)
+                        worstRecentLag = juce::jmax (worstRecentLag, lag);
+                    if (i == ticks - 1)
+                        s.headLagMs = lag;
+                }
+            }
+            s.worstLagMs = worstRecentLag;
+            paintToImage (*spec);
+
+            const int W = spec->getTrailWidth();
+            s.columns = spec->getHistorySize();
+            s.isolated = countIsolated (0, W);
+            std::vector<float> rows;
+            for (int back = 0; back < s.columns; ++back)
+            {
+                const int nl = spec->getHistoryLineCount (back);
+                const double tc = spec->getHistoryTime (back);
+                if (nl <= 0 || tc <= 0.0)
+                    continue;
+                int best = 0;
+                for (int l = 1; l < nl; ++l)
+                    if (spec->getHistoryAmp (back, l) > spec->getHistoryAmp (back, best))
+                        best = l;
+                const float row = spec->rowForHzFloat ((double) spec->getHistoryHz (back, best));
+                const double u = 0.5 * (1.0 - std::cos (twoPi * tc));
+                const double refHz = vibrato ? 60.0 * std::pow (4000.0 / 60.0, u) : 1000.0;
+                s.maxErr = juce::jmax (s.maxErr,
+                                       std::abs (row - spec->rowForHzFloat (refHz)));
+                rows.push_back (row);
+            }
+            s.lit = (int) rows.size();
+            std::reverse (rows.begin(), rows.end());
+            int run = 0;
+            std::vector<float> d2;
+            for (size_t i = 0; i < rows.size(); ++i)
+            {
+                run = (i > 0 && std::abs (rows[i] - rows[i - 1]) < 1.0e-6f) ? run + 1 : 1;
+                s.maxRun = juce::jmax (s.maxRun, run);
+                if (i > 0 && i + 1 < rows.size())
+                    d2.push_back (std::abs (rows[i + 1] - 2.0f * rows[i] + rows[i - 1]));
+            }
+            std::sort (d2.begin(), d2.end());
+            s.steps = juce::jmax (0, (int) rows.size() - 1);
+            s.d2p90 = d2.empty() ? 0.0f : d2[(size_t) (0.9 * d2.size())];
+            s.d2max = d2.empty() ? 0.0f : d2.back();
+
+            int previousSign = 0;
+            for (int back = s.columns - 1; back > 0; --back)
+            {
+                const double a = spec->getHistoryTime (back), b = spec->getHistoryTime (back - 1);
+                const int sign = b > a ? 1 : (b < a ? -1 : 0);
+                if (sign != 0 && sign == previousSign)
+                    ++s.advancing;
+                if (sign != 0)
+                    previousSign = sign;
+            }
+            return s;
+        };
+
+        // (a) short steady 0 dB tone at 2x: horizontal connectivity.
+        {
+            const TraceStats s = runTrace (false, 1, 120);
+            std::printf ("info : task50 connectivity 0 dB 2x: %d lit columns, %d isolated, "
+                         "max run %d\n", s.lit, s.isolated, s.maxRun);
+            check (s.lit > 60 && s.isolated == 0,
+                   "task50: the 0 dB 2x trace is horizontally connected ("
+                       + juce::String (s.isolated) + " isolated of "
+                       + juce::String (s.lit) + " lit columns)");
+        }
+        // (b) short 60 Hz <-> 4 kHz vibrato at 2x and 10x.
+        for (int mode = 1; mode <= 2; ++mode)
+        {
+            const TraceStats s = runTrace (true, mode, 120);
+            std::printf ("info : task50 connectivity vibrato %s: %d lit columns, %d isolated, "
+                         "max run %d\n", mode == 1 ? "2x" : "10x", s.lit, s.isolated, s.maxRun);
+            check (s.lit > 60 && s.isolated == 0,
+                   juce::String ("task50: the vibrato ") + (mode == 1 ? "2x" : "10x")
+                       + " trace is horizontally connected (" + juce::String (s.isolated)
+                       + " isolated of " + juce::String (s.lit) + " lit columns)");
+        }
+        // (c) 10 s (600 ticks) at 10x: steady tone and vibrato. Connectivity, a bounded
+        // second difference (no kinks) and the head within 50 ms of readPos (no drift).
+        {
+            const TraceStats tone = runTrace (false, 2, 600);
+            std::printf ("info : task50 10 s 0 dB 2x/10x tone: %d lit, %d isolated, d2 p90 %.3f "
+                         "max %.3f, row error %.2f px, max run %d, head lag %.1f ms "
+                         "(worst recent %.1f), %d/%d advancing\n",
+                         tone.lit, tone.isolated, tone.d2p90, tone.d2max, tone.maxErr,
+                         tone.maxRun, tone.headLagMs, tone.worstLagMs,
+                         tone.advancing, tone.steps);
+            check (tone.lit > 300 && tone.isolated == 0,
+                   "task50: the 10 s 10x tone trace is horizontally connected ("
+                       + juce::String (tone.isolated) + " isolated of "
+                       + juce::String (tone.lit) + " columns)");
+            check (tone.d2max <= 0.5f,
+                   "task50: the 10 s 10x tone has no kinks (second difference max "
+                       + juce::String (tone.d2max, 3) + " <= 0.5 px, p90 "
+                       + juce::String (tone.d2p90, 3) + ")");
+            check (tone.maxErr <= 1.0f,
+                   "task50: the 10 s 10x tone stays on its row (max error "
+                       + juce::String (tone.maxErr, 2) + " px)");
+            check (tone.headLagMs <= 50.0 && tone.worstLagMs <= 50.0,
+                   "task50: the 10 s 10x tone head stays within 50 ms of readPos (head "
+                       + juce::String (tone.headLagMs, 1) + " ms, worst "
+                       + juce::String (tone.worstLagMs, 1) + " ms)");
+
+            const TraceStats vib = runTrace (true, 2, 600);
+            std::printf ("info : task50 10 s vibrato 10x: %d lit, %d isolated, d2 p90 %.3f "
+                         "max %.3f, row error %.2f px, max run %d, head lag %.1f ms "
+                         "(worst recent %.1f), %d/%d advancing\n",
+                         vib.lit, vib.isolated, vib.d2p90, vib.d2max, vib.maxErr,
+                         vib.maxRun, vib.headLagMs, vib.worstLagMs,
+                         vib.advancing, vib.steps);
+            check (vib.lit > 300 && vib.isolated == 0,
+                   "task50: the 10 s 10x vibrato trace is horizontally connected ("
+                       + juce::String (vib.isolated) + " isolated of "
+                       + juce::String (vib.lit) + " columns)");
+            check (vib.maxErr <= 1.5f,
+                   "task50: the 10 s 10x vibrato tracks its analytic row (max error "
+                       + juce::String (vib.maxErr, 2) + " px)");
+            check (vib.maxRun < 3,
+                   "task50: the 10 s 10x vibrato has no flat treads (max identical row run "
+                       + juce::String (vib.maxRun) + " < 3)");
+            check (vib.headLagMs <= 50.0 && vib.worstLagMs <= 50.0,
+                   "task50: the 10 s 10x vibrato head stays within 50 ms of readPos (head "
+                       + juce::String (vib.headLagMs, 1) + " ms, worst "
+                       + juce::String (vib.worstLagMs, 1) + " ms)");
+            check (vib.advancing >= vib.steps - 4,
+                   "task50: the 10 s 10x vibrato columns keep advancing ("
+                       + juce::String (vib.advancing) + "/" + juce::String (vib.steps) + ")");
+        }
+        restoreDefaults();
+    }
 
     // (task 47) Representative snapshots: feed the real engine the user's amen break
     // at a true 1/60 s (800 samples at 48 kHz) per 60 Hz display tick, so every
@@ -5401,28 +5739,62 @@ int main (int argc, char* argv[])
         }
         setSpeedTo (1);
 
-        // (b) A 0 dB (full-scale) 1 kHz tone: the trace is white.
+        // (b) (task 50) A 0 dB (full-scale) 1 kHz tone fed at the TRUE 60 Hz tick rate.
+        // The old fixture fed one long block and then called advanceTrail() without any
+        // audio, so the content grid correctly held and the strip could come out empty.
         restoreDefaults();
-        proc.prepareToPlay (kTestSampleRate, kTestBlock);
-        processSine (1000.0, 1.2, 1.0, 0);
-        for (int i = 0; i < fillTicks; ++i) spec->advanceTrail();
+        setSpeedTo (1);
+        setTiltTo (0.0f);
+        setAxisTo (0.0f);
+        proc.prepareToPlay (kTestSampleRate, 800);
+        if (auto* ui = dynamic_cast<SpectralStretchEditor*> (editor.get()))
+            ui->refreshReadouts();
+        spec->onDisplayTick();              // consume the prepare epoch
+        spec->clearTrail();
+        {
+            double tonePhase = 0.0;
+            juce::AudioBuffer<float> toneBuf (2, 800);
+            juce::MidiBuffer toneMidi;
+            for (int tick = 0; tick < 680; ++tick)     // ~11 s of real content fills the 2x strip
+            {
+                for (int n = 0; n < 800; ++n)
+                {
+                    const float s = (float) std::sin (tonePhase);
+                    tonePhase += juce::MathConstants<double>::twoPi * 1000.0 / kTestSampleRate;
+                    toneBuf.setSample (0, n, s);
+                    toneBuf.setSample (1, n, s);
+                }
+                tonePhase = std::fmod (tonePhase, juce::MathConstants<double>::twoPi);
+                proc.processBlock (toneBuf, toneMidi);
+                spec->onDisplayTick();
+                if (tick % 3 == 2)
+                    wave->sampleData();
+                wave->onDisplayTick();
+            }
+        }
         paintToImage (*spec);
         {
             const auto& trail = spec->getTrailImage();
-            int whiteColumns = 0;
+            int whiteColumns = 0, litColumns = 0;
             for (int x = 0; x < trail.getWidth(); ++x)
             {
-                bool white = false;
-                for (int y = 0; y < trail.getHeight() && ! white; ++y)
+                bool white = false, lit = false;
+                for (int y = 0; y < trail.getHeight(); ++y)
                 {
                     const auto p = trail.getPixelAt (x, y);
-                    white = p.getRed() > 230 && p.getGreen() > 230 && p.getBlue() > 230;
+                    if (p.getRed() > 230 && p.getGreen() > 230 && p.getBlue() > 230)
+                        white = true;
+                    if (maxChannelDifference (p, baseColour) > 2)
+                        lit = true;
                 }
                 whiteColumns += white ? 1 : 0;
+                litColumns += lit ? 1 : 0;
             }
-            check (whiteColumns > (9 * trail.getWidth()) / 10,
-                   "snapshot: the 0 dB tone fills the strip with white columns ("
-                       + juce::String (whiteColumns) + "/" + juce::String (trail.getWidth()) + ")");
+            check (whiteColumns > (9 * trail.getWidth()) / 10 && litColumns > (9 * trail.getWidth()) / 10,
+                   "snapshot: the 0 dB tone fills the strip with lit white columns ("
+                       + juce::String (whiteColumns) + " white / "
+                       + juce::String (litColumns) + " lit of "
+                       + juce::String (trail.getWidth()) + ")");
             const auto img = renderToImage (*editor, 1120, 640);
             writeSnapshot ("editor_1120x640_0db.png", img);
         }
@@ -6495,8 +6867,12 @@ int main (int argc, char* argv[])
             const int silentLines = spec->getHistoryLineCount (0);
             std::printf ("info : task44 fft %s silent seek: history %d, newest %.3f s / %d lines\n",
                          fftNames[k], spec->getHistorySize(), silentNewest, silentLines);
+            // (task 50) The empty post-seek tap frames now advance the column grid (the
+            // time marker is real content time), so after the ~1 s of ticks the newest
+            // column sits at ~21 s, not frozen at the seek point. The gate still proves
+            // the re-anchor: it is the 20 s target, not the pre-seek ~7 s/31 s position.
             check (silentSeekOk && spec->getHistorySize() >= lenAfter
-                       && silentLines == 0 && silentNewest > 20.0 && silentNewest < 20.5,
+                       && silentLines == 0 && silentNewest > 20.0 && silentNewest < 21.6,
                    juce::String ("task44: a seek into silence still re-anchors and keeps the history at N=")
                        + fftNames[k] + " (newest " + juce::String (silentNewest, 3) + " s, "
                        + juce::String (silentLines) + " lines, history "
