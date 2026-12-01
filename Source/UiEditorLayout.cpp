@@ -16,22 +16,20 @@ namespace
     constexpr int kToggleHeight = 22;
     constexpr int kComboMax     = 24;
 
-    // (task 41) The fixed 800x450 baseline and the derived 658x305 dial zone are
-    // shared by resized() and layoutDialZone() (the latter is computed once).
-    constexpr int kBaseW       = 800, kBaseH = 450;
-    constexpr int kHeaderH     = 24;
-    constexpr int kWaveBaseH   = 99;                 // 22 % of 450
-    constexpr int kSpecBaseW   = 120;                // 15 % of 800
-    constexpr int kDialW       = kBaseW - 2 * kPad - kSpecBaseW - kGap;   // 658
-    constexpr int kDialH       = kBaseH - 2 * kPad - kHeaderH - kWaveBaseH - kGap; // 305
+    // (task 54) The dial zone is no longer a fixed pixel rectangle derived from
+    // the 800x450 baseline. It takes the space the window gives it: its width
+    // follows the content (the four card columns) and the height fills the
+    // region below the waveform. The waveform and spectrograph keep sensible
+    // minima so both displays stay usable at the minimum window size.
+    constexpr int kHeaderH      = 24;
+    constexpr int kSpecMinW     = 120;   // spectrograph minimum (15 % of 800)
+    constexpr int kWaveMinH     = 90;    // 20 % of 450
+    constexpr int kWaveAbsMinH  = 64;    // only when the cards need the height
 
-    // (task 21 refinement, task 31 three tiers) FIXED dial zone: the tier
-    // diameters 96 / 62 / 48 are used at every window size (small = hero / 2
-    // exactly). Resizing never enlarges the dials; the extra window space
-    // goes to the waveform/spectrograph displays instead. Large is 62 px
-    // because the former medium dials were promoted into it: 72 px would no
-    // longer fit the fixed 658x305 zone at 800x450, and 62 keeps the zone and
-    // both display baselines (waveform 22 %, spectrograph 15 %) untouched.
+    // (task 21 refinement, task 31 three tiers, task 54) Standard tier
+    // diameters 96 / 62 / 48 (small = hero / 2 exactly). They are the minimum
+    // visual size, not a fixed-zone constraint: all three are >= 48 px and the
+    // dials never shrink below the small tier.
     constexpr int kHeroKnob  = 96;
     constexpr int kLargeKnob = 62;
     constexpr int kSmallKnob = 48;
@@ -75,16 +73,14 @@ namespace
         std::vector<std::vector<const char*>> columns;
     };
 
-    // (task 31) Repacked for the promoted large dials (the former medium
-    // controls now share the large tier): ENGINE moved up into the first card
-    // column and TEXTURE down into the last one, which keeps every card's
-    // height inside the fixed 658 x 305 zone with a visible gap between cards.
+    // (task 31, relaxed by task 54) The four logical card columns keep their
+    // current grouping and relative order. Their physical width now follows the
+    // available dial-zone width; the cards stay content-sized and are stacked
+    // vertically inside each column.
     const std::array<GroupDef, 9> kGroupDefs {{
         { "group_motion", "MOTION",
           { { "speed" }, { "pitch" } } },
-        // (task 46) Hop joins the Bank/FFT combo column: three 25 px combo cells still fit
-        // under this group's existing second-column height (Pitch Glide combo + Seed knob),
-        // so the fixed 658x305 zone and the card packing are unchanged.
+        // (task 46) Hop joins the Bank/FFT combo column.
         { "group_engine", "ENGINE",
           { { "bankSize", "fftSize", "hopSize" }, { "interpolationMode", "seed" } } },
         { "group_comb", "COMB",
@@ -119,8 +115,8 @@ namespace
 
 int SpectralStretchEditor::knobSizeFor (Tier tier) const
 {
-    // Fixed pixel zone (task 21 refinement, task 31 three tiers): independent
-    // of the window size.
+    // (task 54) Standard tier diameters, independent of the window size. They
+    // are the minimum sizes (small = 48 px, >= the hard 48 px floor).
     switch (tier)
     {
         case Tier::hero:   return kHeroKnob;
@@ -152,7 +148,6 @@ int SpectralStretchEditor::comboTallHeight() const
 
 void SpectralStretchEditor::buildLayout()
 {
-    dialLayoutValid = false;
     for (const auto& def : kGroupDefs)
     {
         auto* card = groupCards.add (new UiGroupCard (def.id, def.title));
@@ -382,43 +377,93 @@ void SpectralStretchEditor::layoutGroup (Group& group, juce::Rectangle<int> card
 }
 
 //==============================================================================
+void SpectralStretchEditor::prepareCellMetrics()
+{
+    // (task 54) Standard cell metrics at every window size: compact text and
+    // the three dial tiers. The zone may grow, but the cell text stays at the
+    // same readable minimum (>= 9.5 px).
+    knobScale = 0.0f;
+    compactNames = true;
+    for (auto* combo : combos)
+        if (combo != nullptr)
+        {
+            combo->getProperties().set ("fontHeight", 9.5);
+            combo->resized();
+        }
+}
+
 void SpectralStretchEditor::resized()
 {
-    // (task 21 final) FIXED DIAL ZONE. The approved 800x450 baseline gives a
-    // 658 x 305 px control region; it keeps exactly that pixel size (and
-    // internal geometry) at every larger window. All extra width/height is
-    // absorbed by the two displays: the waveform above the dials and the
-    // spectrograph on the right. The dials never grow and no dead space is
-    // left inside or beside the zone.
+    // (task 54) The dial zone takes the space the window gives it. Its width
+    // follows the four card columns' natural content width (so adding controls
+    // widens it instead of clipping); any remaining width goes to the
+    // spectrograph. Its height fills the region left below the waveform; the
+    // waveform keeps a 22 % baseline that may shrink to its minimum only when
+    // the cards need the space. No fixed 658x305 baseline is assumed.
+    prepareCellMetrics();
+
     const int W = getWidth();
     const int H = getHeight();
     const int leftX = kPad;
-    const int leftW = kDialW;
-    const int dialY = H - kPad - kDialH;
 
-    // Header: product name + live engine status, in the fixed left column.
+    // Content-driven width: the four card columns' natural widths, bounded by
+    // the room the spectrograph minimum leaves.
+    int naturalW = 0;
+    constexpr int kNumColumns = 4;
+    if (! groups.empty())
+        for (int c = 0; c < kNumColumns; ++c)
+        {
+            int columnW = 0;
+            for (int g = kColumnStart[c]; g < kColumnStart[c + 1]; ++g)
+                columnW = juce::jmax (columnW,
+                                      groupContentWidth (groups[(size_t) g]) + 2 * kCardPadH);
+            naturalW += columnW;
+        }
+
+    const int specW = juce::jmax (kSpecMinW, W - 2 * kPad - kGap - naturalW);
+    const int zoneW = juce::jmax (1, W - 2 * kPad - kGap - specW);
+
+    // Content-driven height: the tallest card column. Preferred is the region
+    // left below the 22 % waveform; the waveform may shrink towards its
+    // absolute minimum if the cards need more than that.
+    int contentH = 0;
+    if (! groups.empty())
+        for (int c = 0; c < kNumColumns; ++c)
+        {
+            int columnH = 0;
+            for (int g = kColumnStart[c]; g < kColumnStart[c + 1]; ++g)
+                columnH += groupCardHeight (groups[(size_t) g]);
+            contentH = juce::jmax (contentH, columnH);
+        }
+
+    const int preferredWaveH = juce::jmax (kWaveMinH,
+                                           juce::roundToInt (0.22f * (float) H));
+    const int preferredZoneH = H - 2 * kPad - kHeaderH - kGap - preferredWaveH;
+    const int maxZoneH = H - 2 * kPad - kHeaderH - kGap - kWaveAbsMinH;
+    const int zoneH = juce::jlimit (1, juce::jmax (1, maxZoneH),
+                                    juce::jmax (preferredZoneH, contentH));
+    const int waveH = juce::jmax (1, H - 2 * kPad - kHeaderH - kGap - zoneH);
+
+    // Header: product name + live engine status above the displays.
     // (task 34) The compact HELP toggle sits at the right end of the header;
     // the status readout keeps the remaining width and stays right-aligned.
-    auto header = juce::Rectangle<int> (leftX, kPad, leftW, kHeaderH);
+    auto header = juce::Rectangle<int> (leftX, kPad, zoneW, kHeaderH);
     titleLabel.setBounds (header.removeFromLeft (juce::jmin (320, header.getWidth() / 2)));
     helpButton.setBounds (header.removeFromRight (56).reduced (0, 1));
     statusLabel.setBounds (header);
 
-    // Waveform: 22 % of the editor height at 800x450, then it grows upward
-    // as the window gets taller (its bottom stays kGap above the dial zone).
+    // Waveform above the dial zone (the whole-buffer display).
     const int waveY = kPad + kHeaderH;
-    const int waveH = juce::jmax (1, dialY - kGap - waveY);
-    waveform.setBounds (leftX, waveY, leftW, waveH);
+    waveform.setBounds (leftX, waveY, zoneW, waveH);
 
-    // Fixed dial zone, anchored bottom-left at the 800x450 baseline size.
-    dialZone.setBounds (leftX, dialY, kDialW, kDialH);
+    // The single bounded, scroll-free control region below the waveform.
+    dialZone.setBounds (leftX, waveY + waveH + kGap, zoneW, zoneH);
     controlsArea = dialZone.getBounds();
 
-    // Spectrograph: full-height right strip, 15 % of 800 at the minimum and
-    // growing with every extra pixel of width/height.
-    const int specX = leftX + kDialW + kGap;
-    const int specW = juce::jmax (1, W - kPad - specX);
-    spectrograph.setBounds (specX, kPad, specW, juce::jmax (1, H - 2 * kPad));
+    // Spectrograph: full-height right strip (at least kSpecMinW wide).
+    const int specX = leftX + zoneW + kGap;
+    spectrograph.setBounds (specX, kPad, juce::jmax (1, W - kPad - specX),
+                            juce::jmax (1, H - 2 * kPad));
 
     // (task 34) The help overlay covers the editor (it paints in editor
     // coordinates); a resize dismisses any open nearby dialog.
@@ -429,11 +474,10 @@ void SpectralStretchEditor::resized()
     if (groups.empty())
         return;
 
-    // (task 41) The dial zone is fixed 658x305, so its internal card/control
-    // layout is computed ONCE. Resizing only moves the top-level displays and
-    // the dialZone container; the children move with it.
-    if (! dialLayoutValid)
-        layoutDialZone();
+    // (task 54) The card packing is recomputed on every resize from the zone's
+    // current bounds; it is a handful of rectangles per group (cheap, and the
+    // paint path stays lock-free).
+    layoutDialZone();
     if (helpMode)
         refreshHelpHighlights();
 }
@@ -443,20 +487,9 @@ void SpectralStretchEditor::layoutDialZone()
     if (groups.empty())
         return;
 
-    // Fixed baseline metrics: the group cards, headers, dials and spacing are
-    // the same pixels at every window size >= 800x450.
-    knobScale = 0.0f;
-    compactNames = true;
-    for (auto* combo : combos)
-        if (combo != nullptr)
-        {
-            combo->getProperties().set ("fontHeight", 9.0);
-            combo->resized();
-        }
-
-    // Lay the cards out in dial-zone-local coordinates. The zone is exactly
-    // 658 x 305, so the packing below is identical at every window size.
-    const juce::Rectangle<int> area (0, 0, kDialW, kDialH);
+    // Lay the cards out in dial-zone-local coordinates; the zone may be any
+    // size the window gives it (task 54).
+    const juce::Rectangle<int> area = dialZone.getLocalBounds();
 
     // Four grouped columns of cards. Natural widths come from the card
     // contents; the leftover width is shared equally between the columns.
@@ -491,8 +524,8 @@ void SpectralStretchEditor::layoutDialZone()
     }
     else
     {
-        // Baseline safety net: the compact 800x450 layout fits, this only
-        // guards unusual text metrics.
+        // Content wider than the zone: keep each control column at its knob
+        // width and shrink proportionally, so no control is clipped.
         const float factor = (float) area.getWidth() / (float) totalWidth;
         int sum = 0;
         for (int c = 0; c < kNumColumns; ++c)
@@ -557,5 +590,4 @@ void SpectralStretchEditor::layoutDialZone()
     // (task 34) The cell/control bounds moved: refresh the highlight rings.
     if (helpMode)
         refreshHelpHighlights();
-    dialLayoutValid = true;
 }

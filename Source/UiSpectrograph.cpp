@@ -39,7 +39,7 @@ UiSpectrograph::UiSpectrograph (SpectralStretchAudioProcessor& p)
 
     tiltLabel.setComponentID ("displayTilt");
     tiltLabel.setJustificationType (juce::Justification::centredRight);
-    tiltLabel.setFont (juce::Font (juce::FontOptions (9.0f)));
+    tiltLabel.setFont (juce::Font (juce::FontOptions (9.5f)));
     tiltLabel.setColour (juce::Label::textColourId, UiTheme::muted);
     tiltLabel.setTooltip ("Spectrogram display tilt in dB per octave (display only).");
     tiltLabel.setInterceptsMouseClicks (false, false);
@@ -60,7 +60,7 @@ UiSpectrograph::UiSpectrograph (SpectralStretchAudioProcessor& p)
 
     axisLabel.setComponentID ("displayAxis");
     axisLabel.setJustificationType (juce::Justification::centredRight);
-    axisLabel.setFont (juce::Font (juce::FontOptions (9.0f)));
+    axisLabel.setFont (juce::Font (juce::FontOptions (9.5f)));
     axisLabel.setColour (juce::Label::textColourId, UiTheme::muted);
     axisLabel.setTooltip ("Frequency axis blend: LOG at 0%, LINEAR at 100% (display only).");
     axisLabel.setInterceptsMouseClicks (false, false);
@@ -81,7 +81,7 @@ UiSpectrograph::UiSpectrograph (SpectralStretchAudioProcessor& p)
 
     speedLabel.setComponentID ("displaySpeed");
     speedLabel.setJustificationType (juce::Justification::centredRight);
-    speedLabel.setFont (juce::Font (juce::FontOptions (9.0f)));
+    speedLabel.setFont (juce::Font (juce::FontOptions (9.5f)));
     speedLabel.setColour (juce::Label::textColourId, UiTheme::muted);
     speedLabel.setTooltip ("Spectrogram scroll speed: 0.25x / 2x / 10x (display only).");
     speedLabel.setInterceptsMouseClicks (false, false);
@@ -416,7 +416,7 @@ void UiSpectrograph::paint (juce::Graphics& g)
     // tilt never moves them; the log/linear axis blend remaps them with the content.
     const double fMax = topHz (lastView);
     const double labels[3] = { 100.0, 1000.0, 10000.0 };
-    g.setFont (juce::Font (juce::FontOptions (8.0f)));
+    g.setFont (juce::Font (juce::FontOptions (9.5f)));
     for (int i = 0; i < 3; ++i)
     {
         const double tF = axisNorm (labels[i], kFMin, fMax, axisBlend);
@@ -429,7 +429,7 @@ void UiSpectrograph::paint (juce::Graphics& g)
         g.setColour (UiTheme::muted.withAlpha (0.65f));
         juce::String label = labels[i] >= 1000.0 ? juce::String (labels[i] / 1000.0, 0) + "k"
                                                  : juce::String ((int) labels[i]);
-        g.drawText (label, plot.getX() + 2, y - 4, 24, 8,
+        g.drawText (label, plot.getX() + 2, y - 5, 24, 10,
                     juce::Justification::centredLeft, false);
     }
 }

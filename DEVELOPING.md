@@ -259,8 +259,8 @@ host (or its plugin host process) before replacing the `.so`.
 | `Source/PluginProcessor.{h,cpp}` | JUCE processor, parameter layout, real editor factory |
 | `Source/UiControlSpec.h` | display metadata: hero tiers, labels, arc floors |
 | `Source/UiLookAndFeel.{h,cpp}` | dark flat theme, circular rotary knobs, arc floors + hero style |
-| `Source/UiEditor.{h,cpp}` | horizontal editor (header + waveform + spectrograph + fixed dial zone), one HELP toggle and one bound control per APVTS parameter |
-| `Source/UiEditorLayout.cpp` | fixed 658x305 dial-zone packing: four card columns, three dial tiers 96/62/48 |
+| `Source/UiEditor.{h,cpp}` | horizontal editor (header + waveform + spectrograph + bounded responsive dial zone), one HELP toggle and one bound control per APVTS parameter |
+| `Source/UiEditorLayout.cpp` | responsive dial-zone packing (task 54): content-driven zone size, four card columns, standard dial tiers 96/62/48 (all >= 48 px) |
 | `Source/UiEditorHelp.cpp` | task-34 help-mode behaviour: hover hit-testing, ring refresh, nearby dialog placement |
 | `Source/UiGroupCard.{h,cpp}` | one bordered functional-group card + header strip |
 | `Source/UiHelp.{h,cpp}`, `UiHelpText.h` | task-34 help overlay + dialog components and the per-parameter musician text map |

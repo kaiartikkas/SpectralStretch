@@ -10,18 +10,18 @@
 
 class SpectralStretchAudioProcessor;
 
-// SpectralStretchEditor — fresh horizontal editor (task 18, 19, 20, 21).
+// SpectralStretchEditor — fresh horizontal editor (task 18, 19, 20, 21, 54).
 //
-// Layout (task 21 final): the 800x450 editor is the approved baseline. It
-// gives a FIXED 658x305 px dial zone (the nine group cards) anchored at the
-// bottom-left. At every larger window the dial zone keeps exactly that pixel
-// size and internal geometry; the extra width/height is absorbed by the two
-// displays: the whole-buffer waveform directly above the dial zone and the
-// narrow-right spectrograph, which keeps its full-height strip and starts
-// exactly one 6 px gutter right of the zone. At 800x450 the waveform is 22 %
-// of the editor height and the spectrograph 15 % of its width. The left
-// region is a header (name + live engine status), the waveform, then NINE
-// visible group cards:
+// Layout (task 54): the 800x450 editor is the minimum. The nine group cards
+// live in ONE bounded, scroll-free dial zone anchored at the bottom-left. The
+// zone is no longer a fixed 658x305 px rectangle: its width follows the four
+// card columns' natural content width (extra width goes to the spectrograph,
+// which keeps its full-height strip) and its height fills the region below the
+// waveform. The waveform keeps a 22 % baseline that may shrink to a sensible
+// minimum when the cards need the space. At 800x450 the spectrograph is 15 %
+// of the editor width and the waveform 22 % of its height. The left region is a
+// header (name + live engine status), the waveform, then NINE visible group
+// cards:
 //
 //   MOTION   Speed (hero), Pitch
 //   TONAL    Formant, Refractor (hero), Release, Pluck, Pluck Curve
@@ -33,18 +33,17 @@ class SpectralStretchAudioProcessor;
 //   ENGINE   Bank Size, FFT Size, Pitch Glide, Seed
 //   OUTPUT   Enabled, Mix, Gain, Free Run
 //
-// The cards are stacked in columns (left -> right):
+// The cards keep their four grouped columns (left -> right):
 //   [MOTION, ENGINE, COMB] [TONAL, CLONE] [BLUR, OUTPUT] [SPECTRAL, TEXTURE]
 // so each control sits inside exactly one labelled card. Every APVTS
 // parameter has exactly one bound control; each control's component ID is its
 // parameter ID. The spectrograph and waveform carry the stable IDs
-// "spectrograph"/"waveform"; the fixed zone has ID "dial_zone".
+// "spectrograph"/"waveform"; the zone has ID "dial_zone".
 //
-// Tiers (task 31): hero / large / small only, with a FIXED pixel zone (task 21
-// refinement): 96 / 62 / 48 px at every window size (small = hero / 2
-// exactly; the former medium controls were promoted to large). Normal accents
-// are magenta; the small tier is white; heroes are a white disc with a black
-// marker and a magenta arc starting at the meaningful floor (task 20).
+// Tiers (task 31): hero / large / small, standard diameters 96 / 62 / 48 px
+// (small = hero / 2 exactly). The small tier is the hard 48 px minimum. Normal
+// accents are magenta; the small tier is white; heroes are a white disc with a
+// black marker and a magenta arc starting at the meaningful floor (task 20).
 // Headless-safe: nothing here creates a ComponentPeer.
 class SpectralStretchEditor : public juce::AudioProcessorEditor,
                              private juce::Timer
@@ -116,8 +115,8 @@ private:
     };
 
     void buildLayout();
-    void layoutDialZone();   // (task 41) fixed 658x305 layout, computed once
-    bool dialLayoutValid = false;
+    void prepareCellMetrics();          // (task 54) standard text/tier metrics
+    void layoutDialZone();              // (task 54) reflow from the live zone bounds
     Cell buildControl (const juce::String& paramID, juce::Component& parent);
     void layoutCell (Cell&, juce::Rectangle<int>);
     void layoutGroup (Group&, juce::Rectangle<int> cardBounds);
@@ -158,7 +157,7 @@ private:
     juce::Label statusLabel;
     juce::ToggleButton helpButton;   // header "HELP" toggle (ID "helpMode")
 
-    juce::Component dialZone;        // fixed 800x450 dial region (ID "dial_zone")
+    juce::Component dialZone;        // bounded control region (ID "dial_zone")
     UiWaveform waveform;
     UiSpectrograph spectrograph;
 

@@ -34,10 +34,10 @@ const SpectralStretchEditor::Cell* SpectralStretchEditor::findCellAt (juce::Poin
 
 juce::Rectangle<int> SpectralStretchEditor::helpDialogBounds (juce::Rectangle<int> hoveredCell) const
 {
-    // Small card that fits the fixed 658x305 dial zone at 800x450. It is placed
-    // on whichever side of the hovered cell fits inside the zone without
-    // covering it; the zone is the control area, so the displays are never
-    // covered either.
+    // Small card that fits the current dial zone (task 54: no fixed zone size).
+    // It is placed on whichever side of the hovered cell fits inside the zone
+    // without covering it; the zone is the control area, so the displays are
+    // never covered either.
     constexpr int w = 250, h = 92, gap = 6;
     const auto zone = dialZone.getBounds();
     const auto safe = hoveredCell.expanded (1, 1);

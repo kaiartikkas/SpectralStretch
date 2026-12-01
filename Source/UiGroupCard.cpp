@@ -8,7 +8,7 @@ UiGroupCard::UiGroupCard (juce::String groupID, juce::String headerText)
 
     header.setComponentID (groupID + "_header");
     header.setText (title, juce::dontSendNotification);
-    header.setFont (juce::Font (juce::FontOptions (9.0f)).boldened());
+    header.setFont (juce::Font (juce::FontOptions (9.5f)).boldened());
     header.setColour (juce::Label::textColourId, UiTheme::text);
     header.setJustificationType (juce::Justification::centredLeft);
     header.setInterceptsMouseClicks (false, false);

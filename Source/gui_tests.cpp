@@ -12,20 +12,26 @@
        FFT 32768) — the reported highlight bug
     5. tooltips (every interactive control has a one-line ASCII tooltip)
     6. importance hierarchy (heroes Speed/Refractor/Cutoff/Blur, the four
-       largest; FIXED pixel zone 96/62/48 at every size, small = hero/2;
-       exactly three dial sizes (task 31: medium promoted to large); the
-       deltas stay obvious; small dials white, large magenta)
+       largest; standard tiers 96/62/48 at every size, small = hero/2 and
+       >= the hard 48 px floor; exactly three dial sizes; the deltas stay
+       obvious; small dials white, large magenta)
     7. unit-bearing values (st / s / % / dB / dB/oct / Off; integer values)
     8. pluck choice names 'Plucked 1/h' / 'Bloom linear'
     9. arcs: `arcFrom` table, inverted Sine Limiter, Seed `noArc`; hero
        style white disc / black marker / magenta arc / no ring
-    9b. groups (task 21): nine visible cards with exact headers
-       (MOTION/TONAL/TEXTURE/CLONE/COMB/BLUR/SPECTRAL/ENGINE/OUTPUT), every
-       control in exactly one group, the four heroes in their groups, and
-       no card/control overlap or clipping at all three sizes
-   10. geometry (spectrograph 14-18 % width, >=90 % height, right; waveform
-       >=20 % height; knobs square, >=48 px at every size; no overlap /
-       zero-size / out-of-bounds visible child)
+    9b. groups (task 21, relaxed task 54): nine visible cards with exact
+       headers (MOTION/TONAL/TEXTURE/CLONE/COMB/BLUR/SPECTRAL/ENGINE/OUTPUT),
+       every control in exactly one group, the four heroes in their groups,
+       no card/control overlap or clipping, and the four columns keep their
+       relative order/membership at 800x450, 1120x640, 1600x900, 900x900 and
+       1600x600
+   10. geometry (spectrograph >=14 % width, >=90 % height, right; waveform
+       >=20 % height; knobs square, >=48 px at every size; text >=9.5 px; no
+       overlap / zero-size / out-of-bounds visible child). The dial zone is a
+       single bounded, scroll-free region whose size follows the window/content
+       (task 54: no fixed 658x305, no exact baseline positions, no maximum
+       spacing), two paints at one size are identical, and a resize pass is
+       measured and cheap.
    11. no zoom control/component in the waveform area
    12. ASCII-only visible Label/Button/Combo text
    13. snapshots at 800x450 / 1120x640 / 1600x900 (non-blank; advisory PNGs)
@@ -987,8 +993,8 @@ int main (int argc, char* argv[])
             auto* header = findById (all, juce::String (spec.id) + "_header");
             auto* headerLabel = dynamic_cast<juce::Label*> (header);
             if (header == nullptr || headerLabel == nullptr || ! header->isVisible()
-                || header->getHeight() < 8
-                || headerLabel->getFont().getHeight() < 8.0f
+                || header->getHeight() < 9
+                || headerLabel->getFont().getHeight() < 9.5f
                 || ! group->getLocalBounds().contains (header->getBounds()))
             {
                 check (false, "group geometry at " + where + ": '" + spec.id
@@ -1032,8 +1038,150 @@ int main (int argc, char* argv[])
         check (noCardOverlap, "group geometry at " + where + ": no two group cards overlap");
     };
 
-    editor->setSize (1120, 640);
-    checkGroups ("1120x640");
+    // (task 54) The four logical card columns, in their current relative
+    // order. The relaxed layout may recompute widths/positions on resize, but
+    // a group must stay in its column, columns stay left-to-right, and the
+    // groups inside a column stay top-to-bottom in this order.
+    const std::vector<std::vector<const char*>> layoutChains {
+        { "group_motion", "group_engine", "group_comb" },
+        { "group_tonal", "group_clone" },
+        { "group_blur", "group_output" },
+        { "group_spectral", "group_texture" },
+    };
+
+    auto checkGroupOrder = [&] (const juce::String& where)
+    {
+        bool orderOk = true, columnsOk = true;
+        int previousColumnRight = -1000000;
+        for (const auto& chain : layoutChains)
+        {
+            juce::Rectangle<int> columnBounds;
+            int previousBottom = -1000000;
+            for (const char* id : chain)
+            {
+                auto* card = findById (all, id);
+                if (card == nullptr)
+                {
+                    orderOk = false;
+                    columnsOk = false;
+                    continue;
+                }
+                const auto b = card->getBounds();
+                if (columnBounds.isEmpty())
+                    columnBounds = b;
+                else if (b.getX() != columnBounds.getX()
+                         || b.getWidth() != columnBounds.getWidth())
+                    columnsOk = false;
+
+                if (b.getY() <= previousBottom)
+                    orderOk = false;
+                previousBottom = b.getBottom();
+            }
+
+            if (columnBounds.getX() < previousColumnRight)
+                columnsOk = false;
+            previousColumnRight = columnBounds.getRight();
+        }
+
+        check (orderOk, "layout at " + where
+                           + ": the nine groups keep their order inside each column");
+        check (columnsOk, "layout at " + where
+                              + ": the four group columns keep their membership and left-to-right order");
+    };
+
+    auto checkKnobMinimums = [&] (const juce::String& where)
+    {
+        int knobCount = 0, minKnob = 1000000, largestNonHero = 0, smallestHero = 1000000;
+        bool ok = true;
+        for (auto* c : all)
+        {
+            auto* s = dynamic_cast<juce::Slider*> (c);
+            if (s == nullptr || ! s->isVisible())
+                continue;
+            ++knobCount;
+            const int w = s->getWidth(), h = s->getHeight();
+            const int size = juce::jmin (w, h);
+            minKnob = juce::jmin (minKnob, size);
+            const float ratio = (float) size / (float) juce::jmax (1, juce::jmax (w, h));
+            if (size < 48 || ratio < 0.85f)
+            {
+                check (false, "layout at " + where + ": knob '" + s->getComponentID()
+                                  + "' is " + juce::String (w) + "x" + juce::String (h));
+                ok = false;
+            }
+            if (s->getProperties().getWithDefault ("tier", "") == "hero")
+                smallestHero = juce::jmin (smallestHero, size);
+            else
+                largestNonHero = juce::jmax (largestNonHero, size);
+        }
+        check (ok && knobCount > 0,
+               "layout at " + where + ": " + juce::String (knobCount)
+                   + " knobs are >= 48 px and square (min " + juce::String (minKnob) + " px)");
+        check (smallestHero > largestNonHero,
+               "layout at " + where + ": every hero dial is larger than every non-hero ("
+                   + juce::String (smallestHero) + " > " + juce::String (largestNonHero) + " px)");
+    };
+
+    auto checkTextMinimums = [&] (const juce::String& where)
+    {
+        bool labelsOk = true, combosOk = true;
+        float minLabelFont = 1000.0f;
+        double minComboFont = 1000.0;
+        for (auto* c : all)
+        {
+            if (! c->isVisible())
+                continue;
+            if (auto* label = dynamic_cast<juce::Label*> (c))
+                if (label->getText().isNotEmpty())
+                {
+                    const float h = label->getFont().getHeight();
+                    minLabelFont = juce::jmin (minLabelFont, h);
+                    if (h < 9.5f)
+                        labelsOk = false;
+                }
+            if (auto* combo = dynamic_cast<juce::ComboBox*> (c))
+            {
+                const double h = (double) combo->getProperties().getWithDefault ("fontHeight", 11.0);
+                minComboFont = juce::jmin (minComboFont, h);
+                if (h < 9.5)
+                    combosOk = false;
+            }
+        }
+        check (labelsOk, "layout at " + where + ": visible label text is >= 9.5 px (min "
+                             + juce::String (minLabelFont, 1) + " px)");
+        check (combosOk, "layout at " + where + ": combo text is >= 9.5 px (min "
+                             + juce::String (minComboFont, 1) + " px)");
+    };
+
+    auto printLayout = [&] (const juce::String& where)
+    {
+        auto* zone = findById (all, "dial_zone");
+        juce::String line = "info : layout " + where + ": zone "
+                          + (zone != nullptr ? zone->getBounds().toString()
+                                             : juce::String ("<none>"));
+        for (const auto& chain : layoutChains)
+            for (const char* id : chain)
+                if (auto* card = findById (all, id))
+                    line << " | " << id << " " << card->getWidth() << "x"
+                         << card->getHeight() << "@" << card->getX() << ","
+                         << card->getY();
+        std::printf ("%s\n", line.toRawUTF8());
+    };
+
+    // (task 54) Every contract size, including tall-narrow and wide-short.
+    const std::pair<int, int> layoutSizes[] = { { 800, 450 }, { 1120, 640 },
+                                                { 1600, 900 }, { 900, 900 },
+                                                { 1600, 600 } };
+    for (const auto& size : layoutSizes)
+    {
+        editor->setSize (size.first, size.second);
+        const auto where = juce::String (size.first) + "x" + juce::String (size.second);
+        checkGroups (where);
+        checkGroupOrder (where);
+        checkKnobMinimums (where);
+        checkTextMinimums (where);
+        printLayout (where);
+    }
 
     // Restore defaults after the value/choice probes (snapshots show defaults).
     restoreDefaults();
@@ -1154,15 +1302,17 @@ int main (int argc, char* argv[])
     }
     check (boundsOk, "geometry: no zero-size or out-of-bounds visible child");
 
-    // Same contract at the minimum and a large size; the min-window tier
-    // hierarchy is pinned explicitly.
+    // Same structural contract at every responsive size (task 54). The zone
+    // may reflow; controls stay in bounds, circular and non-overlapping.
     bool otherSizesOk = true;
-    for (const auto size : { std::pair<int, int> { 800, 450 }, std::pair<int, int> { 1600, 900 } })
+    for (const auto size : { std::pair<int, int> { 800, 450 },
+                             std::pair<int, int> { 1600, 900 },
+                             std::pair<int, int> { 900, 900 },
+                             std::pair<int, int> { 1600, 600 } })
     {
         editor->setSize (size.first, size.second);
         checkDisplays (juce::String (size.first) + "x" + juce::String (size.second),
                        size.first == 800);
-        checkGroups (juce::String (size.first) + "x" + juce::String (size.second));
 
         for (auto* c : all)
         {
@@ -1201,127 +1351,52 @@ int main (int argc, char* argv[])
             checkTiers (juce::String (size.first) + "x" + juce::String (size.second),
                         96, 62, 48);
     }
-    check (otherSizesOk, "geometry: 800x450 and 1600x900 are in-bounds with circular knobs "
-                         "(>=48 px at every size; the dials never grow with the window)");
+    check (otherSizesOk, "geometry: 800x450 / 1600x900 / 900x900 / 1600x600 are in-bounds "
+                         "with circular knobs >= 48 px");
     check (knobSize ("speed") == 96 && knobSize ("seed") == 48,
-           "hierarchy: fixed pixel zone - hero 96 / small 48 at 1600x900 too");
+           "hierarchy: standard tier sizes - hero 96 / small 48 at 1600x900");
 
     //======================================================================
-    // 5b. Fixed dial zone (task 21 final). The 800x450 control region is the
-    //     approved baseline: 658x305 px with identical cards/dials at every
-    //     larger size. All extra width/height goes to the displays; the
-    //     waveform above and spectrograph right touch the zone with the
-    //     baseline 6 px gutter, so no dead space appears.
+    // 5b. (task 54) Responsive dial zone. It is ONE bounded, scroll-free
+    //     region: no fixed 658x305 size, no exact baseline card/dial positions
+    //     and no maximum-spacing cap. The zone may take the space the window
+    //     gives it while the displays keep sensible minima.
     auto* dialZone = findById (all, "dial_zone");
     check (dialZone != nullptr && dialZone->isVisible(),
-           "dial zone: exists and is visible");
+           "layout: dial_zone exists and is visible");
     if (dialZone != nullptr)
     {
-        constexpr int kDialW = 658, kDialH = 305, kPad = 8, kGap = 6;
-        constexpr int kHeader = 24;
-
-        struct RectItem { juce::String id; juce::Rectangle<int> rect; };
-        std::vector<RectItem> baseDials, baseCards;
-
-        auto captureBaseline = [&] ()
-        {
-            baseDials.clear();
-            baseCards.clear();
-            for (auto* c : all)
-                if (auto* s = dynamic_cast<juce::Slider*> (c))
-                    baseDials.push_back ({ s->getComponentID(),
-                                           dialZone->getLocalArea (s, s->getLocalBounds()) });
-            for (const auto& spec : groupSpecs)
-                if (auto* g = findById (all, spec.id))
-                    baseCards.push_back ({ spec.id, g->getBounds() });
-        };
-
-        auto compareBaseline = [&] (const juce::String& where)
-        {
-            bool ok = true;
-            for (const auto& item : baseDials)
-            {
-                auto* s = dynamic_cast<juce::Slider*> (findControl (item.id));
-                const auto r = s != nullptr
-                             ? dialZone->getLocalArea (s, s->getLocalBounds())
-                             : juce::Rectangle<int>();
-                if (s == nullptr || r != item.rect)
-                {
-                    check (false, "dial zone at " + where + ": dial '" + item.id
-                                      + "' moved or resized");
-                    ok = false;
-                }
-            }
-            for (const auto& item : baseCards)
-            {
-                auto* g = findById (all, item.id);
-                if (g == nullptr || g->getBounds() != item.rect)
-                {
-                    check (false, "dial zone at " + where + ": card '" + item.id
-                                      + "' moved or resized");
-                    ok = false;
-                }
-            }
-            check (ok, "dial zone at " + where
-                           + ": every dial and group card keeps its baseline size/position");
-        };
+        bool scrollFree = true;
+        for (auto* c : all)
+            if (dynamic_cast<juce::Viewport*> (c) != nullptr)
+                scrollFree = false;
+        check (scrollFree, "layout: the control region is scroll-free (no Viewport anywhere)");
 
         editor->setSize (800, 450);
-        captureBaseline();
-        check (dialZone->getWidth() == kDialW && dialZone->getHeight() == kDialH,
-               "dial zone at 800x450: fixed 658x305 px baseline");
-        check (dialZone->getX() == kPad && dialZone->getBottom() == 450 - kPad,
-               "dial zone at 800x450: anchored bottom-left (8 px inset)");
-        check (waveform != nullptr && waveform->getWidth() == dialZone->getWidth()
-                   && waveform->getBottom() + kGap == dialZone->getY(),
-               "dial zone at 800x450: waveform sits directly above (6 px gutter)");
-        check (spectro != nullptr && spectro->getX() == dialZone->getRight() + kGap
-                   && spectro->getY() == kPad && spectro->getBottom() == 450 - kPad,
-               "dial zone at 800x450: spectrograph sits directly right (6 px gutter)");
+        const auto smallZone = dialZone->getBounds();
+        check (editor->getLocalBounds().contains (smallZone) && ! smallZone.isEmpty(),
+               "layout at 800x450: the dial zone is a bounded region inside the editor ("
+                   + smallZone.toString() + ")");
+        check (waveform != nullptr && waveform->getBottom() + 6 == dialZone->getY(),
+               "layout at 800x450: the waveform sits directly above the dial zone");
+        check (spectro != nullptr && spectro->getX() == dialZone->getRight() + 6,
+               "layout at 800x450: the spectrograph sits directly right of the zone");
 
-        int prevWaveH = waveform != nullptr ? waveform->getHeight() : 0;
-        int prevSpecW = spectro != nullptr ? spectro->getWidth() : 0;
-        int prevSpecH = spectro != nullptr ? spectro->getHeight() : 0;
-
-        for (const auto size : { std::pair<int, int> { 1120, 640 },
-                                 std::pair<int, int> { 1600, 900 } })
-        {
-            editor->setSize (size.first, size.second);
-            const auto where = juce::String (size.first) + "x" + juce::String (size.second);
-
-            check (dialZone->getWidth() == kDialW && dialZone->getHeight() == kDialH,
-                   "dial zone at " + where + ": still 658x305 px");
-            check (dialZone->getX() == kPad && dialZone->getBottom() == size.second - kPad,
-                   "dial zone at " + where + ": anchored bottom-left (8 px inset)");
-            check (waveform != nullptr
-                       && waveform->getX() == dialZone->getX()
-                       && waveform->getWidth() == dialZone->getWidth()
-                       && waveform->getY() == kPad + kHeader
-                       && waveform->getBottom() + kGap == dialZone->getY(),
-                   "dial zone at " + where + ": no gap between waveform and dials");
-            check (spectro != nullptr
-                       && spectro->getX() == dialZone->getRight() + kGap
-                       && spectro->getY() == kPad
-                       && spectro->getBottom() == size.second - kPad
-                       && spectro->getRight() == size.first - kPad,
-                   "dial zone at " + where + ": no gap between dials and spectrograph");
-
-            compareBaseline (where);
-
-            check (waveform != nullptr && spectro != nullptr
-                       && waveform->getHeight() > prevWaveH
-                       && spectro->getWidth() > prevSpecW
-                       && spectro->getHeight() > prevSpecH,
-                   "displays at " + where + ": waveform/spectrograph grew with the window");
-            check (waveform != nullptr
-                       && waveform->getHeight() + kHeader + 2 * kPad + kGap + kDialH
-                              == size.second,
-                   "dial zone at " + where + ": left column fully used (no dead space)");
-
-            prevWaveH = waveform != nullptr ? waveform->getHeight() : prevWaveH;
-            prevSpecW = spectro != nullptr ? spectro->getWidth() : prevSpecW;
-            prevSpecH = spectro != nullptr ? spectro->getHeight() : prevSpecH;
-        }
+        editor->setSize (1600, 900);
+        const auto largeZone = dialZone->getBounds();
+        check (editor->getLocalBounds().contains (largeZone),
+               "layout at 1600x900: the dial zone stays inside the editor");
+        check (largeZone.getHeight() > smallZone.getHeight()
+                   || largeZone.getWidth() > smallZone.getWidth(),
+               "layout: the dial zone takes more space in a larger window ("
+                   + smallZone.toString() + " -> " + largeZone.toString() + ")");
+        check (waveform != nullptr && waveform->getBottom() + 6 == dialZone->getY(),
+               "layout at 1600x900: the waveform sits directly above the dial zone");
+        check (spectro != nullptr && spectro->getX() == dialZone->getRight() + 6
+                   && spectro->getBottom() == 900 - 8,
+               "layout at 1600x900: the spectrograph fills the height right of the zone");
+        std::printf ("info : layout zone 800x450 %s -> 1600x900 %s\n",
+                     smallZone.toString().toRawUTF8(), largeZone.toString().toRawUTF8());
     }
 
     editor->setSize (1120, 640);
@@ -5171,24 +5246,63 @@ int main (int argc, char* argv[])
     }
 
     //----------------------------------------------------------------------
-    // (task 41) The fixed 658x305 dial layout is computed once. Repeated resizes must
-    // keep every control's dial-zone-relative bounds (the controls move with the zone).
+    // (task 54) The relaxed layout is stable and cheap. Two paints at the same
+    // size keep every component bound identical (paint never reflows), and a
+    // resize pass (which recomputes the card packing) stays under a few ms.
     {
+        restoreDefaults();
         editor->setSize (1120, 640);
         paintToImage (*editor);
-        auto* speedControl = findControl ("speed");
-        const auto speedBefore = speedControl != nullptr ? speedControl->getBounds()
-                                                         : juce::Rectangle<int>();
-        const double t0 = juce::Time::getMillisecondCounterHiRes();
-        for (int i = 0; i < 40; ++i)
-            editor->setSize (1000 + (i % 2) * 120, 600 + (i % 2) * 40);
-        const double avgMs = (juce::Time::getMillisecondCounterHiRes() - t0) / 40.0;
-        auto* speedAfterControl = findControl ("speed");
-        const auto speedAfter = speedAfterControl != nullptr ? speedAfterControl->getBounds()
-                                                             : juce::Rectangle<int>();
-        std::printf ("info : task41 resize average %.2f ms over 40 resizes\n", avgMs);
-        check (speedBefore == speedAfter,
-               "task41: repeated resizes keep the fixed dial-zone control bounds");
+
+        std::vector<juce::Rectangle<int>> boundsBefore;
+        for (auto* c : all)
+            if (c != nullptr && c->isVisible())
+                boundsBefore.push_back (c->getBounds());
+
+        paintToImage (*editor);
+        bool stable = true;
+        size_t index = 0;
+        for (auto* c : all)
+            if (c != nullptr && c->isVisible())
+            {
+                if (index >= boundsBefore.size() || c->getBounds() != boundsBefore[index])
+                    stable = false;
+                ++index;
+            }
+        check (stable && index == boundsBefore.size(),
+               "task54: two paints at the same size keep every layout bound identical");
+
+        const std::pair<int, int> resizeSizes[] = { { 1120, 640 }, { 1600, 600 },
+                                                    { 900, 900 }, { 800, 450 } };
+        constexpr int kResizes = 40;
+        double totalMs = 0.0, maxMs = 0.0;
+        for (int i = 0; i < kResizes; ++i)
+        {
+            const auto size = resizeSizes[i % 4];
+            const double t = juce::Time::getMillisecondCounterHiRes();
+            editor->setSize (size.first, size.second);
+            const double ms = juce::Time::getMillisecondCounterHiRes() - t;
+            totalMs += ms;
+            maxMs = juce::jmax (maxMs, ms);
+        }
+        const double avgMs = totalMs / (double) kResizes;
+        std::printf ("info : task54 resize average %.3f ms / worst %.3f ms over %d resizes\n",
+                     avgMs, maxMs, kResizes);
+
+        auto* zoneAfter = findById (all, "dial_zone");
+        auto* motionAfter = findById (all, "group_motion");
+        check (zoneAfter != nullptr && motionAfter != nullptr
+                   && zoneAfter->getLocalBounds().contains (motionAfter->getBounds()),
+               "task54: the layout stays valid after the resize pass");
+
+        const bool isCi = std::getenv ("CI") != nullptr;
+        if (isCi)
+            std::printf ("info : task54 resize budget advisory on CI (configured layout is gated)\n");
+        else
+            check (avgMs < 5.0 && maxMs < 25.0,
+                   "task54: the layout recompute is cheap (avg " + juce::String (avgMs, 3)
+                       + " ms, worst " + juce::String (maxMs, 3) + " ms per resize)");
+
         editor->setSize (1120, 640);
         restoreDefaults();
     }
