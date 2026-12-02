@@ -112,13 +112,14 @@ void SpectralEngine::analyseFrame (Channel& ch, double center, const Params& p, 
     // carry a strong sub-cut line into the model (no-op unless the dedicated
     // long-window path is active and a stable line was found). Runs after step 4's shaping
     // so its measured amplitude is not re-estimated from a bin the main FFT cannot resolve.
-    // The close-pair resolver runs on the two-pass speed path too (its master/follower split
-    // keeps the L/R pairs coherent). On that path the long-window measurement also supplies
-    // the STABLE frequency of a near-cut main-scan line, which the short frame cannot resolve;
-    // that line keeps the main scan's presence/amplitude/phase and nothing is injected for it.
+    // The measurement runs at every speed; the close-pair resolver also runs on the two-pass
+    // path (its master/follower split keeps the L/R pairs coherent). The same long-window
+    // measurement can supply the STABLE frequency of a near-cut main-scan line when the
+    // phase lock is released; that line keeps the main scan's presence/amplitude/phase and
+    // nothing is injected for it.
     const bool nonUnitSpeed = std::fabs (std::fabs (effSpeed) - 1.0) > 1.0e-9;
     // Diagnostic variant: skip the dedicated low-band line and the close-pair split on the
-    // non-unit-speed path (the sub-cut tracker and near-cut stabilisation live here too).
+    // non-unit-speed path (the sub-cut tracker and near-cut frequency stabilisation live here).
     if (! (diagNoLowBand && nonUnitSpeed))
         np = appendLowPeak (ch, np, ePart, center, p, ! closePairTestOff, nonUnitSpeed);
     else

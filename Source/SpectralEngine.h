@@ -368,14 +368,23 @@ public:
     // peak scan's low cut (kLo * binHz) is above ~8 Hz, i.e. at the small FFT sizes / Auto
     // where a 10 Hz tone lives in the DC bin and cannot be a tracked partial. It analyses a
     // longer, past-window (~0.17 s) so the low band is resolved, and carries a single strong,
-    // stable line into the ordinary bank. The window is past-only (the main frame's future is
-    // limited to M samples), so its measured phase is extrapolated to the main frame centre;
-    // a steady low tone is reproduced, a transient one is not (documented in architecture.md).
+    // stable line into the ordinary bank at every speed. Each channel measures its own
+    // presence/level/phase; the follower adopts the master's frequency only when both carry the
+    // same line. The window is past-only (the main frame's future is limited to M samples), so
+    // its measured phase is extrapolated to the main frame centre; a steady low tone is
+    // reproduced, a transient one is not (documented in architecture.md).
     static constexpr float  kLowBandWindowSeconds = 0.17f;
     static constexpr int    kLowBandUpdateHops   = 16;   // one long FFT per 16 hops
     static constexpr int    kLowBandStableUpdates = 3;   // consecutive stable detections before a birth
     static constexpr float  kLowBandMinAmp       = 0.01f;   // ~-40 dBFS: below this, no line
     static constexpr float  kLowBandPurity       = 0.45f;   // peak power share of the low band
+    // L/R coherence of the sub-cut line: each channel measures its own
+    // presence/level/phase, and (when the rotors free-run, speed != 1) the follower adopts the
+    // master's measured FREQUENCY only when both channels carry a line at the same frequency
+    // (within this tolerance). A line only one channel has stays there, never invented in the
+    // other. At unit speed each channel renders its own measurement and the step-8 lock holds
+    // the image.
+    static constexpr float  kLowBandSharedHz     = 1.0f;
     // A tonal line is far above the searched band's median bin power; low-band
     // noise is not (measured: 10/15/20 Hz tones ~>900x, white noise ~2-10x). This is the
     // gate that keeps the dedicated path from inventing a tone in broadband noise.
@@ -859,8 +868,9 @@ private:
     // Measures (once every kLowBandUpdateHops hops) and injects (every hop) the single
     // tracked sub-cut line. Returns the peak count, with the low peak inserted at index 0
     // (ascending frequency). np is unchanged when the path is off / no line is tracked.
-    // `stabiliseNearCut` (speed != 1) re-uses the long-window measurement as the stable
-    // frequency of a main-scan line in the first bin above the cut; it never injects one.
+    // `stabiliseNearCut` lets the same long-window measurement supply the stable frequency of
+    // a main-scan line in the first bin above the cut (the main scan keeps presence, amplitude
+    // and phase); it never injects one. The measurement runs at every speed.
     int appendLowPeak (Channel& ch, int np, float& ePart, double center, const Params& p,
                        bool allowClosePairs = true, bool stabiliseNearCut = false);
 
@@ -1069,6 +1079,12 @@ private:
     // pair the other leaves merged. This runs on the two-pass speed path too.
     ClosePair sharedPairs[kClosePairMax];
     int nSharedPairs = 0;
+    // Stereo coherence of the sub-cut line. The channels are analysed in order (channel 0 is
+    // the master), so the master publishes its held line here on every long-window update and
+    // the follower adopts only the FREQUENCY, when both channels measured a line at the same
+    // place. Presence, amplitude and phase always stay each channel's own.
+    bool  sharedLowValid = false;
+    float sharedLowHz = 0.0f;
 
     // Step-4 sub-bin calibration: table inversion of the 3-bin log-parabolic fit
     // against the exact periodic-Hann window response (see Shaping.cpp buildCalibration).

@@ -150,13 +150,30 @@ held model.
   level.
 - **Step 4b** (`applyBankFold`) folds the bank cap's dropped power (see steps 1–3).
 - **Step 4c — sub-cut low band (`appendLowPeak`, `LowBand.cpp`).** The main scan's low cut is
-  about 5 Hz, so the ordinary tracker reaches 10 Hz where the window can resolve it. At the
-  small FFT sizes and Auto the main cut is still above 8 Hz, so a dedicated past-only
-  long-window (~0.17 s) tracker finds one strong, stable sub-cut line, gates it on level,
-  purity and stability, and inserts it as a measured partial. At speed != 1 the same
-  measurement also supplies the **frequency** of a main-scan line in the first bin above the
-  cut (the short frame cannot resolve that bin): the peak keeps the main scan's presence,
-  amplitude and phase, and nothing is inserted. Limitations are listed in §9.
+  `kLo = ceil(5 Hz / binHz)`. At the Auto FFT (and the other small sizes) the cut is above
+  8 Hz, so a tone below it lives in the DC bin and the short frame cannot separate its
+  amplitude/phase from DC. A dedicated past-only long window (about 0.17 s, 5.86 Hz bins at
+  48 kHz) analyses the band from 5 Hz to the main cut once per `kLowBandUpdateHops` hops
+  (the cadence is scaled with the hop divisor so it stays at the same wall-clock rate). It
+  finds the strongest local maximum in that band, refines it with the calibrated sub-bin
+  estimate, and accepts it only after three consecutive updates at the same
+  frequency/level, with an absolute level, a 45 % band-purity share and a 30x
+  peak-to-median ratio. Noise and clicks do not pass, so a fast low transient is not turned
+  into a tone. The line is a single measured partial with its phase referenced to the long
+  frame's centre and extrapolated to the main frame centre at the measured frequency; it is
+  held between updates with the normal partial ramps and release.
+  The measurement runs at every speed and each channel measures its own presence,
+  frequency, amplitude and phase. When the rotors free-run (speed != 1) a follower channel
+  adopts the master's frequency for a shared line (both channels measured it within
+  `kLowBandSharedHz`) while keeping its own amplitude and phase; a line only one channel
+  carries stays in that channel and is never invented in the other. At unit speed each
+  channel renders its own measurement and the step-8 lock holds the image.
+  The same long window also supplies the **frequency** of a single main-scan line in the
+  first bin above the cut when the phase lock is released (the short frame cannot resolve
+  that bin): the peak keeps the main scan's presence, amplitude and phase and nothing is
+  inserted. It is applied only when the main scan has one line there, so a resolved pair is
+  not overwritten. At large FFT sizes the main cut already reaches the band and the whole
+  path is an exact no-op. Limitations are listed in §9.
 - **Step 4d — close-pair resolver (`ClosePair.cpp`).** The main frame at Auto cannot resolve
   two steady sines less than about half a bin apart; they merge into one local maximum whose
   amplitude and frequency beat. The same long window used by 4c contains both lines, so 4d
@@ -346,16 +363,19 @@ no deliberate channel divergence, and the input channels are correlated), the ho
 orchestrated in two passes:
 
 - both channels run steps 1–7 into per-channel staged peak lists;
-- in each pass, a main-scan line in the first bin above the low cut takes its rendered
+- in each pass, a single main-scan line in the first bin above the low cut takes its rendered
   frequency from the long-window measurement (step 4c) instead of the short frame's noisy
-  per-hop estimate, which would otherwise step the free-running rotor every hop;
+  per-hop estimate, which would otherwise step the free-running rotor every hop; a resolved
+  pair there is left alone;
 - **7b** `coupleStereoFrequencies` pairs peaks across the two ascending lists and gives both
   the amplitude-weighted common frequency;
 - **8b** `lockStereoImage` imposes the measured relative phase of each matched pair on the
   free-running rotors (`z_R = z_L * normalize(m_R/m_L)`), smoothed over about 5 ms.
 
 Amplitudes, the common rotor rate and L's absolute phase are untouched. A mono input is
-skipped bit-exactly. At unit speed the original single-pass order is used.
+skipped bit-exactly. At unit speed the original single-pass order is used. Step 4c's sub-cut
+line is already stereo-coherent before 7b: each channel measured its own level and phase, and
+the follower adopted the master's frequency.
 
 The relative phase is only meaningful for a **shared** partial. A hard-panned line leaves a
 weak leakage/estimate in the other channel, whose phasor is noise; imposing it would step the
@@ -620,6 +640,16 @@ Suite sections:
    skipped count are reported with the lock both on and off. The strict lock-disabled click
    target is reported as a KNOWN-ISSUE with the largest remaining phase write (reference-slot
    change).
+1h. **Low band first-class.** Steady 10/20/30/40/45 Hz tones at 1.0/0.8/0.5, Auto and 8192,
+   must each be one line with one birth generation and no hop churn, with the same frequency
+   (within 1 Hz / 1 %) and level (within 1 dB) as the 1.0 render, on both channels. Panned
+   L/R/centred tones must carry the line only in the channel that has it (no phantom
+   amplitude in the silent channel), with matching frequencies when both channels see it and
+   a preserved centred image. A 40+45 Hz near-cut pair keeps both lines at 1.0 and 0.8; the
+   merged long-window estimate never overwrites one of them. A low click, a 12 Hz sine burst
+   and a low noise burst create no line after the event. At 8192/16384/32768 the long path is
+   off bit-identically. CPU is printed at 1.0/0.8/0.5 and must stay within 1.6x the 1.0
+   render.
 2. **Quality table (informational).** SNR, level and CPU at defaults, served from the cache.
    CPU is "% of one core" through the render pool and is only comparable at the same build
    flags.
@@ -695,9 +725,9 @@ suite-wide, dedupes within a batch, and runs fresh renders on a work-stealing po
 - **Low band (4c).** One line only; no 5 Hz support (below the first long-window bin); does not
   follow sub-0.17 s low transients; bypasses the formant/blur/tilt/limiter shaping (the
   spectral gate still applies); a mixed low + higher-content signal can slightly
-  over-compensate the higher partials. At speed != 1 its near-cut role is frequency-only: one
-  line in the first main bin above the cut, with the main scan still deciding presence,
-  amplitude and phase.
+  over-compensate the higher partials. The follower's frequency adoption and the near-cut
+  frequency stabilisation apply when the phase lock is released (speed != 1); at unit speed
+  each channel renders its own measured line and the step-8 lock holds the image.
 - **Close pairs (4d).** Steady pairs only (the window is past-only); a pair with another main
   peak within ±4 bins is left alone; detection is master-channel based, so a hard-panned-right
   pair whose left channel has no energy is not split; a 10 Hz pair at 0.17 s is near the fit's

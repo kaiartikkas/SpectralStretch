@@ -2797,6 +2797,488 @@ int main (int argc, char** argv)
         }
     }
 
+    // ---- 1h. low band: first-class at every speed -----------------------------------------
+    // The sub-cut tracker runs at every speed and is no longer a unit-speed rescue. These
+    // gates make its behaviour explicit:
+    //   * steady 10/20/30/40/45 Hz tones at 1.0/0.8/0.5, Auto and 8192: one line with one
+    //     birth, the same frequency (within 1 Hz / 1 %) and level (within 1 dB) as the 1.0
+    //     render, on both channels;
+    //   * panned L/R/centred: the line exists only where the input has it (no phantom) and a
+    //     shared line has the same frequency in both channels;
+    //   * a resolved 40+45 Hz near-cut pair at 1.0/0.8: both lines survive (the merged
+    //     long-window estimate never overwrites one of them);
+    //   * a low click / sine burst / noise burst: no line is invented after it;
+    //   * 8192/16384/32768: the long path is off bit-identically (the diagnostic switch that
+    //     skips it changes nothing);
+    //   * CPU: the long FFT shared with the close-pair resolver stays within the budget.
+    std::printf ("\n== 1h. LOW BAND: TONES, PAN, NEAR-CUT PAIR, NO INVENTION ==\n");
+    {
+        struct LineSample { bool ok = false; double f = 0.0, amp = 0.0; uint32_t birth = 0; };
+        struct ViewPoint { std::vector<float> f, amp; std::vector<uint32_t> birth; };
+        struct Trace { std::vector<ViewPoint> ch[2]; Audio wet; double hopSec = 0.0; };
+        struct LineStats
+        {
+            double fMed = 0.0, aMed = 0.0, nearMax = 0.0;
+            int present = 0, total = 0, births = 0;
+        };
+
+        // One render, sampled at every analysis hop, with the live partial list of both
+        // channels (frequency, amplitude, slot birth generation) and the aligned wet.
+        auto trace = [&] (const Audio& in, float speed, int fft) -> Trace
+        {
+            Trace tr;
+            ss::SpectralEngine e;
+            e.prepare (in.fs, 2, fft);
+            e.setBankSize (512);
+            e.setResidual (0.0f);
+            ss::Params p; p.speed = speed;
+            const int hop = e.getHopSize();
+            const size_t lat = static_cast<size_t> (e.getLatencySamples());
+            const size_t n = in.l.size();
+            tr.hopSec = double (hop) / in.fs;
+            tr.wet.fs = in.fs;
+            tr.wet.l.assign (n, 0.0f);
+            tr.wet.r.assign (n, 0.0f);
+            for (size_t i = 0; i < n + lat; ++i)
+            {
+                const float fr[2] = { i < n ? in.l[i] : 0.0f, i < n ? in.r[i] : 0.0f };
+                e.writeFrame (fr);
+                if (i == 0) e.resetSynth();
+                float w[2] = { 0.0f, 0.0f };
+                e.renderSample (p, w);
+                if (i >= lat)
+                {
+                    tr.wet.l[i - lat] = softLimit (w[0]);
+                    tr.wet.r[i - lat] = softLimit (w[1]);
+                }
+                if (i >= lat && ((i - lat) % static_cast<size_t> (hop)) == 0)
+                {
+                    const ss::SpectrumView v = e.takeSpectrumView();
+                    for (int c = 0; c < 2; ++c)
+                    {
+                        ViewPoint vp;
+                        if (c < static_cast<int> (v.channels.size()))
+                            for (const auto& pi : v.channels[static_cast<size_t> (c)].partials)
+                                if (pi.amp > 0.0f)
+                                {
+                                    vp.f.push_back (pi.freq);
+                                    vp.amp.push_back (pi.amp);
+                                    vp.birth.push_back (pi.birth);
+                                }
+                        tr.ch[c].push_back (std::move (vp));
+                    }
+                }
+            }
+            return tr;
+        };
+
+        // The line nearest `hz` (within 5 %, at least 1 Hz) in one hop, plus the loudest
+        // partial within +/-25 % of `hz` (the phantom check).
+        auto sampleLine = [&] (const ViewPoint& vp, double hz, LineSample& out, double& nearMax)
+        {
+            out = LineSample();
+            nearMax = 0.0;
+            const double tol = std::max (1.0, 0.05 * hz);
+            double bestD = 1.0e30;
+            for (size_t k = 0; k < vp.f.size(); ++k)
+            {
+                const double f = vp.f[k];
+                if (f >= 0.75 * hz && f <= 1.25 * hz)
+                    nearMax = std::max (nearMax, double (vp.amp[k]));
+                const double d = std::fabs (f - hz);
+                if (d <= tol && d < bestD)
+                {
+                    bestD = d;
+                    out.ok = true;
+                    out.f = f;
+                    out.amp = vp.amp[k];
+                    out.birth = vp.birth[k];
+                }
+            }
+        };
+
+        // Steady-window statistics for one channel (the first 35 % is the birth/latency
+        // transient, the last 10 % is the end of the input). `births` counts distinct
+        // generations: > 1 means the tracker re-born the line (churn).
+        auto lineStats = [&] (const Trace& tr, int c, double hz, double secs) -> LineStats
+        {
+            LineStats st;
+            const int total = static_cast<int> (tr.ch[c].size());
+            const int h0 = std::clamp (static_cast<int> (std::ceil (0.35 * secs / tr.hopSec)), 0, total);
+            const int h1 = std::clamp (static_cast<int> (std::floor (0.90 * secs / tr.hopSec)), 0, total);
+            std::vector<double> fs, as;
+            std::vector<uint32_t> bs;
+            for (int h = h0; h < h1; ++h)
+            {
+                LineSample s;
+                double nm = 0.0;
+                sampleLine (tr.ch[c][static_cast<size_t> (h)], hz, s, nm);
+                ++st.total;
+                st.nearMax = std::max (st.nearMax, nm);
+                if (! s.ok) continue;
+                fs.push_back (s.f);
+                as.push_back (s.amp);
+                bs.push_back (s.birth);
+            }
+            st.present = static_cast<int> (fs.size());
+            if (! fs.empty())
+            {
+                st.fMed = medianOf (fs);
+                st.aMed = medianOf (as);
+            }
+            std::sort (bs.begin(), bs.end());
+            for (size_t i = 0; i < bs.size(); ++i)
+                if (i == 0 || bs[i] != bs[i - 1]) ++st.births;
+            return st;
+        };
+
+        // (a) tone table -------------------------------------------------------------------
+        {
+            const int ffts[] = { 0, 8192 };
+            const float speeds[] = { 1.0f, 0.8f, 0.5f };
+            const double tones[] = { 10.0, 20.0, 30.0, 40.0, 45.0 };
+            std::printf ("  %-5s %-5s %-5s %9s %8s %6s %9s %8s\n",
+                         "Hz", "FFT", "speed", "line Hz", "line amp", "births", "f err", "amp dB");
+            for (int fft : ffts)
+            {
+                for (double hz : tones)
+                {
+                    const Audio in = makeSig (fs, 3.0, [&] (size_t i, float& l, float& r)
+                    { l = r = 0.4f * static_cast<float> (std::sin (2 * kPi * hz
+                                                                   * static_cast<double> (i) / fs)); });
+                    const Trace refTrace = trace (in, 1.0f, fft);
+                    const LineStats ref0 = lineStats (refTrace, 0, hz, 3.0);
+                    const LineStats ref1 = lineStats (refTrace, 1, hz, 3.0);
+                    for (float sp : speeds)
+                    {
+                        const Trace tr = (sp == 1.0f) ? refTrace : trace (in, sp, fft);
+                        const LineStats a = lineStats (tr, 0, hz, 3.0);
+                        const LineStats b = lineStats (tr, 1, hz, 3.0);
+                        const double fErr = std::fabs (a.fMed - ref0.fMed);
+                        const double aDb = 20.0 * std::log10 ((a.aMed + 1e-30) / (ref0.aMed + 1e-30));
+                        std::printf ("  %-5.0f %-5s %-5.1f %9.3f %8.4f %6d %9.3f %+8.2f\n",
+                                     hz, fft == 0 ? "Auto" : std::to_string (fft).c_str(), sp,
+                                     a.fMed, a.aMed, a.births, fErr, aDb);
+                        const bool sameLine = a.present == a.total && b.present == b.total
+                                           && a.births == 1 && b.births == 1
+                                           && std::fabs (b.fMed - a.fMed) <= 1.0
+                                           && std::fabs (20.0 * std::log10 ((b.aMed + 1e-30) / (a.aMed + 1e-30))) <= 1.0;
+                        char d[300];
+                        std::snprintf (d, sizeof d,
+                            "(%.0f Hz @ %.1f, FFT %s: L %.3f Hz/%.4f, R %.3f Hz/%.4f; birth %d/%d, "
+                            "present %d/%d %d/%d; ref 1.0 %.3f Hz/%.4f; f err %.3f Hz [<= %.2f], "
+                            "amp %+.2f dB [<= 1])",
+                            hz, sp, fft == 0 ? "Auto" : std::to_string (fft).c_str(),
+                            a.fMed, a.aMed, b.fMed, b.aMed, a.births, b.births,
+                            a.present, a.total, b.present, b.total, ref0.fMed, ref0.aMed,
+                            fErr, std::max (1.0, 0.01 * ref0.fMed), aDb);
+                        const std::string nm = "low band: " + std::to_string (static_cast<int> (hz))
+                                             + " Hz is one stable line at "
+                                             + std::to_string (static_cast<int> (sp * 100)) + "% / "
+                                             + (fft == 0 ? std::string ("Auto") : std::to_string (fft));
+                        check (a.present == a.total && a.births == 1
+                               && fErr <= std::max (1.0, 0.01 * ref0.fMed) && std::fabs (aDb) <= 1.0
+                               && sameLine && ref1.present == ref1.total && ref1.births == 1,
+                               nm.c_str(), d);
+                    }
+                }
+            }
+        }
+
+        // (b) panned: only the channel that carries the line has it -------------------------
+        {
+            const double pans[] = { 20.0, 35.0, 45.0 };
+            const float speeds[] = { 1.0f, 0.8f, 0.5f };
+            auto panSig = [&] (double hz, int side)
+            {
+                return makeSig (fs, 3.0, [&] (size_t i, float& l, float& r)
+                {
+                    const float s = 0.4f * static_cast<float> (std::sin (2 * kPi * hz
+                                                        * static_cast<double> (i) / fs));
+                    l = (side < 0 || side == 0) ? s : 0.0f;
+                    r = (side < 0 || side == 1) ? s : 0.0f;
+                });
+            };
+            auto rmsWindow = [&] (const std::vector<float>& x, double secs)
+            {
+                const size_t a = static_cast<size_t> (x.size() * 0.35);
+                const size_t b = static_cast<size_t> (x.size() * 0.90);
+                if (b <= a) return 0.0;
+                double e = 0.0;
+                for (size_t i = a; i < b; ++i) e += double (x[i]) * x[i];
+                return std::sqrt (e / double (b - a));
+            };
+            for (double hz : pans)
+            {
+                for (float sp : speeds)
+                {
+                    const Audio centre = panSig (hz, -1);   // centred
+                    const Trace tc = trace (centre, sp, 0);
+                    const LineStats c0 = lineStats (tc, 0, hz, 3.0);
+                    const LineStats c1 = lineStats (tc, 1, hz, 3.0);
+                    const double lrCorr = [&] {
+                        double cll = 0.0, crr = 0.0, clr = 0.0;
+                        const size_t a = tc.wet.l.size() * 35 / 100, b = tc.wet.l.size() * 90 / 100;
+                        for (size_t i = a; i < b; ++i)
+                        {
+                            const double x = tc.wet.l[i], y = tc.wet.r[i];
+                            cll += x * x; crr += y * y; clr += x * y;
+                        }
+                        return clr / std::sqrt (cll * crr + 1e-30);
+                    }();
+                    char d[360];
+                    std::snprintf (d, sizeof d,
+                        "(%.0f Hz centred @ %.1fx: L %.3f/%.4f, R %.3f/%.4f; birth %d/%d, "
+                        "present %d/%d %d/%d; wet L/R corr %.5f)",
+                        hz, sp, c0.fMed, c0.aMed, c1.fMed, c1.aMed, c0.births, c1.births,
+                        c0.present, c0.total, c1.present, c1.total, lrCorr);
+                    check (c0.present == c0.total && c1.present == c1.total
+                           && c0.births == 1 && c1.births == 1
+                           && std::fabs (c1.fMed - c0.fMed) <= 1.0
+                           && std::fabs (20.0 * std::log10 ((c1.aMed + 1e-30) / (c0.aMed + 1e-30))) <= 1.0
+                           && lrCorr >= 0.999,
+                           ("low band: centred " + std::to_string (static_cast<int> (hz))
+                            + " Hz has one shared line at "
+                            + std::to_string (static_cast<int> (sp * 100)) + "%").c_str(), d);
+
+                    const double rmsC = rmsWindow (tc.wet.l, 3.0);
+                    for (int side = 0; side < 2; ++side)
+                    {
+                        const Trace tp = trace (panSig (hz, side), sp, 0);
+                        const LineStats live = lineStats (tp, side, hz, 3.0);
+                        const LineStats mute = lineStats (tp, 1 - side, hz, 3.0);
+                        const LineStats& ref = side == 0 ? c0 : c1;
+                        const double liveRms = rmsWindow (side == 0 ? tp.wet.l : tp.wet.r, 3.0);
+                        const double muteRms = rmsWindow (side == 0 ? tp.wet.r : tp.wet.l, 3.0);
+                        const double levelDb = liveRms > 0.0 ? 20.0 * std::log10 ((liveRms + 1e-30) / (rmsC + 1e-30)) : -300.0;
+                        const double muteDb = 20.0 * std::log10 ((muteRms + 1e-30) / (liveRms + 1e-30));
+                        const double ampDb = 20.0 * std::log10 ((live.aMed + 1e-30) / (ref.aMed + 1e-30));
+                        std::snprintf (d, sizeof d,
+                            "(%.0f Hz panned %c @ %.1fx: live %.3f Hz/%.4f, silent %d/%d "
+                            "nearMax %.4f, present %d/%d birth %d; wet live %+.2f dB re centred, "
+                            "silent %+.1f dB re live; vs centred %.3f Hz %+.2f dB)",
+                            hz, side == 0 ? 'L' : 'R', sp, live.fMed, live.aMed,
+                            mute.present, mute.total, mute.nearMax,
+                            live.present, live.total, live.births, levelDb, muteDb,
+                            ref.fMed, ampDb);
+                        const std::string nm = "low band: " + std::to_string (static_cast<int> (hz))
+                                             + " Hz panned " + (side == 0 ? "L" : "R")
+                                             + " lives only there at "
+                                             + std::to_string (static_cast<int> (sp * 100)) + "%";
+                        check (live.present == live.total && live.births == 1
+                               && mute.present == 0 && mute.nearMax <= 0.02
+                               && std::fabs (levelDb) <= 1.0 && muteDb <= -40.0
+                               && std::fabs (live.fMed - ref.fMed) <= 1.0 && std::fabs (ampDb) <= 1.0,
+                               nm.c_str(), d);
+                    }
+                }
+            }
+        }
+
+        // (c) near-cut pair 40 + 45 Hz: both lines survive; the merged long-window estimate
+        // never overwrites one of them ------------------------------------------------------
+        {
+            for (float sp : { 1.0f, 0.8f })
+            {
+                const Audio pair = makeSig (fs, 3.0, [&] (size_t i, float& l, float& r)
+                {
+                    const double t = static_cast<double> (i) / fs;
+                    l = r = static_cast<float> (0.35 * std::sin (2 * kPi * 40.0 * t)
+                                              + 0.35 * std::sin (2 * kPi * 45.0 * t));
+                });
+                const Trace tr = trace (pair, sp, 0);
+                const int total = static_cast<int> (tr.ch[0].size());
+                const int h0 = static_cast<int> (std::ceil (0.35 * 3.0 / tr.hopSec));
+                const int h1 = std::min (total, static_cast<int> (std::floor (0.90 * 3.0 / tr.hopSec)));
+                int okHops = 0, steady = 0, mergedHops = 0;
+                std::vector<double> f40, f45;
+                for (int h = h0; h < h1; ++h)
+                {
+                    bool both = true;
+                    for (int c = 0; c < 2; ++c)
+                    {
+                        double d40 = 1e30, d45 = 1e30, m40 = 0.0, m45 = 0.0;
+                        for (size_t k = 0; k < tr.ch[c][static_cast<size_t> (h)].f.size(); ++k)
+                        {
+                            const double f = tr.ch[c][static_cast<size_t> (h)].f[k];
+                            if (std::fabs (f - 40.0) < d40) { d40 = std::fabs (f - 40.0); m40 = f; }
+                            if (std::fabs (f - 45.0) < d45) { d45 = std::fabs (f - 45.0); m45 = f; }
+                        }
+                        if (! (d40 <= 1.5 && d45 <= 1.5 && std::fabs (m45 - m40) > 1.0)) both = false;
+                        if (c == 0)
+                        {
+                            if (d40 <= 1.5) f40.push_back (m40);
+                            if (d45 <= 1.5) f45.push_back (m45);
+                        }
+                    }
+                    for (size_t k = 0; k < tr.ch[0][static_cast<size_t> (h)].f.size(); ++k)
+                    {
+                        const double f = tr.ch[0][static_cast<size_t> (h)].f[k];
+                        const double a = tr.ch[0][static_cast<size_t> (h)].amp[k];
+                        if (f > 41.5 && f < 43.5 && a > 0.05) { ++mergedHops; break; }
+                    }
+                    ++steady;
+                    if (both) ++okHops;
+                }
+                const double m40 = medianOf (f40), m45 = medianOf (f45);
+                char d[320];
+                std::snprintf (d, sizeof d,
+                    "(40+45 Hz @ %.1fx: both lines on %d/%d steady hops; L medians %.2f / %.2f Hz; "
+                    "merged-estimate hops %d [gate 0])",
+                    sp, okHops, steady, m40, m45, mergedHops);
+                check (steady > 0 && okHops == steady && mergedHops == 0
+                       && std::fabs (m40 - 40.0) <= 1.0 && std::fabs (m45 - 45.0) <= 1.0,
+                       ("low band: 40+45 Hz near-cut pair keeps both lines at "
+                        + std::to_string (static_cast<int> (sp * 100)) + "%").c_str(), d);
+            }
+        }
+
+        // (d) no invention: a low click / sine burst / noise burst is not a tone ------------
+        {
+            const Audio click = makeSig (fs, 3.0, [&] (size_t i, float& l, float& r)
+            {
+                const double t = static_cast<double> (i) / fs;
+                if (t >= 1.0 && t < 1.0 + 2.0 / fs) l = r = 0.8f;
+                else l = r = 0.0f;
+            });
+            const Audio burst = makeSig (fs, 3.0, [&] (size_t i, float& l, float& r)
+            {
+                const double t = static_cast<double> (i) / fs;
+                const double w = (t >= 1.0 && t < 1.08)
+                    ? 0.5 * (1.0 - std::cos (2 * kPi * (t - 1.0) / 0.08)) : 0.0;
+                l = r = static_cast<float> (0.6 * w * std::sin (2 * kPi * 12.0 * t));
+            });
+            std::mt19937 rng (12345u);
+            std::uniform_real_distribution<double> nd (-1.0, 1.0);
+            double lp = 0.0;
+            const Audio noise = makeSig (fs, 3.0, [&] (size_t i, float& l, float& r)
+            {
+                const double t = static_cast<double> (i) / fs;
+                lp = 0.98 * lp + 0.02 * nd (rng);
+                const double w = (t >= 1.0 && t < 1.3) ? 1.0 : 0.0;
+                l = r = static_cast<float> (0.5 * w * std::tanh (lp * 6.0));
+            });
+            struct InvCase { const Audio* in; const char* name; };
+            const InvCase inv[] = { { &click, "click" }, { &burst, "12 Hz burst" },
+                                    { &noise, "low noise burst" } };
+            for (float sp : { 1.0f, 0.8f })
+                for (const auto& ic : inv)
+                {
+                    const Trace tr = trace (*ic.in, sp, 0);
+                    double afterMax = 0.0, duringMax = 0.0;
+                    int afterHops = 0, afterLine = 0;
+                    for (size_t h = 0; h < tr.ch[0].size(); ++h)
+                    {
+                        const double t = double (h) * tr.hopSec;
+                        double best = 0.0;
+                        for (size_t k = 0; k < tr.ch[0][h].f.size(); ++k)
+                        {
+                            const double f = tr.ch[0][h].f[k];
+                            if (f >= 6.0 && f <= 16.0)
+                                best = std::max (best, double (tr.ch[0][h].amp[k]));
+                        }
+                        if (t >= 1.0 && t <= 1.35) duringMax = std::max (duringMax, best);
+                        if (t >= 1.6 && t <= 2.8) { afterMax = std::max (afterMax, best); ++afterHops; if (best > 0.01) ++afterLine; }
+                    }
+                    char d[300];
+                    std::snprintf (d, sizeof d,
+                        "(%s @ %.1fx: max 6-16 Hz during %.4f, after %.4f on %d/%d hops "
+                        "[gate after <= 0.01]; %d hops with a line)",
+                        ic.name, sp, duringMax, afterMax, afterLine, afterHops, afterLine);
+                    check (afterMax <= 0.01 && afterLine == 0,
+                           ("low band: " + std::string (ic.name) + " creates no line at "
+                            + std::to_string (static_cast<int> (sp * 100)) + "%").c_str(), d);
+                }
+        }
+
+        // (e) large FFT: the long path is off bit-identically --------------------------------
+        {
+            std::string wav = std::string (TEST_DATA_DIR) + "/prog-bass-5s.wav";
+            Audio src;
+            if (! readWav (wav, src) || src.l.size() < static_cast<size_t> (src.fs * 2.0))
+                check (false, "low band: excerpt readable for the large-FFT no-op", "(could not read prog-bass-5s.wav)");
+            else
+            {
+                Audio seg;
+                seg.fs = src.fs;
+                const size_t n = static_cast<size_t> (src.fs * 2.0);
+                seg.l.assign (src.l.begin(), src.l.begin() + static_cast<long> (n));
+                seg.r.assign (src.r.begin(), src.r.begin() + static_cast<long> (n));
+                auto renderDiagLow = [&] (const Audio& in, float speed, int fft, bool noLow, Audio& wet)
+                {
+                    ss::SpectralEngine e;
+                    e.prepare (in.fs, 2, fft);
+                    e.setBankSize (512);
+                    e.setResidual (0.0f);
+                    e.setDiagClickSwitchesForTest (false, false, false, noLow, false, 0);
+                    ss::Params p; p.speed = speed;
+                    const size_t lat = static_cast<size_t> (e.getLatencySamples());
+                    const size_t m = in.l.size();
+                    wet.fs = in.fs;
+                    wet.l.assign (m, 0.0f);
+                    wet.r.assign (m, 0.0f);
+                    for (size_t i = 0; i < m + lat; ++i)
+                    {
+                        const float fr[2] = { i < m ? in.l[i] : 0.0f, i < m ? in.r[i] : 0.0f };
+                        e.writeFrame (fr);
+                        if (i == 0) e.resetSynth();
+                        float w[2] = { 0.0f, 0.0f };
+                        e.renderSample (p, w);
+                        if (i >= lat)
+                        {
+                            wet.l[i - lat] = softLimit (w[0]);
+                            wet.r[i - lat] = softLimit (w[1]);
+                        }
+                    }
+                };
+                for (int fft : { 8192, 16384, 32768 })
+                {
+                    Audio withLow, withoutLow;
+                    renderDiagLow (seg, 0.8f, fft, false, withLow);
+                    renderDiagLow (seg, 0.8f, fft, true, withoutLow);
+                    double md = 0.0;
+                    for (size_t i = 0; i < withLow.l.size(); ++i)
+                    {
+                        md = std::max (md, double (std::fabs (withLow.l[i] - withoutLow.l[i])));
+                        md = std::max (md, double (std::fabs (withLow.r[i] - withoutLow.r[i])));
+                    }
+                    char d[220];
+                    std::snprintf (d, sizeof d,
+                        "(0.8x @ %d: max|low-band on - off| %.3g; the long path is inactive)",
+                        fft, md);
+                    check (md == 0.0,
+                           ("low band: FFT " + std::to_string (fft)
+                            + " is an exact no-op").c_str(), d);
+                }
+            }
+        }
+
+        // (f) CPU: the shared long FFT stays within the budget at every speed --------------
+        {
+            std::string wav = std::string (TEST_DATA_DIR) + "/prog-bass-5s.wav";
+            Audio in;
+            if (readWav (wav, in))
+            {
+                const double audioSecs = double (in.l.size()) / in.fs;
+                double ms[3] = { 0.0, 0.0, 0.0 };
+                const float speeds[] = { 1.0f, 0.8f, 0.5f };
+                for (int k = 0; k < 3; ++k)
+                {
+                    Settings st; st.speed = speeds[k];
+                    Audio wet;
+                    ms[k] = 1000.0 * renderNew (in, st, wet) / audioSecs;
+                }
+                char d[240];
+                std::snprintf (d, sizeof d,
+                    "(5 s excerpt: 1.0x %.0f ms/s, 0.8x %.0f ms/s (%.2fx), 0.5x %.0f ms/s "
+                    "(%.2fx); gate each <= 1.60x)",
+                    ms[0], ms[1], ms[1] / (ms[0] + 1e-30), ms[2], ms[2] / (ms[0] + 1e-30));
+                check (ms[1] <= ms[0] * 1.6 + 0.02 && ms[2] <= ms[0] * 1.6 + 0.02,
+                       "low band: the shared long-window work stays modest at every speed", d);
+            }
+        }
+    }
+
     // ---- 2. quality table (informational) -------------------------------------------------
     std::printf ("\n== 2. quality at defaults (bank 512, residual 0) ==\n");
     std::printf ("%-36s %10s %12s %10s\n", "signal", "SNR (dB)", "level (dB)", "CPU v5 %");

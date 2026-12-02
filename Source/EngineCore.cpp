@@ -423,6 +423,8 @@ void SpectralEngine::resetSynth()
         ch.loopCount = roundUp8 (bankSize);
     }
     foldActive = false;   // no fold until the next hop's step 3 drops a peak
+    sharedLowValid = false;
+    sharedLowHz = 0.0f;
     readPos = static_cast<double> (writeCount - 1 - latency);
     effSpeed = 1.0;
     hopCounter = hop;   // analyse immediately

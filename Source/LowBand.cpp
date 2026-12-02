@@ -10,20 +10,29 @@
 // the main low cut, and carries it into the ordinary peak list as a measured partial. The
 // rest of the pipeline (tracking, amplitude ramps, rotor, spectrograph identity) is unchanged.
 //
-// It is enabled only when the main low cut is above ~8 Hz (small N / Auto); at larger FFTs
-// the lowered main cut already reaches the band. A line is only injected after
-// kLowBandStableUpdates consecutive detections at the same frequency, with an absolute level
-// and a band-purity gate, so noise/click low-band content is never turned into a tone. The
-// window is past-only because the main frame has only M samples of future available; its
-// long-window phase is extrapolated to the main frame centre with the measured frequency.
-// A steady low tone is reconstructed; a fast low transient is not (documented limitation).
+// It is active only when the main low cut is above ~8 Hz (small N / Auto); at larger FFTs the
+// lowered main cut already reaches the band and the path is an exact no-op. A line is only
+// injected after kLowBandStableUpdates consecutive detections at the same frequency, with an
+// absolute level and a band-purity/peak-to-median gate, so noise/click low-band content is
+// never turned into a tone. The window is past-only because the main frame has only M samples
+// of future available; its long-window phase is extrapolated to the main frame centre with the
+// measured frequency. A steady low tone is reconstructed; a fast low transient is not
+// (documented limitation).
 //
-// On the two-pass speed path (speed != 1) the rotors free-run, so the short frame's noisy
-// frequency estimate of a line in the first main bin above the cut would step the rendered
-// pitch on every hop. There the long-window measurement supplies that peak's FREQUENCY at the
-// long-update cadence (its presence, amplitude and phase stay the main scan's): the near-cut
-// case adds no partial and removes none, so a panned line is neither invented nor suppressed.
-// The sub-cut line below the cut is unchanged.
+// The measurement runs at every speed, independent of the stereo path. Each channel measures
+// its own presence, frequency, level and phase, so a line only one channel carries stays in
+// that channel and is never invented in the other. When the rotors free-run (speed != 1) a
+// follower adopts the master's FREQUENCY (within kLowBandSharedHz) for a shared line; amplitude
+// and phase stay each channel's own. At unit speed each channel renders its own measurement and
+// the step-8 phase lock holds the image.
+//
+// When the step-8 phase lock is released (speed != 1) the rotors free-run, so the short
+// frame's noisy frequency estimate of a line in the first main bin above the cut would step
+// the rendered pitch on every hop. There the long-window measurement supplies that peak's
+// FREQUENCY at the long-update cadence (its presence, amplitude and phase stay the main
+// scan's): the near-cut case adds no partial and removes none. It is only applied when the
+// main scan has a single line in that bin, so a resolved pair is not overwritten. The sub-cut
+// line below the cut is unchanged.
 // ----------------------------------------------------------------------------
 
 #include "SpectralEngine.h"
@@ -89,10 +98,17 @@ int SpectralEngine::appendLowPeak (Channel& ch, int np, float& ePart, double cen
     for (int j = 0; j < np; ++j) pkLow[static_cast<size_t> (j)] = 0;
 
     const float mainCut = static_cast<float> (kLo) * binHz;
+    const bool master = (nCh < 2) || (&ch == chan[0].get());
+    // The follower frequency adoption is needed when the rotors free-run (the step-8 phase
+    // lock is released); at unit speed each channel's own measurement is rendered and the
+    // lock already holds the image, so the unit-speed render stays exactly as it was.
+    const bool freeRun = std::fabs (std::fabs (effSpeed) - 1.0) > 1.0e-9;
 
     // ---- 1. measure (once every lowUpdateHops hops; scaled with the hop) --------
     if ((ch.lowTick++ % std::max (1, lowUpdateHops)) == 0)
     {
+        // The master republishes this update; a follower must never adopt an older line.
+        if (master) sharedLowValid = false;
         const double centerLow = center + 0.5 * static_cast<double> (N - lowN);
         const double startLow = centerLow - 0.5 * static_cast<double> (lowN);
         if (startLow >= 0.0)
@@ -215,9 +231,24 @@ int SpectralEngine::appendLowPeak (Channel& ch, int np, float& ePart, double cen
                 ch.lowMiss = 0;
                 if (ch.lowStable >= kLowBandStableUpdates)
                 {
+                    // A follower adopts the master's FREQUENCY only when both channels see the
+                    // line at the same place; its own amplitude and phase stay this channel's.
+                    // A line only one channel carries is left exactly where that channel has it.
+                    // The adopted value is used as-is: the master has already smoothed it over
+                    // updates, so smoothing it again on the follower would drift the two apart.
+                    float renderHz = candHz;
+                    bool adopted = false;
+                    if (! master && freeRun && sharedLowValid
+                        && std::fabs (candHz - sharedLowHz)
+                           <= std::max (kLowBandSharedHz, 0.01f * candHz))
+                    {
+                        renderHz = sharedLowHz;
+                        adopted = true;
+                    }
                     ch.lowValid = true;
-                    ch.lowHz = ch.lowStable == kLowBandStableUpdates ? candHz
-                                                                     : 0.5f * (ch.lowHz + candHz);
+                    ch.lowHz = adopted ? renderHz
+                                       : (ch.lowStable == kLowBandStableUpdates
+                                              ? renderHz : 0.5f * (ch.lowHz + renderHz));
                     ch.lowAmp = ch.lowStable == kLowBandStableUpdates ? candAmp
                                                                       : 0.5f * (ch.lowAmp + candAmp);
                     ch.lowCr = candCr;
@@ -231,6 +262,12 @@ int SpectralEngine::appendLowPeak (Channel& ch, int np, float& ePart, double cen
                 // Hold a confirmed line through a few missed updates (its phase keeps
                 // free-running from the last measurement); drop it after ~4 update intervals.
                 if (ch.lowValid && ++ch.lowMiss > 4) ch.lowValid = false;
+            }
+            // Publish the master's held line for the follower channel(s) of this same update.
+            if (master)
+            {
+                sharedLowValid = ch.lowValid;
+                sharedLowHz = ch.lowHz;
             }
 
             // Near-cut line (first main bin above the cut): only its FREQUENCY is taken from
@@ -341,21 +378,28 @@ int SpectralEngine::appendLowPeak (Channel& ch, int np, float& ePart, double cen
     // updates). This runs before the sub-cut removal/injection so both paths are independent.
     if (allowClosePairs) np = applyClosePairs (ch, np, ePart, center);
 
-    // Speed path: the near-cut line keeps the main scan's measured presence, amplitude and
-    // phase; only its noisy rendered frequency is replaced by the stable long-window value.
-    // A channel that does not carry the peak is untouched (no line is invented or suppressed).
+    // Near-cut line: the main scan's measured presence, amplitude and phase are kept; only
+    // its noisy free-running frequency is replaced by the stable long-window value. Apply it
+    // only when the main scan really has ONE line in the first bin above the cut: a resolved
+    // pair (or a split pair) has two peaks there, and overwriting one of them with the merged
+    // long-window estimate would move a main-tracked partial. A channel that does not carry
+    // the peak is untouched (no line is invented or suppressed).
     if (stabiliseNearCut && ch.nearValid)
     {
-        int best = -1;
+        const float nearLo = mainCut;
+        const float nearHi = mainCut + binHz;
+        int nearCount = 0, best = -1;
         float bestD = 0.75f * binHz;
         for (int j = 0; j < np; ++j)
         {
             const size_t sj = static_cast<size_t> (j);
             if (pkLow[sj] != 0 || pkGhost[sj] != 0) continue;
-            const float d = std::fabs (pkFreq[sj] - ch.nearHz);
+            const float f = pkFreq[sj];
+            if (f >= nearLo && f < nearHi) ++nearCount;
+            const float d = std::fabs (f - ch.nearHz);
             if (d < bestD) { bestD = d; best = j; }
         }
-        if (best >= 0) pkFreq[static_cast<size_t> (best)] = ch.nearHz;
+        if (nearCount == 1 && best >= 0) pkFreq[static_cast<size_t> (best)] = ch.nearHz;
     }
 
     if (!ch.lowValid) return np;
