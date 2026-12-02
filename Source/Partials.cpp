@@ -134,6 +134,7 @@ void SpectralEngine::stagePeaks (Channel& ch, int np)
         ch.stSlot[sj] = pkSlot[sj];
         ch.stBorn[sj] = pkBorn[sj];
         ch.stGhost[sj] = pkGhost[sj];
+        ch.stGhostKey[sj] = pkGhostKey[sj];
         ch.stLow[sj] = pkLow[sj];
         ch.stGrid[sj] = pkGridSemis[sj];
     }
@@ -159,6 +160,7 @@ void SpectralEngine::restorePeaks (Channel& ch)
         pkSlot[sj] = ch.stSlot[sj];
         pkBorn[sj] = ch.stBorn[sj];
         pkGhost[sj] = ch.stGhost[sj];
+        pkGhostKey[sj] = ch.stGhostKey[sj];
         pkLow[sj] = ch.stLow[sj];
         pkGridSemis[sj] = ch.stGrid[sj];
     }
@@ -258,7 +260,8 @@ int SpectralEngine::pickPeaks()
     // A fresh peak list means every kept peak is a MEASURED partial: clear the ghost
     // markers left by the previous hop here, before appendLowPeak/appendClosePairs read them.
     // The ghost spawners (step 6a/6b) rewrite the markers for the peaks they emit.
-    for (int j = 0; j < np; ++j) pkGhost[static_cast<size_t> (j)] = 0;
+    for (int j = 0; j < np; ++j) { pkGhost[static_cast<size_t> (j)] = 0;
+                                   pkGhostKey[static_cast<size_t> (j)] = -1; }
 
     return np;
 }
@@ -545,6 +548,7 @@ int SpectralEngine::appendClonePeaks (int np, const Params& p)
         pkBin[si]  = m.bin;
         pkBand[si] = m.band;
         pkGhost[si] = m.ghost;
+        pkGhostKey[si] = m.ghostKey;
         pkLow[si] = m.low;
         pkAmpMeas[si] = m.ampMeas;
         pkGateTarget[si] = m.gate;
@@ -1317,6 +1321,7 @@ void SpectralEngine::updateRotors (Channel& ch, int np, const Params& p)
         const bool born = pkBorn[sj] != 0;
         // Display metadata for takeSpectrumView (never read by the audio path).
         ch.slotGhost[static_cast<size_t> (s)] = ghost ? pkGhost[sj] : static_cast<uint8_t> (0);
+        ch.slotGhostKey[static_cast<size_t> (s)] = ghost ? pkGhostKey[sj] : -1;
         ch.ghostQr[static_cast<size_t> (s)] = pkGhostQr[sj];
         ch.ghostQi[static_cast<size_t> (s)] = pkGhostQi[sj];
         ch.ghostQOk[static_cast<size_t> (s)] = pkGhostQOk[sj];

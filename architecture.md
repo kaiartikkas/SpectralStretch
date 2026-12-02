@@ -200,15 +200,23 @@ duplicate-tolerant whenever the grid is on.
 ### 6a. Blur — ghost diffusion (`appendBlurGhosts`, `Blur.cpp`)
 
 `blurAmount > 0` spawns a tracked cloud of ghost partials. For each measured source, K
-(`blurWidth`) ghosts are placed in pairs at `f * 2^(±m/6)` octaves, with a Gaussian weight
-`exp(-m^2/(2 sigma^2))`, `sigma = K/2`. `blurTension` tilts both the weights and the step of
-the two sides. The amplitudes are power-preserving: source plus ghosts keep exactly the
-source's power at every amount. The ghosts get a deterministic golden-ratio phase offset
-(shared L/R) so the cloud adds power instead of forming a coherent copy; their frequencies
-come from the master channel, and the other channel adopts them with the input's own stereo
-image at the ghost's frequency. Measured partials always win the slot budget; the cloud is
-allocated to the loudest sources first and K is scaled down when the bank is full. Ghosts are
-marked `pkGhost = 2` (free-running, no phase lock, excluded from the residual model).
+(`blurWidth`, even-only 2/4/6/8) ghosts are placed in pairs at `f * 2^(±m*step)`, m = 1..K/2,
+with the symmetric step `step = (1/6 octave) * (1 - blurTension)`. An odd stored value (an old
+preset, beta) rounds up to the next even width. Tension converges the cloud:
+`0` keeps the ±1/6-octave spacing, `+1` puts every ghost on the source (absorbed there, so the
+setting passes the source unchanged), `-1` doubles the spread. Pair m carries the linear energy
+ramp `e_m = (N-m+1)/(N+1)` relative to the source; both ghosts of a pair use the amplitude
+weight `sqrt(e_m)`, so the cloud falls towards the noise floor as the width grows (W2 = 1/2;
+W4 = 2/3, 1/3; W6 = 3/4, 1/2, 1/4; W8 = 4/5, 3/5, 2/5, 1/5). The amplitudes are
+power-preserving: source plus ghosts keep exactly the source's power at every amount. The
+ghosts get a deterministic golden-ratio phase offset (shared L/R) so the cloud adds power
+instead of forming a coherent copy; their frequencies come from the master channel, and the
+other channel adopts them with the input's own stereo image at the ghost's frequency (at the
+collapsed end it uses the source pair's own image). Master and follower ghosts carry a stable
+per-hop identity key, so coincident ghosts at tension +100 % keep their own image pairing.
+Measured partials always win the slot budget; the cloud is allocated in whole pairs to the
+loudest sources first and K is scaled down when the bank is full. Ghosts are marked
+`pkGhost = 2` (free-running, no phase lock, excluded from the residual model).
 
 ### 6b. Clones (`appendClonePeaks`, `Partials.cpp`)
 
@@ -347,7 +355,7 @@ control's default is an exact no-op.
 | `spectralTilt` | 0.0 | `refinePeaks` (4) |
 | `phaseDecorrelation` | 0.0 | `updateRotors` (8) |
 | `combSweep` / `combNotches` / `combRate` | 0 / 2 / 0 Hz | amplitude comb in `updateRotors` (8); phase advanced in `renderSample` |
-| `blurAmount` / `blurWidth` / `blurTension` | 0 / 2 / 0 | `appendBlurGhosts` (6a) |
+| `blurAmount` / `blurWidth` / `blurTension` | 0 / 2 / 0 | `appendBlurGhosts` (6a); width even 2..8; tension +1 absorbs the cloud into the source |
 | `sineLimiterThreshold` | 1.0 (off) | `refinePeaks` (4) via `softLimit`, depth blend, global makeup; compensation exemption in step 5 |
 | `pitchGlide` | Hold | `updateRotors` (8) and sub-block increments in `renderSample` |
 | `hopSize` | Normal (N/32) | `prepare` / `allocate` (hop and latency) |
@@ -533,8 +541,8 @@ Suite sections:
    non-cancellation case, level neutrality, and determinism.
 6. **Harmonic cloning.** No-op equivalence, clone frequency and level, L/R spread, the
    duplicate-frequency matcher, slot budget, level ceiling, and determinism.
-6b. **Blur as ghost diffusion.** Ghost count, power preservation, centroid, the dense amen's
-   bank cap and image, and CPU.
+6b. **Blur as ghost diffusion.** Even widths and ghost count, the linear energy ramp, power
+   preservation, tension convergence, the dense amen's bank cap and image, and CPU.
 6c. **Pluck.** High-rank decay vs bloom, the energy bound, and bit-identical no-effect paths.
 7. **Real-material benchmark.** A 2 s segment of `tests/data/prog-amen-8a.wav`: the bank-512 /
    residual-0 render is in the golden baseline, plus bank/residual trade-off checks, the CPU
@@ -542,7 +550,8 @@ Suite sections:
 7b. **Bank cap.** The same break at several FFT sizes: the high band, octave-band balance,
    spectral centroid, `np <= bankSize`, a lowered bank, and a bank-2 probe proving the dropped
    power is folded, not hidden.
-7c. **Blur on real material.** Ghost count, bank cap, stereo image and CPU on the amen break.
+7c. **Blur on real material.** Ghost count, bank cap, stereo image, tension audible-as-source,
+   and CPU on the amen break.
 
 **`compare()` semantics.** `compare()` accumulates over sample indices from `skip` to
 `dry.length - 4096` (the tail is dropped because playback would not have it) and compares

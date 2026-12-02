@@ -555,6 +555,49 @@ int main (int argc, char* argv[])
     checkText ("seed", "42");
     checkText ("combNotches", "2");
     checkText ("blurWidth", "2");
+    // Blur Width is an even-only 2..8 rotary (2/4/6/8): the parameter exposes only the four
+    // stops, and an odd value snaps to the next even one (old odd preset values).
+    {
+        auto* param = dynamic_cast<juce::AudioParameterFloat*> (
+            proc.apvts.getParameter ("blurWidth"));
+        check (param != nullptr
+                 && dynamic_cast<juce::AudioParameterInt*> (
+                        proc.apvts.getParameter ("blurWidth")) == nullptr,
+               "blurWidth is a float parameter with four even stops (not an int 1..8)");
+        if (param != nullptr)
+        {
+            const auto& r = param->range;
+            check (std::abs (r.start - 2.0f) < 1.0e-6f
+                     && std::abs (r.end - 8.0f) < 1.0e-6f
+                     && std::abs (r.interval - 2.0f) < 1.0e-6f
+                     && std::abs (param->get() - 2.0f) < 1.0e-6f,
+                   "blurWidth range is 2..8 step 2, default 2");
+            bool stopsOk = true;
+            for (int w : { 2, 4, 6, 8 })
+            {
+                setValue ("blurWidth", static_cast<float> (w));
+                stopsOk = stopsOk && textOf ("blurWidth") == juce::String (w);
+            }
+            check (stopsOk, "blurWidth reads 2/4/6/8 at its four stops");
+            bool oddOk = true;
+            for (int w : { 3, 5, 7 })
+            {
+                setValue ("blurWidth", static_cast<float> (w));
+                oddOk = oddOk && textOf ("blurWidth") == juce::String (w + 1);
+            }
+            check (oddOk, "an odd blurWidth snaps to the next even stop (3/5/7 -> 4/6/8)");
+            setValue ("blurWidth", 2.0f);
+            checkText ("blurWidth", "2");
+        }
+    }
+    {
+        const auto wHelp = UiHelpText::forParameter ("blurWidth");
+        const auto tHelp = UiHelpText::forParameter ("blurTension");
+        check (wHelp.contains ("2, 4, 6 or 8") && tHelp.contains ("+100")
+                 && tHelp.contains ("collapses") && tHelp.contains ("widest"),
+               "the Blur help text describes the even widths and the tension collapse");
+        check (isAscii (wHelp) && isAscii (tHelp), "the Blur help text is ASCII");
+    }
     checkText ("blurTension", "0 %");
     setValue ("blurTension", 0.5f);
     checkText ("blurTension", "+50 %");

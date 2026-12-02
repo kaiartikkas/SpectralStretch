@@ -241,10 +241,10 @@ cannot make, because it moves the notches per partial rather than in time.
 | Control | What it does | Range | Default |
 |---|---|---|---|
 | **Amount** | Smears each partial's energy across its neighbouring harmonics, widening a tone into a haze. | 0 ... 100 % | 0 % |
-| **Width** | How many neighbouring harmonics take part in the smear. | 1 ... 8 harmonics | 2 |
-| **Tension** | Tilts the smear: negative leans darker/downwards, positive leans brighter/upwards. | -100 ... +100 % | 0 % |
+| **Width** | How many neighbouring harmonics take part in the smear; the outer pairs fade out. | 2, 4, 6 or 8 harmonics | 2 |
+| **Tension** | Pulls the cloud towards the source: +100 % collapses it onto the source, -100 % is the widest. | -100 ... +100 % | 0 % |
 
-*Try it:* 40 % Amount, Width 3, Tension +40 % on a single note to turn it into a soft,
+*Try it:* 40 % Amount, Width 6, Tension 0 % on a single note to turn it into a soft,
 shimmering cloud without adding reverb.
 
 ### SPECTRAL
@@ -321,7 +321,9 @@ resynthesiser**:
   - Refractor and Clone Spread apply seeded per-partial detune; Clone duplicates the partial
     set at a fixed shift.
   - Comb applies a frequency-dependent *amplitude notch* to each partial (not a phase
-    rotation, so it cannot ring-mod or shift pitch). Blur convolves partial energy across a frequency-proportional width. The gate, tilt
+    rotation, so it cannot ring-mod or shift pitch). Blur spawns a tracked cloud of ghost
+    partials around each measured partial (pairs at multiples of a sixth of an octave) with a
+    power-preserving linear energy ramp. The gate, tilt
     and limiter are per-partial gains and thresholds; the limiter applies one global makeup
     (not per band), so deep settings flatten the partial set instead of preserving a banded
     envelope.

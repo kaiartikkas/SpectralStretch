@@ -120,6 +120,7 @@ void SpectralEngine::allocate (int fftSize)
     pkBorn.assign (maxPk, 0);
     pkBand.assign (maxPk, -1);
     pkGhost.assign (maxPk, 0);        // 0 = measured partial, 1 = clone
+    pkGhostKey.assign (maxPk, -1);    // blur ghost plan identity (-1 = none)
     pkGhostQr.assign (maxPk, 1.0f);   // blur ghost stereo image q (R = L * q)
     pkGhostQi.assign (maxPk, 0.0f);
     pkGhostQOk.assign (maxPk, 0);
@@ -141,6 +142,7 @@ void SpectralEngine::allocate (int fftSize)
     blurCloud.assign (kMaxPartials, MergePeak {});
     blurCount.assign (kMaxPartials, 0);
     blurOrder.assign (kMaxPartials, 0);
+    blurKeySlot.assign (kMaxPartials, -1);
     nBlurSrc = 0;
     nBlurGhost = 0;
     // residual model: measured pre-gate amplitudes
@@ -202,6 +204,7 @@ void SpectralEngine::allocate (int fftSize)
         ch->alive.assign (kMaxPartials, 0);
         ch->matched.assign (kMaxPartials, 0);
         ch->slotGhost.assign (kMaxPartials, 0);   // display metadata
+        ch->slotGhostKey.assign (kMaxPartials, -1);   // blur ghost identity
         ch->ghostQr.assign (kMaxPartials, 1.0f);  // blur ghost stereo image
         ch->ghostQi.assign (kMaxPartials, 0.0f);
         ch->ghostQOk.assign (kMaxPartials, 0);
@@ -224,6 +227,7 @@ void SpectralEngine::allocate (int fftSize)
         ch->stSlot.assign (maxPk, -1);
         ch->stBorn.assign (maxPk, 0);
         ch->stGhost.assign (maxPk, 0);
+        ch->stGhostKey.assign (maxPk, -1);
         ch->stLow.assign (maxPk, 0);
         ch->stGrid.assign (maxPk, 0.0f);
         ch->imgCr.assign (kMaxPartials, 1.0f);

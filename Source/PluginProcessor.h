@@ -165,7 +165,7 @@ private:
     std::atomic<float>* combNotchesParam = nullptr;   // comb frequency spacing (Int)
     std::atomic<float>* combRateParam    = nullptr;   // comb sweep rate
     std::atomic<float>* blurAmountParam  = nullptr;   // harmonic blur depth
-    std::atomic<float>* blurWidthParam   = nullptr;   // blur width (Int)
+    std::atomic<float>* blurWidthParam   = nullptr;   // blur width (Float, even 2..8)
     std::atomic<float>* blurTensionParam = nullptr;   // top/bottom tension
     std::atomic<float>* spectralTiltParam = nullptr;
     std::atomic<float>* phaseDecorrelationParam = nullptr;

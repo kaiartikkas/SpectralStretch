@@ -246,6 +246,17 @@ int main (int argc, char** argv)
                "combNotches present, Int 1..16, default 2");
         check (cmpRate != nullptr && std::fabs (cmpRate->get() - 0.0f) < 1.0e-6f,
                "combRate present, default 0 (static; inert while sweep is 0)");
+        // blur contract: even-only width 2..8 (2/4/6/8), amount 0 default.
+        auto* blurAmt = dynamic_cast<juce::AudioParameterFloat*> (findParam ("blurAmount"));
+        auto* blurW   = dynamic_cast<juce::AudioParameterFloat*> (findParam ("blurWidth"));
+        check (blurAmt != nullptr && std::fabs (blurAmt->get() - 0.0f) < 1.0e-6f,
+               "blurAmount present, default 0 (off / exact no-op)");
+        check (blurW != nullptr
+                 && std::fabs (blurW->range.start - 2.0f) < 1.0e-6f
+                 && std::fabs (blurW->range.end - 8.0f) < 1.0e-6f
+                 && std::fabs (blurW->range.interval - 2.0f) < 1.0e-6f
+                 && std::fabs (blurW->get() - 2.0f) < 1.0e-6f,
+               "blurWidth present, Float 2..8 step 2, default 2 (even-only)");
         if (fft != nullptr)
         {
             check (fft->choices.contains ("16384") && fft->choices.contains ("32768"),

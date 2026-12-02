@@ -3,7 +3,7 @@
 // SpectralStretch engine: blur as visible ghost diffusion.
 //
 // the earlier pass-2a amplitude cross-blur is replaced by a real cloud of tracked
-// ghost partials: frequencies/weights from a Gaussian kernel, power-preserving amplitudes,
+// ghost partials: frequencies/weights from a linear energy ramp, power-preserving amplitudes,
 // deterministic decorrelated phases, master-channel stereo coherence. Split out of
 // Partials.cpp so the per-hop pipeline stays readable; the step order is unchanged (step 6a,
 // after the envelope lock and before the clones).
@@ -26,23 +26,30 @@ namespace ss
 // clones) for two reasons: the lock/gate/comp keep seeing the measured lines, and the cloud
 // is then made of tracked bank slots (births, fades, release, takeSpectrumView).
 //
-// Frequency law: pairs at f_j * 2^(+/-m*kBlurStepOct), m = 1..K/2; a K odd leaves one extra
-// upper ghost at m = K/2+1. The kernel weight is Gaussian in m (sigma = K/2), tilt-multiplied
-// by exp(+/-kBlurTilt*T*m/sigma) for the two sides (blurTension). The source and its emitted
-// ghosts are normalised so that
+// Frequency law: N = K/2 pairs at f_j * 2^(+/-m*step), m = 1..N, with the symmetric step
+// step = kBlurStepOct * (1 - blurTension). blurTension converges the cloud: 0 keeps the
+// +/-1/6-octave spacing, +1 collapses every ghost onto the source frequency, -1 doubles it.
+// Pair m carries the linear ENERGY ramp e_m = (N-m+1)/(N+1) relative to the source; both
+// ghosts of a pair use the amplitude weight sqrt(e_m), so the cloud falls towards the noise
+// floor as the width grows. The source and its emitted ghosts are normalised so that
 //     source^2 + sum(ghost^2) == source^2 at blurAmount 1,
 // and blurAmount a scales the cloud's ENERGY share by a^2 (the old energy crossfade):
 //     wsum = sum(weight^2), ghost = A*a*weight/sqrt(1+wsum),
 //     source *= sqrt(1 - a^2*wsum/(1+wsum)).
 // So every source's total power is preserved for every amount; 0 is the exact no-op path (no
-// ghost is spawned, nothing is touched), 100 % is full diffusion.
+// ghost is spawned, nothing is touched), 100 % is full diffusion. At tension +100 % the step is
+// zero: every ghost sits on its source frequency and is absorbed there (the source keeps its
+// own power, the ghost's amplitude becomes negligible), so the collapsed setting is the source,
+// not a decorrelated copy of it.
 //
 // Phase / stereo: each ghost starts at its source's phase plus a deterministic golden-ratio
 // offset indexed by the master source and the slot (never the channel), so the cloud adds
 // power instead of a coherent copy of the source (no combing). The L/R relative phase is then
 // imposed separately: `lockBlurGhostImage` sets R = L * q, with q = X_R(f_g) / X_L(f_g), the
 // input's own image at the ghost's frequency. Frequencies likewise come from the MASTER
-// channel's measured source list: channel 1 adopts them, so the cloud cannot drift apart.
+// channel's measured source list: channel 1 adopts them, so the cloud cannot drift apart (at
+// collapse each channel keeps its own measured source frequency, a fraction of a bin apart, so
+// the source still sorts ahead of its coincident ghosts in the tracker).
 //
 // Slot budget: measured peaks always win. `room = cap - np` (clones run after this and take
 // what is left), the cloud is allocated in PAIRS to the loudest sources first, and the per
@@ -58,7 +65,10 @@ int SpectralEngine::appendBlurGhosts (int np, const Params& p, bool master)
         return np;
 
     const float amount = std::clamp (p.blurAmount, 0.0f, 1.0f);
-    const int   K = std::clamp (p.blurWidth, 1, kBlurMaxGhosts);
+    // Even-only width, 2..8: an odd stored value rounds up to the next even one (the
+    // parameter exposes only 2/4/6/8; this also keeps old odd presets sane).
+    int K = std::clamp (p.blurWidth, 2, kBlurMaxGhosts);
+    if (K & 1) K = std::min (K + 1, kBlurMaxGhosts);
     const float tension = std::clamp (p.blurTension, -1.0f, 1.0f);
     const float fMin = static_cast<float> (kLo) * binHz;
     const float fMax = static_cast<float> (kHi) * binHz;
@@ -69,35 +79,21 @@ int SpectralEngine::appendBlurGhosts (int np, const Params& p, bool master)
     if (master) { nBlurSrc = 0; nBlurGhost = 0; }
     if (room <= 0) return np;   // measured partials already fill the bank: no ghost slot
 
-    const int   nPairsMax = K / 2;
-    const float sigma = std::max (0.5f * static_cast<float> (K), 1.0f);
+    const int nPairsMax = K / 2;
 
-    // The per-slot kernel depends only on K and the tension, so evaluate it once per hop.
-    // Slot order is +1,-1,+2,-2,... (a prefix is always symmetric); an odd K appends +m.
-    float ratioUp[kBlurMaxGhosts], ratioDn[kBlurMaxGhosts], wUp[kBlurMaxGhosts], wDn[kBlurMaxGhosts];
-    // Tension is directional in BOTH dimensions, like the kernel: it tilts
-    // the weights towards the chosen side AND widens that side's frequency step (while
-    // squeezing the other), so a rich spectrum's energy genuinely lands further up/down
-    // instead of only re-weighting a symmetric cloud. T = 0 keeps the symmetric cloud exactly.
-    const float stepUp = kBlurStepOct * (1.0f + 0.9f * tension);
-    const float stepDn = kBlurStepOct * (1.0f - 0.9f * tension);
+    // Pair weights and steps depend only on K and the tension, so evaluate them once per
+    // hop. Slot order is +1,-1,+2,-2,...; both ghosts of a pair share the weight.
+    float ratioUp[kBlurMaxGhosts], ratioDn[kBlurMaxGhosts], wPair[kBlurMaxGhosts];
+    // Symmetric convergence: the same step on both sides, so +1 puts every ghost on the
+    // source and -1 doubles the spread while the cloud stays balanced.
+    const float step = kBlurStepOct * (1.0f - tension);
     for (int m = 1; m <= nPairsMax; ++m)
     {
-        const float u = static_cast<float> (m) / sigma;
-        const float g = std::exp (-0.5f * u * u);
-        const float t = kBlurTilt * tension * u;
-        ratioUp[m - 1] = std::exp2 (static_cast<float> (m) * stepUp);
-        ratioDn[m - 1] = std::exp2 (-static_cast<float> (m) * stepDn);
-        wUp[m - 1] = g * std::exp (t);
-        wDn[m - 1] = g * std::exp (-t);
-    }
-    float ratioSingle = 1.0f, wSingle = 0.0f;
-    if (K & 1)
-    {
-        const int m = nPairsMax + 1;
-        const float u = static_cast<float> (m) / sigma;
-        wSingle = std::exp (-0.5f * u * u) * std::exp (kBlurTilt * tension * u);
-        ratioSingle = std::exp2 (static_cast<float> (m) * stepUp);
+        const float energy = static_cast<float> (nPairsMax - m + 1)
+                             / static_cast<float> (nPairsMax + 1);
+        wPair[m - 1] = std::sqrt (energy);
+        ratioUp[m - 1] = std::exp2 (static_cast<float> (m) * step);
+        ratioDn[m - 1] = std::exp2 (-static_cast<float> (m) * step);
     }
 
     // Complex main-FFT value at an arbitrary frequency, by linear interpolation of
@@ -136,8 +132,7 @@ int SpectralEngine::appendBlurGhosts (int np, const Params& p, bool master)
                 if (f * ratioDn[m - 1] >= fMin && f * ratioUp[m - 1] <= fMax) pairs = m;
                 else break;
             }
-            int slots = 2 * pairs;
-            if ((K & 1) && pairs == nPairsMax && f * ratioSingle <= fMax) ++slots;
+            const int slots = 2 * pairs;
             nMax[j] = slots;
             totalMax += slots;
         }
@@ -161,13 +156,13 @@ int SpectralEngine::appendBlurGhosts (int np, const Params& p, bool master)
                            return a < b;
                        });
 
-            const int pairsPer = nPairsMax > 0 ? std::min (nPairsMax, room / (2 * np)) : 0;
+            const int pairsPer = std::min (nPairsMax, room / (2 * np));
             int used = 0;
             if (pairsPer >= 1)
             {
                 // Every source gets `pairsPer` pairs; the remaining slots go to the loudest
-                // sources that still have valid pairs (the K of the full cloud may differ by
-                // source near the band edges).
+                // sources that still have valid pairs (the width of the full cloud may differ
+                // by source near the band edges).
                 for (int j = 0; j < np; ++j)
                 {
                     const int c = 2 * std::min (pairsPer, nMax[j] / 2);
@@ -184,10 +179,10 @@ int SpectralEngine::appendBlurGhosts (int np, const Params& p, bool master)
                     used += 2 * give;
                 }
             }
-            else if (nPairsMax >= 1)
+            else
             {
                 // Less than one pair per source: give whole pairs to the loudest sources, so a
-                // truncated cloud is still symmetric and does not tilt the spectrum.
+                // truncated cloud stays symmetric.
                 int pairsLeft = room / 2;
                 for (int oi = 0; oi < np && pairsLeft > 0; ++oi)
                 {
@@ -195,18 +190,6 @@ int SpectralEngine::appendBlurGhosts (int np, const Params& p, bool master)
                     if (nMax[j] < 2) continue;
                     blurCount[static_cast<size_t> (j)] = 2;
                     --pairsLeft;
-                }
-            }
-            else
-            {
-                // K == 1: a single upper ghost for the loudest `room` sources.
-                int left = room;
-                for (int oi = 0; oi < np && left > 0; ++oi)
-                {
-                    const int j = blurOrder[static_cast<size_t> (oi)];
-                    if (nMax[j] < 1) continue;
-                    blurCount[static_cast<size_t> (j)] = 1;
-                    --left;
                 }
             }
         }
@@ -222,24 +205,17 @@ int SpectralEngine::appendBlurGhosts (int np, const Params& p, bool master)
             const int c = blurCount[static_cast<size_t> (j)];
             BlurSrc& e = blurSrc[static_cast<size_t> (nBlurSrc)];
             e.freq = pkFreq[static_cast<size_t> (j)];
+            e.cr = pkCr[static_cast<size_t> (j)];
+            e.ci = pkCi[static_cast<size_t> (j)];
             e.first = nBlurGhost;
             e.count = c;
             for (int s = 0; s < c; ++s)
             {
                 if (nBlurGhost >= static_cast<int> (blurGhost.size())) { e.count = s; break; }
-                float ratio, wgt;
-                if ((K & 1) && s == 2 * nPairsMax)
-                {
-                    ratio = ratioSingle;
-                    wgt = wSingle;
-                }
-                else
-                {
-                    const int m = s / 2 + 1;
-                    const bool up = (s & 1) == 0;
-                    ratio = up ? ratioUp[m - 1] : ratioDn[m - 1];
-                    wgt   = up ? wUp[m - 1] : wDn[m - 1];
-                }
+                const int m = s / 2 + 1;
+                const bool up = (s & 1) == 0;
+                const float ratio = up ? ratioUp[m - 1] : ratioDn[m - 1];
+                const float wgt   = wPair[m - 1];
                 const float gf = pkFreq[static_cast<size_t> (j)] * ratio;
                 // Deterministic, channel-independent decorrelation offset (golden ratio).
                 float ph = 0.61803398875f * static_cast<float> (nBlurSrc * kBlurMaxGhosts + s + 1);
@@ -264,7 +240,8 @@ int SpectralEngine::appendBlurGhosts (int np, const Params& p, bool master)
     // master source by frequency and adopt its frequency/weight/phase list, so a matched
     // ghost is at exactly the same frequency in both channels.
     int ng = 0;
-    auto emitSource = [&] (int j, int first, int count, bool image)
+    auto emitSource = [&] (int j, int first, int count, bool image, float srcFreq,
+                           float srcCr, float srcCi)
     {
         if (count <= 0) return;
         const float A = pkAmp[static_cast<size_t> (j)];
@@ -279,8 +256,18 @@ int SpectralEngine::appendBlurGhosts (int np, const Params& p, bool master)
         }
         const float norm = std::sqrt (1.0f + wsum);
         const float ghostScale = amount / norm;
-        const float srcGain = std::sqrt (std::max (0.0f,
-                                        1.0f - amount * amount * wsum / (1.0f + wsum)));
+        // At tension +100 % the step is zero: every ghost lands on the source. The cloud is
+        // absorbed into the primary (the source keeps its own power and the ghost line stays
+        // in the plan at a negligible amplitude), so the collapsed setting reads as the source
+        // rather than a decorrelated copy of it. Otherwise the usual power normalisation
+        // reduces the source by the cloud's share.
+        const bool collapsed = ! (step > 0.0f);
+        const float srcGain = collapsed ? 1.0f
+                               : std::sqrt (std::max (0.0f,
+                                     1.0f - amount * amount * wsum / (1.0f + wsum)));
+        // The absorbed ghost line stays in the plan (so the cloud keeps its structure and the
+        // tap still reports it at the source frequency) but sits 60 dB under the source.
+        const float absorb = collapsed ? 1.0e-3f : 1.0f;
         for (int s = 0; s < c; ++s)
         {
             const BlurGhost& g = blurGhost[static_cast<size_t> (first + s)];
@@ -293,8 +280,13 @@ int SpectralEngine::appendBlurGhosts (int np, const Params& p, bool master)
             const float cr = pkCr[static_cast<size_t> (j)];
             const float ci = pkCi[static_cast<size_t> (j)];
             MergePeak& m = blurCloud[static_cast<size_t> (ng++)];
-            m.freq = g.freq;
-            m.amp = A * ghostScale * g.weight;
+            // At collapse the ghost sits on this channel's own measured source frequency
+            // (not the master's): the two differ by a fraction of a bin, and if the follower's
+            // ghost were a hair below its source the merge would place the ghost first and the
+            // tracker would swap the source into a ghost slot, rotating the source's image.
+            const float ghostFreq = collapsed ? pkFreq[static_cast<size_t> (j)] : g.freq;
+            m.freq = ghostFreq;
+            m.amp = A * ghostScale * g.weight * absorb;
             m.cr = cr * cs - ci * sn;
             m.ci = ci * cs + cr * sn;
             m.gqr = 1.0f; m.gqi = 0.0f; m.gqOk = 0;
@@ -302,11 +294,27 @@ int SpectralEngine::appendBlurGhosts (int np, const Params& p, bool master)
             {
                 // q = X_R(f_g) / X_L(f_g), normalised: the input's stereo image at the ghost's
                 // own frequency (a delay/polarity image rotates with frequency, so the source
-                // bin's q would be wrong here).
-                float sr = 0.0f, si = 0.0f;
-                specAt (g.freq, sr, si);
-                float qr = sr * g.sre + si * g.sim;
-                float qi = si * g.sre - sr * g.sim;
+                // bin's q would be wrong here). A ghost that lands exactly on its source
+                // (tension +100 %) must use the source pair's measured image instead: the raw
+                // bin value includes neighbouring-leakage that would rotate the collapsed
+                // cloud away from the source's own pan.
+                float qr = 0.0f, qi = 0.0f;
+                const bool onSource = std::fabs (g.freq - srcFreq)
+                                      <= 1.0e-6f * std::max (1.0f, srcFreq);
+                if (onSource)
+                {
+                    qr = pkCr[static_cast<size_t> (j)] * srcCr
+                         + pkCi[static_cast<size_t> (j)] * srcCi;
+                    qi = pkCi[static_cast<size_t> (j)] * srcCr
+                         - pkCr[static_cast<size_t> (j)] * srcCi;
+                }
+                else
+                {
+                    float sr = 0.0f, si = 0.0f;
+                    specAt (g.freq, sr, si);
+                    qr = sr * g.sre + si * g.sim;
+                    qi = si * g.sre - sr * g.sim;
+                }
                 const float qn = std::sqrt (qr * qr + qi * qi);
                 if (qn > 1.0e-20f)
                 {
@@ -318,9 +326,10 @@ int SpectralEngine::appendBlurGhosts (int np, const Params& p, bool master)
             }
             m.ampMeas = 0.0f;
             m.gate = pkGateTarget[static_cast<size_t> (j)];
-            m.bin = std::clamp (static_cast<int> (std::lround (g.freq / binHz)), 0, M);
+            m.bin = std::clamp (static_cast<int> (std::lround (ghostFreq / binHz)), 0, M);
             m.band = pkBand[static_cast<size_t> (j)];
             m.ghost = 2;
+            m.ghostKey = first + s;
             m.low = pkLow[static_cast<size_t> (j)];
         }
         pkAmp[static_cast<size_t> (j)] = A * srcGain;
@@ -331,7 +340,8 @@ int SpectralEngine::appendBlurGhosts (int np, const Params& p, bool master)
         for (int j = 0; j < np && j < nBlurSrc; ++j)
             if (blurCount[static_cast<size_t> (j)] > 0)
                 emitSource (j, blurSrc[static_cast<size_t> (j)].first,
-                            blurSrc[static_cast<size_t> (j)].count, false);
+                            blurSrc[static_cast<size_t> (j)].count, false,
+                            blurSrc[static_cast<size_t> (j)].freq, 0.0f, 0.0f);
     }
     else
     {
@@ -347,7 +357,7 @@ int SpectralEngine::appendBlurGhosts (int np, const Params& p, bool master)
                 if (mf < f - tol) { ++m; continue; }
                 if (mf > f + tol) break;
                 const BlurSrc& ms = blurSrc[static_cast<size_t> (m)];
-                if (ms.count > 0) emitSource (j, ms.first, ms.count, true);
+                if (ms.count > 0) emitSource (j, ms.first, ms.count, true, ms.freq, ms.cr, ms.ci);
                 ++m;
                 matched = true;
                 break;
@@ -398,6 +408,7 @@ int SpectralEngine::appendBlurGhosts (int np, const Params& p, bool master)
         pkBin[si]  = m.bin;
         pkBand[si] = m.band;
         pkGhost[si] = m.ghost;
+        pkGhostKey[si] = m.ghostKey;
         pkLow[si] = m.low;
         pkAmpMeas[si] = m.ampMeas;
         pkGateTarget[si] = m.gate;
@@ -415,35 +426,39 @@ int SpectralEngine::appendBlurGhosts (int np, const Params& p, bool master)
 //
 // The blur ghosts carry decorrelated absolute phases (power-safe), so their relative L/R
 // phase must be imposed explicitly. Each ghost's q is the INPUT's own image at its frequency
-// (computed by the spawner); this pass sets z_R = z_L * q for matched ghost pairs, exactly
-// like lockStereoImage does at non-unit speed. It touches only blur ghosts (qOk), so the
-// measured partials and the default render are untouched, and the amplitudes (hence the
-// source's own pan) are never changed.
+// (computed by the spawner); this pass sets z_R = z_L * q, exactly like lockStereoImage does at
+// non-unit speed. It touches only blur ghosts (qOk), so the measured partials and the default
+// render are untouched, and the amplitudes (hence the source's own pan) are never changed.
+//
+// The pair is identified by the ghost's stable plan key, not by frequency: at tension +100 %
+// all ghosts of a source sit on the source frequency (and several sources can share it), so a
+// frequency walk would pair a ghost with a different one and give its image the wrong L phase.
 void SpectralEngine::lockBlurGhostImage (Channel& ref, Channel& dst)
 {
-    int i = 0, j = 0;
-    while (i < ref.orderCount && j < dst.orderCount)
+    if (nBlurGhost <= 0) return;
+    if (static_cast<int> (blurKeySlot.size()) < nBlurGhost)
+        blurKeySlot.assign (static_cast<size_t> (nBlurGhost), -1);
+    for (int k = 0; k < nBlurGhost; ++k) blurKeySlot[static_cast<size_t> (k)] = -1;
+    for (int i = 0; i < ref.orderCount; ++i)
     {
-        const int sa = ref.order[static_cast<size_t> (i)];
-        const int sb = dst.order[static_cast<size_t> (j)];
-        const float fa = ref.renderFreq[static_cast<size_t> (sa)];
-        const float fb = dst.renderFreq[static_cast<size_t> (sb)];
-        const float tol = std::max (binHz, 0.01f * std::max (fa, fb));
-        if (std::fabs (fa - fb) <= tol)
-        {
-            if (dst.ghostQOk[static_cast<size_t> (sb)] != 0)
-            {
-                const float qr = dst.ghostQr[static_cast<size_t> (sb)];
-                const float qi = dst.ghostQi[static_cast<size_t> (sb)];
-                const float zr = ref.bank.zr[static_cast<size_t> (sa)];
-                const float zi = ref.bank.zi[static_cast<size_t> (sa)];
-                dst.bank.zr[static_cast<size_t> (sb)] = zr * qr - zi * qi;
-                dst.bank.zi[static_cast<size_t> (sb)] = zr * qi + zi * qr;
-            }
-            ++i; ++j;
-        }
-        else if (fa < fb) ++i;
-        else              ++j;
+        const int s = ref.order[static_cast<size_t> (i)];
+        const int k = ref.slotGhostKey[static_cast<size_t> (s)];
+        if (k >= 0 && k < nBlurGhost) blurKeySlot[static_cast<size_t> (k)] = s;
+    }
+    for (int j = 0; j < dst.orderCount; ++j)
+    {
+        const int s = dst.order[static_cast<size_t> (j)];
+        if (dst.ghostQOk[static_cast<size_t> (s)] == 0) continue;
+        const int k = dst.slotGhostKey[static_cast<size_t> (s)];
+        if (k < 0 || k >= nBlurGhost) continue;
+        const int sr = blurKeySlot[static_cast<size_t> (k)];
+        if (sr < 0) continue;
+        const float qr = dst.ghostQr[static_cast<size_t> (s)];
+        const float qi = dst.ghostQi[static_cast<size_t> (s)];
+        const float zr = ref.bank.zr[static_cast<size_t> (sr)];
+        const float zi = ref.bank.zi[static_cast<size_t> (sr)];
+        dst.bank.zr[static_cast<size_t> (s)] = zr * qr - zi * qi;
+        dst.bank.zi[static_cast<size_t> (s)] = zr * qi + zi * qr;
     }
 }
 

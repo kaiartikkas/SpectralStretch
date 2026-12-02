@@ -238,14 +238,16 @@ struct Params
     // Harmonic blur is a GHOST-DIFFUSION spawner (step 6a in Blur.cpp), not a
     // cross-blur of the existing peak amplitudes. For every
     // measured partial it spawns a deterministic cloud of K = blurWidth ghosts at
-    //     f_j * 2^(+/-m * kBlurStepOct)   (pairs, m = 1..K/2)
-    // with a Gaussian kernel (blurTension tilts the two sides). The cloud + its source carry
-    // exactly the source's power, so this is a redistribution, not a gain. blurAmount is the
-    // energy crossfade: 0 = exact no-op (no ghost is spawned and the path is bit-identical),
-    // 100 % = the full cloud. blurTension == 0 is the symmetric kernel.
+    //     f_j * 2^(+/-m * step)   (pairs, m = 1..K/2, step = kBlurStepOct*(1 - blurTension))
+    // with the linear energy ramp e_m = (N-m+1)/(N+1) shared by the two ghosts of a pair.
+    // The cloud + its source carry exactly the source's power, so this is a redistribution,
+    // not a gain. blurAmount is the energy crossfade: 0 = exact no-op (no ghost is spawned and
+    // the path is bit-identical), 100 % = the full cloud. blurTension converges the cloud
+    // symmetrically: 0 = the +/-1/6-octave steps, +1 = all ghosts on the source (absorbed, so
+    // the setting passes the source unchanged), -1 = widest.
     float blurAmount = 0.0f;       // 0..1 (plugin % · 0.01); 0 = off
-    int   blurWidth = 2;           // 1..8; number of ghost partials per source
-    float blurTension = 0.0f;      // -1..+1; 0 = symmetric, > 0 = top-biased
+    int   blurWidth = 2;           // 2..8 even; number of ghost partials per source
+    float blurTension = 0.0f;      // -1..+1; 0 = symmetric, +1 = collapsed, -1 = widest
     Interp interpolation = Interp::cubic;
     PitchGlide pitchGlide = PitchGlide::hold;   // per-hop partial pitch motion
     // pitchQuant is a 0..100 % EXPONENTIAL dial that
@@ -404,13 +406,11 @@ public:
     static constexpr float  kCloneMaxDetuneSt = 0.5f;
     // Blur ghost cloud. kBlurMaxGhosts is the control's maximum (K = blurWidth).
     // kBlurStepOct is the per-step ratio in octaves (one whole tone, so the K=8 cloud spans
-    // +/- 8 semitones and the K=4 cloud stays within 1.5 % of the source's Hz centroid).
-    // The kernel is Gaussian in the step index, sigma = K/2; blurTension multiplies the upper
-    // ghosts by exp(+kTilt*T*m/sigma) and the lower ones by the reciprocal, so +1 strongly
-    // biases the cloud upward (like the earlier tilt) without changing the total power.
+    // +/- 4 steps at tension 0 and twice that at -1).
+    // The weight is the linear energy ramp (N-m+1)/(N+1) over the pairs; blurTension scales
+    // both sides' step symmetrically (1 - T), so +1 collapses the cloud onto the source.
     static constexpr int    kBlurMaxGhosts = 8;
     static constexpr float  kBlurStepOct   = 1.0f / 6.0f;
-    static constexpr float  kBlurTilt      = 2.0f / 3.0f;
     // Sine-limiter global makeup-gain cap. At the deepest setting (-96 dB,
     // threshold 10^(-96/20) = 1.585e-5) a full-scale partial is limited to ~0.1*t = 1.585e-6,
     // so the amplitude ratio can reach ~6.3e5 (~116 dB). 1e7 (140 dB) leaves margin for a
@@ -601,6 +601,9 @@ private:
         // 2 blur). Display metadata only: takeSpectrumView reports it, the audio path never
         // reads it.
         std::vector<uint8_t> slotGhost;
+        // stable blur-ghost identity of the slot (plan index, -1 otherwise) for the
+        // master/follower image pairing.
+        std::vector<int> slotGhostKey;
         // Per-slot blur ghost stereo image q (R = L * q) for the ghost image lock.
         std::vector<float> ghostQr, ghostQi;
         std::vector<uint8_t> ghostQOk;
@@ -625,6 +628,7 @@ private:
         std::vector<float> stEnvGain;
         std::vector<int>   stBand, stSlot;
         std::vector<uint8_t> stBorn, stGhost;
+        std::vector<int> stGhostKey;
         // dedicated sub-cut low-band tracker state (LowBand.cpp)
         bool   lowValid = false;
         int    lowTick = 0;
@@ -827,8 +831,14 @@ private:
                        float gqr = 1.0f, gqi = 0.0f; uint8_t gqOk = 0;
                        // signed pitch-grid snap offset (semitones) of a measured peak; ghosts
                        // are built from the already-snapped source and keep 0.
-                       float gridSemis = 0.0f; };
+                       float gridSemis = 0.0f;
+                       // stable per-hop ghost identity for the master/follower image pairing
+                       // (-1 for measured/clone peaks). All ghosts of a source collapse onto
+                       // one frequency at tension +100 %, so frequency alone cannot pair them.
+                       int ghostKey = -1; };
     std::vector<uint8_t> pkGhost;
+    // stable ghost identity of each peak (plan index, -1 for a measured/clone peak).
+    std::vector<int> pkGhostKey;
     // blur ghost stereo image q (R = L * q), copied to the bank slot each hop.
     std::vector<float> pkGhostQr, pkGhostQi;
     std::vector<uint8_t> pkGhostQOk;
@@ -841,6 +851,7 @@ private:
     struct BlurSrc
     {
         float freq = 0.0f;
+        float cr = 0.0f, ci = 0.0f;   // master source's measured phasor (collapsed image)
         int first = 0;
         int count = 0;
     };
@@ -856,6 +867,7 @@ private:
     std::vector<MergePeak> blurCloud;      // emitted ghosts, sorted by frequency
     std::vector<int> blurCount;            // per measured source: ghosts to spawn
     std::vector<int> blurOrder;            // source indices by descending amplitude
+    std::vector<int> blurKeySlot;          // this hop's ghost key -> master bank slot
     int nBlurSrc = 0;
     int nBlurGhost = 0;
     // 1 marks a peak injected by the dedicated sub-cut low-band tracker: it renders

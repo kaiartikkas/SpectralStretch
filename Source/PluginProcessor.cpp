@@ -351,18 +351,21 @@ juce::AudioProcessorValueTreeState::ParameterLayout SpectralStretchAudioProcesso
         juce::AudioParameterFloatAttributes().withLabel ("Hz")
             .withStringFromValueFunction ([] (float v, int) { return juce::String (v, 2) + " Hz"; })));
 
-    // Harmonic blur (report §2.6): distribute each partial's energy across the live
-    // peaks within a frequency-proportional width w·f (so the smear is "one harmonic wide" in
-    // relative terms at every pitch), with a unity-gain, optionally top/bottom-tilted kernel.
-    // Blur 0 % = exact no-op (Width/Tension inert). Width 2 (1..8 "harmonics"), Tension 0
-    // (symmetric; > 0 biases the smear towards higher harmonics, < 0 towards lower).
+    // Harmonic blur (report §2.6): distribute each partial's energy across a cloud of
+    // tracked ghost partials, with a power-preserving linear energy ramp (so wider clouds
+    // fall off towards the source's noise floor). Blur 0 % = exact no-op (Width/Tension
+    // inert). Width is even-only 2..8 (2/4/6/8 harmonics); Tension converges the cloud
+    // symmetrically (0 = symmetric, +100 % = collapsed onto the source, -100 % = widest).
     params.push_back (std::make_unique<juce::AudioParameterFloat> (
         juce::ParameterID { "blurAmount", 1 }, "Blur (%)",
         juce::NormalisableRange<float> (0.0f, 100.0f, 1.0f), 0.0f,
         juce::AudioParameterFloatAttributes().withLabel ("%")
             .withStringFromValueFunction ([] (float v, int) { return percentText (v); })));
-    params.push_back (std::make_unique<juce::AudioParameterInt> (
-        juce::ParameterID { "blurWidth", 1 }, "Blur Width (harmonics)", 1, 8, 2));
+    params.push_back (std::make_unique<juce::AudioParameterFloat> (
+        juce::ParameterID { "blurWidth", 1 }, "Blur Width (harmonics)",
+        juce::NormalisableRange<float> (2.0f, 8.0f, 2.0f), 2.0f,
+        juce::AudioParameterFloatAttributes()
+            .withStringFromValueFunction ([] (float v, int) { return juce::String (juce::roundToInt (v)); })));
     params.push_back (std::make_unique<juce::AudioParameterFloat> (
         juce::ParameterID { "blurTension", 1 }, "Blur Tension",
         juce::NormalisableRange<float> (-1.0f, 1.0f, 0.01f), 0.0f,
@@ -424,8 +427,8 @@ juce::String SpectralStretchAudioProcessor::getParameterTooltip (const juce::Str
     if (parameterID == "combNotches")            return "Comb notch spacing in cycles per octave (integer).";
     if (parameterID == "combRate")               return "Comb pattern motion in Hz (0 = static).";
     if (parameterID == "blurAmount")             return "Harmonic blur depth (%).";
-    if (parameterID == "blurWidth")              return "Blur width in harmonics (integer).";
-    if (parameterID == "blurTension")            return "Blur direction: negative darker/down, positive brighter/up (%).";
+    if (parameterID == "blurWidth")              return "Blur width: 2, 4, 6 or 8 harmonics (a linear energy ramp, so higher harmonics are quieter).";
+    if (parameterID == "blurTension")            return "Tension pulls the cloud towards the source: 0 % = symmetric, +100 % = collapsed onto it, -100 % = widest.";
     if (parameterID == "cutoff")                 return "Spectral gate cutoff; Off at 0, otherwise dB.";
     if (parameterID == "balance")                return "Weak/strong balance of the spectral gate (%); 100 % passes the strong side at unity and fully cuts the weak side (hard cutoff).";
     if (parameterID == "spectralTilt")           return "Spectral tilt in dB per octave.";
@@ -721,7 +724,10 @@ void SpectralStretchAudioProcessor::processBlock (juce::AudioBuffer<float>& buff
     const int glideIndex = juce::jlimit (0, 3, static_cast<int> (interpolationModeParam->load() + 0.5f));
     const ss::PitchGlide glide = static_cast<ss::PitchGlide> (glideIndex);
     const int combNotches = juce::jlimit (1, 16, static_cast<int> (combNotchesParam->load() + 0.5f));
-    const int blurWidth = juce::jlimit (1, 8, static_cast<int> (blurWidthParam->load() + 0.5f));
+    // Even-only width 2..8; the parameter exposes the four steps, this guard also keeps an
+    // odd value restored from an older state on the nearest even step.
+    int blurWidth = juce::jlimit (2, 8, static_cast<int> (blurWidthParam->load() + 0.5f));
+    if ((blurWidth & 1) != 0) blurWidth = juce::jmin (blurWidth + 1, 8);
     // Discrete hold division: 0 = Off, 1..12 = 1/2048 .. 1/1.
     const int holdIndex = juce::jlimit (0, ss::kHoldDivisions,
                                         static_cast<int> (std::lround (timeQuantParam->load())));

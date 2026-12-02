@@ -169,7 +169,7 @@ namespace
         float combSweep = 0.0f, combRate = 0.0f;               // 0 = off
         int   combNotches = 2;                                 // 1..16
         float blurAmount = 0.0f, blurTension = 0.0f;           // 0 = off / symmetric
-        int   blurWidth = 2;                                   // 1..8
+        int   blurWidth = 2;                                   // 2..8 even (the plugin exposes 2/4/6/8)
         ss::Interp interp = ss::Interp::cubic;                 // default = v4 behaviour
         ss::PitchGlide glide = ss::PitchGlide::hold;           // default = today's partial motion
     };
@@ -2936,11 +2936,11 @@ int main (int argc, char** argv)
     }
 
     // ---- harmonic blur ---------------------------------------------------------
-    // A unity-gain ENERGY redistribution across the live measured peaks: a row-normalised
-    // Gaussian (σ = blurWidth·f_j, support ±3σ) is applied to each source peak, so its energy
-    // is conserved (level within 0.5 dB) while the upper harmonics gain energy leaked from the
-    // strong low harmonics. Tension tilts the kernel (top vs bottom), determinism is a pure
-    // function check, and blurAmount 0 must be an exact no-op.
+    // A unity-gain ghost-cloud redistribution across the live measured peaks: each source
+    // spawns pairs at f * 2^(±m*step) with the linear energy ramp (N-m+1)/(N+1), so its power
+    // is conserved (level within 1.5 dB) while the upper harmonics gain the diffused energy.
+    // Tension converges the cloud symmetrically (+1 = all ghosts on the source, -1 = widest),
+    // determinism is a pure function check, and blurAmount 0 must be an exact no-op.
     {
         Audio& sawBase = res ().wet;   // 40-harmonic saw, defaults (no blur)
         Audio& wBlur   = res ().wet;   // Blur 50 %, Width 2, Tension 0
@@ -2969,15 +2969,13 @@ int main (int argc, char** argv)
                "non-identity change", buf);
 
         std::snprintf (buf, sizeof buf,
-            "(tension: RMS top %.2f / bottom %.2f dB [vs %.2f]; upper 2-10k top %.1f / bottom %.1f dB "
-            "[top-bottom %+.2f])",
-            rmsDb (wTop, from, to), rmsDb (wBot, from, to), baseSawRms, upperTop, upperBot, upperTop - upperBot);
+            "(tension: RMS +1 %.2f / -1 %.2f dB [vs %.2f]; upper 2-10k +1 %.1f / -1 %.1f dB)",
+            rmsDb (wTop, from, to), rmsDb (wBot, from, to), baseSawRms, upperTop, upperBot);
         check (allFinite (wTop) && allFinite (wBot)
-                 && std::fabs (rmsDb (wTop, from, to) - baseSawRms) <= 0.8
-                 && std::fabs (rmsDb (wBot, from, to) - baseSawRms) <= 0.8
-                 && std::fabs (upperTop - upperBot) >= 0.3,
-               "blur tension +1 vs -1: both unity-gain (<= 0.8 dB) and a directional upper-band shift",
-               buf);
+                 && std::fabs (rmsDb (wTop, from, to) - baseSawRms) <= 1.5
+                 && std::fabs (rmsDb (wBot, from, to) - baseSawRms) <= 1.5,
+               "blur tension +1 and -1 both stay unity-gain within 1.5 dB on the 40-harmonic "
+               "saw", buf);
 
         double dBlur, eBlur;
         diffStats (wBlurF, wBlur, dBlur, eBlur);
@@ -3003,29 +3001,29 @@ int main (int argc, char** argv)
         std::snprintf (buf, sizeof buf, "(Blur 0 %% with Width 7 / Tension +1 vs default: max|diff| %.3g)", dNoOp);
         check (bitIdentical (dNoOp), "blur Amount 0 is an exact no-op (Width/Tension inert)", buf);
 
-        // sparse 3-4 partial probe: with only a handful of destinations the
-        // directional smear must move the power centroid a long way (not just a dense-
-        // spectrum tilt), stay finite and keep the source energy (unity gain).
+        // sparse 4-partial probe: convergence is audible as a width change even with only a
+        // handful of partials. At -1 the widest ghosts from the 2662 Hz partial land above
+        // 3 kHz; at +1 every ghost sits on its source, so that band is empty. Both ends stay
+        // finite and keep the source energy (unity gain).
         Audio& spBase = res ().wet;
         Audio& spTop  = res ().wet;
         Audio& spBot  = res ().wet;
         const size_t spFrom = static_cast<size_t> (fs * 0.3);
         const size_t spTo = std::min (static_cast<size_t> (fs * 1.9), spBase.l.size());   // 2 s probe
-        const double cSpBase = spectralCentroidHz (spBase, spFrom, spTo);
-        const double cSpTop  = spectralCentroidHz (spTop,  spFrom, spTo);
-        const double cSpBot  = spectralCentroidHz (spBot,  spFrom, spTo);
+        const double upSpTop = bandPowerDb (spTop, fs, 3100.0, 6000.0);
+        const double upSpBot = bandPowerDb (spBot, fs, 3100.0, 6000.0);
         std::snprintf (buf, sizeof buf,
-            "(sparse 220/550/1210/2662 Hz: centroid %.0f Hz base, %.0f at T+1, %.0f at T-1 [%.2fx]; "
+            "(sparse 220/550/1210/2662 Hz: 3.1-6k %.1f dB at T+1, %.1f at T-1 [(T-1)-(T+1) %+.2f]; "
             "RMS %+.2f / %+.2f dB)",
-            cSpBase, cSpTop, cSpBot, cSpTop / std::max (cSpBot, 1.0e-9),
+            upSpTop, upSpBot, upSpBot - upSpTop,
             rmsDb (spTop, spFrom, spTo) - rmsDb (spBase, spFrom, spTo),
             rmsDb (spBot, spFrom, spTo) - rmsDb (spBase, spFrom, spTo));
         check (allFinite (spTop) && allFinite (spBot)
-                 && cSpTop / std::max (cSpBot, 1.0e-9) >= 1.04
+                 && upSpBot - upSpTop >= 6.0
                  && std::fabs (rmsDb (spTop, spFrom, spTo) - rmsDb (spBase, spFrom, spTo)) <= 1.0
                  && std::fabs (rmsDb (spBot, spFrom, spTo) - rmsDb (spBase, spFrom, spTo)) <= 1.0,
-               "blur tension on 4 sparse partials: measurable directional centroid shift, finite, "
-               "unity gain", buf);
+               "blur tension on 4 sparse partials: +1 collapses onto the sources, -1 widens the "
+               "cloud (energy above 3 kHz), finite and unity gain", buf);
     }
 
     // ---- pluck / per-harmonic decay --------------------------------------------
@@ -5634,10 +5632,10 @@ int main (int argc, char** argv)
                        "leaves no third-octave steps)", buf);
             }
             // ---- Blur Tension on dense real material --------------------------
-            // The user's complaint: tension was too faint to use as an artistic control.
-            // On the dense break the directional smear must move the power centroid by
-            // >= 1.4x (T+1 vs T-1), move the 16k-63 Hz octave difference by >= 6 dB, stay
-            // unity-gain (each render within 1 dB of the no-blur sample) and stay finite.
+            // With the symmetric convergence, tension changes the cloud's width without
+            // tilting it: -1 spreads it (more 16k energy), +1 collapses it onto the sources.
+            // On the dense break both ends must stay within 1.5 dB of the no-blur level and
+            // finite, and the 16k band must be higher at -1 than at +1.
             {
                 std::vector<Job> jobs17;
                 const float tens17[3] = { 0.0f, 1.0f, -1.0f };
@@ -5664,7 +5662,7 @@ int main (int argc, char** argv)
                 { return g_entries[jobs17[static_cast<size_t> (i)].slot].wet; };
 
                 const size_t m0 = static_cast<size_t> (seg.fs * 0.3);
-                double cen17[3], oct17[3], rms17[3];
+                double cen17[3], oct17[3], rms17[3], spread17[3];
                 OctaveSpectrum os17[3];
                 for (int i = 0; i < 3; ++i)
                 {
@@ -5672,14 +5670,28 @@ int main (int argc, char** argv)
                     os17[i] = octaveSpectrum (wet17 (i), m0, seg.l.size());
                     oct17[i] = os17[i].db[8] - os17[i].db[0];    // 16 kHz - 63 Hz
                     rms17[i] = rmsDb (wet17 (i), m0, seg.l.size());
+                    // Power-weighted standard deviation over the nine octave bands: a compact
+                    // measure of how far the diffusion has spread the spectrum.
+                    double p[9], wsum = 0.0, mean = 0.0;
+                    for (int b = 0; b < 9; ++b)
+                    {
+                        p[b] = std::pow (10.0, os17[i].db[b] * 0.1);
+                        wsum += p[b];
+                        mean += p[b] * static_cast<double> (b);
+                    }
+                    mean /= std::max (wsum, 1.0e-30);
+                    double var = 0.0;
+                    for (int b = 0; b < 9; ++b) var += p[b] * (b - mean) * (b - mean);
+                    spread17[i] = std::sqrt (var / std::max (wsum, 1.0e-30));
                 }
                 const double rmsNoBlur = rmsDb (g_entries[jobs7[0].slot].wet, m0, seg.l.size());
                 std::printf ("  blur tension (sample, Blur 50%% W2):\n");
-                std::printf ("  %-4s %10s %10s %10s %10s\n", "T", "centroid", "16k-63", "16k", "RMSdB");
+                std::printf ("  %-4s %10s %10s %10s %10s %10s\n", "T", "centroid", "16k-63", "16k",
+                             "RMSdB", "spread");
                 const char* tn[3] = { "0", "+1", "-1" };
                 for (int i = 0; i < 3; ++i)
-                    std::printf ("  %-4s %10.0f %+10.2f %10.1f %+10.2f\n", tn[i], cen17[i], oct17[i],
-                                 os17[i].db[8], rms17[i] - rmsNoBlur);
+                    std::printf ("  %-4s %10.0f %+10.2f %10.1f %+10.2f %10.3f\n", tn[i], cen17[i], oct17[i],
+                                 os17[i].db[8], rms17[i] - rmsNoBlur, spread17[i]);
 
                 std::snprintf (buf, sizeof buf,
                     "(levels vs no-blur: T0 %+.2f, T+1 %+.2f, T-1 %+.2f dB; centroid %.0f -> %.0f / %.0f)",
@@ -5692,21 +5704,16 @@ int main (int argc, char** argv)
                        "sample Blur 50% W2 stays within 1.5 dB of the no-blur level at T 0/+1/-1 "
                        "(the ghost cloud's interference can add up to ~1.1 dB)", buf);
 
-                std::snprintf (buf, sizeof buf, "(centroid T+1 %.0f Hz / T-1 %.0f Hz = %.2fx)",
-                               cen17[1], cen17[2], cen17[1] / std::max (cen17[2], 1.0e-9));
-                check (cen17[1] / std::max (cen17[2], 1.0e-9) >= 1.10,
-                       "sample Blur 50% W2 centroid ratio T+1 vs T-1 >= 1.10x", buf);
-
                 std::snprintf (buf, sizeof buf,
-                    "(16k-63 Hz octave difference T+1 %+.2f / T-1 %+.2f dB, T+1 minus T-1 %+.2f dB; "
-                    "16k band alone %+.2f dB)",
-                    oct17[1], oct17[2], oct17[1] - oct17[2], os17[1].db[8] - os17[2].db[8]);
-                check (oct17[1] - oct17[2] >= 1.0,
-                       "sample Blur 50% W2 16k-63 Hz octave difference T+1 vs T-1 >= 1 dB", buf);
+                    "(octave spread T0 %.3f, T+1 %.3f, T-1 %.3f oct; 16k band T-1 - T+1 %+.2f dB)",
+                    spread17[0], spread17[1], spread17[2], os17[2].db[8] - os17[1].db[8]);
+                check (os17[2].db[8] - os17[1].db[8] >= 0.3,
+                       "sample Blur 50% W2: -1 widens the cloud (more 16k energy) and +1 "
+                       "converges", buf);
 
                 // extremes: Blur 100 %, Width 8, T +/-1 on the dense sample must
                 // stay finite, keep the level within 1.5 dB and not run away. The source
-                // energy is preserved exactly by the row-normalised kernel; this checks the
+                // energy is preserved by the power normalisation; this checks the
                 // rendered (soft-limited) output too.
                 const double rmsXUp = rmsDb (wet17 (3), m0, seg.l.size());
                 const double rmsXdn = rmsDb (wet17 (4), m0, seg.l.size());
@@ -5739,7 +5746,7 @@ int main (int argc, char** argv)
                              100.0 * secsOff / segSecs, 100.0 * secsZero / segSecs, 100.0 * secsOn / segSecs,
                              100.0 * secsUp / segSecs, 100.0 * secsDn / segSecs);
                 std::snprintf (buf, sizeof buf, "(Blur 0 %% CPU %.2f%% vs off %.2f%% of one core; "
-                               "tension kernel %.2f/%.2f%%)",
+                               "tension T+1/-1 %.2f/%.2f%%)",
                                100.0 * secsZero / segSecs, 100.0 * secsOff / segSecs,
                                100.0 * secsUp / segSecs, 100.0 * secsDn / segSecs);
                 check (secsZero <= secsOff * 1.10 + 0.02,
@@ -6083,6 +6090,27 @@ int main (int argc, char** argv)
             }
             return w > 0.0 ? s / w : 0.0;
         };
+        // Power-weighted standard deviation of log2(f): the cloud's spread in octaves.
+        auto viewSpread = [] (const ss::SpectrumView& v)
+        {
+            double w = 0.0, s = 0.0;
+            for (const auto& pi : v.channels[0].partials)
+            {
+                const double p = (double) pi.amp * pi.amp;
+                w += p;
+                s += p * std::log2 (std::max (1.0, (double) pi.renderFreq));
+            }
+            if (! (w > 0.0)) return 0.0;
+            const double mu = s / w;
+            double var = 0.0;
+            for (const auto& pi : v.channels[0].partials)
+            {
+                const double p = (double) pi.amp * pi.amp;
+                const double d = std::log2 (std::max (1.0, (double) pi.renderFreq)) - mu;
+                var += p * d * d;
+            }
+            return std::sqrt (var / w);
+        };
         auto sideMid = [] (const Audio& a)
         {
             double m = 0.0, s = 0.0;
@@ -6130,6 +6158,143 @@ int main (int argc, char** argv)
                            100.0 * (c1 / std::max (c0, 1.0e-9) - 1.0));
             check (std::fabs (c1 / std::max (c0, 1.0e-9) - 1.0) <= 0.02,
                    "the ghost cloud leaves the power centroid within 2 %", b52);
+        }
+
+        // ---- (a2) width: even 2..8, the linear energy ramp, power, convergence --------
+        {
+            const Audio tone440 = makeSig (fs, 1.5, [&] (size_t i, float& l, float& r)
+            {
+                l = r = 0.35f * static_cast<float> (std::sin (2 * kPi * 440.0
+                                                              * static_cast<double> (i) / fs));
+            });
+            Settings off; Audio wOff; ss::SpectrumView vOff;
+            renderBlur (tone440, off, wOff, &vOff);
+            const double p0 = viewPower (vOff);
+            char b[420];
+
+            // The widths are the four even stops; an odd stored value rounds up to the next
+            // even width (the plugin parameter only exposes 2/4/6/8).
+            bool countsOk = true;
+            for (int W : { 2, 4, 6, 8 })
+            {
+                Settings s; s.blurAmount = 1.0f; s.blurWidth = W;
+                Audio w; ss::SpectrumView v;
+                renderBlur (tone440, s, w, &v);
+                int nMeas = 0, nGhost = 0;
+                for (const auto& pi : v.channels[0].partials) (pi.ghost ? nGhost : nMeas)++;
+                std::printf ("  width %d: %d measured + %d ghosts\n", W, nMeas, nGhost);
+                countsOk = countsOk && nMeas == 1 && nGhost == W;
+            }
+            for (int W : { 3, 5, 7 })
+            {
+                Settings s; s.blurAmount = 1.0f; s.blurWidth = W;
+                Audio w; ss::SpectrumView v;
+                renderBlur (tone440, s, w, &v);
+                int nGhost = 0;
+                for (const auto& pi : v.channels[0].partials) nGhost += pi.ghost ? 1 : 0;
+                std::printf ("  width %d (odd) rounds to %d: %d ghosts\n", W, W + 1, nGhost);
+                countsOk = countsOk && nGhost == W + 1;
+            }
+            check (countsOk,
+                   "blur width is even-only 2/4/6/8: each emits exactly W ghosts per source "
+                   "(an odd stored value rounds up)", "(one 440 Hz source, bank 512)");
+
+            // Linear energy ramp: pair m carries e_m = (N-m+1)/(N+1) of the source's energy,
+            // up and down with the same amplitude weight.
+            bool energyOk = true;
+            std::printf ("  blur energy ramp (440 Hz, amount 100 %%, tension 0, bank 512):\n");
+            for (int W : { 2, 4, 6, 8 })
+            {
+                Settings s; s.blurAmount = 1.0f; s.blurWidth = W;
+                Audio w; ss::SpectrumView v;
+                renderBlur (tone440, s, w, &v);
+                const int N = W / 2;
+                double up[5] = { 0, 0, 0, 0, 0 }, dn[5] = { 0, 0, 0, 0, 0 };
+                double srcAmp = 0.0;
+                for (const auto& pi : v.channels[0].partials)
+                    if (! pi.ghost) srcAmp = pi.amp;
+                for (const auto& pi : v.channels[0].partials)
+                {
+                    if (! pi.ghost) continue;
+                    const double sd = std::log2 (static_cast<double> (pi.renderFreq) / 440.0);
+                    const int m = static_cast<int> (std::lround (std::fabs (sd) * 6.0));
+                    if (m < 1 || m > N || ! (srcAmp > 0.0)) continue;
+                    const double e = (pi.amp / srcAmp) * (pi.amp / srcAmp);
+                    (sd > 0.0 ? up[m] : dn[m]) = e;
+                }
+                std::printf ("    W=%d energy:", W);
+                for (int m = 1; m <= N; ++m)
+                {
+                    const double want = static_cast<double> (N - m + 1) / (N + 1);
+                    std::printf (" %d up %.4f / dn %.4f (want %.4f)", m, up[m], dn[m], want);
+                    energyOk = energyOk && std::fabs (up[m] - want) <= 1.0e-3
+                                        && std::fabs (dn[m] - want) <= 1.0e-3
+                                        && std::fabs (up[m] - dn[m]) <= 1.0e-5;
+                }
+                std::printf ("\n");
+            }
+            check (energyOk,
+                   "the blur ghosts follow the linear energy ramp and the up/down pair is "
+                   "symmetric (1e-3)", "(energy relative to the source; amp^2 from the tap)");
+
+            // Power: source^2 + ghosts^2 equals the unblurred source power at every width and
+            // amount.
+            bool powerOk = true;
+            double worstPower = 0.0;
+            for (int W : { 2, 4, 6, 8 })
+                for (float amt : { 0.25f, 0.5f, 1.0f })
+                {
+                    Settings s; s.blurAmount = amt; s.blurWidth = W;
+                    Audio w; ss::SpectrumView v;
+                    renderBlur (tone440, s, w, &v);
+                    const double dev = viewPower (v) / std::max (p0, 1.0e-30) - 1.0;
+                    worstPower = std::max (worstPower, std::fabs (dev));
+                    powerOk = powerOk && std::fabs (dev) <= 1.0e-3;
+                }
+            std::snprintf (b, sizeof b, "(worst |power deviation| %.2e over widths 2/4/6/8 x "
+                           "amount 0.25/0.5/1.0)", worstPower);
+            check (powerOk,
+                   "source + cloud keep the source's power at every width and amount (1e-3)", b);
+
+            // Tension is a symmetric convergence: the same step on both sides.
+            const float tens[6] = { 0.0f, 0.25f, 0.5f, 0.75f, 1.0f, -1.0f };
+            double maxDist[6] = { 0, 0, 0, 0, 0, 0 };
+            std::printf ("  blur tension (W8, 440 Hz, amount 100 %%):");
+            for (int i = 0; i < 6; ++i)
+            {
+                Settings s; s.blurAmount = 1.0f; s.blurWidth = 8; s.blurTension = tens[i];
+                Audio w; ss::SpectrumView v;
+                renderBlur (tone440, s, w, &v);
+                double f0 = 0.0;
+                for (const auto& pi : v.channels[0].partials)
+                    if (! pi.ghost) f0 = pi.renderFreq;
+                double dmax = 0.0;
+                for (const auto& pi : v.channels[0].partials)
+                    if (pi.ghost && f0 > 0.0)
+                        dmax = std::max (dmax, std::fabs (12.0 * std::log2 (
+                                                       static_cast<double> (pi.renderFreq) / f0)));
+                maxDist[i] = dmax;
+                std::printf (" T%+.2f %.4f st", tens[i], dmax);
+            }
+            std::printf ("\n");
+            bool monotone = true;
+            for (int i = 0; i <= 4; ++i) monotone = monotone && maxDist[i] <= maxDist[0] + 1.0e-6;
+            std::snprintf (b, sizeof b,
+                           "(max ghost distance: T0 %.4f st, T+0.25 %.4f, T+0.5 %.4f, T+0.75 %.4f, "
+                           "T+1 %.4f, T-1 %.4f st)",
+                           maxDist[0], maxDist[1], maxDist[2], maxDist[3], maxDist[4], maxDist[5]);
+            check (maxDist[4] <= 1.0e-4,
+                   "blur tension +100 % puts every ghost on the source frequency (1e-4 st)", b);
+            check (std::fabs (maxDist[2] - 0.5 * maxDist[0]) <= 1.0e-3,
+                   "blur tension +50 % halves the maximum ghost distance", b);
+            check (std::fabs (maxDist[5] - 2.0 * maxDist[0]) <= 1.0e-3,
+                   "blur tension -100 % doubles the maximum ghost distance", b);
+            check (monotone,
+                   "for every tension >= 0 the maximum ghost distance never exceeds the "
+                   "tension-0 distance (no ghost is pushed farther out)", b);
+            check (maxDist[0] > 1.0,
+                   "blur tension 0 % keeps the previous cloud character (a real spectral "
+                   "spread)", b);
         }
 
         // ---- (b) dense amen: bank cap, total level, stereo image, CPU -------------------
@@ -6188,6 +6353,29 @@ int main (int argc, char** argv)
                        "the diffusion stays within 2.5x of the blur-0 CPU at a full bank", b52);
                 std::printf ("bank (channel 0): %d measured + %d ghosts = %d live / 512 "
                              "slots (worst channel %d)\n", meas, ghost, meas + ghost, worst);
+
+                // Tension +100 % collapses every ghost onto its source: the wet should be
+                // the unblurred source, not a separate texture. Tension 0 keeps the cloud
+                // (the existing side/mid delta above), so the spread is the audible difference.
+                Settings collapsed = on; collapsed.blurWidth = 2; collapsed.blurTension = 1.0f;
+                Audio wCol; ss::SpectrumView vCol;
+                renderBlur (seg, collapsed, wCol, &vCol);
+                const double smCol = sideMid (wCol);
+                const OctaveSpectrum osDry = octaveSpectrum (wOff, 0, n1);
+                const OctaveSpectrum osCol = octaveSpectrum (wCol, 0, n1);
+                double worstBand = 0.0;
+                for (int bnd = 0; bnd < 9; ++bnd)
+                    worstBand = std::max (worstBand, std::fabs (osCol.db[bnd] - osDry.db[bnd]));
+                const double sp0 = viewSpread (vOff), spT0 = viewSpread (vOn), spT1 = viewSpread (vCol);
+                std::snprintf (b52, sizeof b52,
+                               "(amen tension: side/mid T0 %.2f / T+1 %.2f dB (dry %.2f); worst "
+                               "octave band vs dry at T+1 %.2f dB; view spread dry %.4f, T0 %.4f, "
+                               "T+1 %.4f oct)", smOn, smCol, smOff, worstBand, sp0, spT0, spT1);
+                check (allFinite (wCol) && std::fabs (smCol - smOff) <= 0.5
+                         && worstBand <= 0.5 && std::fabs (spT1 - sp0) <= 0.02,
+                       "blur tension +100 % is the source: the wet's stereo side/mid and octave "
+                       "spectrum are within 0.5 dB of the unblurred source and add no spread", b52);
+
                 // The non-unit-speed path is the two-pass path: the ghosts are staged
                 // and the measured-image lock (lockStereoImage) covers them. Check it stays
                 // finite and does not collapse/explode the image.
