@@ -157,6 +157,10 @@ amplitude <  gate_low  -> target = weak
 otherwise              -> target = 0   (middle zone; only at cutoff >~ 0.95)
 ```
 
+At `balance == 1` (the default) `strong = 1` and `weak = 0`: the strong side passes at unity
+and the weak side is fully cut, so with `cutoff > 0` the gate is a hard spectral cutoff.
+Lower balances fade the strong side down and the weak side up; `balance == 0.5` reduces both.
+
 `cutoff == 0` skips the law and leaves every gain at 1. The target is applied in step 8 as a
 one-pole-smoothed per-slot gain (`kGateSmearSeconds = 0.08 s`), so a tracked partial crossing
 the cut-off fades with a tail instead of stepping in one hop. The gate never modifies
@@ -339,7 +343,7 @@ control's default is an exact no-op.
 | `refractor` | 0.0 | seeded per-slot detune in `updateRotors` (8) |
 | `release` | 0.0 | amplitude ramp in `updateRotors` (8); displayed as `release^2 * 10 s` |
 | `pluckAmount` / `pluckCurve` | 0 / Plucked | release time constant scaled by partial rank (8) |
-| `cutoff` / `balance` | 0 / 0.5 | target in `applySpectralGate` (5), applied in `updateRotors` (8), residual gated per bin (9) |
+| `cutoff` / `balance` | 0 / 1.0 | target in `applySpectralGate` (5), applied in `updateRotors` (8), residual gated per bin (9) |
 | `spectralTilt` | 0.0 | `refinePeaks` (4) |
 | `phaseDecorrelation` | 0.0 | `updateRotors` (8) |
 | `combSweep` / `combNotches` / `combRate` | 0 / 2 / 0 Hz | amplitude comb in `updateRotors` (8); phase advanced in `renderSample` |

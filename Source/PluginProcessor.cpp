@@ -318,6 +318,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout SpectralStretchAudioProcesso
     // The gate law (applied as a smeared per-partial gain, never as a peak removal):
     //   amplitude >= cutoff^10 -> * balance^3 ; amplitude < 0.6*cutoff -> * (1-balance)^4 ;
     //   the narrow zone in between -> 0 (only reachable near cutoff 1).
+    // Balance 100 % (the default) is a hard spectral cutoff: strong * 1, weak * 0.
     {
         juce::NormalisableRange<float> cutoffRange (0.0f, 1.0f, 0.0f, 2.0f, true);   // skew 2
         params.push_back (std::make_unique<juce::AudioParameterFloat> (
@@ -328,7 +329,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout SpectralStretchAudioProcesso
     }
     params.push_back (std::make_unique<juce::AudioParameterFloat> (
         juce::ParameterID { "balance", 1 }, "Weak/Strong Balance",
-        juce::NormalisableRange<float> (0.0f, 1.0f, 0.0f), 0.5f,
+        juce::NormalisableRange<float> (0.0f, 1.0f, 0.0f), 1.0f,
         juce::AudioParameterFloatAttributes().withLabel ("%")
             .withStringFromValueFunction ([] (float v, int) { return percentText (v * 100.0f); })));
 
@@ -426,7 +427,7 @@ juce::String SpectralStretchAudioProcessor::getParameterTooltip (const juce::Str
     if (parameterID == "blurWidth")              return "Blur width in harmonics (integer).";
     if (parameterID == "blurTension")            return "Blur direction: negative darker/down, positive brighter/up (%).";
     if (parameterID == "cutoff")                 return "Spectral gate cutoff; Off at 0, otherwise dB.";
-    if (parameterID == "balance")                return "Weak/strong balance of the spectral gate (%).";
+    if (parameterID == "balance")                return "Weak/strong balance of the spectral gate (%); 100 % passes the strong side at unity and fully cuts the weak side (hard cutoff).";
     if (parameterID == "spectralTilt")           return "Spectral tilt in dB per octave.";
     if (parameterID == "sineLimiterThreshold")   return "Sine limiter depth in dB; 0 dB = off, deeper flattens partials within a band.";
     if (parameterID == "bankSize")               return "Number of sine partials (bank size).";

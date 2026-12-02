@@ -231,8 +231,8 @@ int main (int argc, char** argv)
                "old floor/loudness gate parameters removed");
         check (cut != nullptr && std::fabs (cut->get() - 0.0f) < 1.0e-6f,
                "cutoff present, default 0 (off / exact no-op)");
-        check (bal != nullptr && std::fabs (bal->get() - 0.5f) < 1.0e-6f,
-               "balance present, default 0.5");
+        check (bal != nullptr && std::fabs (bal->get() - 1.0f) < 1.0e-6f,
+               "balance present, default 1.0 (100 %, hard cut)");
         // spectral comb contract: Sweep 0 % default (off / exact no-op), Notches 1..16
         // default 2, Rate 0..10 Hz default 0 (static; inert while Sweep is 0).
         auto* cmpSweep   = dynamic_cast<juce::AudioParameterFloat*> (findParam ("combSweep"));

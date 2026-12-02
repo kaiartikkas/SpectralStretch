@@ -252,12 +252,13 @@ shimmering cloud without adding reverb.
 | Control | What it does | Range | Default |
 |---|---|---|---|
 | **Cutoff** | Threshold for the spectral gate: partials below it are pulled down, with a short fade instead of a hard chop. The engine restores the overall level, so you hear the balance change rather than a volume drop. **Off** by default. | Off ... 0 dB | Off |
-| **Balance** | Which side of the gate is reduced: turn it up to gate the quiet partials, down to gate the loud ones; 50 % treats both. | 0 ... 100 % | 50 % |
+| **Balance** | Which side of the gate is reduced: turn it up to gate the quiet partials, down to gate the loud ones. At 100 % (the default) the strong side passes at unity and the weak side is fully cut — a hard spectral cutoff; lower values crossfade both sides. | 0 ... 100 % | 100 % |
 | **Tilt** | A broad spectral slope around 1 kHz: positive brightens the top, negative darkens it. | about -12 ... +12 dB/oct | 0 dB/oct |
 | **Limiter** | Sine limiter: caps every partial to the same amplitude (a flat per-partial ceiling, more so as the setting gets deeper) and restores the total level with one global makeup. At deep settings the spectrum is genuinely flat — no third-octave bands. **Off** at 0 dB. | -96 ... 0 dB | 0 dB (Off) |
 
-*Try it:* Cutoff around -40 dB with Balance 50 % pulls down quiet ringing after a hit; a low
-Limiter (-10 dB) gives a dense, saturated spectral tone that still holds its pitch.
+*Try it:* Cutoff around -40 dB with Balance at the default 100 % cuts the quiet ringing
+after a hit while the strong partials pass untouched; a low Limiter (-10 dB) gives a dense,
+saturated spectral tone that still holds its pitch.
 
 ### ENGINE
 

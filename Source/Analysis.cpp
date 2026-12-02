@@ -317,6 +317,7 @@ void SpectralEngine::buildMeasuredResidual (Channel& ch, int np, double center, 
     // OLA (hop = N/32 over an nsN frame) already averages the per-bin decision over the
     // window, so the layer is smeared by construction. Applied AFTER the step-12 transform /
     // energy match (which would otherwise undo it); cutoff == 0 skips it (exact no-op).
+    // The same law is used, so balance 1.0 (the default) fully cuts the weak bins (hard cut).
     if (p.cutoff > 0.0f)
     {
         const float c = std::clamp (p.cutoff, 0.0f, 1.0f);

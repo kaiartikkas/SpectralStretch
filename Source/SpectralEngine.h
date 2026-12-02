@@ -207,10 +207,13 @@ struct Params
     //     amplitude >= gate_high -> * balance^3      (strong side)
     //     amplitude <  gate_low  -> * (1-balance)^4  (weak side)
     //     otherwise              -> * 0              (middle zone; only reachable near cutoff 1)
+    // At balance 1.0 (the default) the strong side passes at unity and the weak side is
+    // multiplied by (1-1)^4 = 0, so cutoff > 0 is a hard spectral cutoff; lower balance
+    // values fade the strong side down and the weak side up (the crossfade).
     // It is applied as a SMEARED gain (one-pole over kGateSmearSeconds), never as a peak
     // removal, so gated content fades over ~the analysis window instead of dying in one hop.
     float cutoff = 0.0f;       // 0..1 linear amplitude, 0 = off; displayed in dB
-    float balance = 0.5f;      // 0..1 weak/strong crossfade (inert while cutoff == 0)
+    float balance = 1.0f;      // 0..1 weak/strong crossfade; 1 = hard cut (inert while cutoff == 0)
     float spectralTilt = 0.0f;
     float phaseDecorrelation = 0.0f;
     float sineLimiterThreshold = 1.0f;

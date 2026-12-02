@@ -544,7 +544,11 @@ int main (int argc, char* argv[])
     setValue ("spectralTilt", 0.0f);
 
     checkText ("mix", "100 %");
-    checkText ("balance", "50 %");
+    checkText ("balance", "100 %");
+    auto* balanceParam = dynamic_cast<juce::RangedAudioParameter*> (proc.apvts.getParameter ("balance"));
+    check (balanceParam != nullptr
+             && std::abs (balanceParam->getDefaultValue() - 1.0f) < 1.0e-6f,
+           "units: 'balance' parameter defaults to 100 % (normalized 1.0)");
     checkText ("cloneAmount", "0 %");
     checkText ("gain", "0.0 dB");
     checkText ("combRate", "0.00 Hz");

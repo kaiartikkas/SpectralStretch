@@ -381,6 +381,9 @@ void SpectralEngine::refinePeaks (const float* P, const float* R, const float* I
 //     amplitude >= gate_high -> gain = strong_scale
 //     amplitude <  gate_low  -> gain = weak_scale
 //     otherwise              -> gain = 0            (middle zone: only reachable near cutoff 1)
+// At balance 1.0 (the default) strong_scale = 1 and weak_scale = 0: the strong side passes
+// at unity and the weak side is fully cut, so cutoff > 0 is a hard spectral cutoff. Lower
+// balances fade the strong side down and the weak side up (the crossfade).
 // cutoff == 0 is the exact-no-op path: nothing is evaluated and every gain stays 1 (the raw
 // formula would give gate_high = 0 and still multiply everything by balance^3).
 //

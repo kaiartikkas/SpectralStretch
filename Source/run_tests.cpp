@@ -161,7 +161,7 @@ namespace
     {
         int   bank = 512, fftSize = 2048;
         float residual = 0.0f, speed = 1.0f, pitch = 0.0f, formant = 0.0f, refractor = 0.0f;
-        float release = 0.0f, cutoff = 0.0f, balance = 0.5f, spectralTilt = 0.0f;
+        float release = 0.0f, cutoff = 0.0f, balance = 1.0f, spectralTilt = 0.0f;
         float pluckAmount = 0.0f;                              // 0 = off
         int   pluckCurve = 0;                                  // 0 = Plucked, 1 = Bloom
         float phaseDecorrelation = 0.0f, sineLimiter = 1.0f;   // linear amplitude, 1.0 = off
@@ -1937,10 +1937,12 @@ int main (int argc, char** argv)
     // spectral gate: law, middle zone, no-op, residual, smear, extreme settings.
     { Settings s; s.cutoff = 0.7f; s.balance = 0.6f; addJob (two, s); }        // law A
     { Settings s; s.cutoff = 0.7f; s.balance = 0.4f; addJob (two, s); }        // law B
+    { Settings s; s.cutoff = 0.7f; s.balance = 1.0f; addJob (two, s); }        // hard cut (new default)
     addJob (midGate, Settings ());                                             // middle-zone reference
     { Settings s; s.cutoff = 1.0f; s.balance = 0.5f; addJob (midGate, s); }    // middle zone + weak side
     { Settings s; s.cutoff = 0.0f; s.balance = 0.0f; addJob (two, s); }        // balance inert (off)
     { Settings s; s.cutoff = 0.0f; s.balance = 1.0f; addJob (two, s); }        // balance inert (off)
+    { Settings s; s.cutoff = 0.0f; s.balance = 0.5f; addJob (two, s); }        // old default (off) no-op A/B
     { Settings s; s.residual = 0.5f; addJob (two, s); }                        // residual reference
     { Settings s; s.cutoff = 0.7f; s.balance = 0.6f; s.residual = 0.5f; addJob (two, s); }
     { Settings s0; s0.release = 0.0f; addJob (stepDown, s0); }                  // release reference
@@ -2201,6 +2203,12 @@ int main (int argc, char** argv)
     const double dWeak05    = 4.0 * 20.0 * std::log10 (0.5);              // -24.08 dB
 
     // ---- gate law ------------------------------------------------------------
+    { // engine defaults: the gate is off, and Balance sits at the hard-cut end
+        const ss::Params pd;
+        std::snprintf (buf, sizeof buf, "(engine defaults: cutoff %.2f, balance %.2f)", pd.cutoff, pd.balance);
+        check (std::fabs (pd.cutoff) < 1.0e-6f && std::fabs (pd.balance - 1.0f) < 1.0e-6f,
+               "spectral gate engine defaults: cutoff 0 (off) / balance 1.0 (100 %)", buf);
+    }
     { // cutoff 0.7, balance 0.6: 440 Hz strong -> -13.31 dB, 3 kHz weak -> -31.83 dB
         Audio& w = res ().wet;
         const double a = tone (w, 440.0), b = tone (w, 3000.0);
@@ -2225,6 +2233,17 @@ int main (int argc, char** argv)
                  && dB > dA,
                "spectral gate balance 0.4: weak side louder than strong side (crossfade works)", buf);
     }
+    { // balance 1.0 is a hard cut: strong = 1^3 = 0 dB (unity), weak = (1-1)^4 = 0 (fully cut)
+        Audio& w = res ().wet;
+        const double a = tone (w, 440.0), b = tone (w, 3000.0);
+        const double dA = a - base440, dB = b - base3k;
+        double snrX, levX; compare (two, w, snrX, levX, skipSet);
+        std::snprintf (buf, sizeof buf,
+            "(balance 1.0 hard cut: strong %+.2f dB [unity 0.00], weak %.1f dB [full cut], level %+.2f dB)",
+            dA, dB, levX);
+        check (allFinite (w) && std::fabs (dA) < 1.0 && dB < -40.0,
+               "spectral gate balance 1.0: strong passes at unity, weak fully cut (hard spectral cutoff)", buf);
+    }
     { // middle zone at cutoff 1 (gate_high = 1 > gate_low = 0.6): 0.8 -> muted, 0.4 -> weak
         Audio& wRef = res ().wet;
         const double aRef = tone (wRef, 440.0), bRef = tone (wRef, 3000.0);
@@ -2236,16 +2255,20 @@ int main (int argc, char** argv)
         check (allFinite (w) && (a - aRef) < -50.0 && std::fabs ((b - bRef) - dWeak05) < 2.0,
                "spectral gate cutoff 1.0: the middle zone [0.6, 1) is muted, weak side scaled by (1-balance)^4", buf);
     }
-    { // cutoff 0 is an exact no-op and balance is inert while the gate is off
-        Audio& w0 = res ().wet;
-        Audio& w1 = res ().wet;
-        double m0, r0, m1, r1;
+    { // cutoff 0 is an exact no-op and balance is inert while the gate is off. The third job
+      // is the old 50 % default at cutoff 0, so the new default render must be bit-identical.
+        Audio& w0   = res ().wet;
+        Audio& w1   = res ().wet;
+        Audio& wOld = res ().wet;
+        double m0, r0, m1, r1, mOld, rOld;
         diffStats (w0, base, m0, r0);
         diffStats (w1, base, m1, r1);
-        std::snprintf (buf, sizeof buf, "(cutoff 0: balance 0 vs default max|diff| %.3g; balance 1 vs default max|diff| %.3g)",
-                       m0, m1);
-        check (bitIdentical (m0) && bitIdentical (m1),
-               "spectral gate cutoff 0: exact no-op and balance inert (bit-identical to the default render)", buf);
+        diffStats (wOld, base, mOld, rOld);
+        std::snprintf (buf, sizeof buf,
+                       "(cutoff 0: balance 0 vs default max|diff| %.3g; balance 1 %.3g; old 50%% default %.3g)",
+                       m0, m1, mOld);
+        check (bitIdentical (m0) && bitIdentical (m1) && bitIdentical (mOld),
+               "spectral gate cutoff 0: exact no-op and balance inert (old 50 % default render is bit-identical)", buf);
     }
     { // with the residual layer at 50% the gate still gates: the layer is gated per bin too
         Audio& wRef = res ().wet;

@@ -38,7 +38,7 @@ namespace UiHelpText
         { "blurWidth",               "How many neighbouring harmonics take part in the blur." },
         { "blurTension",             "Tilts the blur: negative leans darker and down, positive leans brighter and up." },
         { "cutoff",                  "A spectral gate that pulls down quiet partials below the threshold; Off lets everything through." },
-        { "balance",                 "Which side of the gate is reduced: up gates the quiet partials, down gates the loud ones, 50 % treats both." },
+        { "balance",                 "Which side of the gate is reduced: up gates the quiet partials, down gates the loud ones; 100 % (the default) passes the strong side at unity and cuts the weak side (hard cutoff)." },
         { "spectralTilt",            "A broad tone control: positive brightens the top, negative darkens it, around 1 kHz." },
         { "sineLimiterThreshold",    "Caps every partial to the same level and restores the total, for a dense, flat, saturated tone. 0 dB is off." },
         { "bankSize",                "How many sine partials the engine tracks. More is more detailed; fewer is cheaper and softer." },
