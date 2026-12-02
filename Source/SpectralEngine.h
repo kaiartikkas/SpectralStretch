@@ -538,6 +538,22 @@ public:
         applied = imageLockApplied;
         skipped = imageLockSkipped;
     }
+    // Matched pairs whose q one-pole was updated while the amplitude gate skipped their
+    // phase write (test-only). A warm count > 0 proves the state stays current through a skip.
+    uint64_t getImageLockQWarmSkippedForTest() const noexcept { return imageLockQWarmSkipped; }
+    // The largest single-hop image phase step applied by step 8b, with the state that
+    // produced it (test-only; enabled with setImageLockTraceForTest). `qErrRad` is the
+    // measured relative phase minus the rotor's current relative phase, `hopsSinceWrite`
+    // the hops since this R slot last got a phase write, `refChanged` whether the matched L
+    // slot differed from the last written one.
+    struct ImageLockTraceEvent
+    {
+        double stepRad = 0.0, rawStepRad = 0.0, qErrRad = 0.0, time = 0.0;
+        float freq = 0.0f, amp = 0.0f;
+        int hopsSinceWrite = -1, refChanged = 0;
+    };
+    void getImageLockWorstEventForTest (ImageLockTraceEvent& out) const noexcept { out = imageLockWorst; }
+    void setImageLockTraceForTest (bool on) noexcept { diagImageLockTrace = on; }
     // Distribution of the matched pairs' weaker/stronger measured amplitude, 10 equal
     // buckets over (0,1]. Test-only.
     void getImageLockRatioHistogramForTest (uint64_t* out10) const noexcept
@@ -762,6 +778,10 @@ private:
         // smoothed measured relative phasor (L->R) and a valid flag (reset on a birth).
         std::vector<float> imgCr, imgCi;
         std::vector<uint8_t> imgOk;
+        // Step-8b trace state (test-only, read only while diagImageLockTrace is on):
+        // hops since this R slot last received a phase write, and the L slot it was
+        // written from (a change of partner explains a large first-write step).
+        std::vector<int> imgSinceWrite, imgRefSlot;
         // Per-channel one-pole-smoothed pitch-lock factor lockP (see updateRotors).
         // The first hop that applies a lock seeds it from that hop's target, so a constant
         // pitch setting reproduces the original render exactly.
@@ -929,7 +949,10 @@ private:
     uint64_t dyingReclaims = 0;
     // Step-8b shared-pair gate counters (test-only, no audio effect).
     uint64_t imageLockApplied = 0, imageLockSkipped = 0;
+    uint64_t imageLockQWarmSkipped = 0;
     uint64_t imageLockRatioHist[10] = {};
+    bool diagImageLockTrace = false;
+    ImageLockTraceEvent imageLockWorst;
 
     int seed = 42;
     int bankSize = kMaxPartials;

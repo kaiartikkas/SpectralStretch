@@ -243,6 +243,8 @@ void SpectralEngine::allocate (int fftSize)
         ch->imgCr.assign (kMaxPartials, 1.0f);
         ch->imgCi.assign (kMaxPartials, 0.0f);
         ch->imgOk.assign (kMaxPartials, 0);
+        ch->imgSinceWrite.assign (kMaxPartials, 0);
+        ch->imgRefSlot.assign (kMaxPartials, -1);
         ch->noise.init (ringSize);
         // Phase-decorrelation stream: seeded from the engine seed AND the channel index so it is
         // deterministic per seed (same seed -> same jitter) yet independent per channel (L != R).
@@ -359,6 +361,8 @@ void SpectralEngine::resetSynth()
 {
     dyingReclaims = 0;
     imageLockApplied = imageLockSkipped = 0;
+    imageLockQWarmSkipped = 0;
+    imageLockWorst = ImageLockTraceEvent();
     for (auto& h : imageLockRatioHist) h = 0;
     for (int c = 0; c < nCh; ++c)
     {
@@ -398,6 +402,8 @@ void SpectralEngine::resetSynth()
         std::fill (ch.envBelow.begin(), ch.envBelow.end(), 0);
         std::fill (ch.gateGain.begin(), ch.gateGain.end(), 1.0f);
         std::fill (ch.imgOk.begin(), ch.imgOk.end(), static_cast<uint8_t> (0));
+        std::fill (ch.imgSinceWrite.begin(), ch.imgSinceWrite.end(), 0);
+        std::fill (ch.imgRefSlot.begin(), ch.imgRefSlot.end(), -1);
         // the sub-cut tracker restarts with the synthesis state
         ch.lowValid = false;
         ch.lowTick = 0;

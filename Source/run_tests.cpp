@@ -1412,8 +1412,9 @@ namespace
         Audio wet;
         ChannelHopStats track[2];
         int hopSize = 0, latency = 0;
-        uint64_t imageLockApplied = 0, imageLockSkipped = 0;
+        uint64_t imageLockApplied = 0, imageLockSkipped = 0, imageLockQWarmSkipped = 0;
         uint64_t imageLockRatioHist[10] = {};
+        ss::SpectralEngine::ImageLockTraceEvent imageLockWorst;
         double secs = 0.0;
     };
 
@@ -1427,6 +1428,7 @@ namespace
         e.setDiagClickSwitchesForTest (v.noImage, v.noCouple, v.noFix, v.noLowBand,
                                        v.forceLock, v.nearCutBins);
         e.setHopTapForTest (true);
+        e.setImageLockTraceForTest (true);
 
         ss::Params p;
         p.speed = v.speed;   // all other controls stay at their defaults
@@ -1469,6 +1471,8 @@ namespace
         }
         out.secs = std::chrono::duration<double> (std::chrono::steady_clock::now() - t0).count();
         e.getImageLockPairCountsForTest (out.imageLockApplied, out.imageLockSkipped);
+        out.imageLockQWarmSkipped = e.getImageLockQWarmSkippedForTest();
+        e.getImageLockWorstEventForTest (out.imageLockWorst);
         e.getImageLockRatioHistogramForTest (out.imageLockRatioHist);
         return out;
     }
@@ -1550,13 +1554,21 @@ namespace
                          r.track[0].deaths, r.track[1].deaths);
             if (r.imageLockApplied + r.imageLockSkipped > 0)
             {
-                std::printf ("           image pairs: applied %llu, skipped %llu; weak/strong "
+                std::printf ("           image pairs: applied %llu, skipped %llu (q kept warm %llu); weak/strong "
                              "amplitude hist (0.0..1.0):",
                              static_cast<unsigned long long> (r.imageLockApplied),
-                             static_cast<unsigned long long> (r.imageLockSkipped));
+                             static_cast<unsigned long long> (r.imageLockSkipped),
+                             static_cast<unsigned long long> (r.imageLockQWarmSkipped));
                 for (int k = 0; k < 10; ++k)
                     std::printf (" %llu", static_cast<unsigned long long> (r.imageLockRatioHist[k]));
                 std::printf ("\n");
+                if (r.imageLockWorst.hopsSinceWrite >= 0)
+                    std::printf ("           worst phase write: %.3f s, %.1f Hz amp %.3f, step %+.3f rad "
+                                 "(raw %+.3f), q err %+.3f rad, %d hop(s) since write, ref slot changed %d\n",
+                                 r.imageLockWorst.time, double (r.imageLockWorst.freq),
+                                 double (r.imageLockWorst.amp), r.imageLockWorst.stepRad,
+                                 r.imageLockWorst.rawStepRad, r.imageLockWorst.qErrRad,
+                                 r.imageLockWorst.hopsSinceWrite, r.imageLockWorst.refChanged);
             }
 
             for (int c = 0; c < 2; ++c)
@@ -2683,22 +2695,31 @@ int main (int argc, char** argv)
                     const DiagClicks bRhi = diagHopClicks (b.wet.r, in.fs, b.hopSize, b.latency, 2000.0, 10000.0);
                     const DiagClicks nRlo = diagHopClicks (n.wet.r, in.fs, n.hopSize, n.latency, 20.0, 250.0);
                     const DiagClicks nRhi = diagHopClicks (n.wet.r, in.fs, n.hopSize, n.latency, 2000.0, 10000.0);
-                    char d[360];
+                    char d[520];
                     std::snprintf (d, sizeof d,
                         "(excerpt 0.8x: L low %d/high %d | gate R low %d/high %d (%.1fx/%.1fx) | "
-                        "lock off R low %d/high %d | pairs applied %llu skipped %llu)",
+                        "lock off R low %d/high %d | pairs applied %llu skipped %llu, q warm %llu | "
+                        "worst write %.3fs %.0f Hz amp %.3f step %+.2f rad (raw %+.2f, qerr %+.2f, "
+                        "ref changed %d, %d since write))",
                         bLlo.events, bLhi.events, bRlo.events, bRhi.events,
                         bRlo.maxRatio, bRhi.maxRatio, nRlo.events, nRhi.events,
                         static_cast<unsigned long long> (b.imageLockApplied),
-                        static_cast<unsigned long long> (b.imageLockSkipped));
+                        static_cast<unsigned long long> (b.imageLockSkipped),
+                        static_cast<unsigned long long> (b.imageLockQWarmSkipped),
+                        b.imageLockWorst.time, double (b.imageLockWorst.freq),
+                        double (b.imageLockWorst.amp), b.imageLockWorst.stepRad,
+                        b.imageLockWorst.rawStepRad, b.imageLockWorst.qErrRad,
+                        b.imageLockWorst.refChanged, b.imageLockWorst.hopsSinceWrite);
                     check (bRlo.events <= 35 && bRhi.events <= 115 && bLlo.events <= 2
                            && bLhi.events <= 60 && b.imageLockSkipped > 0,
                            "image lock: shared-pair gate cuts the right-channel clicks on the excerpt", d);
                     // The strict no-image target is the documented residual: the remaining
-                    // clicks are centered low-frequency phase corrections, which the image
-                    // gates require (see the report). Reported, not a hard failure.
+                    // clicks are the first write after a matched pair changes its L reference
+                    // slot, which the image gates require to be fast (see the report). The
+                    // q state itself is warm every hop, so this is not a stale-q artifact.
                     checkKnown (bRlo.events <= 2 && bRhi.events <= 60,
-                                "image lock: excerpt R reaches the lock-disabled click level", d);
+                                "image lock: excerpt R reaches the lock-disabled click level "
+                                "(residual: L-reference slot change, not stale q)", d);
                 }
             }
 
@@ -2727,10 +2748,11 @@ int main (int argc, char** argv)
                     const ClickStat cl = clickStat (f.wet, 0), cr = clickStat (f.wet, 1);
                     char d[300];
                     std::snprintf (d, sizeof d,
-                        "(%.0f Hz panned R @ 0.8x: pairs applied %llu skipped %llu | max|fixed-lockoff| "
-                        "%.2g | L %.1f dB re R | clicks max L %.2fx R %.2fx)",
+                        "(%.0f Hz panned R @ 0.8x: pairs applied %llu skipped %llu, q warm %llu | "
+                        "max|fixed-lockoff| %.2g | L %.1f dB re R | clicks max L %.2fx R %.2fx)",
                         hz, static_cast<unsigned long long> (f.imageLockApplied),
-                        static_cast<unsigned long long> (f.imageLockSkipped), md, lDb,
+                        static_cast<unsigned long long> (f.imageLockSkipped),
+                        static_cast<unsigned long long> (f.imageLockQWarmSkipped), md, lDb,
                         cl.maxRatio, cr.maxRatio);
                     const std::string nm = "image lock: hard-panned " + std::to_string (static_cast<int> (hz))
                                          + " Hz keeps R's own phase and skips the pair";

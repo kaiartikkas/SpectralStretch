@@ -363,10 +363,16 @@ panned channel's rotor whenever the pair or the estimate changed (a one-sided cl
 non-unit speed). Step 8b therefore gates each matched pair by its measured amplitudes: the
 weaker side must be above a small floor and within 6 dB of the stronger side. Panned pairs
 keep the destination's own measured phase (a pan is not an image); centered and shared pairs
-are locked as before. Test-only counters report the applied/skipped pair counts. The
-remaining limit: a *shared* pair whose rotors have drifted far from the measured relative
-phase still takes that correction in a few hops, which can read as a low-frequency click on
-dense bass even though the image is correct.
+are locked as before. Test-only counters report the applied/skipped pair counts.
+
+Only the phase **write** is gated: the q one-pole runs for every matched pair every hop, so a
+skipped pair's stored image stays current and re-entry is a small correction rather than a
+stale-q step. The remaining limit is a matched pair whose L reference slot changes: the new
+left rotor has a different absolute phase, so the first write after the change is a one-hop
+correction (up to ~pi at low frequencies). A residual-only slew reaches the click-free level
+on the dense excerpt but slows those corrections enough to fail the stereo-image gates
+(side/mid and bass correlation), so it is not applied; the reference-slot case is the
+documented remaining click.
 
 ### 9. Measured residual layer (`updateNoise`, `Analysis.cpp`)
 
@@ -596,8 +602,10 @@ Suite sections:
    shared-pair gate is gated directly: hard-panned 55 Hz/1 kHz tones on 0.8 must be skipped
    (the fixed render is bit-identical to the lock-off render while L keeps its own level), a
    centered tone and the stereo amen must still be locked (applied pairs > 0, side/mid no wider
-   than lock-off), and the dense excerpt's per-channel low/high click counts are reported with
-   the lock both on and off.
+   than lock-off), and the dense excerpt's per-channel low/high click counts and the q-warm
+   skipped count are reported with the lock both on and off. The strict lock-disabled click
+   target is reported as a KNOWN-ISSUE with the largest remaining phase write (reference-slot
+   change).
 2. **Quality table (informational).** SNR, level and CPU at defaults, served from the cache.
    CPU is "% of one core" through the render pool and is only comparable at the same build
    flags.

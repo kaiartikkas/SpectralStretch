@@ -1049,7 +1049,7 @@ void SpectralEngine::lockStereoImage (Channel& ref, Channel& dst, const Params&)
         if (std::fabs (fa - fb) <= tol)
         {
             // Shared-pair amplitude gate (see above). The measured amplitudes are the
-            // source's own image; a panned pair fails the ratio and is left alone.
+            // source's own image; a panned pair fails the ratio and its phase is left alone.
             const float aL = ref.stAmp[static_cast<size_t> (i)];
             const float aR = dst.stAmp[static_cast<size_t> (j)];
             const float aLo = std::min (aL, aR);
@@ -1059,13 +1059,9 @@ void SpectralEngine::lockStereoImage (Channel& ref, Channel& dst, const Params&)
                 const int histBin = std::min (9, static_cast<int> (10.0f * aLo / aHi));
                 ++imageLockRatioHist[histBin];
             }
-            if (aHi < kImageMinAmp || aLo < kImageAmpRatio * aHi)
-            {
-                ++imageLockSkipped;
-                ++i; ++j;
-                continue;
-            }
-            ++imageLockApplied;
+            const bool gated = (aHi < kImageMinAmp || aLo < kImageAmpRatio * aHi);
+            if (gated) ++imageLockSkipped;
+            else       ++imageLockApplied;
 
             const int sa = ref.stSlot[static_cast<size_t> (i)];
             const int sb = dst.stSlot[static_cast<size_t> (j)];
@@ -1088,6 +1084,25 @@ void SpectralEngine::lockStereoImage (Channel& ref, Channel& dst, const Params&)
                         const float inv0 = 1.0f / qn0;
                         qr *= inv0; qi *= inv0;
 
+                        // Trace state, captured before the q update (test-only).
+                        const bool trace = diagImageLockTrace;
+                        const float zrOld = zr[static_cast<size_t> (sb)];
+                        const float ziOld = zi[static_cast<size_t> (sb)];
+                        const float qrawA = trace ? std::atan2 (qi, qr) : 0.0f;
+                        const float rotA = trace
+                            ? std::atan2 (ziOld * lr[static_cast<size_t> (sa)] - zrOld * li[static_cast<size_t> (sa)],
+                                          zrOld * lr[static_cast<size_t> (sa)] + ziOld * li[static_cast<size_t> (sa)])
+                            : 0.0f;
+                        const int since = dst.imgSinceWrite[static_cast<size_t> (sb)];
+                        const bool refChanged = dst.imgRefSlot[static_cast<size_t> (sb)] >= 0
+                                             && dst.imgRefSlot[static_cast<size_t> (sb)] != sa;
+
+                        // The q one-pole runs for EVERY matched pair, gated or not. Only the
+                        // phase write below is gated. Leaving a skipped pair's stored q
+                        // stale would make the first re-admitted hop apply a far-off q and
+                        // correct it over several hops (the centered low-frequency step);
+                        // warm, the state already tracks the measured image and re-entry is
+                        // a small correction.
                         float& sr = dst.imgCr[static_cast<size_t> (sb)];
                         float& si = dst.imgCi[static_cast<size_t> (sb)];
                         uint8_t& ok = dst.imgOk[static_cast<size_t> (sb)];
@@ -1111,10 +1126,49 @@ void SpectralEngine::lockStereoImage (Channel& ref, Channel& dst, const Params&)
                             qr = 1.0f; qi = 0.0f;
                         }
 
-                        const float zr0 = lr[static_cast<size_t> (sa)];
-                        const float zi0 = li[static_cast<size_t> (sa)];
-                        zr[static_cast<size_t> (sb)] = zr0 * qr - zi0 * qi;
-                        zi[static_cast<size_t> (sb)] = zr0 * qi + zi0 * qr;
+                        if (gated)
+                        {
+                            ++imageLockQWarmSkipped;
+                            ++dst.imgSinceWrite[static_cast<size_t> (sb)];
+                        }
+                        else
+                        {
+                            const float zr0 = lr[static_cast<size_t> (sa)];
+                            const float zi0 = li[static_cast<size_t> (sa)];
+                            float nr = zr0 * qr - zi0 * qi;
+                            float ni = zr0 * qi + zi0 * qr;
+                            const float cosStep = nr * zrOld + ni * ziOld;   // both unit rotors
+                            const double rawStep = trace ? std::atan2 (ni * zrOld - nr * ziOld, cosStep)
+                                                         : 0.0;
+                            if (trace)
+                            {
+                                const double step = std::atan2 (ni * zrOld - nr * ziOld,
+                                                                 nr * zrOld + ni * ziOld);
+                                // Rank by the waveform step (phase step times amplitude), so a
+                                // quiet high partial's pi flip does not hide the audible event.
+                                const double score = std::fabs (step) * double (aR);
+                                const double worstScore = std::fabs (imageLockWorst.stepRad)
+                                                        * double (imageLockWorst.amp);
+                                if (score > worstScore)
+                                {
+                                    double qe = double (qrawA) - double (rotA);
+                                    while (qe > kPi)  qe -= kTwoPi;
+                                    while (qe < -kPi) qe += kTwoPi;
+                                    imageLockWorst.stepRad = step;
+                                    imageLockWorst.rawStepRad = rawStep;
+                                    imageLockWorst.qErrRad = qe;
+                                    imageLockWorst.time = double (writeCount - latency) / fs;
+                                    imageLockWorst.freq = fa;
+                                    imageLockWorst.amp = aR;
+                                    imageLockWorst.hopsSinceWrite = since;
+                                    imageLockWorst.refChanged = refChanged ? 1 : 0;
+                                }
+                            }
+                            dst.imgSinceWrite[static_cast<size_t> (sb)] = 0;
+                            dst.imgRefSlot[static_cast<size_t> (sb)] = sa;
+                            zr[static_cast<size_t> (sb)] = nr;
+                            zi[static_cast<size_t> (sb)] = ni;
+                        }
                     }
                 }
             }
