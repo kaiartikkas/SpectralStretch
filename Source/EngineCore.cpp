@@ -358,6 +358,8 @@ int SpectralEngine::autoFFTSize (double sampleRate)
 void SpectralEngine::resetSynth()
 {
     dyingReclaims = 0;
+    imageLockApplied = imageLockSkipped = 0;
+    for (auto& h : imageLockRatioHist) h = 0;
     for (int c = 0; c < nCh; ++c)
     {
         auto& ch = *chan[static_cast<size_t> (c)];

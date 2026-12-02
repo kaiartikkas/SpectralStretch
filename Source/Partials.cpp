@@ -1017,6 +1017,14 @@ void SpectralEngine::coupleStereoFrequencies (Channel& a, Channel& b, [[maybe_un
 // would modulate the image with that noise (~3 dB of extra side). The state starts at the
 // first hop of each (re)born partial.
 //
+// The measured relative phase is only meaningful for a SHARED partial. A hard-panned line
+// (the excerpt's bass is ~12 dB right of L) leaves a weak leakage/estimate in the other
+// channel, whose phasor is noise; imposing that on the panned channel steps its rotor every
+// time the pair or the estimate changes - the one-sided click at non-unit speed. A pair is
+// therefore locked only when both measured amplitudes are above kImageMinAmp and within
+// kImageAmpRatio (6 dB); otherwise the destination keeps its own measured phase (the rotor
+// updateRotors just installed). Pan is not image.
+//
 // Gated by stereoFixApplies() (unit speed: the step-8 lock already keeps the image and the
 // render is bit-identical; deliberate channel divergence; decorrelated input). Pitch/
 // formant/gate/... act identically on both channels and keep working (q still carries the
@@ -1040,6 +1048,25 @@ void SpectralEngine::lockStereoImage (Channel& ref, Channel& dst, const Params&)
         const float tol = std::max (binHz, 0.01f * std::max (fa, fb));   // ~1 bin / ~1 %
         if (std::fabs (fa - fb) <= tol)
         {
+            // Shared-pair amplitude gate (see above). The measured amplitudes are the
+            // source's own image; a panned pair fails the ratio and is left alone.
+            const float aL = ref.stAmp[static_cast<size_t> (i)];
+            const float aR = dst.stAmp[static_cast<size_t> (j)];
+            const float aLo = std::min (aL, aR);
+            const float aHi = std::max (aL, aR);
+            if (aHi >= kImageMinAmp)
+            {
+                const int histBin = std::min (9, static_cast<int> (10.0f * aLo / aHi));
+                ++imageLockRatioHist[histBin];
+            }
+            if (aHi < kImageMinAmp || aLo < kImageAmpRatio * aHi)
+            {
+                ++imageLockSkipped;
+                ++i; ++j;
+                continue;
+            }
+            ++imageLockApplied;
+
             const int sa = ref.stSlot[static_cast<size_t> (i)];
             const int sb = dst.stSlot[static_cast<size_t> (j)];
             if (sa >= 0 && sb >= 0)

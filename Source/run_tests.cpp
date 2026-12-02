@@ -1412,6 +1412,8 @@ namespace
         Audio wet;
         ChannelHopStats track[2];
         int hopSize = 0, latency = 0;
+        uint64_t imageLockApplied = 0, imageLockSkipped = 0;
+        uint64_t imageLockRatioHist[10] = {};
         double secs = 0.0;
     };
 
@@ -1466,6 +1468,8 @@ namespace
                 updateHopStats (out.track[c], c, cur[c], t);
         }
         out.secs = std::chrono::duration<double> (std::chrono::steady_clock::now() - t0).count();
+        e.getImageLockPairCountsForTest (out.imageLockApplied, out.imageLockSkipped);
+        e.getImageLockRatioHistogramForTest (out.imageLockRatioHist);
         return out;
     }
 
@@ -1544,6 +1548,16 @@ namespace
                          r.track[0].maxDb, r.track[1].maxDb,
                          r.track[0].births, r.track[1].births,
                          r.track[0].deaths, r.track[1].deaths);
+            if (r.imageLockApplied + r.imageLockSkipped > 0)
+            {
+                std::printf ("           image pairs: applied %llu, skipped %llu; weak/strong "
+                             "amplitude hist (0.0..1.0):",
+                             static_cast<unsigned long long> (r.imageLockApplied),
+                             static_cast<unsigned long long> (r.imageLockSkipped));
+                for (int k = 0; k < 10; ++k)
+                    std::printf (" %llu", static_cast<unsigned long long> (r.imageLockRatioHist[k]));
+                std::printf ("\n");
+            }
 
             for (int c = 0; c < 2; ++c)
             {
@@ -2622,6 +2636,141 @@ int main (int argc, char** argv)
                                1000.0 * t08 / audioSecs, t08 / (t10 + 1e-30));
                 check (t08 <= t10 * 1.5 + 0.02,
                        "slow-speed bass: the two-pass long-window work stays modest", d);
+            }
+        }
+
+        // (g) step-8b shared-pair gate. The image lock imposes the measured L/R relative
+        // phase, which is only meaningful when both channels really carry the partial. A
+        // panned line leaves a weak/leakage estimate in the other channel; imposing that
+        // phase steps the panned channel's rotor (the one-sided click at non-unit speed).
+        // The amplitude gate skips such pairs. The panned probes must be untouched (the
+        // fixed render is the old lock-disabled render), while centered/shared content must
+        // still be locked and keep its image.
+        {
+            auto renderPairs = [&] (const Audio& in, float sp, bool noImage)
+            {
+                DiagSwitch sw { "probe", "", sp, noImage, false, false, false, false, 0 };
+                return diagRender (in, sw);
+            };
+            auto sideMidDb = [&] (const Audio& a)
+            {
+                const size_t W = 4096;
+                double es = 0.0, em = 0.0;
+                for (size_t s = static_cast<size_t> (a.fs * 0.5);
+                     s + W <= a.l.size() && s < static_cast<size_t> (a.fs * 4.0); s += W)
+                    for (size_t i = s; i < s + W; ++i)
+                    {
+                        const double m = 0.5 * (a.l[i] + a.r[i]);
+                        const double sd = 0.5 * (a.l[i] - a.r[i]);
+                        em += m * m; es += sd * sd;
+                    }
+                return 10.0 * std::log10 ((es + 1e-30) / (em + 1e-30));
+            };
+
+            // (g1) the excerpt: the pan-aware gate must reduce the right-channel clicks.
+            {
+                const std::string wav = std::string (TEST_DATA_DIR) + "/prog-bass-5s.wav";
+                Audio in;
+                if (! readWav (wav, in) || in.l.size() < static_cast<size_t> (in.fs * 4.0))
+                    check (false, "image lock: excerpt readable", "(could not read prog-bass-5s.wav)");
+                else
+                {
+                    const DiagResult b = renderPairs (in, 0.8f, false);
+                    const DiagResult n = renderPairs (in, 0.8f, true);
+                    const DiagClicks bLlo = diagHopClicks (b.wet.l, in.fs, b.hopSize, b.latency, 20.0, 250.0);
+                    const DiagClicks bLhi = diagHopClicks (b.wet.l, in.fs, b.hopSize, b.latency, 2000.0, 10000.0);
+                    const DiagClicks bRlo = diagHopClicks (b.wet.r, in.fs, b.hopSize, b.latency, 20.0, 250.0);
+                    const DiagClicks bRhi = diagHopClicks (b.wet.r, in.fs, b.hopSize, b.latency, 2000.0, 10000.0);
+                    const DiagClicks nRlo = diagHopClicks (n.wet.r, in.fs, n.hopSize, n.latency, 20.0, 250.0);
+                    const DiagClicks nRhi = diagHopClicks (n.wet.r, in.fs, n.hopSize, n.latency, 2000.0, 10000.0);
+                    char d[360];
+                    std::snprintf (d, sizeof d,
+                        "(excerpt 0.8x: L low %d/high %d | gate R low %d/high %d (%.1fx/%.1fx) | "
+                        "lock off R low %d/high %d | pairs applied %llu skipped %llu)",
+                        bLlo.events, bLhi.events, bRlo.events, bRhi.events,
+                        bRlo.maxRatio, bRhi.maxRatio, nRlo.events, nRhi.events,
+                        static_cast<unsigned long long> (b.imageLockApplied),
+                        static_cast<unsigned long long> (b.imageLockSkipped));
+                    check (bRlo.events <= 35 && bRhi.events <= 115 && bLlo.events <= 2
+                           && bLhi.events <= 60 && b.imageLockSkipped > 0,
+                           "image lock: shared-pair gate cuts the right-channel clicks on the excerpt", d);
+                    // The strict no-image target is the documented residual: the remaining
+                    // clicks are centered low-frequency phase corrections, which the image
+                    // gates require (see the report). Reported, not a hard failure.
+                    checkKnown (bRlo.events <= 2 && bRhi.events <= 60,
+                                "image lock: excerpt R reaches the lock-disabled click level", d);
+                }
+            }
+
+            // (g2) hard-panned tones: the gate skips every pair, so R is the old lock-off
+            // render (its own measured phase) and L stays at its own (very low) level.
+            {
+                for (double hz : { 55.0, 1000.0 })
+                {
+                    const Audio in = makeSig (fs, 3.0, [&] (size_t i, float& l, float& r)
+                    {
+                        const float s = 0.5f * static_cast<float> (std::sin (2 * kPi * hz
+                                                                          * static_cast<double> (i) / fs));
+                        l = 0.02f * s;   // -34 dB: effectively hard-panned right, still correlated
+                        r = s;
+                    });
+                    const DiagResult f = renderPairs (in, 0.8f, false);
+                    const DiagResult n = renderPairs (in, 0.8f, true);
+                    double md = 0.0, eL = 0.0, eR = 0.0;
+                    for (size_t i = 0; i < f.wet.r.size(); ++i)
+                    {
+                        md = std::max (md, double (std::fabs (f.wet.r[i] - n.wet.r[i])));
+                        eL += double (f.wet.l[i]) * f.wet.l[i];
+                        eR += double (f.wet.r[i]) * f.wet.r[i];
+                    }
+                    const double lDb = 10.0 * std::log10 ((eL + 1e-30) / (eR + 1e-30));
+                    const ClickStat cl = clickStat (f.wet, 0), cr = clickStat (f.wet, 1);
+                    char d[300];
+                    std::snprintf (d, sizeof d,
+                        "(%.0f Hz panned R @ 0.8x: pairs applied %llu skipped %llu | max|fixed-lockoff| "
+                        "%.2g | L %.1f dB re R | clicks max L %.2fx R %.2fx)",
+                        hz, static_cast<unsigned long long> (f.imageLockApplied),
+                        static_cast<unsigned long long> (f.imageLockSkipped), md, lDb,
+                        cl.maxRatio, cr.maxRatio);
+                    const std::string nm = "image lock: hard-panned " + std::to_string (static_cast<int> (hz))
+                                         + " Hz keeps R's own phase and skips the pair";
+                    check (allFinite (f.wet) && f.imageLockApplied == 0 && f.imageLockSkipped > 0
+                           && md <= 1.0e-7 && lDb <= -25.0
+                           && cl.maxRatio < 1.6 && cr.maxRatio < 1.6, nm.c_str(), d);
+                }
+            }
+
+            // (g3) centered/shared content: still locked. A centered tone has identical
+            // amplitudes, so the gate never skips it; the stereo amen keeps a live image.
+            {
+                const Audio mono = makeSig (fs, 3.0, [&] (size_t i, float& l, float& r)
+                { l = r = 0.4f * static_cast<float> (std::sin (2 * kPi * 1000.0
+                                                               * static_cast<double> (i) / fs)); });
+                const DiagResult f = renderPairs (mono, 0.8f, false);
+                char d[220];
+                std::snprintf (d, sizeof d, "(centered 1 kHz @ 0.8x: pairs applied %llu skipped %llu)",
+                               static_cast<unsigned long long> (f.imageLockApplied),
+                               static_cast<unsigned long long> (f.imageLockSkipped));
+                check (allFinite (f.wet) && f.imageLockApplied > 0 && f.imageLockSkipped == 0,
+                       "image lock: a centered tone is still image-locked", d);
+
+                Audio amen;
+                const std::string wav = std::string (TEST_DATA_DIR) + "/prog-amen-8a.wav";
+                if (! readWav (wav, amen))
+                    check (false, "image lock: amen readable", "(could not read prog-amen-8a.wav)");
+                else
+                {
+                    const DiagResult fa = renderPairs (amen, 0.8f, false);
+                    const DiagResult na = renderPairs (amen, 0.8f, true);
+                    const double smF = sideMidDb (fa.wet), smN = sideMidDb (na.wet);
+                    char d2[240];
+                    std::snprintf (d2, sizeof d2,
+                        "(amen @ 0.8x: pairs applied %llu skipped %llu; side/mid locked %+.2f dB, "
+                        "lock off %+.2f dB)", static_cast<unsigned long long> (fa.imageLockApplied),
+                        static_cast<unsigned long long> (fa.imageLockSkipped), smF, smN);
+                    check (allFinite (fa.wet) && fa.imageLockApplied > 0 && smF <= smN + 0.5,
+                           "image lock: the stereo amen still gets its measured image", d2);
+                }
             }
         }
     }

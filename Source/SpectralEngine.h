@@ -418,6 +418,15 @@ public:
     // per-hop phase-estimate noise of the two channels' independent peak measurements and
     // short enough to follow a moving image on drum loops (a slower average measured worse).
     static constexpr float  kImageSmearSeconds = 0.005f;
+    // Shared-pair amplitude gate for the step-8b image lock. The lock imposes the measured
+    // L/R relative phase, which is meaningful only when both channels really carry the same
+    // partial. A hard-panned line leaves a weak leakage/estimate in the other channel, and
+    // its phasor is noise: imposing it steps the panned channel's rotor every time the pair
+    // or the estimate changes (audible as a one-sided click at non-unit speed). A pair is
+    // image-locked only when both measured amplitudes are above the floor and within this
+    // ratio (0.5 = 6 dB); otherwise the destination keeps its own measured phase.
+    static constexpr float  kImageMinAmp      = 1.0e-3f;
+    static constexpr float  kImageAmpRatio    = 0.5f;
     // Pitch-modulation click fix: time constant of the per-channel one-pole that
     // smooths the effective pitch-lock factor lockP. The hard lock window (|pitch| < 0.02 st)
     // is crossed in less than one hop by a normal pitch LFO, so the one-hop lock correction
@@ -522,6 +531,19 @@ public:
     // Number of measured births that reclaimed a dying slot because the bank was full. A
     // read-only diagnostic (the dense-material gate prints it); it has no audio effect.
     uint64_t getDyingReclaimCount() const noexcept { return dyingReclaims; }
+    // Step-8b image-lock pair counts: pairs accepted by the shared-pair amplitude gate and
+    // pairs skipped by it. Test-only, no audio effect.
+    void getImageLockPairCountsForTest (uint64_t& applied, uint64_t& skipped) const noexcept
+    {
+        applied = imageLockApplied;
+        skipped = imageLockSkipped;
+    }
+    // Distribution of the matched pairs' weaker/stronger measured amplitude, 10 equal
+    // buckets over (0,1]. Test-only.
+    void getImageLockRatioHistogramForTest (uint64_t* out10) const noexcept
+    {
+        for (int k = 0; k < 10; ++k) out10[k] = imageLockRatioHist[k];
+    }
 
     // Read-only UI snapshot: copies the live partials
     // (freq/amp, plus 's rendered frequency renderFreq, per channel)
@@ -905,6 +927,9 @@ private:
 
     // Measured births that reclaimed a dying slot (bank full). Diagnostic only.
     uint64_t dyingReclaims = 0;
+    // Step-8b shared-pair gate counters (test-only, no audio effect).
+    uint64_t imageLockApplied = 0, imageLockSkipped = 0;
+    uint64_t imageLockRatioHist[10] = {};
 
     int seed = 42;
     int bankSize = kMaxPartials;

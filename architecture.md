@@ -357,6 +357,17 @@ orchestrated in two passes:
 Amplitudes, the common rotor rate and L's absolute phase are untouched. A mono input is
 skipped bit-exactly. At unit speed the original single-pass order is used.
 
+The relative phase is only meaningful for a **shared** partial. A hard-panned line leaves a
+weak leakage/estimate in the other channel, whose phasor is noise; imposing it would step the
+panned channel's rotor whenever the pair or the estimate changed (a one-sided click at
+non-unit speed). Step 8b therefore gates each matched pair by its measured amplitudes: the
+weaker side must be above a small floor and within 6 dB of the stronger side. Panned pairs
+keep the destination's own measured phase (a pan is not an image); centered and shared pairs
+are locked as before. Test-only counters report the applied/skipped pair counts. The
+remaining limit: a *shared* pair whose rotors have drifted far from the measured relative
+phase still takes that correction in a few hops, which can read as a low-frequency click on
+dense bass even though the image is correct.
+
 ### 9. Measured residual layer (`updateNoise`, `Analysis.cpp`)
 
 Active only for `residual > 0`. It carries the **measured** residual, not random-phase noise:
@@ -581,7 +592,12 @@ Suite sections:
    the amen break and the dense stereo bass+drums excerpt add no transient beyond the input's
    own local level and keep the L/R counts within 2 dB; hard-panned near-cut and sub-cut lines
    are reproduced on the panned channel and are not invented in the silent one; the bass-band
-   L/R correlation stays >= 0.99; CPU at 0.8 stays within 1.5x the 1.0 render.
+   L/R correlation stays >= 0.99; CPU at 0.8 stays within 1.5x the 1.0 render. The step-8b
+   shared-pair gate is gated directly: hard-panned 55 Hz/1 kHz tones on 0.8 must be skipped
+   (the fixed render is bit-identical to the lock-off render while L keeps its own level), a
+   centered tone and the stereo amen must still be locked (applied pairs > 0, side/mid no wider
+   than lock-off), and the dense excerpt's per-channel low/high click counts are reported with
+   the lock both on and off.
 2. **Quality table (informational).** SNR, level and CPU at defaults, served from the cache.
    CPU is "% of one core" through the render pool and is only comparable at the same build
    flags.
