@@ -689,6 +689,14 @@ private:
         double lowCenter = 0.0;
         float  lowCandHz = 0.0f;
         float  lowCandAmp = 0.0f;
+        // Near-cut line frequency (speed != 1 only). The long window measures the first main
+        // bin above the cut; its stable frequency replaces the short frame's noisy per-hop
+        // estimate on the main-scan peak that is already there. Nothing is injected.
+        bool   nearValid = false;
+        int    nearStable = 0;
+        int    nearMiss = 0;
+        float  nearHz = 0.0f;
+        float  nearCandHz = 0.0f, nearCandAmp = 0.0f;
         std::vector<uint8_t> stLow;
         // Close-pair state measured from the same long FFT (ClosePair.cpp). The
         // pairs are re-measured every lowUpdateHops hops and applied every hop. `cand` holds
@@ -773,8 +781,10 @@ private:
     // Measures (once every kLowBandUpdateHops hops) and injects (every hop) the single
     // tracked sub-cut line. Returns the peak count, with the low peak inserted at index 0
     // (ascending frequency). np is unchanged when the path is off / no line is tracked.
+    // `stabiliseNearCut` (speed != 1) re-uses the long-window measurement as the stable
+    // frequency of a main-scan line in the first bin above the cut; it never injects one.
     int appendLowPeak (Channel& ch, int np, float& ePart, double center, const Params& p,
-                       bool allowClosePairs = true);
+                       bool allowClosePairs = true, bool stabiliseNearCut = false);
 
     // ClosePair.cpp 
     void prepareClosePairs();   // (re)builds the exact-Hann W table for the long window
@@ -961,11 +971,10 @@ private:
     std::vector<float> pairWRe, pairWIm;
     int pairWHalf = 0;
     float pairWStepBins = kClosePairWStepBins;
-    // Stereo-coherent split. At unit speed the channels are analysed in order, so
-    // channel 0 is the MASTER: its confirmed pairs are published here and every other channel
-    // ADOPTS the same frequencies (measuring its own phases/amplitudes), so one channel can
-    // never split a pair the other leaves merged. Non-unit speed skips the resolver entirely
-    // (the stereo-fix path would otherwise pair different partial sets).
+    // Stereo-coherent split. The channels are analysed in order, so channel 0 is the
+    // MASTER: its confirmed pairs are published here and every other channel ADOPTS the same
+    // frequencies (measuring its own phases/amplitudes), so one channel can never split a
+    // pair the other leaves merged. This runs on the two-pass speed path too.
     ClosePair sharedPairs[kClosePairMax];
     int nSharedPairs = 0;
 

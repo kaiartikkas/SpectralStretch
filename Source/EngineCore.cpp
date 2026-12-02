@@ -398,6 +398,10 @@ void SpectralEngine::resetSynth()
         ch.lowHz = ch.lowAmp = 0.0f;
         ch.lowCandHz = ch.lowCandAmp = 0.0f;
         ch.lowCenter = 0.0;
+        ch.nearValid = false;
+        ch.nearStable = 0;
+        ch.nearMiss = 0;
+        ch.nearHz = ch.nearCandHz = ch.nearCandAmp = 0.0f;
         ch.orderCount = 0;
         ch.noise.clear();
         ch.comp = 1.0f;

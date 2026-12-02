@@ -110,9 +110,12 @@ void SpectralEngine::analyseFrame (Channel& ch, double center, const Params& p, 
     // carry a strong sub-cut line into the model (no-op unless the dedicated
     // long-window path is active and a stable line was found). Runs after step 4's shaping
     // so its measured amplitude is not re-estimated from a bin the main FFT cannot resolve.
-    // the close-pair resolver is a unit-speed feature: on the two-pass stereo-fix
-    // path (speed != 1) an independent per-channel split would break the L/R partial pairing.
-    np = appendLowPeak (ch, np, ePart, center, p, ! stage && ! closePairTestOff);
+    // The close-pair resolver runs on the two-pass speed path too (its master/follower split
+    // keeps the L/R pairs coherent). On that path the long-window measurement also supplies
+    // the STABLE frequency of a near-cut main-scan line, which the short frame cannot resolve;
+    // that line keeps the main scan's presence/amplitude/phase and nothing is injected for it.
+    const bool nonUnitSpeed = std::fabs (std::fabs (effSpeed) - 1.0) > 1.0e-9;
+    np = appendLowPeak (ch, np, ePart, center, p, ! closePairTestOff, nonUnitSpeed);
     // the residual layer's model uses the measured, unshaped and pre-gate
     // amplitudes; copy them before the spectral gate reduces the shaped ones. residual == 0
     // is the default and skips the copy entirely (the layer's exact-no-op path).

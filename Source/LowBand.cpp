@@ -17,6 +17,13 @@
 // window is past-only because the main frame has only M samples of future available; its
 // long-window phase is extrapolated to the main frame centre with the measured frequency.
 // A steady low tone is reconstructed; a fast low transient is not (documented limitation).
+//
+// On the two-pass speed path (speed != 1) the rotors free-run, so the short frame's noisy
+// frequency estimate of a line in the first main bin above the cut would step the rendered
+// pitch on every hop. There the long-window measurement supplies that peak's FREQUENCY at the
+// long-update cadence (its presence, amplitude and phase stay the main scan's): the near-cut
+// case adds no partial and removes none, so a panned line is neither invented nor suppressed.
+// The sub-cut line below the cut is unchanged.
 // ----------------------------------------------------------------------------
 
 #include "SpectralEngine.h"
@@ -73,13 +80,15 @@ void SpectralEngine::prepareLowBand()
 // Local copy of loadFrameN's interpolation for the longer low window: loadFrameN's scratch
 // (`tmp`) is sized for the main N, and the low window is deliberately longer.
 int SpectralEngine::appendLowPeak (Channel& ch, int np, float& ePart, double center, const Params& p,
-                                   bool allowClosePairs)
+                                   bool allowClosePairs, bool stabiliseNearCut)
 {
     if (lowN <= 0) return np;
     if (! allowClosePairs) { ch.nPairs = 0; ch.nCand = 0; nSharedPairs = 0; }
     // pkLow is only written by this method; clear the previous hop's flags before any main
     // peak can inherit one from a shifted slot.
     for (int j = 0; j < np; ++j) pkLow[static_cast<size_t> (j)] = 0;
+
+    const float mainCut = static_cast<float> (kLo) * binHz;
 
     // ---- 1. measure (once every lowUpdateHops hops; scaled with the hop) --------
     if ((ch.lowTick++ % std::max (1, lowUpdateHops)) == 0)
@@ -113,8 +122,8 @@ int SpectralEngine::appendLowPeak (Channel& ch, int np, float& ePart, double cen
             lowFft.forward (lowFrame.data(), lowRe.data(), lowIm.data());
             // Search a little ABOVE the main cut as well: the strongest low-band line tells us
             // whether the energy is a real sub-cut tone or the window lobe of a main partial
-            // that the main scan already tracks (e.g. 25 Hz at Auto leaks to ~21 Hz).
-            const float mainCut = static_cast<float> (kLo) * binHz;
+            // that the main scan already tracks (e.g. 25 Hz at Auto leaks to ~21 Hz). The same
+            // measurement supplies the stable frequency of a near-cut line (speed path).
             const int searchHi = std::min (lowM - 2, static_cast<int> (std::ceil (
                 (static_cast<double> (mainCut) + 4.0 * lowBinHz) / lowBinHz)));
             float sumP = 0.0f;
@@ -165,7 +174,6 @@ int SpectralEngine::appendLowPeak (Channel& ch, int np, float& ePart, double cen
             }
 
             float candHz = 0.0f, candAmp = 0.0f, candCr = 0.0f, candCi = 0.0f;
-            bool found = false;
             if (best > 0 && sumP > 0.0f && bestP >= kLowBandPurity * sumP
                 && bestP >= kLowBandPeakToMedian * bandFloor)
             {
@@ -184,19 +192,17 @@ int SpectralEngine::appendLowPeak (Channel& ch, int np, float& ePart, double cen
                     gain = calibGain[static_cast<size_t> (i0c)] * (1.0f - tt) + calibGain[static_cast<size_t> (i0c + 1)] * tt;
                 }
                 candHz = (static_cast<float> (best) + delta) * lowBinHz;
-                // The strongest line must be BELOW the main cut; above it, the main tracker
-                // owns the partial and the sub-cut shoulder is its window lobe.
-                found = candHz < mainCut && candHz >= 5.0f;
                 const float mag = std::sqrt (bestP);
                 candAmp = mag * gain * (4.0f / static_cast<float> (lowN));
                 candCr = lowRe[static_cast<size_t> (best)] / mag;
                 candCi = lowIm[static_cast<size_t> (best)] / mag;
                 if (best & 1) { candCr = -candCr; candCi = -candCi; }
-                found = found && candAmp >= kLowBandMinAmp;
             }
 
-
-            if (found)
+            // Sub-cut line: the strongest line is below the main cut. Its amplitude, phase and
+            // frequency are held between updates (the existing sub-cut tracker).
+            const bool foundSub = candHz < mainCut && candHz >= 5.0f && candAmp >= kLowBandMinAmp;
+            if (foundSub)
             {
                 // stability: the same frequency (within 0.6 Hz) and level (within ~3 dB) on
                 // consecutive updates. Random low-band noise does not survive this.
@@ -226,6 +232,38 @@ int SpectralEngine::appendLowPeak (Channel& ch, int np, float& ePart, double cen
                 // free-running from the last measurement); drop it after ~4 update intervals.
                 if (ch.lowValid && ++ch.lowMiss > 4) ch.lowValid = false;
             }
+
+            // Near-cut line (first main bin above the cut): only its FREQUENCY is taken from
+            // the long window. The short frame cannot resolve this bin, so at speed != 1 its
+            // per-hop estimate would step the free-running rotor; the stable long-window
+            // frequency is held between updates instead. Presence, amplitude and phase stay
+            // the main scan's (nothing is injected or removed).
+            if (stabiliseNearCut)
+            {
+                const bool foundNear = candHz >= mainCut && candHz < mainCut + binHz
+                                    && candAmp >= kLowBandMinAmp;
+                if (foundNear)
+                {
+                    const bool same = ch.nearStable > 0
+                        && std::fabs (candHz - ch.nearCandHz) < 0.6f
+                        && candAmp > 0.5f * ch.nearCandAmp && candAmp < 2.0f * ch.nearCandAmp;
+                    ch.nearStable = same ? ch.nearStable + 1 : 1;
+                    ch.nearCandHz = candHz;
+                    ch.nearCandAmp = candAmp;
+                    ch.nearMiss = 0;
+                    if (ch.nearStable >= kLowBandStableUpdates)
+                    {
+                        ch.nearValid = true;
+                        ch.nearHz = ch.nearStable == kLowBandStableUpdates ? candHz
+                                                                           : 0.5f * (ch.nearHz + candHz);
+                    }
+                }
+                else
+                {
+                    ch.nearStable = 0;
+                    if (ch.nearValid && ++ch.nearMiss > 4) ch.nearValid = false;
+                }
+            }
         }
     }
 
@@ -233,6 +271,24 @@ int SpectralEngine::appendLowPeak (Channel& ch, int np, float& ePart, double cen
     // Apply the close-pair split every hop (the measurement is held between long
     // updates). This runs before the sub-cut removal/injection so both paths are independent.
     if (allowClosePairs) np = applyClosePairs (ch, np, ePart, center);
+
+    // Speed path: the near-cut line keeps the main scan's measured presence, amplitude and
+    // phase; only its noisy rendered frequency is replaced by the stable long-window value.
+    // A channel that does not carry the peak is untouched (no line is invented or suppressed).
+    if (stabiliseNearCut && ch.nearValid)
+    {
+        int best = -1;
+        float bestD = 0.75f * binHz;
+        for (int j = 0; j < np; ++j)
+        {
+            const size_t sj = static_cast<size_t> (j);
+            if (pkLow[sj] != 0 || pkGhost[sj] != 0) continue;
+            const float d = std::fabs (pkFreq[sj] - ch.nearHz);
+            if (d < bestD) { bestD = d; best = j; }
+        }
+        if (best >= 0) pkFreq[static_cast<size_t> (best)] = ch.nearHz;
+    }
+
     if (!ch.lowValid) return np;
     // The main scan can still report a peak in its first bin for a tone below the cut (e.g.
     // 20 Hz at Auto lands on bin 1). That estimate is amplitude/phase biased, and keeping it
@@ -240,7 +296,6 @@ int SpectralEngine::appendLowPeak (Channel& ch, int np, float& ePart, double cen
     // peak the long-window band covers once a line is confirmed; subtract its energy from the
     // step-5 reference so the other partials' compensation is not inflated by it.
     {
-        const float mainCut = static_cast<float> (kLo) * binHz;
         int w = 0;
         for (int j = 0; j < np; ++j)
         {
@@ -300,5 +355,4 @@ int SpectralEngine::appendLowPeak (Channel& ch, int np, float& ePart, double cen
     pkSlot[0] = -1;
     return np + 1;
 }
-
 } // namespace ss

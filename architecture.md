@@ -136,14 +136,17 @@ kept one-per-method; the header comment in `Partials.cpp` is canonical.
   about 5 Hz, so the ordinary tracker reaches 10 Hz where the window can resolve it. At the
   small FFT sizes and Auto the main cut is still above 8 Hz, so a dedicated past-only
   long-window (~0.17 s) tracker finds one strong, stable sub-cut line, gates it on level,
-  purity and stability, and inserts it as a measured partial. Limitations are listed in §9.
+  purity and stability, and inserts it as a measured partial. At speed != 1 the same
+  measurement also supplies the **frequency** of a main-scan line in the first bin above the
+  cut (the short frame cannot resolve that bin): the peak keeps the main scan's presence,
+  amplitude and phase, and nothing is inserted. Limitations are listed in §9.
 - **Step 4d — close-pair resolver (`ClosePair.cpp`).** The main frame at Auto cannot resolve
   two steady sines less than about half a bin apart; they merge into one local maximum whose
   amplitude and frequency beat. The same long window used by 4c contains both lines, so 4d
   fits two periodic-Hann lines to it, confirms the pair over two consecutive updates, and
   applies the split every hop. Channel 0 is the master and publishes the frequency pair; the
   other channel adopts it and measures its own amplitude and phase, so the stereo image is
-  preserved. Non-unit speed disables 4d. Limitations are listed in §9.
+  preserved. This runs on the two-pass speed path too. Limitations are listed in §9.
 
 ### 5. Spectral gate and compensation (`applySpectralGate`)
 
@@ -320,6 +323,9 @@ no deliberate channel divergence, and the input channels are correlated), the ho
 orchestrated in two passes:
 
 - both channels run steps 1–7 into per-channel staged peak lists;
+- in each pass, a main-scan line in the first bin above the low cut takes its rendered
+  frequency from the long-window measurement (step 4c) instead of the short frame's noisy
+  per-hop estimate, which would otherwise step the free-running rotor every hop;
 - **7b** `coupleStereoFrequencies` pairs peaks across the two ascending lists and gives both
   the amplitude-weighted common frequency;
 - **8b** `lockStereoImage` imposes the measured relative phase of each matched pair on the
@@ -530,6 +536,14 @@ Suite sections:
    with a clean wet-vs-dry SNR and no difference-frequency modulation.
 1f. **Close-pair stereo coherence.** A stereo amen break rendered with the resolver on and off
    must not widen the image, and a coherent pair must split identically in L and R.
+1g. **Slow-speed bass.** At 1.0/0.8/0.5: a steady 55 Hz tone has no click (windowed second
+   difference within 1.6x the local median, equal L/R counts) and no amplitude hole; a 35 Hz
+   near-cut tone is tracked and click-free at 0.8 and its line frequency matches 1.0; the
+   120/130/140/160 Hz close pairs split at 0.8; a synthesized 55 Hz+harmonics bass mixed with
+   the amen break and the dense stereo bass+drums excerpt add no transient beyond the input's
+   own local level and keep the L/R counts within 2 dB; hard-panned near-cut and sub-cut lines
+   are reproduced on the panned channel and are not invented in the silent one; the bass-band
+   L/R correlation stays >= 0.99; CPU at 0.8 stays within 1.5x the 1.0 render.
 2. **Quality table (informational).** SNR, level and CPU at defaults, served from the cache.
    CPU is "% of one core" through the render pool and is only comparable at the same build
    flags.
@@ -602,7 +616,9 @@ suite-wide, dedupes within a batch, and runs fresh renders on a work-stealing po
 - **Low band (4c).** One line only; no 5 Hz support (below the first long-window bin); does not
   follow sub-0.17 s low transients; bypasses the formant/blur/tilt/limiter shaping (the
   spectral gate still applies); a mixed low + higher-content signal can slightly
-  over-compensate the higher partials.
+  over-compensate the higher partials. At speed != 1 its near-cut role is frequency-only: one
+  line in the first main bin above the cut, with the main scan still deciding presence,
+  amplitude and phase.
 - **Close pairs (4d).** Steady pairs only (the window is past-only); a pair with another main
   peak within ±4 bins is left alone; detection is master-channel based, so a hard-panned-right
   pair whose left channel has no energy is not split; a 10 Hz pair at 0.17 s is near the fit's

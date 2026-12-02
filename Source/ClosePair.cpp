@@ -141,9 +141,10 @@ void SpectralEngine::measureClosePairs (Channel& ch, int np, double centerLow)
     };
 
     // ---- 0. stereo coherence: only the first channel decides WHERE to split -----------------
-    // The channels are analysed in order at unit speed, so channel 0 is the master. A follower
-    // adopts the master's exact frequency pair (its own long spectrum supplies the channel's
-    // amplitudes and phases), so one channel can never split a pair the other leaves merged.
+    // The channels are analysed in order, so channel 0 is the master (both at unit speed and on
+    // the two-pass speed path). A follower adopts the master's exact frequency pair (its own long
+    // spectrum supplies the channel's amplitudes and phases), so one channel can never split a
+    // pair the other leaves merged.
     if (! master)
     {
         ch.nPairs = 0;

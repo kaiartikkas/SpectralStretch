@@ -1759,6 +1759,465 @@ int main (int argc, char** argv)
         }
     }
 
+    // ---- 1g. slow-speed bass: clicks, low band, close pairs -------------------------------
+    // At speed != 1 the step-8 phase lock is released (pulling a free-running rotor onto the
+    // analysis phase would pitch-shift it). A partial then renders at its measured frequency
+    // for the whole hop, so an unstable measurement turns into a visible click:
+    //   * a near-cut bass line (the short 2048 frame cannot resolve the first main bin
+    //     accurately) steps the rendered frequency on every hop;
+    //   * a merged close pair (10-40 Hz apart) beats, so the tracker births/dies it at
+    //     different hops in L and R.
+    // The long-window low-band tracker and the close-pair resolver now run on this path too,
+    // measured by channel 0 and adopted by the follower, so both channels stay paired. These
+    // probes gate that, plus the continuity/stereo image of a steady bass.
+    std::printf ("\n== 1g. SLOW-SPEED BASS: clicks, low band, close pairs ==\n");
+    {
+        struct ClickStat { double maxRatio = 0.0, worstT = 0.0; int events = 0; };
+        // The suite's click metric: second-difference energy (a smooth second-order high-pass)
+        // in 64-sample windows. A click is a one-hop discontinuity, so it is a local maximum
+        // of that windowed energy far above the surrounding waveform. `events` counts merged
+        // runs above 1.6x the block's own median (per 50 ms).
+        auto clickStat = [&] (const Audio& a, int ch) -> ClickStat
+        {
+            ClickStat st;
+            const auto& x = ch == 0 ? a.l : a.r;
+            const size_t n = x.size();
+            if (n < static_cast<size_t> (a.fs * 0.7)) return st;
+            std::vector<double> d2 (n, 0.0);
+            for (size_t i = 2; i < n; ++i)
+                d2[i] = double (x[i]) - 2.0 * double (x[i - 1]) + double (x[i - 2]);
+            const size_t W = 64, stride = 16;
+            const size_t blk = static_cast<size_t> (a.fs * 0.05);
+            const size_t guard = static_cast<size_t> (a.fs * 0.1);   // ignore the end-of-file tail
+            for (size_t b0 = static_cast<size_t> (a.fs * 0.5); b0 + blk + guard <= n; b0 += blk)
+            {
+                std::vector<double> rms;
+                for (size_t i = b0; i + W <= b0 + blk; i += stride)
+                {
+                    double q = 0.0;
+                    for (size_t k = 0; k < W; ++k) q += d2[i + k] * d2[i + k];
+                    rms.push_back (std::sqrt (q / double (W)));
+                }
+                if (rms.empty()) continue;
+                const double med = medianOf (rms) + 1e-30;
+                double peak = 0.0;
+                for (double v : rms) peak = std::max (peak, v);
+                int ev = 0;
+                long lastOver = -1;
+                for (long j = 0; j < static_cast<long> (rms.size()); ++j)
+                {
+                    if (rms[static_cast<size_t> (j)] <= 1.6 * med) continue;
+                    if (lastOver < 0 || (j - lastOver) * static_cast<long> (stride) > 64) ++ev;
+                    lastOver = j;
+                }
+                st.events += ev;
+                if (peak / med > st.maxRatio)
+                {
+                    st.maxRatio = peak / med;
+                    st.worstT = double (b0) / a.fs;
+                }
+            }
+            return st;
+        };
+        // Transients the model ADDED beyond the input: a wet 50 ms block whose largest |d2|
+        // exceeds 1.6x the dry's largest |d2| in the matching content block (a +-3 block pad
+        // absorbs the analysis window's smear of a real attack). A click on drum material is
+        // only meaningful relative to the input; the steady-tone probes use the absolute ratio.
+        auto addedClicks = [&] (const Audio& wet, const Audio& dry, double speed, int ch) -> int
+        {
+            const auto& w = ch == 0 ? wet.l : wet.r;
+            const auto& d = ch == 0 ? dry.l : dry.r;
+            if (w.size() < 4800 || d.size() < 4800) return 0;
+            const size_t W = 64, stride = 16;
+            auto energy = [&] (const std::vector<float>& x)
+            {
+                std::vector<double> e (x.size() + 1, 0.0), d2 (x.size(), 0.0);
+                for (size_t i = 2; i < x.size(); ++i)
+                {
+                    d2[i] = double (x[i]) - 2.0 * double (x[i - 1]) + double (x[i - 2]);
+                    e[i + 1] = e[i] + d2[i] * d2[i];
+                }
+                return e;
+            };
+            auto rmsAt = [&] (const std::vector<double>& e, size_t i)
+            {
+                return std::sqrt ((e[i + W] - e[i]) / double (W));
+            };
+            const std::vector<double> ew = energy (w), ed = energy (d);
+            const size_t blk = static_cast<size_t> (wet.fs * 0.05);
+            const size_t guard = static_cast<size_t> (wet.fs * 0.1);
+            const long span = static_cast<long> (double (blk) * speed);
+            int count = 0;
+            for (size_t b0 = static_cast<size_t> (wet.fs * 0.5); b0 + blk + guard <= w.size(); b0 += blk)
+            {
+                double wp = 0.0;
+                for (size_t i = b0; i + W <= b0 + blk; i += stride)
+                    wp = std::max (wp, rmsAt (ew, i));
+                const long c0 = static_cast<long> (double (b0) * speed);
+                double dp = 0.0;
+                for (long k = -3; k <= 3; ++k)
+                {
+                    const long a0 = std::max (0L, c0 + k * span);
+                    const long b1 = std::min (static_cast<long> (d.size()) - static_cast<long> (W),
+                                              a0 + span);
+                    for (long i = a0; i <= b1; i += static_cast<long> (stride))
+                        dp = std::max (dp, rmsAt (ed, static_cast<size_t> (i)));
+                }
+                if (wp > 1.6 * (dp + 1e-30)) ++count;
+            }
+            return count;
+        };
+        // The tracked low line in the last hop's live view (channel 0).
+        auto tapLine = [&] (const Audio& in, float sp, double hz, double& f, double& amp)
+        {
+            f = 0.0; amp = 0.0;
+            ss::SpectralEngine e;
+            e.prepare (in.fs, 2, 0);
+            e.setBankSize (512);
+            e.setResidual (0.0f);
+            ss::Params p; p.speed = sp;
+            const size_t lat = static_cast<size_t> (e.getLatencySamples());
+            const size_t n = std::min (in.l.size(), static_cast<size_t> (in.fs * 3.0));
+            for (size_t i = 0; i < n + lat; ++i)
+            {
+                const float fr[2] = { i < in.l.size() ? in.l[i] : 0.0f, i < in.r.size() ? in.r[i] : 0.0f };
+                e.writeFrame (fr);
+                if (i == 0) e.resetSynth();
+                float w[2]; e.renderSample (p, w);
+            }
+            const ss::SpectrumView v = e.takeSpectrumView();
+            for (const auto& part : v.channels[0].partials)
+                if (std::fabs (part.freq - hz) <= std::max (1.0, 0.03 * hz) && part.amp > amp)
+                { f = part.freq; amp = part.amp; }
+        };
+        // Same, per channel (panned-line checks).
+        auto tapBoth = [&] (const Audio& in, float sp, double hz, double f[2], double amp[2])
+        {
+            f[0] = f[1] = amp[0] = amp[1] = 0.0;
+            ss::SpectralEngine e;
+            e.prepare (in.fs, 2, 0);
+            e.setBankSize (512);
+            e.setResidual (0.0f);
+            ss::Params p; p.speed = sp;
+            const size_t lat = static_cast<size_t> (e.getLatencySamples());
+            const size_t n = std::min (in.l.size(), static_cast<size_t> (in.fs * 3.0));
+            for (size_t i = 0; i < n + lat; ++i)
+            {
+                const float fr[2] = { i < in.l.size() ? in.l[i] : 0.0f,
+                                      i < in.r.size() ? in.r[i] : 0.0f };
+                e.writeFrame (fr);
+                if (i == 0) e.resetSynth();
+                float w[2]; e.renderSample (p, w);
+            }
+            const ss::SpectrumView v = e.takeSpectrumView();
+            for (int c = 0; c < 2 && c < static_cast<int> (v.channels.size()); ++c)
+                for (const auto& part : v.channels[static_cast<size_t> (c)].partials)
+                    if (std::fabs (part.freq - hz) <= std::max (1.0, 0.03 * hz) && part.amp > amp[c])
+                    { f[c] = part.freq; amp[c] = part.amp; }
+        };
+        // The two split lines around a close pair in both channels (last live view).
+        auto pairLines = [&] (const Audio& in, float sp, float f1, float f2, float out[2][2]) -> bool
+        {
+            ss::SpectralEngine e;
+            e.prepare (in.fs, 2, 0);
+            e.setBankSize (512);
+            e.setResidual (0.0f);
+            ss::Params p; p.speed = sp;
+            const size_t lat = static_cast<size_t> (e.getLatencySamples());
+            const size_t n = std::min (in.l.size(), static_cast<size_t> (in.fs * 3.0));
+            for (size_t i = 0; i < n + lat; ++i)
+            {
+                const float fr[2] = { i < in.l.size() ? in.l[i] : 0.0f, i < in.r.size() ? in.r[i] : 0.0f };
+                e.writeFrame (fr);
+                if (i == 0) e.resetSynth();
+                float w[2]; e.renderSample (p, w);
+            }
+            const ss::SpectrumView v = e.takeSpectrumView();
+            for (int c = 0; c < 2; ++c)
+            {
+                float a1 = 0.0f, a2 = 0.0f;
+                int n1 = 0, n2 = 0;
+                for (const auto& part : v.channels[static_cast<size_t> (c)].partials)
+                {
+                    if (part.amp <= 0.05f) continue;
+                    if (std::fabs (part.freq - f1) <= 1.0f) { ++n1; a1 = part.freq; }
+                    if (std::fabs (part.freq - f2) <= 1.0f) { ++n2; a2 = part.freq; }
+                }
+                if (n1 != 1 || n2 != 1) return false;
+                out[c][0] = a1; out[c][1] = a2;
+            }
+            return true;
+        };
+
+        const float speeds[] = { 1.0f, 0.8f, 0.5f };
+
+        // (a) steady 55 Hz tone: the absolute second-difference gate and L/R symmetry.
+        {
+            const Audio tone = makeSig (fs, 4.0, [&] (size_t i, float& l, float& r)
+            { l = r = 0.5f * static_cast<float> (std::sin (2 * kPi * 55.0 * static_cast<double> (i) / fs)); });
+            for (float sp : speeds)
+            {
+                Settings st; st.speed = sp;
+                Audio wet; const double secs = renderNew (tone, st, wet);
+                const ClickStat L = clickStat (wet, 0), R = clickStat (wet, 1);
+                const double lrDb = std::fabs (20.0 * std::log10 ((L.events + 1.0) / (R.events + 1.0)));
+                char d[260];
+                std::snprintf (d, sizeof d,
+                    "(55 Hz tone @ %.1fx: L max %.2fx local median at %.2fs (%d events) | R max %.2fx "
+                    "(%d events); L/R %.1f dB; render %.0f ms/s)",
+                    sp, L.maxRatio, L.worstT, L.events, R.maxRatio, R.events, lrDb,
+                    1000.0 * secs / (double (tone.l.size()) / tone.fs));
+                const std::string nm = "slow-speed bass: steady 55 Hz tone, no click at "
+                                     + std::to_string (static_cast<int> (sp * 100)) + "%";
+                check (allFinite (wet) && L.maxRatio < 1.6 && R.maxRatio < 1.6
+                       && L.events == 0 && R.events == 0 && lrDb <= 2.0, nm.c_str(), d);
+            }
+            // continuity at 0.8: no amplitude hole in the bass (10 ms RMS blocks)
+            Settings st; st.speed = 0.8f;
+            Audio wet; renderNew (tone, st, wet);
+            const size_t blk = static_cast<size_t> (fs * 0.01);
+            std::vector<double> env;
+            for (size_t s0 = static_cast<size_t> (fs * 0.3); s0 + blk <= wet.l.size(); s0 += blk)
+            {
+                double e2 = 0.0;
+                for (size_t i = s0; i < s0 + blk; ++i) e2 += double (wet.l[i]) * double (wet.l[i]);
+                env.push_back (std::sqrt (e2 / double (blk)));
+            }
+            const double med = medianOf (env) + 1e-30;
+            double minDb = 0.0;
+            for (double v : env) minDb = std::min (minDb, 20.0 * std::log10 ((v + 1e-30) / med));
+            char d[220];
+            std::snprintf (d, sizeof d, "(55 Hz @ 0.8x: 10 ms envelope min %+.2f dB re median, "
+                                        "%zu blocks; gate -1 dB)", minDb, env.size());
+            check (allFinite (wet) && minDb >= -1.0,
+                   "slow-speed bass: 55 Hz has no amplitude hole at 80%", d);
+        }
+
+        // (b) near-cut bass: a 35 Hz tone is tracked by the long window at 0.8, exactly as at
+        // 1.0, and the free-running rotor does not click. This is the probe the pre-fix engine
+        // fails: at 0.8 the short frame's first-bin estimate steps the rendered frequency.
+        {
+            const Audio tone = makeSig (fs, 4.0, [&] (size_t i, float& l, float& r)
+            { l = r = 0.4f * static_cast<float> (std::sin (2 * kPi * 35.0 * static_cast<double> (i) / fs)); });
+            double f1 = 0, a1 = 0, f8 = 0, a8 = 0;
+            tapLine (tone, 1.0f, 35.0, f1, a1);
+            tapLine (tone, 0.8f, 35.0, f8, a8);
+            Settings st; st.speed = 0.8f;
+            Audio wet; renderNew (tone, st, wet);
+            const ClickStat L = clickStat (wet, 0), R = clickStat (wet, 1);
+            const double fErrPct = std::fabs (f8 - f1) / 35.0 * 100.0;
+            const double ampDb = 20.0 * std::log10 ((a8 + 1e-30) / (a1 + 1e-30));
+            char d[320];
+            std::snprintf (d, sizeof d,
+                "(35 Hz @ 1.0x line %.2f Hz amp %.3f | @ 0.8x line %.2f Hz amp %.3f (%.2f%%, "
+                "%+.2f dB); click L %.2fx local median at %.2fs, R %.2fx; L/R counts %d/%d)",
+                f1, a1, f8, a8, fErrPct, ampDb, L.maxRatio, L.worstT, R.maxRatio, L.events, R.events);
+            check (allFinite (wet) && f1 > 0.0 && f8 > 0.0 && fErrPct <= 1.0
+                   && std::fabs (ampDb) <= 1.0 && L.maxRatio < 1.6 && R.maxRatio < 1.6,
+                   "slow-speed bass: 35 Hz near-cut line tracked and click-free at 80%", d);
+        }
+
+        // (b2) hard-panned lines: the near-cut frequency stabilisation and the sub-cut tracker
+        // are per channel. A line only one channel carries must be reproduced there and must
+        // never be invented in the silent channel.
+        {
+            struct PanCase { double hz; const char* name; };
+            const PanCase pans[] = { { 35.0, "near-cut 35 Hz" }, { 20.0, "sub-cut 20 Hz" } };
+            for (const auto& pc : pans)
+            {
+                auto panTone = [&] (int side)
+                {
+                    return makeSig (fs, 4.0, [&] (size_t i, float& l, float& r)
+                    {
+                        const float s = 0.4f * static_cast<float> (std::sin (2 * kPi * pc.hz
+                                                       * static_cast<double> (i) / fs));
+                        l = (side < 0 || side == 0) ? s : 0.0f;
+                        r = (side < 0 || side == 1) ? s : 0.0f;
+                    });
+                };
+                double fc[2] = { 0, 0 }, ac[2] = { 0, 0 };
+                tapBoth (panTone (-1), 0.8f, pc.hz, fc, ac);   // centered reference
+                for (int side = 0; side < 2; ++side)
+                {
+                    double f[2] = { 0, 0 }, a[2] = { 0, 0 };
+                    tapBoth (panTone (side), 0.8f, pc.hz, f, a);
+                    const int live = side, mute = 1 - side;
+                    const double fErr = fc[live] > 0.0 ? std::fabs (f[live] - fc[live]) / fc[live] * 100.0 : 100.0;
+                    const double aDb = 20.0 * std::log10 ((a[live] + 1e-30) / (ac[live] + 1e-30));
+                    char d[300];
+                    std::snprintf (d, sizeof d,
+                        "(%s panned %c @ 0.8x: live line %.2f Hz amp %.3f [centred %.2f/%.3f, "
+                        "%.2f%% %+.2f dB]; silent %c %.2f Hz amp %.3f)",
+                        pc.name, side == 0 ? 'L' : 'R', f[live], a[live], fc[live], ac[live], fErr, aDb,
+                        mute == 0 ? 'L' : 'R', f[mute], a[mute]);
+                    const std::string nm = std::string ("slow-speed bass: ") + pc.name
+                                         + " panned " + (side == 0 ? "L" : "R")
+                                         + " is reproduced there and not invented in the other channel";
+                    check (fc[live] > 0.0 && f[live] > 0.0 && fErr <= 1.0 && std::fabs (aDb) <= 1.0
+                           && a[mute] <= 0.05, nm.c_str(), d);
+                }
+            }
+        }
+
+        // (c) close pairs at 0.8: the 120/130/140/160 Hz pairs that the unit-speed suite
+        // splits must split into two lines on both channels (the resolver runs on the
+        // master and the follower adopts the same frequencies).
+        {
+            struct PairGate { double f1, f2; };
+            const PairGate pairs[] = { { 120.0, 130.0 }, { 120.0, 140.0 }, { 120.0, 160.0 } };
+            for (const auto& g : pairs)
+            {
+                const Audio in = makeSig (fs, 4.0, [&] (size_t i, float& l, float& r)
+                {
+                    const double t = static_cast<double> (i) / fs;
+                    l = r = static_cast<float> (0.35 * std::sin (2 * kPi * g.f1 * t)
+                                              + 0.35 * std::sin (2 * kPi * g.f2 * t));
+                });
+                float out[2][2] = { { 0, 0 }, { 0, 0 } };
+                const bool ok = pairLines (in, 0.8f, static_cast<float> (g.f1), static_cast<float> (g.f2), out);
+                char d[260];
+                std::snprintf (d, sizeof d,
+                    "(%.0f+%.0f Hz @ 0.8x: L %.2f/%.2f, R %.2f/%.2f; two lines within 1 Hz, L/R match)",
+                    g.f1, g.f2, out[0][0], out[0][1], out[1][0], out[1][1]);
+                const std::string nm = "slow-speed bass: close pair " + std::to_string (static_cast<int> (g.f1))
+                                     + "+" + std::to_string (static_cast<int> (g.f2)) + " splits at 80%";
+                check (ok && std::fabs (out[0][0] - g.f1) <= 1.0 && std::fabs (out[0][1] - g.f2) <= 1.0
+                       && std::fabs (out[1][0] - out[0][0]) <= 0.05f
+                       && std::fabs (out[1][1] - out[0][1]) <= 0.05f, nm.c_str(), d);
+            }
+        }
+
+        // (d) synthesized 55 Hz + harmonics bass with a moving envelope mixed with the amen
+        // break. The drum content owns the raw second-difference envelope, so the gate is
+        // "no transient above the input's own local transient level" plus L/R symmetry.
+        {
+            Audio amen;
+            const std::string wav = std::string (TEST_DATA_DIR) + "/prog-amen-8a.wav";
+            if (! readWav (wav, amen) || amen.l.size() < static_cast<size_t> (amen.fs * 2.0))
+                check (false, "slow-speed bass: amen readable for the bass mix", "(could not read prog-amen-8a.wav)");
+            else
+            {
+                const size_t n = static_cast<size_t> (fs * 4.0);
+                Audio in; in.fs = fs; in.l.assign (n, 0.0f); in.r.assign (n, 0.0f);
+                for (size_t i = 0; i < n; ++i)
+                {
+                    const double t = static_cast<double> (i) / fs;
+                    const double env = 0.7 + 0.3 * std::sin (2 * kPi * 1.5 * t);
+                    double bass = 0.0;
+                    for (int h = 1; h <= 8; ++h)
+                        bass += (0.32 / h) * std::sin (2 * kPi * 55.0 * h * t + 0.5 * h);
+                    // keep the bass peak at ~0.55; the amen break is 44.1 kHz -> linear resample
+                    const double apos = t * amen.fs;
+                    const size_t ai = static_cast<size_t> (apos);
+                    const double af = apos - double (ai);
+                    const size_t ai1 = std::min (ai + 1, amen.l.size() - 1);
+                    const double al = amen.l[ai] * (1.0 - af) + amen.l[ai1] * af;
+                    const double ar = amen.r[ai] * (1.0 - af) + amen.r[ai1] * af;
+                    in.l[i] = static_cast<float> (0.65 * al + 0.5 * bass * env);
+                    in.r[i] = static_cast<float> (0.65 * ar + 0.5 * bass * env);
+                }
+                for (float sp : speeds)
+                {
+                    Settings st; st.speed = sp;
+                    Audio wet; const double secs = renderNew (in, st, wet);
+                    const int aL = addedClicks (wet, in, sp, 0), aR = addedClicks (wet, in, sp, 1);
+                    const ClickStat L = clickStat (wet, 0), R = clickStat (wet, 1);
+                    const double lrDb = std::fabs (20.0 * std::log10 ((aL + 1.0) / (aR + 1.0)));
+                    char d[300];
+                    std::snprintf (d, sizeof d,
+                        "(55 Hz bass + amen @ %.1fx: added-transient blocks L %d R %d (%.1f dB); raw "
+                        "max/median L %.1fx@%.2fs R %.1fx@%.2fs; %.0f ms/s)",
+                        sp, aL, aR, lrDb, L.maxRatio, L.worstT, R.maxRatio, R.worstT,
+                        1000.0 * secs / (double (in.l.size()) / in.fs));
+                    const std::string nm = "slow-speed bass: synthetic bass+amen has no added click at "
+                                         + std::to_string (static_cast<int> (sp * 100)) + "%";
+                    check (allFinite (wet) && aL == 0 && aR == 0 && lrDb <= 2.0, nm.c_str(), d);
+                }
+                // Bass-band L/R correlation at 0.8 (two cascaded 150 Hz one-poles isolate the
+                // common-mode bass from the stereo drums).
+                Settings st; st.speed = 0.8f;
+                Audio wet; renderNew (in, st, wet);
+                auto lowpass = [&] (const std::vector<float>& x)
+                {
+                    std::vector<double> y (x.size(), 0.0);
+                    const double a = std::exp (-2.0 * kPi * 150.0 / fs);
+                    std::vector<double> z (x.begin(), x.end());
+                    for (int pass = 0; pass < 2; ++pass)
+                    {
+                        double s = 0.0;
+                        for (size_t i = 0; i < z.size(); ++i) { s = (1.0 - a) * z[i] + a * s; y[i] = s; }
+                        z = y;
+                    }
+                    return y;
+                };
+                const std::vector<double> bl = lowpass (wet.l), br = lowpass (wet.r);
+                double ml = 0.0, mr = 0.0;
+                for (size_t i = 0; i < bl.size(); ++i) { ml += bl[i]; mr += br[i]; }
+                ml /= double (bl.size()); mr /= double (br.size());
+                double cll = 0.0, crr = 0.0, clr = 0.0;
+                for (size_t i = 0; i < bl.size(); ++i)
+                { const double a = bl[i] - ml, b = br[i] - mr; cll += a * a; crr += b * b; clr += a * b; }
+                const double corr = clr / std::sqrt (cll * crr + 1e-30);
+                char d[180];
+                std::snprintf (d, sizeof d, "(bass-band L/R correlation %.4f at 0.8x; gate >= 0.99)", corr);
+                check (std::isfinite (corr) && corr >= 0.99,
+                       "slow-speed bass: the bass L/R image stays coherent at 80%", d);
+            }
+        }
+
+        // (e) the dense stereo bass+drums excerpt: no model-added transient on either channel
+        // at 1.0/0.8/0.5, with the L/R counts within 2 dB (the reported right-biased clicking).
+        {
+            const std::string wav = std::string (TEST_DATA_DIR) + "/prog-bass-5s.wav";
+            Audio in;
+            if (! readWav (wav, in) || in.l.size() < static_cast<size_t> (in.fs * 4.0))
+                check (false, "slow-speed bass: dense stereo excerpt readable", "(could not read prog-bass-5s.wav)");
+            else
+            {
+                for (float sp : speeds)
+                {
+                    Settings st; st.speed = sp;
+                    Audio wet; const double secs = renderNew (in, st, wet);
+                    const int aL = addedClicks (wet, in, sp, 0), aR = addedClicks (wet, in, sp, 1);
+                    const ClickStat L = clickStat (wet, 0), R = clickStat (wet, 1);
+                    const double lrDb = std::fabs (20.0 * std::log10 ((aL + 1.0) / (aR + 1.0)));
+                    char d[320];
+                    std::snprintf (d, sizeof d,
+                        "(excerpt @ %.1fx: added-transient blocks L %d R %d (%.1f dB); raw max/median "
+                        "L %.1fx@%.2fs (%d events) R %.1fx@%.2fs (%d events); %.0f ms/s)",
+                        sp, aL, aR, lrDb, L.maxRatio, L.worstT, L.events,
+                        R.maxRatio, R.worstT, R.events,
+                        1000.0 * secs / (double (in.l.size()) / in.fs));
+                    const std::string nm = "slow-speed bass: dense stereo excerpt, no added click at "
+                                         + std::to_string (static_cast<int> (sp * 100)) + "%";
+                    check (allFinite (wet) && aL == 0 && aR == 0 && lrDb <= 2.0, nm.c_str(), d);
+                }
+            }
+        }
+
+        // (f) performance: the long-window work that the speed path now shares with unit
+        // speed must not add a large CPU step at 0.8 (the FFT is periodic, not per hop).
+        {
+            const std::string wav = std::string (TEST_DATA_DIR) + "/prog-bass-5s.wav";
+            Audio in;
+            if (readWav (wav, in))
+            {
+                Settings s10; s10.speed = 1.0f;
+                Settings s08; s08.speed = 0.8f;
+                Audio w10, w08;
+                const double t10 = renderNew (in, s10, w10);
+                const double t08 = renderNew (in, s08, w08);
+                const double audioSecs = double (in.l.size()) / in.fs;
+                char d[200];
+                std::snprintf (d, sizeof d, "(5 s excerpt: 1.0x %.0f ms/s, 0.8x %.0f ms/s, ratio %.2f; "
+                                            "gate <= 1.50)", 1000.0 * t10 / audioSecs,
+                               1000.0 * t08 / audioSecs, t08 / (t10 + 1e-30));
+                check (t08 <= t10 * 1.5 + 0.02,
+                       "slow-speed bass: the two-pass long-window work stays modest", d);
+            }
+        }
+    }
+
     // ---- 2. quality table (informational) -------------------------------------------------
     std::printf ("\n== 2. quality at defaults (bank 512, residual 0) ==\n");
     std::printf ("%-36s %10s %12s %10s\n", "signal", "SNR (dB)", "level (dB)", "CPU v5 %");
