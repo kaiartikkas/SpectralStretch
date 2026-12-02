@@ -150,6 +150,7 @@ void UiSpectrograph::clearTrail()
     columnCarry = 0.0;
     lastColumnTime = 0.0;
     lastContentTime = 0.0;
+    columnStep = 1.0 / kDataTickHz;
     // Start the newest-frame tracking fresh; the next display tick seeds it.
     haveNewestFrame = false;
     newestFrameTime = 0.0;
@@ -445,6 +446,34 @@ UiSpectrograph::DisplayColumn UiSpectrograph::makeColumnAt (double time) const
     if (recentFrames.empty())
         return makeColumn (lastView);
 
+    // No data at this content time: the tap has already sent a newer (empty) frame marker,
+    // or the column is before the oldest received frame in reverse. Returning an EMPTY column
+    // is what ends a trace at the engine's death time; holding the newest non-empty frame
+    // here redrew the last live partial forever after the sound had stopped. A column is a
+    // time INTERVAL, though, so the newest stored frame may still be drawn if it lies within
+    // this column's content step (a transient shorter than one coarse 0.25x column).
+    const double hold = std::abs (columnStep);
+    if (time > recentFrames.back().time + hold || time < recentFrames.front().time - hold)
+    {
+        DisplayColumn empty;
+        empty.time = time;
+        return empty;   // no lines: nothing was measured in this column's interval
+    }
+    if (time > recentFrames.back().time || time < recentFrames.front().time)
+    {
+        const RecentFrame& f = (time > recentFrames.back().time) ? recentFrames.back()
+                                                                 : recentFrames.front();
+        DisplayColumn held;
+        held.time = time;
+        for (const auto& l : f.lines)
+            if (l.amp > 1.0e-6f && l.hz > 0.0f)
+                held.lines.push_back (DisplayLine { l.hz, l.amp, l.key });
+        std::sort (held.lines.begin(), held.lines.end(),
+                   [] (const DisplayLine& a, const DisplayLine& b) { return a.hz < b.hz; });
+        buildColumnIndex (held);
+        return held;
+    }
+
     const RecentFrame* lo = &recentFrames.front();
     const RecentFrame* hi = lo;
     for (const auto& f : recentFrames)
@@ -494,7 +523,13 @@ UiSpectrograph::DisplayColumn UiSpectrograph::makeColumnAt (double time) const
         }
         else
         {
-            addLine (a.hz, a.amp, a.key);
+            // Present in the older frame, absent in the newer one: the partial's trace ENDS
+            // here. Interpolate its level to zero at `hi` (the death frame) instead of holding
+            // it at the older level across the whole interval, so the last column with a
+            // visible line is the engine's death column. When hi == lo there is no newer
+            // measurement and u == 0, so a single-frame window keeps its measured level.
+            const float amp = (float) ((double) a.amp * (1.0 - u));
+            addLine (a.hz, amp, a.key);
         }
     }
 
@@ -581,6 +616,7 @@ void UiSpectrograph::fillTrail (const ss::SpectrumView& view)
     // If the hop-rate tap already has frames, use the newest one (the engine view may
     // lag it by up to 50 ms); otherwise fall back to the view.
     DisplayColumn column;
+    columnStep = 1.0 / kDataTickHz;
     if (! recentFrames.empty())
     {
         // In reverse the most recently received frame is the smallest content
@@ -626,6 +662,7 @@ void UiSpectrograph::scrollAndPush (int steps, double stepContent, double conten
         stepContent = 0.0;
     if (! std::isfinite (contentLimit))
         contentLimit = lastColumnTime;
+    columnStep = stepContent;   // one column's content interval (signed)
     // Directional stall resync: skip past a tap that jumped farther than the replay window,
     // on whichever side that is for the sign of travel.
     if (stepContent > 0.0)

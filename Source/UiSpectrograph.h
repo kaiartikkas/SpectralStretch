@@ -243,6 +243,17 @@ public:
     // prove the same partial connects across the speed change. Display-only.
     uint64_t getHistoryKey (int back, int line) const;
     double getHistoryTime (int back) const;
+    // Content time of the newest drained tap frame that actually carried a line (the
+    // engine's last published partial), and of the newest frame marker (which may be empty).
+    // Read-only display state used by the trail-fidelity gate.
+    double getNewestLineTime() const noexcept
+    {
+        for (auto it = recentFrames.rbegin(); it != recentFrames.rend(); ++it)
+            if (! it->lines.empty())
+                return it->time;
+        return newestFrameTime;
+    }
+    double getNewestFrameTime() const noexcept { return newestFrameTime; }
 
 private:
     // One partial as displayed at one column: PRE-tilt linear amplitude and the
@@ -357,6 +368,11 @@ private:
     std::vector<ss::PartialLineView> frameScratch;
     double lastColumnTime = 0.0;
     double lastContentTime = 0.0;
+    // Content seconds represented by one display column (the uniform grid step, signed).
+    // A column is a time interval: a transient measured just before the column time is still
+    // part of it, so the newest stored frame may be drawn for at most this long after its
+    // timestamp. Beyond it the column is empty (a trace ends at the engine's death time).
+    double columnStep = 1.0 / 20.0;
     // The content time of the frame most RECENTLY received (in reverse this is the
     // smallest time, so it is not recentFrames.back()), and the SIGNED content rate used by
     // the uniform column grid (content seconds per wall second; refreshed at 60 Hz).

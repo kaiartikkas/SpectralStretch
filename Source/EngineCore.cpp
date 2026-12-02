@@ -203,6 +203,13 @@ void SpectralEngine::allocate (int fftSize)
         ch->glideCount = 0;
         ch->alive.assign (kMaxPartials, 0);
         ch->matched.assign (kMaxPartials, 0);
+        ch->dying.assign (kMaxPartials, 0);
+        ch->dyingTauHops.assign (kMaxPartials, 0.0f);
+        ch->dyingAmp0.assign (kMaxPartials, 0.0f);
+        ch->dyingElapsed.assign (kMaxPartials, 0.0f);
+        ch->slotRank.assign (kMaxPartials, 0);
+        ch->slotRefAmp.assign (kMaxPartials, 0.0f);
+        ch->slotRefFreq.assign (kMaxPartials, 0.0f);
         ch->slotGhost.assign (kMaxPartials, 0);   // display metadata
         ch->slotGhostKey.assign (kMaxPartials, -1);   // blur ghost identity
         ch->ghostQr.assign (kMaxPartials, 1.0f);  // blur ghost stereo image
@@ -347,12 +354,20 @@ int SpectralEngine::autoFFTSize (double sampleRate)
 
 void SpectralEngine::resetSynth()
 {
+    dyingReclaims = 0;
     for (int c = 0; c < nCh; ++c)
     {
         auto& ch = *chan[static_cast<size_t> (c)];
         ch.bank.clear();
         std::fill (ch.alive.begin(), ch.alive.end(), static_cast<uint8_t> (0));
         std::fill (ch.matched.begin(), ch.matched.end(), static_cast<uint8_t> (0));
+        std::fill (ch.dying.begin(), ch.dying.end(), static_cast<uint8_t> (0));
+        std::fill (ch.dyingTauHops.begin(), ch.dyingTauHops.end(), 0.0f);
+        std::fill (ch.dyingAmp0.begin(), ch.dyingAmp0.end(), 0.0f);
+        std::fill (ch.dyingElapsed.begin(), ch.dyingElapsed.end(), 0.0f);
+        std::fill (ch.slotRank.begin(), ch.slotRank.end(), 0);
+        std::fill (ch.slotRefAmp.begin(), ch.slotRefAmp.end(), 0.0f);
+        std::fill (ch.slotRefFreq.begin(), ch.slotRefFreq.end(), 0.0f);
         std::fill (ch.slotGhost.begin(), ch.slotGhost.end(), static_cast<uint8_t> (0));
         std::fill (ch.ghostQOk.begin(), ch.ghostQOk.end(), static_cast<uint8_t> (0));
         // A reset ends every displayed trace: bumping the per-slot birth
@@ -869,6 +884,7 @@ SpectrumView SpectralEngine::takeSpectrumView() const noexcept
             pi.slot = s;                                               // stable bank slot
             pi.birth = ch->birthGen[static_cast<size_t> (s)];          // birth generation
             pi.ghost = ch->slotGhost[static_cast<size_t> (s)];          // display metadata
+            pi.dying = ch->dying[static_cast<size_t> (s)] != 0;         // display metadata
             cv.partials.push_back (pi);
         }
 

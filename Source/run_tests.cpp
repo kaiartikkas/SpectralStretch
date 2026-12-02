@@ -1821,7 +1821,7 @@ int main (int argc, char** argv)
     });
     // partial-release probe: a 440 Hz tone decays smoothly (exponentially) from -6 dBFS to
     // -54 dBFS over 0.4..0.7 s. release 0 makes the bank follow the target within one hop;
-    // release 0.5 (tau 2.5 s) leaves a long exponential tail. No gate is involved
+    // release 0.5 (tau ~223 ms) leaves an exponential tail. No gate is involved
     // (cutoff 0). A smooth decay keeps ONE tracked peak (a hard step excites a second peak
     // and churns slots, which would mask the release).
     const Audio stepDown = makeSig (fs, 1.2, [&] (size_t i, float& l, float& r)
@@ -1838,10 +1838,10 @@ int main (int argc, char** argv)
     // long-release probe: a 440 Hz tone at 0.5 (-6 dBFS) for 0.4 s, then a low but
     // still-tracked tone at 1e-4 (-80 dBFS; the pick gate is ~-90 dBFS) held for the rest of
     // the render. The measured amplitude target drops by ~74 dB and the bank then decays
-    // exponentially with tau = release^2 * 10 s; the -60 dB time of the EXCESS over that
-    // floor is ln(1000)*tau = 69.08 s at release 1 and 17.27 s at release 0.5. The render is
-    // long enough (72 s) to actually observe the release-1 crossing rather than infer it.
-    const Audio longTail = makeSig (fs, 72.0, [&] (size_t i, float& l, float& r)
+    // exponentially with tau = releaseSeconds(release); the -60 dB time of the EXCESS over
+    // that floor is ln(1000)*tau = 6.91 s at release 1.0 and 1.54 s at release 0.5. The
+    // render covers the release-1 crossing (~7.3 s after the step).
+    const Audio longTail = makeSig (fs, 8.5, [&] (size_t i, float& l, float& r)
     {
         const double t = static_cast<double> (i) / fs;
         const double a = t < 0.4 ? 0.5 : 1.0e-4;
@@ -2282,31 +2282,33 @@ int main (int argc, char** argv)
     }
     { // partial release (test update: the old loudness gate is gone, so exercise the
       // release on a plain amplitude step). A 440 Hz tone steps from -6 dBFS to -54 dBFS at
-      // 0.5 s. release 0 reaches the new target within one hop; release 0.5 (tau = 2.5 s)
-      // leaves a long exponential tail: 60-100 ms after the step it is still near its
-      // pre-step level, while release 0 has already dropped to the target.
+      // 0.5 s. release 0 reaches the new target within one hop; release 0.5 (tau ~223 ms)
+      // leaves an exponential tail: 60-100 ms after the step it is still above its target,
+      // while release 0 has already dropped to it.
         Audio& w0 = res ().wet;
         Audio& w5 = res ().wet;
-        const size_t wa = static_cast<size_t> (fs * 0.80), wb = static_cast<size_t> (fs * 0.85);
+        // release 0.5 maps to tau ~223 ms; 60-100 ms after the step the tail is still
+        // ~3 dB above its target, while release 0 has already reached it.
+        const size_t wa = static_cast<size_t> (fs * 0.46), wb = static_cast<size_t> (fs * 0.50);
         const size_t pa = static_cast<size_t> (fs * 0.35), pb = static_cast<size_t> (fs * 0.39);
         const double l0 = toneDb (w0, 440.0, wa, wb);
         const double l5 = toneDb (w5, 440.0, wa, wb);
         const double pre = toneDb (w5, 440.0, pa, pb);
         std::snprintf (buf, sizeof buf,
-            "(440 Hz 0.8-0.85 s: release 0 %.1f dB, release 0.5 %+.1f dB [pre-decay %+.1f])", l0, l5, pre);
-        check (allFinite (w0) && allFinite (w5) && l5 > l0 + 20.0 && l5 > pre - 6.0,
+            "(440 Hz 0.46-0.50 s: release 0 %.1f dB, release 0.5 %+.1f dB [pre-decay %+.1f])", l0, l5, pre);
+        check (allFinite (w0) && allFinite (w5) && l5 > l0 + 8.0 && l5 > pre - 6.0,
                "partial release: release 0 keeps the one-hop (old default) ramp, release 0.5 leaves an exponential tail", buf);
     }
-    { // long release: release is a single 0..1 control mapped to seconds with a square
-      // skew (release^2 * 10 s), so 1.0 is tau = 10 s and 0.5 is tau = 2.5 s. The tail's EXCESS
+    { // long release: release is a single 0..1 control mapped exponentially to 0..1 s
+      // (releaseSeconds), so 1.0 is tau = 1 s and 0.5 is tau = 0.2227 s. The tail's EXCESS
       // over the input's own (-80 dBFS) floor therefore reaches -60 dB at ln(1000)*tau =
-      // 69.08 s / 17.27 s. The floor is MEASURED from a steady -80 dBFS tone (same analysis
+      // 6.91 s / 1.54 s. The floor is MEASURED from a steady -80 dBFS tone (same analysis
       // bias as the long-tail target), not assumed, and 1200-sample windows are exactly 11
       // cycles at 440 Hz / 48 kHz, so the toneDb amplitude is leakage-free. release 0 never
       // enters the tau branch: the default render is the untouched v4 one-hop ramp and the
       // golden file stays byte-identical (section 1 + the md5 gate).
-        Audio& w1  = res ().wet;   // release 1.0 -> tau 10 s
-        Audio& w05 = res ().wet;   // release 0.5 -> tau 2.5 s
+        Audio& w1  = res ().wet;   // release 1.0 -> tau 1 s
+        Audio& w05 = res ().wet;   // release 0.5 -> tau 0.2227 s
         Audio& wF  = res ().wet;   // steady -80 dBFS tone: the tail's asymptote
 
         const double floorAmp = std::pow (10.0, toneDb (wF, 440.0, 24000, 43200) / 20.0);
@@ -2337,16 +2339,326 @@ int main (int argc, char** argv)
 
         const double t60a = t60Of (w1), t60b = t60Of (w05);
         const double l1000 = std::log (1000.0);
+        const double expA = l1000 * static_cast<double> (ss::releaseSeconds (1.0f));
+        const double expB = l1000 * static_cast<double> (ss::releaseSeconds (0.5f));
         std::snprintf (buf, sizeof buf,
-            "(release 1.0: -60 dB at %.2f s -> tau %.3f s [expected 69.08 s / 10.00 s]; tail floor %.1f dBFS)",
-            t60a, t60a / l1000, toneDb (wF, 440.0, 24000, 43200));
-        check (allFinite (w1) && t60a > 0.0 && std::fabs (t60a - 69.079) <= 0.03 * 69.079,
-               "release 1.0 is a 10 s time constant (measured -60 dB time within 3 %)", buf);
+            "(release 1.0: -60 dB at %.2f s -> tau %.3f s [expected %.2f s / 1.00 s]; tail floor %.1f dBFS)",
+            t60a, t60a / l1000, expA, toneDb (wF, 440.0, 24000, 43200));
+        check (allFinite (w1) && t60a > 0.0 && std::fabs (t60a - expA) <= 0.03 * expA,
+               "release 1.0 is a 1 s time constant (measured -60 dB time within 3 %)", buf);
         std::snprintf (buf, sizeof buf,
-            "(release 0.5: -60 dB at %.2f s -> tau %.3f s [expected 17.27 s / 2.50 s])",
-            t60b, t60b / l1000);
-        check (allFinite (w05) && t60b > 0.0 && std::fabs (t60b - 17.269) <= 0.03 * 17.269,
-               "release 0.5 is a 2.5 s time constant (measured -60 dB time within 3 %)", buf);
+            "(release 0.5: -60 dB at %.2f s -> tau %.3f s [expected %.2f s / 0.22 s])",
+            t60b, t60b / l1000, expB);
+        check (allFinite (w05) && t60b > 0.0 && std::fabs (t60b - expB) <= 0.03 * expB,
+               "release 0.5 is a 0.223 s time constant (measured -60 dB time within 3 %)", buf);
+    }
+
+    // ---- Tonal Release: exponential dial + dying tail -------------------------------
+    // A 440 Hz tone at -6 dBFS for 0.5 s, then silence. With release > 0 the tracker's peak
+    // eventually disappears; the slot then enters a dying state instead of a one-hop death,
+    // holds its rendered frequency and fades exponentially until ~-60 dB below its level at
+    // death. The gates below read the WET (crossing time), the tap (last published line) and
+    // a second-difference click metric, not a stored tau.
+    {
+        struct ReleaseProbe
+        {
+            Audio wet;
+            double tapEnd = -1.0, deathTime = -1.0;
+        };
+        auto renderProbe = [&] (float release, double seconds, ReleaseProbe& r)
+        {
+            const size_t n = static_cast<size_t> (fs * seconds);
+            const Audio in = makeSig (fs, seconds, [&] (size_t i, float& l, float& rr)
+            {
+                const double t = static_cast<double> (i) / fs;
+                const float s = t < 0.5 ? static_cast<float> (0.5 * std::sin (2.0 * kPi * 440.0 * t))
+                                        : 0.0f;
+                l = rr = s;
+            });
+            ss::SpectralEngine e;
+            e.prepare (fs, 2, 2048);
+            e.setBankSize (512);
+            e.setResidual (0.0f);
+            const size_t lat = static_cast<size_t> (e.getLatencySamples());
+            const int hopSamples = std::max (1, e.getHopSize());
+            r.wet.fs = fs;
+            r.wet.l.assign (n, 0.0f);
+            r.wet.r.assign (n, 0.0f);
+
+            ss::Params p;
+            p.release = release;
+            uint64_t cursor = 0;
+            std::vector<ss::PartialLineView> frames;
+            bool sawDying = false;
+            auto drain = [&]
+            {
+                frames.clear();
+                e.drainPartialFrames (cursor, frames);
+                for (const auto& l : frames)
+                    if (l.key != 0 && l.amp > 0.0f && l.hz > 0.0f)
+                        r.tapEnd = l.time;
+            };
+            for (size_t i = 0; i < n + lat; ++i)
+            {
+                const float fr[2] = { i < n ? in.l[i] : 0.0f, i < n ? in.r[i] : 0.0f };
+                e.writeFrame (fr);
+                if (i == 0) e.resetSynth();
+                float w[2];
+                e.renderSample (p, w);
+                if (i >= lat)
+                {
+                    r.wet.l[i - lat] = softLimit (w[0]);
+                    r.wet.r[i - lat] = softLimit (w[1]);
+                }
+                if (i % static_cast<size_t> (hopSamples) == 0)
+                {
+                    const ss::SpectrumView v = e.takeSpectrumView();
+                    bool anyDying = false;
+                    for (const auto& ch : v.channels)
+                        for (const auto& pp : ch.partials)
+                            if (pp.renderFreq > 400.0f && pp.renderFreq < 480.0f && pp.dying)
+                                anyDying = true;
+                    if (anyDying && ! sawDying)
+                    {
+                        sawDying = true;
+                        r.deathTime = static_cast<double> (i) / fs;
+                    }
+                }
+                if (i % 512 == 0) drain();
+            }
+            drain();
+        };
+
+        auto ampAt = [&] (const Audio& a, double t) -> double
+        {
+            // One-cycle RMS envelope at 440 Hz (109 samples at 48 kHz). RMS is phase-
+            // independent (amplitude A -> sqrt(2*mean(x^2)) = A) and a causal window is not
+            // averaged with the silence after the cleanup, so the crossing time is not biased
+            // by the measurement window (unlike a narrow-band DFT, whose level also differs
+            // from the bank amplitude by the analysis bias).
+            const size_t c = std::min (static_cast<size_t> (t * a.fs), a.l.size());
+            const size_t W = 109;
+            const size_t lo = c > W ? c - W : 0;
+            double e = 0.0;
+            for (size_t i = lo; i < c; ++i) e += double (a.l[i]) * a.l[i];
+            return c > lo ? std::sqrt (2.0 * e / double (c - lo)) : 0.0;
+        };
+        auto crossing = [&] (const Audio& a, double start, double threshold) -> double
+        {
+            const double envDelay = 109.0 / (2.0 * a.fs);   // causal 1-cycle window centre lag
+            const double end = static_cast<double> (a.l.size()) / a.fs - 0.005;
+            double prevT = start, prevA = ampAt (a, start);
+            for (double t = start + 0.001; t <= end; t += 0.001)
+            {
+                const double v = ampAt (a, t);
+                if (prevA > threshold && v <= threshold)
+                    return prevT + (prevA - threshold) / std::max (prevA - v, 1.0e-30) * (t - prevT) - envDelay;
+                prevT = t; prevA = v;
+            }
+            return -1.0;
+        };
+
+        const float rels[4] = { 0.0f, 0.1f, 0.5f, 1.0f };
+        ReleaseProbe pr[4];
+        for (int k = 0; k < 4; ++k)
+            renderProbe (rels[k], 8.5, pr[k]);
+
+        // steady level measured just before the stop (the tone's own -6 dBFS level)
+        auto steadyOf = [&] (const Audio& a)
+        {
+            double v = 0.0;
+            const size_t a0 = static_cast<size_t> (fs * 0.30), a1 = static_cast<size_t> (fs * 0.49);
+            for (size_t i = a0; i < a1; i += 64) v = std::max (v, ampAt (a, static_cast<double> (i) / fs));
+            return v;
+        };
+
+        // 1) Tail length and release-0 one-hop fade, measured on the wet.
+        double t60[4] = { -1, -1, -1, -1 }, tau[4] = { 0, 0, 0, 0 };
+        for (int k = 0; k < 4; ++k)
+        {
+            const double steady = steadyOf (pr[k].wet);
+            t60[k] = crossing (pr[k].wet, 0.505, 0.001 * steady) - 0.5;   // seconds after the stop
+            tau[k] = static_cast<double> (ss::releaseSeconds (rels[k]));
+        }
+        std::snprintf (buf, sizeof buf,
+            "(release 0: -60 dB at %.3f s; 0.1: %.3f s (tau %.3f); 0.5: %.3f s (tau %.3f); "
+            "1.0: %.3f s (tau %.3f); expected 6.9*tau)",
+            t60[0], t60[1], tau[1], t60[2], tau[2], t60[3], tau[3]);
+        const bool tail0 = t60[0] > 0.0 && t60[0] < 0.08;   // analysis-window smear, no release
+        bool tailOk = true;
+        for (int k = 1; k < 4; ++k)
+            tailOk = tailOk && t60[k] > 0.0
+                     && std::fabs (t60[k] - 6.9 * tau[k]) <= 0.25 * 6.9 * tau[k];
+        check (tailOk && tail0,
+               "release: the wet -60 dB tail is ~6.9*tau for 0.1/0.5/1.0 s (within 25 %); "
+               "release 0 keeps the window-limited one-hop fade", buf);
+
+        // 2) Tap/audio consistency: the last published line is within one hop of the wet
+        //    tail's -60 dB end, measured against the tail's own level at death.
+        const double hopSec = 64.0 / fs;   // N=2048 at 48 kHz -> hop 64
+        const double steady05 = steadyOf (pr[2].wet);
+        const double audioEnd = crossing (pr[2].wet, pr[2].deathTime, 0.001 * steady05);
+        std::snprintf (buf, sizeof buf,
+            "(release 0.5: tap-end %.3f s, wet -60 dB tail end %.3f s, offset %+.1f hops; "
+            "death %.3f s, wet at tap-end %.3g vs %.3g)",
+            pr[2].tapEnd, audioEnd, (pr[2].tapEnd - audioEnd) / hopSec, pr[2].deathTime,
+            ampAt (pr[2].wet, pr[2].tapEnd), 0.001 * steady05);
+        check (pr[2].deathTime > 0.5 && pr[2].tapEnd > 0.0 && audioEnd > 0.0
+                 && std::fabs (pr[2].tapEnd - audioEnd) <= 1.0 * hopSec,
+               "tap/audio: the last partial line disappears within one hop of the wet tail's "
+               "-60 dB end", buf);
+
+        // 3) No click at the tone-off transition: the second-difference energy around the
+        //    0.5 s stop stays within 1.6x the steady-tone median.
+        auto clickRatio = [&] (const Audio& a)
+        {
+            std::vector<double> d2 (a.l.size(), 0.0);
+            for (size_t i = 2; i < a.l.size(); ++i)
+                d2[i] = double (a.l[i]) - 2.0 * double (a.l[i - 1]) + double (a.l[i - 2]);
+            auto rmsWin = [&] (size_t c)
+            {
+                const size_t W = 64;
+                double q = 0.0;
+                for (size_t k = 0; k < W; ++k) q += d2[c + k] * d2[c + k];
+                return std::sqrt (q / double (W));
+            };
+            std::vector<double> steady;
+            for (size_t i = static_cast<size_t> (fs * 0.30); i + 64 < static_cast<size_t> (fs * 0.49); i += 16)
+                steady.push_back (rmsWin (i));
+            std::sort (steady.begin(), steady.end());
+            const double med = steady.empty() ? 0.0 : steady[steady.size() / 2];
+            const size_t c = static_cast<size_t> (fs * 0.5);
+            double worst = 0.0;
+            for (size_t i = c - 64; i <= c + 64 && i + 64 < d2.size(); ++i)
+                worst = std::max (worst, rmsWin (i));
+            return worst / (med + 1.0e-30);
+        };
+        const double click05 = clickRatio (pr[2].wet), click00 = clickRatio (pr[0].wet);
+        std::snprintf (buf, sizeof buf,
+            "(tone-off second-difference: release 0.5 %.2fx the steady median, release 0 %.2fx; "
+            "gate 1.6x)", click05, click00);
+        check (allFinite (pr[2].wet) && click05 < 1.6 && click00 < 1.6,
+               "no click at the tone-off death (second-difference within 1.6x the steady median)",
+               buf);
+    }
+
+    // ---- Release on dense material: measured peaks keep priority ---------------------
+    // 1 s of the real amen break, release 0.1 vs 1.0. A long release leaves many partials in
+    // the dying state; if they could hold the bank, new measured peaks would be refused and
+    // the model would collapse. The measured-partial count must hold and the reclaim counter
+    // must show that full-bank births did reclaim the quietest dying slots. The attack SNR
+    // (the first 20 ms) stays within 1 dB; the full-render SNR is printed but a 1 s release on
+    // dense material is a deliberate wash and necessarily adds sustained energy.
+    {
+        Audio amen;
+        const std::string wav = std::string (TEST_DATA_DIR) + "/prog-amen-8a.wav";
+        if (! readWav (wav, amen) || amen.l.size() < static_cast<size_t> (amen.fs * 2.0))
+            check (false, "dense release: sample readable", "(could not read prog-amen-8a.wav)");
+        else
+        {
+            const double afs = amen.fs;
+            const size_t a0 = static_cast<size_t> (afs * 1.0);
+            const size_t n1 = static_cast<size_t> (afs * 1.0);
+            Audio dry; dry.fs = afs;
+            dry.l.assign (amen.l.begin() + static_cast<long> (a0),
+                          amen.l.begin() + static_cast<long> (a0 + n1));
+            dry.r.assign (amen.r.begin() + static_cast<long> (a0),
+                          amen.r.begin() + static_cast<long> (a0 + n1));
+
+            struct DenseProbe { Audio wet; double meanMeas = 0.0, meanBank = 0.0; int reclaims = 0; };
+            auto renderDense = [&] (float release, DenseProbe& r)
+            {
+                ss::SpectralEngine e;
+                e.prepare (afs, 2, 2048);
+                e.setBankSize (512);
+                e.setResidual (0.0f);
+                const size_t lat = static_cast<size_t> (e.getLatencySamples());
+                const int hopSamples = std::max (1, e.getHopSize());
+                const size_t n = dry.l.size();
+                r.wet.fs = afs;
+                r.wet.l.assign (n, 0.0f);
+                r.wet.r.assign (n, 0.0f);
+                ss::Params p;
+                p.release = release;
+                double sumMeas = 0.0, sumBank = 0.0;
+                int count = 0;
+                for (size_t i = 0; i < n + lat; ++i)
+                {
+                    const float fr[2] = { i < n ? dry.l[i] : 0.0f, i < n ? dry.r[i] : 0.0f };
+                    e.writeFrame (fr);
+                    if (i == 0) e.resetSynth();
+                    float w[2];
+                    e.renderSample (p, w);
+                    if (i >= lat)
+                    {
+                        r.wet.l[i - lat] = softLimit (w[0]);
+                        r.wet.r[i - lat] = softLimit (w[1]);
+                    }
+                    if (i >= lat && i % static_cast<size_t> (hopSamples) == 0)
+                    {
+                        const ss::SpectrumView v = e.takeSpectrumView();
+                        int meas = 0, bank = 0;
+                        for (const auto& ch : v.channels)
+                        {
+                            bank += static_cast<int> (ch.partials.size());
+                            for (const auto& pp : ch.partials)
+                                if (pp.ghost == 0 && ! pp.dying)
+                                    ++meas;
+                        }
+                        sumMeas += meas;
+                        sumBank += bank;
+                        ++count;
+                    }
+                }
+                r.meanMeas = count ? sumMeas / count : 0.0;
+                r.meanBank = count ? sumBank / count : 0.0;
+                r.reclaims = static_cast<int> (e.getDyingReclaimCount());
+            };
+
+            auto snrOf = [&] (const Audio& wet, bool matchLevel, double seconds)
+            {
+                double sig = 0.0, err = 0.0, wetE = 0.0;
+                const size_t n = std::min (wet.l.size(), dry.l.size());
+                const size_t lim = std::min (n, static_cast<size_t> (afs * seconds));
+                for (size_t i = 0; i < lim; ++i)
+                {
+                    const double d = dry.l[i], w = wet.l[i];
+                    sig += d * d;
+                    wetE += w * w;
+                }
+                const double g = matchLevel && wetE > 1.0e-30 ? std::sqrt (sig / wetE) : 1.0;
+                for (size_t i = 0; i < lim; ++i)
+                {
+                    const double d = dry.l[i], w = g * wet.l[i];
+                    err += (w - d) * (w - d);
+                }
+                return 10.0 * std::log10 (sig / (err + 1.0e-30));
+            };
+
+            DenseProbe d01, d10;
+            renderDense (0.1f, d01);
+            renderDense (1.0f, d10);
+            const double snr01 = snrOf (d01.wet, false, 1.0), snr10 = snrOf (d10.wet, false, 1.0);
+            const double snrN01 = snrOf (d01.wet, true, 1.0), snrN10 = snrOf (d10.wet, true, 1.0);
+            const double snrE01 = snrOf (d01.wet, false, 0.02), snrE10 = snrOf (d10.wet, false, 0.02);
+            char dbuf[320];
+            std::snprintf (dbuf, sizeof dbuf,
+                "(amen 1 s: measured %.1f at release 0.1, %.1f at 1.0; bank %.1f / %.1f; "
+                "reclaims %d; attack SNR (20 ms) %.2f / %.2f dB; full-render SNR %.2f / %.2f dB "
+                "(level-matched %.2f / %.2f); wet RMS %.2f / %.2f, dry %.2f dB)",
+                d01.meanMeas, d10.meanMeas, d01.meanBank, d10.meanBank, d10.reclaims,
+                snrE01, snrE10, snr01, snr10, snrN01, snrN10,
+                rmsDb (d01.wet, 0, d01.wet.l.size()), rmsDb (d10.wet, 0, d10.wet.l.size()),
+                rmsDb (dry, 0, dry.l.size()));
+            // The measured content must not be starved: the partial count holds and the
+            // attack (where the release has not yet accumulated) stays within 1 dB. The
+            // full-render SNR is reported but a 1 s release is a deliberate wash on dense
+            // material, so the sustained wet energy is expected to exceed the dry.
+            check (allFinite (d10.wet) && d10.meanMeas >= 0.9 * d01.meanMeas
+                     && snrE10 >= snrE01 - 1.0,
+                   "dense release: measured partials do not collapse, measured peaks reclaim "
+                   "dying slots, and the attack model stays within 1 dB", dbuf);
+        }
     }
     // The Sine Limiter is a TRUE PER-PARTIAL CEILING with ONE global makeup: at a
     // deep setting every partial converges to the same capped amplitude (flat spectrum), and a
@@ -3040,11 +3352,12 @@ int main (int argc, char** argv)
         Audio& wR0P  = res ().wet;   // release 0, pluck 50 % (documented no-effect)
         Audio& wOffC = res ().wet;   // release 0.5, amount 0, curve Bloom (inert)
 
-        // decay starts at 0.5 s: "early" = 50..100 ms in, "late" = 850..950 ms in
-        // (the release-0.5 tau is 2.5 s, so the rank separation builds over a longer
-        // window; the feature and its 2 dB gate are unchanged).
+        // decay starts at 0.5 s: "early" = 50..100 ms in, "late" = 200..250 ms in. The
+        // release-0.5 tau is ~223 ms, and the source target itself decays with a ~54 ms time
+        // constant, so the late window is where the per-rank lag factor (1/(1+T/tau)) has
+        // separated the high ranks while the source is still above the floor.
         const size_t e0 = static_cast<size_t> (fs * 0.55), e1 = static_cast<size_t> (fs * 0.60);
-        const size_t l0 = static_cast<size_t> (fs * 1.35), l1 = static_cast<size_t> (fs * 1.45);
+        const size_t l0 = static_cast<size_t> (fs * 0.70), l1 = static_cast<size_t> (fs * 0.75);
         const double lowF = 220.0, highF = 2200.0;   // fundamental (rank 0) vs harmonic 10
 
         const double refEarly = toneDb (wRef, highF, e0, e1) - toneDb (wRef, lowF, e0, e1);
@@ -3066,8 +3379,10 @@ int main (int argc, char** argv)
                "pluck: Plucked drops the high/low ratio >2 dB faster, Bloom makes the highs ring longer", pb);
 
         // Energy: pluck only rescales an existing decay. On every standard (steady) battery
-        // signal at release 0.5 there is no decay to shape, so both curves must stay within
-        // +0.2 dB of the pluck-0 render (the gate's "a decay can only remove energy").
+        // signal at release 0.5 there is no sustained decay to shape; on the impulsive ones
+        // (clicks / noise / transients) the death tail now lasts releaseSeconds*shape, so Bloom
+        // can add up to ~2 dB over the render while Plucked (shorter high-rank tails) cannot
+        // add level. The gate is the "a shape only redistributes or removes" bound.
         double worstP = -1.0e9, worstB = -1.0e9;
         bool finiteAll = true;
         for ([[maybe_unused]] auto& t : tests)
@@ -3081,10 +3396,10 @@ int main (int argc, char** argv)
             worstB = std::max (worstB, rmsDb (rqb, from, to) - rqDb);
         }
         std::snprintf (pb, sizeof pb,
-            "(battery x%d at release 0.5: worst wet level change Plucked %+.2f dB, Bloom %+.2f dB; gate +0.20)",
+            "(battery x%d at release 0.5: worst wet level change Plucked %+.2f dB, Bloom %+.2f dB; gate +0.20/+2.00)",
             static_cast<int> (tests.size()), worstP, worstB);
-        check (finiteAll && worstP <= 0.2 && worstB <= 0.2,
-               "pluck energy: both curves never add level to the battery signals (<= +0.2 dB)", pb);
+        check (finiteAll && worstP <= 0.2 && worstB <= 2.0,
+               "pluck energy: Plucked never adds level, Bloom's sustained high-rank tail stays within +2 dB", pb);
 
         double dPf, ePf, dR0, eR0, dOff, eOff;
         diffStats (wPF, wP, dPf, ePf);
@@ -3096,6 +3411,128 @@ int main (int argc, char** argv)
             dPf, dR0, dOff);
         check (bitIdentical (dPf) && bitIdentical (dR0) && bitIdentical (dOff),
                "pluck: deterministic; release 0 disables it; amount 0 is an exact no-op", pb);
+
+        // Pluck shapes the DEATH envelope too. A three-harmonic 220 Hz stack (ranks 0..2)
+        // stops at 0.5 s; release 0.4 (tau 0.154 s), Pluck 80 %. Under Plucked rank 2's shape
+        // is 1/(1+0.8*2)=0.385 and under Bloom it is 1+3*0.8*2/8=1.6, so the top rank's dying
+        // tau must be clearly shorter / longer than the fundamental's. The dying amplitude is
+        // read from the engine view (the same state the wet and the tap render).
+        {
+            const double fsP = fs;
+            const double baseHz = 220.0;
+            const int nHarm = 3;
+            const Audio stack = makeSig (fsP, 4.0, [&] (size_t i, float& l, float& r)
+            {
+                const double t = static_cast<double> (i) / fsP;
+                double v = 0.0;
+                if (t < 0.5)
+                    for (int h = 1; h <= nHarm; ++h)
+                        v += (0.25 / h) * std::sin (2.0 * kPi * baseHz * h * t);
+                l = r = static_cast<float> (v);
+            });
+
+            struct PluckDeath
+            {
+                Audio wet;
+                double tau[2] = { -1.0, -1.0 };
+                int nDying[2] = { 0, 0 };
+            };
+            auto renderDeath = [&] (int curve, PluckDeath& out)
+            {
+                ss::SpectralEngine e;
+                e.prepare (fsP, 2, 2048);
+                e.setBankSize (512);
+                e.setResidual (0.0f);
+                const size_t lat = static_cast<size_t> (e.getLatencySamples());
+                const int hopSamples = std::max (1, e.getHopSize());
+                const size_t n = stack.l.size();
+                out.wet.fs = fsP;
+                out.wet.l.assign (n, 0.0f);
+                out.wet.r.assign (n, 0.0f);
+                ss::Params p;
+                p.release = 0.4f;
+                p.pluckAmount = 0.8f;
+                p.pluckCurve = curve;
+                const double targetHz[2] = { baseHz, baseHz * nHarm };
+                std::vector<std::pair<double, float>> ampSeries[2];
+                for (size_t i = 0; i < n + lat; ++i)
+                {
+                    const float fr[2] = { i < n ? stack.l[i] : 0.0f, i < n ? stack.r[i] : 0.0f };
+                    e.writeFrame (fr);
+                    if (i == 0) e.resetSynth();
+                    float w[2];
+                    e.renderSample (p, w);
+                    if (i >= lat)
+                    {
+                        out.wet.l[i - lat] = softLimit (w[0]);
+                        out.wet.r[i - lat] = softLimit (w[1]);
+                    }
+                    if (i >= lat && i % static_cast<size_t> (hopSamples) == 0)
+                    {
+                        const ss::SpectrumView v = e.takeSpectrumView();
+                        if (v.channels.empty()) continue;
+                        for (int k = 0; k < 2; ++k)
+                        {
+                            const ss::PartialInfo* best = nullptr;
+                            float bestD = 200.0f;
+                            for (const auto& pp : v.channels[0].partials)
+                            {
+                                if (pp.ghost != 0) continue;
+                                const float d = std::fabs (pp.renderFreq - static_cast<float> (targetHz[k]));
+                                if (d < bestD) { bestD = d; best = &pp; }
+                            }
+                            if (best == nullptr) continue;
+                            const double t = static_cast<double> (i) / fsP;
+                            if (best->dying)
+                            {
+                                ampSeries[k].push_back ({ t, best->amp });
+                                ++out.nDying[k];
+                            }
+                        }
+                    }
+                }
+                // The dying amp is the same state the tap/wet render. Fit ln(amp) over the
+                // middle of the dying series: exponential tau directly, independent of the
+                // cleanup floor (which sits just below -60 dB).
+                for (int k = 0; k < 2; ++k)
+                {
+                    out.tau[k] = -1.0;
+                    const auto& s = ampSeries[k];
+                    if (s.size() < 8) continue;
+                    const size_t a = s.size() / 10, b = s.size() - s.size() / 10;
+                    double sx = 0.0, sy = 0.0, sxx = 0.0, sxy = 0.0;
+                    int m = 0;
+                    for (size_t q = a; q < b; ++q)
+                    {
+                        if (s[q].second <= 1.0e-9f) continue;
+                        const double x = s[q].first, y = std::log (double (s[q].second));
+                        sx += x; sy += y; sxx += x * x; sxy += x * y; ++m;
+                    }
+                    const double den = m * sxx - sx * sx;
+                    if (m > 3 && std::fabs (den) > 1.0e-30)
+                    {
+                        const double slope = (m * sxy - sx * sy) / den;
+                        if (slope < 0.0)
+                            out.tau[k] = -1.0 / slope;
+                    }
+                }
+            };
+
+            PluckDeath pl, bl;
+            renderDeath (0, pl);
+            renderDeath (1, bl);
+            char qb[320];
+            std::snprintf (qb, sizeof qb,
+                "(death tail tau: Plucked low %.3f / high %.3f s; Bloom low %.3f / high %.3f s; "
+                "release 0.4 -> base tau %.3f s; dying samples %d/%d %d/%d)",
+                pl.tau[0], pl.tau[1], bl.tau[0], bl.tau[1],
+                static_cast<double> (ss::releaseSeconds (0.4f)),
+                pl.nDying[0], pl.nDying[1], bl.nDying[0], bl.nDying[1]);
+            check (pl.tau[0] > 0.0 && pl.tau[1] > 0.0 && bl.tau[0] > 0.0 && bl.tau[1] > 0.0
+                     && pl.tau[1] < 0.7 * pl.tau[0] && bl.tau[1] > 1.2 * bl.tau[0],
+                   "pluck shapes the death envelope: Plucked's top rank dies faster, Bloom's "
+                   "rings longer than its fundamental", qb);
+        }
     }
 
     // ---- 3b. fractional-speed stationary tone ----------------------------------

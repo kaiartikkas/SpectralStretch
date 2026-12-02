@@ -49,6 +49,29 @@ inline int pitchQuantDivisions (float percent)
     return static_cast<int> (std::lround (std::exp2 (k * (1.0f - u))));
 }
 
+// Release dial -> time constant in seconds. The dial is a single exponential from 0 (off) to
+// kReleaseMaxSecs as the control rises (a = 2.5 below), so the short end keeps fine resolution:
+//     t = kReleaseMaxSecs * (exp(a*u) - 1) / (exp(a) - 1),   u = clamp(value, 0, 1)
+// 0.25/0.5/0.75/1 give ~77.6/222.7/493.6/1000 ms. The same helper feeds the engine's tracked
+// decay and dying tail and the plugin's value text, so the two cannot drift apart.
+constexpr float kReleaseMaxSecs = 1.0f;
+constexpr float kReleaseCurveA    = 2.5f;
+// Dying-tail cleanup. A dying partial is removed when its amplitude reaches ~-60 dB below the
+// level it had while alive (1.07e-3 is -59.4 dB; the 0.6 dB offset aligns the hop-quantized
+// tap's last frame with the wet's -60 dB crossing), with a 1e-4 absolute floor for very quiet
+// partials and a hard cap of 7 time constants.
+constexpr float kDyingCleanupGain  = 1.07e-3f;
+constexpr float kDyingCleanupFloor = 1.0e-4f;
+constexpr float kDyingMaxTaus      = 7.0f;
+inline float releaseSeconds (float value)
+{
+    const float u = std::clamp (value, 0.0f, 1.0f);
+    if (! (u > 0.0f))
+        return 0.0f;
+    return kReleaseMaxSecs * (std::exp (kReleaseCurveA * u) - 1.0f)
+                           / (std::exp (kReleaseCurveA) - 1.0f);
+}
+
 // Hold dial -> output-time period in hops. The dial is a binary note value:
 // index 0 = Off, 1..12 = 1/2048 .. 1/1. A whole note is four beats, so the period is
 //     T = (240 / bpm) / 2^(12 - index)   seconds
@@ -107,6 +130,9 @@ struct PartialInfo
     // 2 = blur-diffusion ghost. Never read by the audio path; it lets the
     // spectrograph (and the oracle) tell the synthesised cloud from the measured lines.
     int ghost = 0;
+    // Display metadata: true while the slot is in its dying tail (the measured peak is gone,
+    // the rotor is held and the amplitude is exponentially fading). Never read by audio.
+    bool dying = false;
 };
 
 struct ChannelView
@@ -185,14 +211,15 @@ struct Params
     float formantSemis = 0.0f;   // amplitude-envelope warp in st; 0 = exact no-op (no frequency change)
     float refractor = 0.0f;
     float release = 0.0f;
-    // The 0..1 control maps to seconds with a SQUARE skew: release^2 · 10 s. The
-    // long end reaches a 10 s time constant while the short end keeps fine resolution
-    // (0.5 = 2.5 s, not 5 s). release = 0 still skips the branch entirely (the v4 ramp).
+    // The 0..1 control maps to seconds with ONE exponential curve (releaseSeconds above):
+    // 0 = off, 1 = kReleaseMaxSecs (1 s). It is the time constant of BOTH the tracked
+    // amplitude decay and the dying tail a partial enters when its measured peak disappears.
+    // release = 0 skips the branch entirely (the v4 one-hop ramp, bit-identical).
     // Pluck / per-harmonic decay: the release time becomes a function of the
     // partial's RANK h (0 = lowest tracked peak, ascending frequency). It SHAPES an existing
-    // release — it never creates one — so release == 0 keeps the exact v4 linear ramp and
-    // Pluck has no effect there (documented composition rule):
-    //     tau(h) = release^2 · kReleaseMaxSecs · fs · pluckShape(h)
+    // release and is used by both the tracked decay and the dying tail, so release == 0 keeps
+    // the exact v4 linear ramp and Pluck has no effect there (documented composition rule):
+    //     tau(h) = releaseSeconds(release) · fs · pluckShape(h)
     // Plucked (curve 0): pluckShape = 1 / (1 + amount·h)            -> highs decay faster
     // Bloom   (curve 1): pluckShape = 1 + 3·amount·min(h, span)/span -> highs ring longer
     //                    (span = kPluckBloomRankSpan, capped at 1 + 3 = 4 at amount 1)
@@ -329,7 +356,6 @@ public:
     // peaks (applyBankFold), so the energy stays in the sines the bank actually emits. A hop
     // that fits the bank is untouched (exact no-op).
     static constexpr int    kQuotaBands  = 16;   // >= ceil(log2(Nyquist / 5 Hz)) = 14 at 192 kHz
-    static constexpr float  kReleaseMaxSecs = 10.0f;  // release = 1 -> this time constant (the control is squared: tau = release^2 * this)
     // Bloom curve: the per-rank release multiplier reaches its maximum at this
     // rank (all higher partials get `1 + kPluckBloomGain·amount`), capped at 4 at amount 1.
     static constexpr float  kPluckBloomRankSpan = 8.0f;
@@ -489,6 +515,9 @@ public:
     // last reset. A plain counter incremented where a tick runs, so it has no audio effect;
     // the offline gate uses it to measure the tick period of each hold division.
     int getHoldTickCountForTest() const noexcept { return holdTickCount; }
+    // Number of measured births that reclaimed a dying slot because the bank was full. A
+    // read-only diagnostic (the dense-material gate prints it); it has no audio effect.
+    uint64_t getDyingReclaimCount() const noexcept { return dyingReclaims; }
 
     // Read-only UI snapshot: copies the live partials
     // (freq/amp, plus 's rendered frequency renderFreq, per channel)
@@ -595,6 +624,26 @@ private:
         // value the rotor actually plays. Cleared by resetSynth.
         std::vector<float> frameFreq, frameFreqPrev;
         std::vector<uint8_t> alive, matched;
+        // Dying slots: a tracked partial that lost its measured peak while release > 0. It
+        // stays alive/rendered/tapped, keeps its rotor phase and its last reliable rendered
+        // frequency (the increment is re-set to that frequency at death), and its amplitude
+        // decays exponentially. dyingTauHops is the per-hop time constant (already shaped by
+        // Pluck), dyingAmp0 the reference level the -60 dB cleanup floor is measured from,
+        // dyingElapsed the hops spent dying. slotRank is the partial's rank in the last
+        // measured peak list, so the dying tail uses the same Pluck shape as the tracked decay.
+        // Without release every array is zero, so the default path is unchanged.
+        std::vector<uint8_t> dying;
+        std::vector<float> dyingTauHops, dyingAmp0, dyingElapsed;
+        std::vector<int> slotRank;
+        // Slow-follow peak of each slot's rendered amplitude (release > 0 only). It is the
+        // reference for the dying cleanup: the tail ends ~60 dB below the level the partial
+        // had while it was alive, not below the (already release-lagged) level at death.
+        std::vector<float> slotRefAmp;
+        // Last reliable rendered frequency (release > 0 only): updated only while the measured
+        // peak is still strong. The last few hops of a fading peak can bias the frequency
+        // estimate (the window truncation pulls it down), and a dying partial must not be
+        // frozen on that biased value.
+        std::vector<float> slotRefFreq;
         // Per-slot birth generation for the read-only UI identity (never read by audio).
         std::vector<uint32_t> birthGen;
         // Per-slot ghost kind of the last rotor update (0 measured, 1 clone,
@@ -807,6 +856,9 @@ private:
     bool  holdActive = false;
     bool  holdFramesValid = false;
     int   holdTickCount = 0;
+
+    // Measured births that reclaimed a dying slot (bank full). Diagnostic only.
+    uint64_t dyingReclaims = 0;
 
     int seed = 42;
     int bankSize = kMaxPartials;

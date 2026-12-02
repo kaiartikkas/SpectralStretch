@@ -31,6 +31,7 @@
 
 #include <cmath>
 #include <cstdio>
+#include <limits>
 
 #if defined(_MSC_VER)
  #include <intrin.h>   // _BitScanForward for the portable countTrailingZeros
@@ -59,6 +60,31 @@ namespace
         while ((mask & 1u) == 0u) { mask >>= 1; ++n; }
         return n;
 #endif
+    }
+
+    // Per-rank Pluck shape (1 = the plain release). `rank` is the partial's index in the
+    // ascending measured peak list. Shared by the tracked amplitude decay (step 8) and the
+    // dying tail (step 7/8), so a partial's death follows the same per-harmonic curve it
+    // was already decaying with. pluckAmount == 0 returns exactly 1 without evaluating the
+    // curve, which keeps the no-pluck path bit-identical.
+    inline float pluckRankShape (const Params& p, int rank)
+    {
+#if defined(__GNUC__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wfloat-equal"
+#endif
+        const bool on = (p.pluckAmount != 0.0f);   // host-supplied APVTS "feature off" value
+#if defined(__GNUC__)
+#pragma GCC diagnostic pop
+#endif
+        if (! on)
+            return 1.0f;
+        const float amount = std::clamp (p.pluckAmount, 0.0f, 1.0f);
+        if (p.pluckCurve == 1)
+            return 1.0f + SpectralEngine::kPluckBloomGain * amount
+                          * std::min (static_cast<float> (rank), SpectralEngine::kPluckBloomRankSpan)
+                          / SpectralEngine::kPluckBloomRankSpan;
+        return 1.0f / (1.0f + amount * static_cast<float> (rank));
     }
 } // namespace
 
@@ -600,6 +626,10 @@ void SpectralEngine::trackPartials (Channel& ch, int np, const Params& p)
     float* step = bank.step.data();
     uint8_t* alive = ch.alive.data();
     uint8_t* matched = ch.matched.data();
+    uint8_t* dying = ch.dying.data();
+    float* dyingTauHops = ch.dyingTauHops.data();
+    float* dyingAmp0 = ch.dyingAmp0.data();
+    float* dyingElapsed = ch.dyingElapsed.data();
 
     // pkGhost is only rewritten by appendBlurGhosts/appendClonePeaks when one of
     // them is on; with both off every peak is a measured partial (the guard also keeps the
@@ -608,6 +638,9 @@ void SpectralEngine::trackPartials (Channel& ch, int np, const Params& p)
     const bool blurOn  = p.blurAmount > 0.0f;
     const bool anyGhost = cloneOn || blurOn;
     auto isGhost = [&] (int j) { return anyGhost && pkGhost[static_cast<size_t> (j)] != 0; };
+    // Dying state: when release > 0 a tracked slot that loses its measured peak is held and
+    // faded instead of dying in one hop. release == 0 keeps the original one-hop fade path.
+    const bool releaseOn = p.release > 0.0f;
 
     // slots beyond the (possibly reduced) bank size die
     int oc = 0;
@@ -678,7 +711,43 @@ void SpectralEngine::trackPartials (Channel& ch, int np, const Params& p)
     for (int i = 0; i < oc; ++i)
     {
         const int s = ch.order[static_cast<size_t> (i)];
-        if (!matched[s]) { alive[s] = 0; ch.slotGhost[static_cast<size_t> (s)] = 0; }
+        if (matched[s]) continue;
+        ch.slotGhost[static_cast<size_t> (s)] = 0;
+        if (! releaseOn)
+        {
+            alive[s] = 0;   // the original one-hop linear fade (bit-identical default)
+            continue;
+        }
+        // Start the dying tail from the amplitude the bank is rendering now, at the last
+        // rank's Pluck shape. A later measured peak can never take this slot back: the
+        // frequency-sorted order only contains this hop's matched/born slots, and the birth
+        // pass skips every alive slot (a dying slot included).
+        dying[s] = 1;
+        dyingElapsed[s] = 0.0f;
+        dyingAmp0[s] = std::max (std::fabs (amp[s]), ch.slotRefAmp[static_cast<size_t> (s)]);
+        // Freeze the rotor at the partial's last RELIABLE rendered frequency. Both the last
+        // tracked hop's phase-lock correction and the frequency estimate of a peak fading
+        // through the window's edge can bias the last hop (measured: 440 -> 402 Hz), and
+        // without a later measurement to correct it the dying partial would otherwise
+        // free-run at the wrong pitch. Keeping the stable renderFreq and the current rotor
+        // phase makes the tail a pure tone at the frequency the tap and display report.
+        const float rf = ch.slotRefFreq[static_cast<size_t> (s)] > 0.0f
+                       ? ch.slotRefFreq[static_cast<size_t> (s)]
+                       : ch.renderFreq[static_cast<size_t> (s)];
+        if (rf > 0.0f)
+        {
+            ch.renderFreq[static_cast<size_t> (s)] = rf;   // the tap/display keep the real pitch
+            const float invFsD = static_cast<float> (1.0 / fs);
+            const float rfC = std::clamp (rf * invFsD, 5.0f * invFsD, 0.49f);
+            float sn, cs;
+            fastSinCos (kTwoPi * rfC, sn, cs);
+            bank.rr[static_cast<size_t> (s)] = cs;
+            bank.ri[static_cast<size_t> (s)] = sn;
+        }
+        const float tauSec = releaseSeconds (p.release)
+                             * pluckRankShape (p, ch.slotRank[static_cast<size_t> (s)]);
+        dyingTauHops[s] = std::max (tauSec * static_cast<float> (fs)
+                                    / static_cast<float> (hop), 1.0e-3f);
     }
 
     // births take free (silent) slots. Measured partials birth FIRST, then the
@@ -692,16 +761,39 @@ void SpectralEngine::trackPartials (Channel& ch, int np, const Params& p)
             if (pkSlot[static_cast<size_t> (j)] >= 0) continue;
             if (isGhost (j) != ghost) continue;
 
+            int slot = -1;
             while (fsl < bankSize && (alive[fsl] || std::fabs (amp[fsl]) >= 1.0e-4f)) ++fsl;
-            if (fsl >= bankSize) { pkSlot[static_cast<size_t> (j)] = -2; continue; }
+            if (fsl < bankSize)
+                slot = fsl++;
+            else if (! ghost)
+            {
+                // Measured peaks keep priority over a full bank: reclaim the quietest dying
+                // slot (its tail is truncated) so a long release cannot starve the model on
+                // dense material. Ghosts never reclaim a dying measured partial.
+                float quietest = std::numeric_limits<float>::max();
+                for (int q = 0; q < bankSize; ++q)
+                {
+                    if (alive[q] && dying[q] && std::fabs (amp[q]) < quietest)
+                    {
+                        quietest = std::fabs (amp[q]);
+                        slot = q;
+                    }
+                }
+                if (slot >= 0)
+                {
+                    dying[slot] = 0;
+                    ++dyingReclaims;
+                }
+            }
+            if (slot < 0) { pkSlot[static_cast<size_t> (j)] = -2; continue; }
 
-            alive[fsl] = 1;
-            ++ch.birthGen[static_cast<size_t> (fsl)];   // new UI identity
-            amp[fsl] = 0.0f;
-            step[fsl] = 0.0f;
-            pkSlot[static_cast<size_t> (j)] = fsl;
+            alive[slot] = 1;
+            dying[slot] = 0;
+            ++ch.birthGen[static_cast<size_t> (slot)];   // new UI identity
+            amp[slot] = 0.0f;
+            step[slot] = 0.0f;
+            pkSlot[static_cast<size_t> (j)] = slot;
             pkBorn[static_cast<size_t> (j)] = 1;
-            ++fsl;
         }
     };
     birthPass (false);
@@ -731,7 +823,34 @@ void SpectralEngine::trackPartials (Channel& ch, int np, const Params& p)
     int newLoop = 8;   // bank.render() needs a multiple of 8
     for (int i = 0; i < scanTo; ++i)
     {
-        if (alive[i]) { newLoop = std::max (newLoop, roundUp8 (i + 1)); continue; }
+        if (alive[i])
+        {
+            if (dying[i])
+            {
+                // Exponential dying tail: keep rendering on the last rotor increment and fade
+                // the amplitude per hop. It ends ~60 dB below the level the partial had while
+                // alive (kDyingCleanupGain), with a 1e-4 absolute floor for a quiet partial
+                // and a 7-tau cap. The per-hop step is a short linear segment of the
+                // exponential, the same construction the tracked release uses.
+                const float tauH = std::max (dyingTauHops[static_cast<size_t> (i)], 1.0e-3f);
+                const float a0 = amp[i];
+                const float a1 = a0 * std::exp (-1.0f / tauH);
+                dyingElapsed[i] += 1.0f;
+                const float floorA = std::max (kDyingCleanupFloor,
+                                               kDyingCleanupGain * dyingAmp0[static_cast<size_t> (i)]);
+                if (std::fabs (a1) < floorA || dyingElapsed[i] >= kDyingMaxTaus * tauH)
+                {
+                    dying[i] = 0;
+                    alive[i] = 0;
+                    amp[i] = 0.0f;
+                    step[i] = 0.0f;
+                    continue;
+                }
+                step[i] = (a1 - a0) * invHop;
+            }
+            newLoop = std::max (newLoop, roundUp8 (i + 1));
+            continue;
+        }
         if (std::fabs (amp[i]) < 1.0e-4f) { amp[i] = 0.0f; step[i] = 0.0f; }
         else
         {
@@ -1000,8 +1119,6 @@ void SpectralEngine::updateRotors (Channel& ch, int np, const Params& p)
 #endif
     const bool needRatio = (p.pitchSemis != 0.0f) || (p.refractor != 0.0f)
                            || (cloneOn && p.cloneSpread != 0.0f);
-    // Pluck: host-supplied APVTS value where exactly 0.0 means "feature off".
-    const bool pluckOn = (p.pluckAmount != 0.0f);
 #if defined(__GNUC__)
 #pragma GCC diagnostic pop
 #endif
@@ -1104,6 +1221,17 @@ void SpectralEngine::updateRotors (Channel& ch, int np, const Params& p)
         // new measurement, exactly like prevEffC (whose born path is fAvgC = fEffC).
         ch.prevEffC2[static_cast<size_t> (s)] = born ? fEffC : prev;
         ch.trkFreq[static_cast<size_t> (s)] = f;
+        // Last reliable rendered frequency (release > 0 only): only while the measured peak
+        // is within 12 dB (0.25x) of the slot's recent level. The window truncation at the very end
+        // of a fade biases the estimate (measured: 440 -> 402 Hz over the last few hops), and
+        // the dying tail must continue at the pitch the partial actually had.
+        if (p.release > 0.0f)
+        {
+            float& rfq = ch.slotRefFreq[static_cast<size_t> (s)];
+            const float ref = ch.slotRefAmp[static_cast<size_t> (s)];
+            if (! (rfq > 0.0f) || ! (ref > 0.0f) || std::fabs (pkAmp[sj]) > 0.25f * ref)
+                rfq = fEff;
+        }
         // Store the frame target per partial. Between ticks the rendered pitch is
         // interpolated between the last two of these. Hold's flat value is the mid-hop
         // average (0.5*(prev tick + this tick)); Glide/Smooth land on the raw rendered
@@ -1314,6 +1442,7 @@ void SpectralEngine::updateRotors (Channel& ch, int np, const Params& p)
 
         const bool ghost = anyGhost && pkGhost[sj] != 0;
         const bool born = pkBorn[sj] != 0;
+        ch.slotRank[static_cast<size_t> (s)] = j;   // last rank: the dying tail's Pluck shape
         // Display metadata for takeSpectrumView (never read by the audio path).
         ch.slotGhost[static_cast<size_t> (s)] = ghost ? pkGhost[sj] : static_cast<uint8_t> (0);
         ch.slotGhostKey[static_cast<size_t> (s)] = ghost ? pkGhostKey[sj] : -1;
@@ -1415,28 +1544,29 @@ void SpectralEngine::updateRotors (Channel& ch, int np, const Params& p)
         float ampEnd = target;
         if (target < ampStart && p.release > 0.0f)
         {
-            // Pluck shapes an existing release by the partial's RANK h = j (the peak
-            // list is ascending in frequency). Plucked shortens the high partials' tau (they
-            // die first); Bloom lengthens it (highs ring). pluckAmount == 0 keeps shape
-            // exactly 1.0, so tau and the ramp are bit-identical to the pre-feature path.
-            float pluckShape = 1.0f;
-            if (pluckOn)
-            {
-                const float amount = std::clamp (p.pluckAmount, 0.0f, 1.0f);
-                if (p.pluckCurve == 1)
-                    pluckShape = 1.0f + kPluckBloomGain * amount
-                                 * std::min (static_cast<float> (j), kPluckBloomRankSpan) / kPluckBloomRankSpan;
-                else
-                    pluckShape = 1.0f / (1.0f + amount * static_cast<float> (j));
-            }
-            // The control is squared so 0..1 maps to 0..10 s while the short end keeps
-            // resolution: 0.5 -> 2.5 s, 1.0 -> 10 s. release == 0 never enters this branch.
-            const float tau = p.release * p.release * kReleaseMaxSecs
+            // Pluck shapes an existing release by the partial's RANK h = j (the peak list is
+            // ascending in frequency). Plucked shortens the high partials' tau (they die
+            // first); Bloom lengthens it (highs ring). The same shape is applied to the dying
+            // tail when the peak disappears (step 7), so a partial's death continues the
+            // decay it was already following. pluckAmount == 0 keeps shape exactly 1.0.
+            const float pluckShape = pluckRankShape (p, j);
+            // The control maps exponentially to 0..kReleaseMaxSecs (1 s at the top).
+            const float tau = releaseSeconds (p.release)
                               * static_cast<float> (fs) * pluckShape;   // samples
             const float decay = std::exp (-static_cast<float> (hop) / tau);
             ampEnd = target + (ampStart - target) * decay;
         }
         step[s] = (ampEnd - ampStart) * invHop;
+
+        // Slow-follow reference level for the dying cleanup (release > 0 only). It keeps the
+        // level the partial had while alive, so the tail's -60 dB floor is measured from that
+        // level rather than from the already release-lagged amplitude at the death hop. No
+        // audio effect; release == 0 never writes it (the default path is untouched).
+        if (p.release > 0.0f)
+        {
+            float& ref = ch.slotRefAmp[static_cast<size_t> (s)];
+            ref = std::max (std::max (std::fabs (ampEnd), std::fabs (target)), ref * 0.995f);
+        }
 
         // Phase decorrelation: per-hop phase jitter, drawn from THIS channel's own
         // seeded stream (so L and R diverge) and scaled by the depth. It is applied by rotating

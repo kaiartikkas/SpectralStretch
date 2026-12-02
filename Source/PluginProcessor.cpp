@@ -104,8 +104,9 @@ namespace
 
     inline juce::String releaseText (float value)
     {
-        // Squared skew: the engine time constant is release^2 · kReleaseMaxSecs.
-        return juce::String (value * value * ss::SpectralEngine::kReleaseMaxSecs, 2) + " s";
+        // The engine's one exponential curve (releaseSeconds) supplies the seconds,
+        // so the displayed value and the audio time constant cannot disagree.
+        return juce::String (ss::releaseSeconds (value), 2) + " s";
     }
 
     inline juce::String tiltText (float value)
@@ -416,9 +417,9 @@ juce::String SpectralStretchAudioProcessor::getParameterTooltip (const juce::Str
     if (parameterID == "pitch")                  return "Transpose the partials in semitones (st).";
     if (parameterID == "formantSemis")           return "Shift the spectral envelope in semitones (st); pitch stays put.";
     if (parameterID == "refractor")              return "Per-partial frequency refraction amount (%).";
-    if (parameterID == "release")                return "Exponential partial release time in seconds (0-10 s, squared curve: the short end keeps fine resolution).";
+    if (parameterID == "release")                return "Exponential decay time constant in seconds (0 = off, 1 s at the top, exponential curve). It also delays a partial's death after its measured peak disappears.";
     if (parameterID == "pluckAmount")            return "Pluck depth: rank-dependent partial decay (%).";
-    if (parameterID == "pluckCurve")             return "Pluck curve: tau(h)=release/(1+a*h) (Plucked 1/h) or release*(1+3a*min(h,8)/8) (Bloom linear); amplitude decay is exponential in both.";
+    if (parameterID == "pluckCurve")             return "Pluck curve: tau(h)=release/(1+a*h) (Plucked 1/h) or release*(1+3a*min(h,8)/8) (Bloom linear); it shapes the tracked decay and the death tail, both exponential.";
     if (parameterID == "residual")               return "Measured residual noise layer level (%).";
     if (parameterID == "phaseDecorrelation")     return "Randomise partial phases across the stereo field (%).";
     if (parameterID == "cloneAmount")            return "Harmonic clone level (%).";

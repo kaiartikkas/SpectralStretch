@@ -194,16 +194,16 @@ dial again after loading an old preset.
 |---|---|---|---|
 | **Formant** | Warps the spectral envelope (the resonances and body of the sound) while every partial keeps its own frequency, so the pitch does not move. | -12 ... +12 st | 0 st |
 | **Refractor** | A seeded random detune spread across the partials: a smeared, shimmering, less "locked" version of the tone. | 0 ... 100 % | 0 % |
-| **Release** | Gives partials a decay tail when the input stops or a partial disappears. | 0 ... 10 s (squared curve) | 0 s |
-| **Pluck** | Turns Release into a per-harmonic decay, so the sound behaves like a struck string instead of fading evenly. | 0 ... 100 % | 0 % |
+| **Release** | Adds a decay tail: after a partial disappears it is held and faded out instead of dying in one hop. | 0 ... 1 s (exponential curve) | 0 s |
+| **Pluck** | Shapes Release by harmonic rank, so high partials fade sooner (Plucked) or later (Bloom), including the death tail. | 0 ... 100 % | 0 % |
 | **Curve** | Which harmonics decay first when Pluck is up: **Plucked 1/h** kills the highs first (bright, then dull) or **Bloom linear** lets the highs ring longest. | Plucked 1/h / Bloom linear | Plucked 1/h |
 
 *Try it:* 10-30 % Refractor on a pad gives a wide, drifting halo that still follows the
 input. A short Release plus Pluck 60 % turns a held note into a plucked one. Long Release
-times (5-10 s) deliberately overlap new notes, so transients smear into a wash.
+times (0.5-1 s) deliberately overlap new notes, so transients smear into a wash.
 
-> Release reaches 10 s and is skewed, so its seconds read `release² × 10 s` (0.5 = 2.5 s).
-> Presets saved with an older release mapping will therefore ring longer than they used to.
+> Release is one exponential dial from 0 to 1 s; its seconds read `releaseSeconds(value)`
+> (0.5 = 0.22 s, 0.75 = 0.49 s, 1.0 = 1 s).
 
 ### TEXTURE
 

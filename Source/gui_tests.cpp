@@ -532,10 +532,10 @@ int main (int argc, char* argv[])
     setValue ("sineLimiterThreshold", 0.0f);
 
     checkText ("release", "0.00 s");
-    setValue ("release", 0.5f);                // 0.5^2 * 10 s
-    checkText ("release", "2.50 s");
-    setValue ("release", 1.0f);                // 1.0^2 * 10 s = the maximum
-    checkText ("release", "10.00 s");
+    setValue ("release", 0.5f);                // releaseSeconds(0.5) = 0.2227 s
+    checkText ("release", "0.22 s");
+    setValue ("release", 1.0f);                // the 1 s maximum
+    checkText ("release", "1.00 s");
     setValue ("release", 0.0f);
 
     checkText ("spectralTilt", "0.0 dB/oct");
@@ -6236,6 +6236,91 @@ int main (int argc, char* argv[])
                    "the 10 s 10x vibrato columns keep advancing ("
                        + juce::String (vib.advancing) + "/" + juce::String (vib.steps) + ")");
         }
+        restoreDefaults();
+    }
+
+    // ---- Tonal Release trail fidelity: a trace ends at the engine's death time. --------
+    // The reported bug: with release > 0 the spectrograph held the last non-empty frame and
+    // drew the tone forever. Drive the real processor with 0.5 s of 440 Hz then silence,
+    // tick the spectrograph at 60 Hz, and read the stored columns. The newest column with a
+    // drawn line must equal the engine's last published line (within one column) and no
+    // NEWER column may hold a line; release 0.5 must also end clearly later than release 0
+    // (the dying tail is drawn) but not past the tail.
+    {
+        restoreDefaults();
+        setValue ("speed", 100.0f);
+        paintToImage (*spec);
+
+        auto runToneOff = [&] (float release, double silenceSeconds)
+        {
+            setValue ("release", release);
+            proc.prepareToPlay (kTestSampleRate, 800);
+            paintToImage (*spec);
+            spec->clearTrail();
+
+            const int tick = 800;   // 1/60 s at 48 kHz
+            const int onTicks = (int) std::lround (0.5 * kTestSampleRate / tick);
+            const int offTicks = (int) std::lround (silenceSeconds * kTestSampleRate / tick);
+            juce::AudioBuffer<float> buf (2, tick);
+            juce::MidiBuffer midi;
+            const double inc = juce::MathConstants<double>::twoPi * 440.0 / kTestSampleRate;
+            double phase = 0.0;
+            for (int t = 0; t < onTicks + offTicks; ++t)
+            {
+                for (int i = 0; i < tick; ++i)
+                {
+                    const float s = t < onTicks
+                        ? 0.35f * (float) std::sin (phase + inc * (double) i) : 0.0f;
+                    buf.setSample (0, i, s);
+                    buf.setSample (1, i, s);
+                }
+                phase = std::fmod (phase + inc * (double) tick, juce::MathConstants<double>::twoPi);
+                proc.processBlock (buf, midi);
+                spec->onDisplayTick();
+            }
+        };
+
+        auto traceEnd = [&] (double& endTime, double& newestLine, double& colStep, int& newerLit)
+        {
+            const int n = spec->getHistorySize();
+            int lastLine = -1;
+            for (int back = 0; back < n; ++back)
+                if (spec->getHistoryLineCount (back) > 0) { lastLine = back; break; }
+            newerLit = 0;
+            for (int back = 0; back < lastLine; ++back)   // back < lastLine = NEWER columns
+                if (spec->getHistoryLineCount (back) > 0) ++newerLit;
+            endTime = lastLine >= 0 ? spec->getHistoryTime (lastLine) : -1.0;
+            newestLine = spec->getNewestLineTime();
+            colStep = n > 1 ? std::abs (spec->getHistoryTime (0) - spec->getHistoryTime (1)) : 0.05;
+        };
+
+        runToneOff (0.0f, 0.6);
+        double end0 = -1.0, line0 = -1.0, step0 = 0.05;
+        int newer0 = 0;
+        traceEnd (end0, line0, step0, newer0);
+
+        runToneOff (0.5f, 1.7);
+        double end5 = -1.0, line5 = -1.0, step5 = 0.05;
+        int newer5 = 0;
+        traceEnd (end5, line5, step5, newer5);
+
+        std::printf ("info : release trail: release 0 ends %.3f s (tap line %.3f, %d newer lit), "
+                     "release 0.5 ends %.3f s (tap line %.3f, %d newer lit; column %.3f s)\n",
+                     end0, line0, newer0, end5, line5, newer5, step5);
+        check (end0 > 0.0 && line0 >= 0.0 && newer0 == 0
+                 && std::abs (end0 - line0) <= 1.5 * step0,
+               "release 0: the drawn trace ends at the engine's last line with no trace after it "
+               "(end " + juce::String (end0, 3) + " s vs tap " + juce::String (line0, 3) + " s)");
+        check (end5 > 0.0 && line5 >= 0.0 && newer5 == 0
+                 && std::abs (end5 - line5) <= 1.5 * step5,
+               "release 0.5: the drawn trace ends at the engine's last line with no trace after it "
+               "(end " + juce::String (end5, 3) + " s vs tap " + juce::String (line5, 3) + " s)");
+        check (end5 > end0 + 0.5,
+               "release 0.5 draws the dying tail much longer than release 0 ("
+               + juce::String (end0, 3) + " -> " + juce::String (end5, 3) + " s)");
+        check (end5 > 0.0 && end5 < 0.55 + 6.9 * 0.2227 + 0.15,
+               "release 0.5's trace does not outlive the dying tail (ends "
+               + juce::String (end5, 3) + " s)");
         restoreDefaults();
     }
 

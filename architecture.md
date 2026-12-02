@@ -231,12 +231,26 @@ returns immediately.
 ### 7. Tracking (`trackPartials`)
 
 Each peak (measured or ghost) matches the nearest live slot within
-`max(1.5*binHz, 1%*f)`. Unmatched slots fade out linearly over one hop; births take silent
-slots and start at zero amplitude, with measured partials placed before ghosts. While cloning
-or the pitch grid is on the matcher is duplicate-tolerant, so a clone or a grid collapse that
-puts several peaks on one frequency does not churn slots. The frequency-sorted order becomes
-the bank's `orderCount`. `loopCount` is the highest live or still-fading slot rounded up to 8,
-so a single tone renders 8 lanes instead of 512.
+`max(1.5*binHz, 1%*f)`. While cloning or the pitch grid is on the matcher is duplicate-tolerant,
+so a clone or a grid collapse that puts several peaks on one frequency does not churn slots.
+Births take silent slots and start at zero amplitude, with measured partials placed before
+ghosts. The frequency-sorted order becomes the bank's `orderCount`. `loopCount` is the highest
+live or still-fading slot rounded up to 8, so a single tone renders 8 lanes instead of 512.
+
+A tracked slot that loses its measured peak dies. With `release == 0` this is the original
+one-hop linear fade (the golden default). With `release > 0` it enters a **dying** state
+instead: the slot stays alive, rendered and tapped, keeps its current rotor phase and its last
+reliable rendered frequency (the frequency estimate of a peak fading through the analysis
+window's edge is biased, so it is only updated while the measured peak is still within 12 dB
+of the slot's recent level), and its amplitude decays exponentially with
+`tau = releaseSeconds(release) * pluckShape(rank)`. A dying slot is not in the tracker's
+frequency order, so it is never matched again and never re-birthed into. It is cleaned up when
+the amplitude reaches ~-60 dB below its recent level (1e-4 absolute for a quiet partial) or
+after 7 tau, whichever comes first.
+
+Measured peaks always keep priority. When the bank is full, a new measured birth reclaims the
+quietest dying slot (truncating its tail) before giving up; a ghost birth never reclaims a dying
+measured partial. This keeps a long release from starving the model on dense material.
 
 ### 8. Rotors and amplitudes (`updateRotors`, `Partials.cpp`)
 
@@ -278,10 +292,12 @@ Per kept peak:
   `pkAmp * ch.comp * envGain[band] * gateGain[slot]`; the band is the measured (original)
   frequency's band, because pitch and formant move the rotor or the amplitude envelope, not
   the band. Attacks reach the target within one hop. Decays follow an exponential release
-  when `release > 0`: `tau = release^2 * 10 s` (the control is squared). `release = 0` is the
-  one-hop ramp. Pluck makes the time constant a function of the partial's rank:
-  Plucked `1/(1 + amount*h)` (highs die first), Bloom `1 + 3*amount*min(h,8)/8` (highs ring).
-  Pluck shapes an existing release; it has no effect at `release = 0`.
+  when `release > 0`: `tau = releaseSeconds(release)`. The dial is one exponential from 0 to
+  1 s (`releaseSeconds`, shared with the value text): 0.25/0.5/0.75/1 map to
+  ~78/223/494/1000 ms. `release = 0` is the one-hop ramp (bit-identical default). Pluck makes
+  the time constant a function of the partial's rank: Plucked `1/(1 + amount*h)` (highs die
+  first), Bloom `1 + 3*amount*min(h,8)/8` (highs ring). Pluck shapes the tracked decay and the
+  death tail; it has no effect at `release = 0`.
 - **Phase decorrelation.** `phaseDecorrelation > 0` rotates each partial's unit rotor by a
   seeded uniform angle in `[-0.8*depth, +0.8*depth]` rad. Phase-only; the cap keeps the energy
   loss within about 1 dB.
@@ -349,8 +365,8 @@ control's default is an exact no-op.
 | `formantSemis` | 0.0 | amplitude-envelope warp in `refinePeaks` (step 4); residual follows in `updateNoise` |
 | `cloneAmount` / `cloneShift` / `cloneSpread` | 0 / +12 st / 15 % | `appendClonePeaks` (6b) and the ghost detune in `updateRotors` (8) |
 | `refractor` | 0.0 | seeded per-slot detune in `updateRotors` (8) |
-| `release` | 0.0 | amplitude ramp in `updateRotors` (8); displayed as `release^2 * 10 s` |
-| `pluckAmount` / `pluckCurve` | 0 / Plucked | release time constant scaled by partial rank (8) |
+| `release` | 0.0 | amplitude ramp in `updateRotors` (8) and the dying tail in `trackPartials` (7); `releaseSeconds` is 0..1 s exponential (0.5 = 223 ms) |
+| `pluckAmount` / `pluckCurve` | 0 / Plucked | release time constant scaled by partial rank, for both the tracked decay and the death tail (7/8) |
 | `cutoff` / `balance` | 0 / 1.0 | target in `applySpectralGate` (5), applied in `updateRotors` (8), residual gated per bin (9) |
 | `spectralTilt` | 0.0 | `refinePeaks` (4) |
 | `phaseDecorrelation` | 0.0 | `updateRotors` (8) |
@@ -433,12 +449,17 @@ engine code.
   display pixel (capped at `kTrailMax = 2208` px); each column stores its display data
   (frequency, pre-tilt level, partial identity), so a display change re-renders existing
   history instead of refilling it. The engine publishes a read-only partial tap at about
-  250 Hz; the spectrograph interpolates each column at its own content time on a signed,
-  uniform content-time grid, so forward and reverse playback are both smooth and a stopped
-  playhead freezes honestly. Each partial is a float-coordinate antialiased path with a 2 px
-  core and a soft glow whose width follows an absolute 40 Hz bandwidth. Successive columns
-  are joined only for the same partial identity `(channel, slot, birth)`, so a birth or death
-  is an honest gap, never a vertical bar. The three header controls are display-only:
+  250 Hz (including the dying partials), and the spectrograph interpolates each column at its
+  own content time on a signed, uniform content-time grid, so forward and reverse playback are
+  both smooth and a stopped playhead freezes honestly. A trace is drawn only where the tap
+  actually measured it: a line in the older frame and not in the newer one ends at the newer
+  frame, and a column later than the newest stored frame is empty (a single coarse column may
+  still hold a transient measured inside its content interval). The display therefore ends a
+  trace at the engine's death time and never repaints the last non-empty frame after the
+  sound has stopped. Each partial is a float-coordinate antialiased path with a 2 px core
+  and a soft glow whose width follows an absolute 40 Hz bandwidth. Successive columns are
+  joined only for the same partial identity `(channel, slot, birth)`, so a birth or death is
+  an honest gap, never a vertical bar. The three header controls are display-only:
   `displayTilt` (±12 dB/oct), `displayAxis` (LOG↔LINEAR blend), `displaySpeed` (0.25x / 2x /
   10x, default 2x). AXIS/TILT recolour the stored history in level buckets; on screen the
   pass is spread over 60 Hz ticks with a fixed budget, newest columns first.
@@ -514,7 +535,11 @@ Suite sections:
    flags.
 3. **Artistic controls.** Auto-size mapping, mid-playback reprepare, the spectral-gate law,
    the two-phase FFT-change stall, the sine limiter (off, depth and global makeup), tilt,
-   release, pitch, refractor and an all-controls-extreme run.
+   release, pitch, refractor and an all-controls-extreme run. Release also has its own
+   dying-tail battery: the wet's -60 dB tail is ~6.9*tau for release 0.1/0.5/1.0 (and release
+   0 keeps the one-hop fade), the tap's last line lands on the wet's -60 dB end, the tone-off
+   second difference stays within 1.6x the steady median, and the dense amen keeps its measured
+   partial count and reclaims dying slots without a model collapse.
 3b. **Fractional-speed stationary tone.** Phase-invariant measurement of a 0.5x tone: correct
    pitch, no octave error, no drift and no per-granule wander; a broadband harmonic-envelope
    probe backs it up.
@@ -543,7 +568,8 @@ Suite sections:
    duplicate-frequency matcher, slot budget, level ceiling, and determinism.
 6b. **Blur as ghost diffusion.** Even widths and ghost count, the linear energy ramp, power
    preservation, tension convergence, the dense amen's bank cap and image, and CPU.
-6c. **Pluck.** High-rank decay vs bloom, the energy bound, and bit-identical no-effect paths.
+6c. **Pluck.** High-rank decay vs bloom, the same per-rank shape on the death tail, the
+   energy bound, and bit-identical no-effect paths.
 7. **Real-material benchmark.** A 2 s segment of `tests/data/prog-amen-8a.wav`: the bank-512 /
    residual-0 render is in the golden baseline, plus bank/residual trade-off checks, the CPU
    crossover, and the residual-follows-transform checks.
