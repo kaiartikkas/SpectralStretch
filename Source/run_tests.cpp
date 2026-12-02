@@ -39,6 +39,7 @@
 #include <map>
 #include <memory>
 #include <random>
+#include <set>
 #include <string>
 #include <thread>
 #include <type_traits>
@@ -4055,9 +4056,113 @@ int main (int argc, char** argv)
                 }
             };
 
-            // (a) Pitch grid dial: 0 % is bit-identical to the unquantized 
-            // render; 25/50/75/100 % snap every rendered frequency onto their own grid, and
-            // the snap error against the unquantized trajectory grows with the dial.
+            // ---- probe helpers for the grid/order gates ---------------------------------
+            // Steady tone / chord (same signal on both channels).
+            auto toneAt = [&] (double seconds, double hz)
+            {
+                const size_t ns = static_cast<size_t> (fs * seconds);
+                Audio a; a.fs = fs; a.l.assign (ns, 0.0f); a.r.assign (ns, 0.0f);
+                double ph = 0.0;
+                for (size_t i = 0; i < ns; ++i)
+                {
+                    a.l[i] = a.r[i] = static_cast<float> (0.4 * std::sin (ph));
+                    ph += 2.0 * kPi * hz / fs;
+                }
+                return a;
+            };
+            auto chordAt = [&] (double seconds, const std::vector<double>& hzs)
+            {
+                const size_t ns = static_cast<size_t> (fs * seconds);
+                Audio a; a.fs = fs; a.l.assign (ns, 0.0f); a.r.assign (ns, 0.0f);
+                const float g = static_cast<float> (0.6 / static_cast<double> (std::max<size_t> (1, hzs.size())));
+                for (double hz : hzs)
+                {
+                    double ph = 0.0;
+                    for (size_t i = 0; i < ns; ++i)
+                    {
+                        const float v = g * static_cast<float> (std::sin (ph));
+                        a.l[i] += v; a.r[i] += v;
+                        ph += 2.0 * kPi * hz / fs;
+                    }
+                }
+                return a;
+            };
+            // Render a fixed Params and capture channel 0's live partials once per analysis hop.
+            auto renderProbe = [&] (const Audio& in, const ss::Params& p, int fftSize,
+                                    std::vector<std::vector<ss::PartialInfo>>& taps, Audio& wetOut)
+            {
+                ss::SpectralEngine e;
+                e.prepare (fs, 2, fftSize, 30.0);
+                e.setBankSize (512);
+                e.setResidual (0.0f);
+                const int ehop = e.getHopSize();
+                const size_t lat = static_cast<size_t> (e.getLatencySamples());
+                const size_t ns = in.l.size();
+                wetOut.fs = fs; wetOut.l.assign (ns, 0.0f); wetOut.r.assign (ns, 0.0f);
+                taps.clear();
+                const int prime = std::max (fftSize, 4 * ehop) + ehop;
+                if (ns > static_cast<size_t> (prime))
+                    for (int k = 0; k < prime; ++k)
+                    {
+                        const size_t j = ns - static_cast<size_t> (prime) + static_cast<size_t> (k);
+                        const float pf[2] = { in.l[j], in.r[j] };
+                        e.writeFrame (pf);
+                    }
+                for (size_t i = 0; i < ns + lat; ++i)
+                {
+                    const float fr[2] = { i < ns ? in.l[i] : 0.0f, i < ns ? in.r[i] : 0.0f };
+                    e.writeFrame (fr);
+                    if (i == 0) e.resetSynth();
+                    float w[2];
+                    e.renderSample (p, w);
+                    if (i >= lat) { wetOut.l[i - lat] = w[0]; wetOut.r[i - lat] = w[1]; }
+                    if (i % static_cast<size_t> (ehop) == static_cast<size_t> (ehop - 1))
+                        taps.push_back (e.takeSpectrumView().channels[0].partials);
+                }
+            };
+            auto gridPoint = [] (double hz, int d)
+            {
+                return 440.0 * std::pow (2.0, std::round (std::log2 (hz / 440.0) * d) / static_cast<double> (d));
+            };
+            auto gridErrCents = [&] (double hz, int d)
+            {
+                const double o = std::log2 (hz / 440.0) * d;
+                return 1200.0 * std::fabs (o - std::round (o)) / static_cast<double> (d);
+            };
+            // Frequency of the strongest measured (non-ghost) partial in a tap.
+            auto dominantHz = [] (const std::vector<ss::PartialInfo>& parts)
+            {
+                float best = -1.0f, hz = 0.0f;
+                for (const auto& pi : parts)
+                    if (pi.ghost == 0 && pi.amp > best) { best = pi.amp; hz = pi.renderFreq; }
+                return hz;
+            };
+            // Mean frequency of a pure tone from interpolated positive zero crossings.
+            auto zeroCrossHz = [&] (const Audio& a, double t0, double t1)
+            {
+                const size_t i0 = std::min (a.l.size(), static_cast<size_t> (t0 * fs));
+                const size_t i1 = std::min (a.l.size(), static_cast<size_t> (t1 * fs));
+                int count = 0;
+                double first = 0.0, last = 0.0;
+                for (size_t i = i0 + 1; i < i1; ++i)
+                {
+                    if (a.l[i - 1] <= 0.0f && a.l[i] > 0.0f)
+                    {
+                        const double frac = -static_cast<double> (a.l[i - 1])
+                                          / static_cast<double> (a.l[i] - a.l[i - 1]);
+                        const double pos = static_cast<double> (i - 1) + frac;
+                        if (count == 0) first = pos;
+                        last = pos;
+                        ++count;
+                    }
+                }
+                return count >= 2 ? (static_cast<double> (count - 1) * fs / (last - first)) : 0.0;
+            };
+
+            // (a) Pitch grid dial: 0 % is bit-identical to the unquantized render; 25/50/75/100 %
+            // snap every measured source onto their own grid. The dial is tested on a steady tone
+            // placed 0.7 grid steps above A4, so the expected snap is exactly the 1/d grid point
+            // and the mean snap distance grows with the dial (5.9 / 24 / 90 / 360 cents).
             {
                 Audio ref;
                 renderMode (ss::PitchGlide::hold, ref);   // the pre-quantization per-hop path
@@ -4066,7 +4171,7 @@ int main (int argc, char** argv)
                 double maxDiff = 0.0;
                 for (size_t i = 0; i < ref.l.size(); ++i)
                     maxDiff = std::max (maxDiff, (double) std::fabs (ref.l[i] - off.l[i]));
-                char d[260];
+                char d[300];
                 std::snprintf (d, sizeof d, "(0 %% vs unquantized: max|diff| %.3g)", maxDiff);
                 check (maxDiff == 0.0, "Pitch Grid 0 % and Hold Off are bit-identical to the unquantized per-hop render", d);
 
@@ -4077,44 +4182,242 @@ int main (int argc, char** argv)
                 {
                     const float pct = dials[q];
                     const int divisions = ss::pitchQuantDivisions (pct);
-                    Audio wet; std::vector<float> freqs;
-                    renderQuant (pct, 0, ss::PitchGlide::hold, wet, freqs);
-                    double maxErr = 0.0, snapSum = 0.0;
-                    int offGrid = 0, paired = 0;
-                    for (size_t k = 0; k < freqs.size(); ++k)
+                    const double fSrc = 440.0 * std::pow (2.0, 0.7 / static_cast<double> (divisions));
+                    const double fExpect = gridPoint (fSrc, divisions);
+                    Audio in = toneAt (5.0, fSrc);
+                    ss::Params p;
+                    p.pitchQuant = pct;
+                    std::vector<std::vector<ss::PartialInfo>> taps;
+                    Audio wet;
+                    renderProbe (in, p, 32768, taps, wet);
+
+                    double maxErr = 0.0;
+                    int offGrid = 0, hops = 0;
+                    for (const auto& parts : taps)
                     {
-                        const double oct = std::log2 (static_cast<double> (freqs[k]) / 440.0);
-                        const double snapped = std::round (oct * divisions) / static_cast<double> (divisions);
-                        const double errSt = 12.0 * std::fabs (oct - snapped);
-                        maxErr = std::max (maxErr, errSt);
-                        if (errSt > 1.0e-3) ++offGrid;
-                        // How far this dial moves the unquantized trajectory (mean |snap|).
-                        if (k < offFreqs.size() && offFreqs[k] > 0.0f)
-                        {
-                            const double rawOct = std::log2 (static_cast<double> (offFreqs[k]) / 440.0);
-                            const double rawSnap = std::round (rawOct * divisions)
-                                                 / static_cast<double> (divisions);
-                            snapSum += 1200.0 * std::fabs (rawSnap - rawOct);
-                            ++paired;
-                        }
+                        const double hz = dominantHz (parts);
+                        if (! (hz > 0.0)) continue;
+                        const double err = gridErrCents (hz, divisions);
+                        maxErr = std::max (maxErr, err);
+                        if (err > 1.0e-3) ++offGrid;
+                        ++hops;
                     }
-                    const double meanSnap = paired > 0 ? snapSum / static_cast<double> (paired) : 0.0;
+                    const double meanSnap = 1200.0 * std::fabs (std::log2 (fExpect / fSrc));
                     const double stepCents = 1200.0 / static_cast<double> (divisions);
                     std::snprintf (d, sizeof d,
-                                   "(%3.0f %%: d %d, step %.2f cents, %d hops, max grid error %.3g st, "
-                                   "%d off-grid, mean snap %.2f cents)",
-                                   pct, divisions, stepCents, (int) freqs.size(), maxErr, offGrid,
-                                   meanSnap);
+                                   "(%3.0f %%: d %d, step %.2f cents, %d hops, source %.2f Hz -> "
+                                   "grid %.2f Hz, max grid error %.3g cents, %d off-grid, mean snap %.2f cents)",
+                                   pct, divisions, stepCents, hops, fSrc, fExpect, maxErr, offGrid, meanSnap);
                     std::printf ("info : grid %3.0f %% d %d step %.2f cents, mean snap %.2f cents\n",
                                  pct, divisions, stepCents, meanSnap);
-                    check (freqs.size() > 40 && offGrid == 0 && maxErr < 1.0e-3,
-                           "the pitch dial snaps every rendered frequency to its grid (< 1e-3 st)",
-                           d);
-                    // Coarser grid = larger displacement of the same trajectory.
+                    check (hops > 200 && offGrid == 0 && maxErr < 1.0e-3,
+                           "the pitch dial snaps every measured source to its grid (< 1e-3 cent)", d);
                     if (q > 0 && meanSnap <= prevSnap) monotone = false;
                     prevSnap = meanSnap;
                 }
-                check (monotone, "the snap error grows monotonically with the dial", d);
+                check (monotone, "the grid step (snap distance) grows with the dial", d);
+
+                // 440 Hz is exactly on every grid: the dominant renderFreq must not move at all.
+                Audio in440 = toneAt (5.0, 440.0);
+                ss::Params p440; p440.pitchQuant = 50.0f;
+                std::vector<std::vector<ss::PartialInfo>> taps440;
+                Audio wet440;
+                renderProbe (in440, p440, 32768, taps440, wet440);
+                double max440 = 0.0; int off440 = 0, n440 = 0;
+                for (const auto& parts : taps440)
+                {
+                    const double hz = dominantHz (parts);
+                    if (! (hz > 0.0)) continue;
+                    max440 = std::max (max440, gridErrCents (hz, 15));
+                    if (gridErrCents (hz, 15) > 1.0e-6) ++off440;
+                    ++n440;
+                }
+                std::snprintf (d, sizeof d, "(440 Hz, dial 50 %% d 15: %d hops, max grid error %.3g cents, %d off-grid)",
+                               n440, max440, off440);
+                std::printf ("info : on-grid 440 => %s\n", d);
+                check (n440 > 200 && off440 == 0 && max440 < 1.0e-6,
+                       "440 Hz is on the 50 % grid and stays exactly there", d);
+            }
+
+            // (a2) Order gates: the grid snaps the measured SOURCE, then Pitch / Refractor /
+            // clone shift / the blur cloud move off it. The expectations are absolute (A4
+            // anchor and the control's own ratio), never the engine's intermediate value.
+            {
+                char d[400];
+                const int d50 = ss::pitchQuantDivisions (50.0f);   // 15
+
+                // Pitch +7 st on a 440 Hz source must render exactly 7 st above A4. A snap-last
+                // engine would re-grid the shifted 659 Hz (to the 80-cent grid point ~667 Hz).
+                {
+                    Audio in = toneAt (3.0, 440.0);
+                    ss::Params p; p.pitchQuant = 50.0f; p.pitchSemis = 7.0f;
+                    std::vector<std::vector<ss::PartialInfo>> taps; Audio wet;
+                    renderProbe (in, p, 8192, taps, wet);
+                    const double expect = 440.0 * std::pow (2.0, 7.0 / 12.0);
+                    double maxCents = 0.0, sumCents = 0.0; int n = 0;
+                    for (const auto& parts : taps)
+                    {
+                        const double hz = dominantHz (parts);
+                        if (! (hz > 0.0)) continue;
+                        const double c = std::fabs (1200.0 * std::log2 (hz / expect));
+                        maxCents = std::max (maxCents, c); sumCents += c; ++n;
+                    }
+                    const double wetHz = zeroCrossHz (wet, 1.0, 2.5);
+                    const double wetCents = std::fabs (1200.0 * std::log2 (wetHz / expect));
+                    const double oldHz = gridPoint (expect, d50);
+                    const double oldCents = 1200.0 * std::fabs (std::log2 (oldHz / expect));
+                    std::snprintf (d, sizeof d,
+                                   "(440 Hz, dial 50 %%, Pitch +7 st: renderFreq %.3f Hz, max %.3g / "
+                                   "mean %.3g cents over %d hops; wet zero-crossing %.2f Hz (%.2f cents); "
+                                   "a snap-last engine would render %.2f Hz (%.1f cents off))",
+                                   expect, maxCents, n ? sumCents / n : 0.0, n, wetHz, wetCents,
+                                   oldHz, oldCents);
+                    std::printf ("info : order proof => %s\n", d);
+                    check (n > 50 && maxCents < 1.0 && wetHz > 0.0 && wetCents < 1.0,
+                           "Pitch +7 st renders 700 cents above the snapped A4 source", d);
+                }
+
+                // Refractor: the seeded per-partial detune sits on top of the snapped base.
+                {
+                    const std::vector<double> notes { 440.0, 660.0, 990.0 };
+                    Audio in = chordAt (3.0, notes);
+                    ss::Params base; base.pitchQuant = 50.0f;
+                    ss::Params refr = base; refr.refractor = 0.05f;
+                    std::vector<std::vector<ss::PartialInfo>> baseTaps, refrTaps;
+                    Audio wetA, wetB;
+                    renderProbe (in, base, 8192, baseTaps, wetA);
+                    renderProbe (in, refr, 8192, refrTaps, wetB);
+                    std::vector<double> bf, rf;
+                    const auto& bt = baseTaps[baseTaps.size() / 2];
+                    const auto& rt = refrTaps[refrTaps.size() / 2];
+                    for (const auto& pi : bt) if (pi.ghost == 0 && pi.renderFreq > 0.0f) bf.push_back (pi.renderFreq);
+                    for (const auto& pi : rt) if (pi.ghost == 0 && pi.renderFreq > 0.0f) rf.push_back (pi.renderFreq);
+                    double baseErr = 0.0;
+                    for (double f : bf) baseErr = std::max (baseErr, gridErrCents (f, d50));
+                    double maxDet = 0.0, sumDet = 0.0; int nd = 0;
+                    for (double fb : bf)
+                    {
+                        double best = 0.0, bestAbs = 1.0e9;
+                        for (double fr : rf)
+                        {
+                            const double c = 1200.0 * std::log2 (fr / fb);
+                            if (std::fabs (c) < bestAbs) { bestAbs = std::fabs (c); best = c; }
+                        }
+                        if (bestAbs < 1.0e9) { maxDet = std::max (maxDet, bestAbs); sumDet += bestAbs; ++nd; }
+                    }
+                    std::snprintf (d, sizeof d,
+                                   "(chord 440/660/990, dial 50 %%: %d snapped bases on grid (max %.3g cents), "
+                                   "Refractor 5 %% detune mean %.2f / max %.2f cents about them)",
+                                   (int) bf.size(), baseErr, nd ? sumDet / nd : 0.0, maxDet);
+                    std::printf ("info : refractor => %s\n", d);
+                    check (bf.size() >= 3 && baseErr < 1.0e-3 && nd >= 3 && maxDet > 2.0 && maxDet < 200.0,
+                           "Refractor detunes each partial on top of the snapped grid base", d);
+                }
+
+                // Clone: the ghost is exactly 2^(7/12) times the snapped source.
+                {
+                    Audio in = toneAt (3.0, 440.0);
+                    ss::Params p; p.pitchQuant = 50.0f; p.cloneAmount = 1.0f; p.cloneShift = 7.0f;
+                    p.cloneSpread = 0.0f;   // the spread is a separate seeded detune; test the shift
+                    std::vector<std::vector<ss::PartialInfo>> taps; Audio wet;
+                    renderProbe (in, p, 8192, taps, wet);
+                    const auto& tap = taps[taps.size() / 2];
+                    const double expect = 440.0 * std::pow (2.0, 7.0 / 12.0);
+                    double srcErr = 1.0e9, ghostErr = 1.0e9;
+                    int ghosts = 0;
+                    for (const auto& pi : tap)
+                    {
+                        if (pi.ghost == 0 && std::fabs (pi.renderFreq - 440.0f) < 2.0f)
+                            srcErr = std::min (srcErr, gridErrCents (pi.renderFreq, d50));
+                        if (pi.ghost == 1)
+                        {
+                            ++ghosts;
+                            ghostErr = std::min (ghostErr, std::fabs (1200.0 * std::log2 (pi.renderFreq / expect)));
+                        }
+                    }
+                    std::snprintf (d, sizeof d,
+                                   "(clone shift +7 st, dial 50 %%: %d clone ghost(s), ghost vs %.3f Hz "
+                                   "%.3g cents; source grid error %.3g cents)",
+                                   ghosts, expect, ghostErr, srcErr);
+                    std::printf ("info : clone => %s\n", d);
+                    check (ghosts >= 1 && ghostErr < 1.0 && srcErr < 1.0e-3,
+                           "the clone ghost is exactly 2^(7/12) times the snapped source", d);
+                }
+
+                // Blur: every diffusion ghost is source * 2^(+/-m/6) of the snapped source.
+                {
+                    Audio in = toneAt (3.0, 440.0);
+                    ss::Params p; p.pitchQuant = 50.0f; p.blurAmount = 1.0f; p.blurWidth = 4;
+                    std::vector<std::vector<ss::PartialInfo>> taps; Audio wet;
+                    renderProbe (in, p, 8192, taps, wet);
+                    const auto& tap = taps[taps.size() / 2];
+                    double srcErr = 1.0e9, ghostMax = 0.0, ghostSum = 0.0;
+                    int ghosts = 0;
+                    for (const auto& pi : tap)
+                    {
+                        if (pi.ghost == 0 && std::fabs (pi.renderFreq - 440.0f) < 2.0f)
+                            srcErr = std::min (srcErr, gridErrCents (pi.renderFreq, d50));
+                        if (pi.ghost != 2) continue;
+                        ++ghosts;
+                        double best = 1.0e9;
+                        for (int m = -2; m <= 2; ++m)
+                        {
+                            if (m == 0) continue;
+                            const double expect = 440.0 * std::pow (2.0, static_cast<double> (m) / 6.0);
+                            best = std::min (best, std::fabs (1200.0 * std::log2 (pi.renderFreq / expect)));
+                        }
+                        ghostMax = std::max (ghostMax, best);
+                        ghostSum += best;
+                    }
+                    std::snprintf (d, sizeof d,
+                                   "(blur 100 %% K 4, dial 50 %%: %d ghosts, max %.3g / mean %.3g cents "
+                                   "from 440 * 2^(+/-m/6); source grid error %.3g cents)",
+                                   ghosts, ghostMax, ghosts > 0 ? ghostSum / ghosts : 0.0, srcErr);
+                    std::printf ("info : blur => %s\n", d);
+                    check (ghosts >= 4 && ghostMax < 1.0 && srcErr < 1.0e-3,
+                           "the blur cloud is built from the snapped source at exact 2^(+/-m/6) ratios", d);
+                }
+
+                // Duplicate collapse: at 100 % (octaves) three tones inside one octave snap onto
+                // the same grid point. The tracker must keep three stable identities (no hop
+                // churn) and the bank must render their sum.
+                {
+                    Audio in = chordAt (3.0, { 440.0, 500.0, 560.0 });
+                    ss::Params p; p.pitchQuant = 100.0f;
+                    std::vector<std::vector<ss::PartialInfo>> taps; Audio wet;
+                    renderProbe (in, p, 8192, taps, wet);
+                    const size_t lo = taps.size() / 3, hi = (taps.size() * 2) / 3;
+                    int minCount = 1 << 30, maxCount = 0;
+                    double ampSum = 0.0;
+                    std::set<std::pair<int, unsigned>> keys;
+                    bool keysStable = true;
+                    for (size_t t = lo; t < hi; ++t)
+                    {
+                        std::set<std::pair<int, unsigned>> hopKeys;
+                        int count = 0;
+                        double asum = 0.0;
+                        for (const auto& pi : taps[t])
+                        {
+                            if (pi.ghost != 0) continue;
+                            if (std::fabs (pi.renderFreq - 440.0f) > 1.0f) continue;
+                            ++count;
+                            asum += pi.amp;
+                            hopKeys.insert (std::make_pair (pi.slot, static_cast<unsigned> (pi.birth)));
+                        }
+                        minCount = std::min (minCount, count);
+                        maxCount = std::max (maxCount, count);
+                        ampSum = std::max (ampSum, asum);
+                        if (keys.empty()) keys = hopKeys;
+                        else if (hopKeys != keys) keysStable = false;
+                    }
+                    std::snprintf (d, sizeof d,
+                                   "(dial 100 %%, chord 440/500/560 -> all at 440 Hz: %d..%d live partials "
+                                   "over %d hops, %d stable (slot,birth) identities, summed amp %.3f)",
+                                   minCount, maxCount, (int) (hi - lo), (int) keys.size(), ampSum);
+                    std::printf ("info : duplicates => %s\n", d);
+                    check (minCount == 3 && maxCount == 3 && keysStable && keys.size() == 3 && ampSum > 0.0,
+                           "duplicate snapped partials keep three stable slots and render their sum", d);
+                }
             }
 
             // (b): a GLOBAL frame hold with inter-frame pitch interpolation.
@@ -4140,7 +4443,7 @@ int main (int argc, char** argv)
             // identity across the held frames, so the inter-frame pitch is what moves. (An
             // input-frequency sweep of this size is re-measured as a fresh birth at every tick,
             // which is a different - and un-interpolatable - situation.)
-            auto makeTone = [&] (double seconds) -> Audio
+            auto makeTone = [&] (double seconds, double hz = 440.0) -> Audio
             {
                 const size_t ns = static_cast<size_t> (fs * seconds);
                 Audio a; a.fs = fs; a.l.assign (ns, 0.0f); a.r.assign (ns, 0.0f);
@@ -4148,7 +4451,7 @@ int main (int argc, char** argv)
                 for (size_t i = 0; i < ns; ++i)
                 {
                     a.l[i] = a.r[i] = static_cast<float> (0.4 * std::sin (ph));
-                    ph += 2.0 * kPi * 440.0 / fs;
+                    ph += 2.0 * kPi * hz / fs;
                 }
                 return a;
             };
@@ -4377,71 +4680,36 @@ int main (int argc, char** argv)
                        d);
             }
 
-            // (c2) combined gate: with a Hold division + Glide (linear), the grid dial
-            // snaps the frame TARGETS at the ticks, and the wet must land on those grid
-            // steps (measured from the audio, not from renderFreq). A slow 440 -> ~660 Hz
-            // Pitch sweep advances under one 80-cent grid step per 0.5 s frame; the wet is
-            // sampled just before each tick, where the linear ramp has reached the tick's
-            // grid value. The raw (unquantized) glide at the same instants is printed for
-            // contrast: the grid, not the continuous sweep, is what the wet follows.
+            // (c2) combined gate: Hold + grid + Pitch order. A steady 470 Hz tone (off the
+            // 50 % grid, d = 15) is snapped to 466.16 Hz at the ticks, and Pitch +7 st then
+            // moves it off that grid. Under a Hold 1/4 frame the wet must render the snapped
+            // base times the pitch ratio (~700 cents above 466.16 Hz), not the snap-last
+            // re-grid of the shifted frequency.
             {
-                const double secs = 8.0;
+                const double secs = 6.0;
                 const size_t ns = static_cast<size_t> (fs * secs);
-                const Audio in = makeTone (secs);
-                std::vector<float> semis (ns, 0.0f);
-                for (size_t i = 0; i < ns; ++i)
-                {
-                    const double t = static_cast<double> (i) / fs;
-                    semis[i] = static_cast<float> (7.0 * std::min (1.0, t / 6.0));   // 440 -> 660
-                }
+                const Audio in = makeTone (secs, 470.0);
+                std::vector<float> semis (ns, 7.0f);
                 const float dial = 50.0f;
                 const int divisions = ss::pitchQuantDivisions (dial);   // d = 15
-                HoldTrace linT;
-                renderHold (in, semis, ss::PitchGlide::linear, 10, 1.0f, 2048, linT, dial);   // 1/4
+                const double baseHz = gridPoint (470.0, divisions);
+                const double expect = baseHz * std::pow (2.0, 7.0 / 12.0);
+                HoldTrace heldT;
+                renderHold (in, semis, ss::PitchGlide::step, 10, 1.0f, 2048, heldT, dial);   // 1/4
 
-                std::vector<double> wf;
-                segmentFreqs (linT.wet, linT.hop, 1, wf);
-                const int skipHops = static_cast<int> (fs * 0.25 / static_cast<double> (linT.hop));
-                const int latHops = static_cast<int> (linT.latency / static_cast<size_t> (linT.hop));
-                const int frameHops = ss::holdPeriodHopsFor (10, 120.0f, fs, linT.hop);   // 1/4 at 120 BPM
-                const int numHops = static_cast<int> (linT.wet.l.size()) / linT.hop;
-                const int numFrames = frameHops > 0 ? (numHops - 1) / frameHops : 0;
-
-                auto gridCents = [&] (double hz)
-                {
-                    const double oct = std::log2 (hz / 440.0);
-                    return 1200.0 * std::fabs (oct * divisions - std::round (oct * divisions))
-                           / static_cast<double> (divisions);
-                };
-
-                double wetSum = 0.0, rawSum = 0.0, wetMax = 0.0;
-                int count = 0;
-                for (int k = 1; k + 1 < numFrames; ++k)
-                {
-                    const int h = (k + 1) * frameHops - 3;   // three hops before the next tick
-                    const int wi = h - skipHops - latHops;   // wet index at loop hop h
-                    if (wi < 0 || wi >= static_cast<int> (wf.size())) continue;
-                    if (wf[static_cast<size_t> (wi)] <= 0.0) continue;
-                    const double t = static_cast<double> (h) * linT.hop / fs;
-                    const size_t ti = std::min (ns - 1, static_cast<size_t> (t * fs));
-                    const double rawHz = 440.0 * std::pow (2.0, semis[ti] / 12.0);
-                    const double wetC = gridCents (wf[static_cast<size_t> (wi)]);
-                    wetSum += wetC;
-                    rawSum += gridCents (rawHz);
-                    wetMax = std::max (wetMax, wetC);
-                    ++count;
-                }
-                const double wetMean = count > 0 ? wetSum / count : 1.0e9;
-                const double rawMean = count > 0 ? rawSum / count : 0.0;
-                char d[320];
+                const double wetHz = zeroCrossHz (heldT.wet, 2.0, 5.0);
+                const double wetCents = std::fabs (1200.0 * std::log2 (wetHz / expect));
+                const double oldHz = gridPoint (expect, divisions);
+                const double oldCents = 1200.0 * std::fabs (std::log2 (oldHz / expect));
+                char d[360];
                 std::snprintf (d, sizeof d,
-                               "(Hold 1/4 + Glide, dial %.0f %% d %d (%.2f-cent steps): wet mean "
-                               "grid error %.2f / max %.2f cents over %d frame ends; raw glide "
-                               "mean %.2f cents)",
-                               dial, divisions, 1200.0 / divisions, wetMean, wetMax, count, rawMean);
+                               "(Hold 1/4, dial %.0f %% d %d: 470 Hz -> snapped base %.2f Hz -> "
+                               "Pitch +7 st %.2f Hz; wet %.2f Hz (%.2f cents off); a snap-last "
+                               "engine would render %.2f Hz, %.1f cents off)",
+                               dial, divisions, baseHz, expect, wetHz, wetCents, oldHz, oldCents);
                 std::printf ("info : combined %s\n", d);
-                check (count >= 6 && wetMean < 3.0 && wetMax < 10.0 && wetMean < 0.5 * rawMean,
-                       "Hold + Glide lands the wet on the dial's grid steps", d);
+                check (wetHz > 0.0 && wetCents < 2.0 && baseHz < 470.0,
+                       "Hold + grid + Pitch renders the snapped base shifted by Pitch (not re-gridded)", d);
             }
 
             // (d) CPU: at Hold 1/1 (a whole note = 2 s at 120 BPM) the analysis (FFT, peak

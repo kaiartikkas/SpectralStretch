@@ -11,8 +11,9 @@
 // 4p leakageCorrect Leakage.cpp (pass 1b, joint leakage-corrected re-estimation)
 //   5   applySpectralGate()    Shaping.cpp (spectral gate target + energy compensation)
 //   6   envelopeLock()         Shaping.cpp (short-window energy lock)
-// 6a appendBlurGhosts Blur.cpp (blur-diffusion ghost cloud, stereo-mastered)
-// 6b appendClonePeaks Partials.cpp (clone ghost peaks, slot-budgeted)
+// 6p  applyPitchGrid()        Partials.cpp (measured-source snap; runs before 6a/6b)
+// 6a  appendBlurGhosts       Blur.cpp (blur-diffusion ghost cloud, stereo-mastered)
+// 6b  appendClonePeaks Partials.cpp (clone ghost peaks, slot-budgeted)
 //   7   trackPartials()        Partials.cpp
 // 7b coupleStereoFrequencies Partials.cpp (common L/R frequency per matched pair)
 //   8   updateRotors()         Partials.cpp (phase lock, amplitude steps; release hook)
@@ -93,6 +94,11 @@ void SpectralEngine::analyseFrame (Channel& ch, double center, const Params& p, 
         for (int j = 0; j < np; ++j) pkAmpMeas[static_cast<size_t> (j)] = pkAmpRaw[static_cast<size_t> (j)];
     applySpectralGate (ch, P, np, ePart, p);
     envelopeLock (ch, center, np, p);
+    // step 6p: the pitch grid snaps the MEASURED peaks. Deliberately after step 6 (the
+    // envelope lock keeps referencing the measured amplitudes) and before the blur/clone
+    // spawners and tracking, so the ghosts are built from the snapped sources and Pitch /
+    // Refractor / clone shift / the cloud then move off that grid instead of being re-gridded.
+    applyPitchGrid (np, p);
     // step 6a: the blur-diffusion cloud, then step 6b: the clone ghosts.
     // Deliberately AFTER step 6 so the envelope lock (and the originals' amplitude targets,
     // which come from it) see only the measured partials. Blur runs first because its cloud
@@ -129,6 +135,7 @@ void SpectralEngine::stagePeaks (Channel& ch, int np)
         ch.stBorn[sj] = pkBorn[sj];
         ch.stGhost[sj] = pkGhost[sj];
         ch.stLow[sj] = pkLow[sj];
+        ch.stGrid[sj] = pkGridSemis[sj];
     }
 }
 
@@ -153,6 +160,7 @@ void SpectralEngine::restorePeaks (Channel& ch)
         pkBorn[sj] = ch.stBorn[sj];
         pkGhost[sj] = ch.stGhost[sj];
         pkLow[sj] = ch.stLow[sj];
+        pkGridSemis[sj] = ch.stGrid[sj];
     }
 }
 
@@ -504,7 +512,7 @@ int SpectralEngine::appendClonePeaks (int np, const Params& p)
         const uint8_t origGhost = blurOn ? pkGhost[si] : static_cast<uint8_t> (0);
         mergePeaks[di] = MergePeak { pkFreq[si], pkAmp[si], pkCr[si], pkCi[si],
                                      pkAmpMeas[si], pkGateTarget[si], pkBin[si], pkBand[si], origGhost,
-                                     pkLow[si] };
+                                     pkLow[si], 1.0f, 0.0f, 0, pkGridSemis[si] };
     };
     auto emitGhost = [&] (int j) {
         const size_t si = static_cast<size_t> (j), di = static_cast<size_t> (w++);
@@ -543,8 +551,41 @@ int SpectralEngine::appendClonePeaks (int np, const Params& p)
         pkGhostQr[si] = m.gqr;
         pkGhostQi[si] = m.gqi;
         pkGhostQOk[si] = m.gqOk;
+        pkGridSemis[si] = m.gridSemis;
     }
     return w;
+}
+
+// Step 6p: the pitch grid. Snap every measured peak onto the exponential grid anchored at
+// A4 and store the signed snap offset (semitones from the measured frequency). The offsets
+// later release the phase lock by exactly the distance the snap moved the partial; the
+// snapped frequency is what the rest of the pipeline sees, so the blur/clone spawners build
+// their ghosts from it and Pitch/Refractor/clone shift add on top of it.
+//
+// This is deliberately a measurement-side step: it runs before the ghost spawners and the
+// tracker, never on the final transformed/rendered frequency. pitchQuant == 0 skips the loop
+// entirely, so the default render and the golden are bit-identical.
+void SpectralEngine::applyPitchGrid (int np, const Params& p)
+{
+    // Host-supplied "off" value: exact no-op, no peak scratch is touched.
+    if (! (p.pitchQuant > 0.0f))
+        return;
+
+    const float d = static_cast<float> (pitchQuantDivisions (p.pitchQuant));
+    for (int j = 0; j < np; ++j)
+    {
+        const size_t sj = static_cast<size_t> (j);
+        const float f = pkFreq[sj];
+        if (! (f > 0.0f))
+        {
+            pkGridSemis[sj] = 0.0f;
+            continue;
+        }
+        const float oct = std::log2 (f * (1.0f / 440.0f));
+        const float snapped = std::round (oct * d) / d;
+        pkFreq[sj] = 440.0f * std::exp2 (snapped);
+        pkGridSemis[sj] = 12.0f * (snapped - oct);
+    }
 }
 
 // Step 7: partial tracking (match peaks to tracked slots, births, order, dying slots).
@@ -576,10 +617,11 @@ void SpectralEngine::trackPartials (Channel& ch, int np, const Params& p)
     for (int i = 0; i < oc; ++i) matched[ch.order[static_cast<size_t> (i)]] = 0;
 
     // A clone that lands exactly on an existing harmonic puts two peaks at
-    // (nearly) the same frequency; their order can flip between hops. Keep the original
-    // matcher untouched at the default (bit-identical no-op path) and use the
-    // duplicate-tolerant walk only while a ghost feature is on.
-    const bool cloneMatch = anyGhost;
+    // (nearly) the same frequency; their order can flip between hops. The pitch grid also
+    // produces duplicates: several measured peaks can snap onto the same grid point at high
+    // dials. Keep the original matcher untouched at the default (bit-identical no-op path) and
+    // use the duplicate-tolerant walk while a ghost feature or the grid is on.
+    const bool cloneMatch = anyGhost || p.pitchQuant > 0.0f;
 
     int tp = 0;
     for (int j = 0; j < np; ++j)
@@ -977,7 +1019,6 @@ void SpectralEngine::updateRotors (Channel& ch, int np, const Params& p)
     // increment, no sub-block glide, no phase pull), so the per-hop ramp branch below is
     // bypassed.
     const bool gridOn = p.pitchQuant > 0.0f;
-    const int  quantDiv = gridOn ? pitchQuantDivisions (p.pitchQuant) : 0;
     const bool holdOn = p.timeQuant > 0;
     const float gateSmooth = gateOn
         ? 1.0f - std::exp (-static_cast<float> (hop) / (kGateSmearSeconds * static_cast<float> (fs)))
@@ -1038,21 +1079,15 @@ void SpectralEngine::updateRotors (Channel& ch, int np, const Params& p)
         }
 
         const bool born = pkBorn[sj] != 0;
-        // Pitch grid: snap the rendered frequency to a grid anchored
-        // at A4 (440 Hz). `quantDiv` divisions per octave gives a grid offset in semitones of
-        // 12 * (snapped - log2(f/440)). That offset releases the hard phase lock exactly like
-        // pitchSemis does (same 0.02 st window): a locked partial would otherwise be pulled
-        // straight back onto its measured frequency and the grid would be inaudible.
+        // The pitch grid already snapped the measured source (step 6p, applyPitchGrid).
+        // The stored per-peak offset only releases the hard phase lock by exactly the amount
+        // the snap moved the partial: a locked partial would otherwise be pulled straight back
+        // onto its measured frequency and the grid would be inaudible. The grid never touches
+        // fEff here, so the pitch / refractor / clone transforms stay on top of the snapped
+        // source. Ghosts carry offset 0 (they are built from the snapped source and free-run).
         float lockQ = 1.0f;
         if (gridOn)
-        {
-            const float d = static_cast<float> (quantDiv);
-            const float oct = std::log2 (fEff * (1.0f / 440.0f));
-            const float snapped = std::round (oct * d) / d;
-            fEff = 440.0f * std::exp2 (snapped);
-            const float gridSemis = 12.0f * (snapped - oct);
-            lockQ = std::clamp (1.0f - std::fabs (gridSemis) / 0.02f, 0.0f, 1.0f);
-        }
+            lockQ = std::clamp (1.0f - std::fabs (pkGridSemis[sj]) / 0.02f, 0.0f, 1.0f);
         rotLock[sj] = lockQ;
 
         const float fEffC = std::clamp (fEff * invFs, 5.0f * invFs, maxC);

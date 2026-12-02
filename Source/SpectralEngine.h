@@ -246,10 +246,13 @@ struct Params
     Interp interpolation = Interp::cubic;
     PitchGlide pitchGlide = PitchGlide::hold;   // per-hop partial pitch motion
     // pitchQuant is a 0..100 % EXPONENTIAL dial that
-    // pixelates the rendered pitch onto a grid anchored at A4 = 440 Hz:
+    // pixelates the measured source onto a grid anchored at A4 = 440 Hz:
     //     f = 440 * 2^(round(log2(f/440) * d) / d),  d = pitchQuantDivisions(pitchQuant)
     // d falls exponentially from ~240 divisions (5-cent pixels) to 1 (octaves) as the dial
-    // rises; 0 % skips the block entirely (exact no-op = the golden render is bit-identical).
+    // rises; 0 % skips the step entirely (exact no-op = the golden render is bit-identical).
+    // The snap is a measurement-side step (applyPitchGrid, before the blur/clone spawners and
+    // tracking), so Pitch / Refractor / clone shift / the blur cloud all move off the snapped
+    // source rather than being re-gridded after the transform.
     // timeQuant is a GLOBAL frame hold expressed as a musical time division: 0 = off (the
     // per-hop path, bit-identical), 1..12 = 1/2048 .. 1/1 relative to the host tempo. Every
     // period one "tick" runs the whole analysis/synthesis update (peaks, close pairs, bank
@@ -615,7 +618,7 @@ private:
         // Step-8 staging: a channel's step-1..7 peak list while the other channel is
         // analysed (the pk* arrays are shared scratch).
         int npPeaks = 0;
-        std::vector<float> stFreq, stAmp, stCr, stCi, stGate;
+        std::vector<float> stFreq, stAmp, stCr, stCi, stGate, stGrid;
         std::vector<float> stEnvGain;
         std::vector<int>   stBand, stSlot;
         std::vector<uint8_t> stBorn, stGhost;
@@ -704,6 +707,10 @@ private:
     void lockBlurGhostImage (Channel& ref, Channel& dst);
     void trackPartials (Channel& ch, int np, const Params& p);
     void updateRotors (Channel& ch, int np, const Params& p);
+    // step 6p: snap every measured peak onto the exponential pitch grid anchored at A4 and
+    // store the signed offset. Runs before the ghosts/tracking so the transforms act on the
+    // snapped source; pitchQuant == 0 leaves the peak list untouched (exact no-op).
+    void applyPitchGrid (int np, const Params& p);
 
     // LowBand.cpp 
     void prepareLowBand();   // (re)builds the optional sub-cut long-window analyser
@@ -814,7 +821,10 @@ private:
     // ascending-frequency merge buffer (originals + ghosts) copied back into the pk* arrays.
     struct MergePeak { float freq, amp, cr, ci, ampMeas, gate; int bin, band; uint8_t ghost, low;
                        // blur ghost stereo image at its own frequency (R = L * q).
-                       float gqr = 1.0f, gqi = 0.0f; uint8_t gqOk = 0; };
+                       float gqr = 1.0f, gqi = 0.0f; uint8_t gqOk = 0;
+                       // signed pitch-grid snap offset (semitones) of a measured peak; ghosts
+                       // are built from the already-snapped source and keep 0.
+                       float gridSemis = 0.0f; };
     std::vector<uint8_t> pkGhost;
     // blur ghost stereo image q (R = L * q), copied to the bank slot each hop.
     std::vector<float> pkGhostQr, pkGhostQi;
@@ -851,6 +861,10 @@ private:
     // from the gate's frame-energy reference. 0 for every ordinary/ghost peak, so the
     // default path is untouched.
     std::vector<uint8_t> pkLow;
+    // signed pitch-grid snap offset per peak (semitones from the measured frequency). The
+    // measured peak is snapped once, before the ghosts/tracking; step 8 uses this to release
+    // the phase lock by exactly the amount the snap moved the partial. Ghosts carry 0.
+    std::vector<float> pkGridSemis;
 
     // Bank-cap spectral distribution. quotaBandOf[bin] = octave band index
     // (bands are contiguous bin ranges from kLo up, one octave each). pkKeep[j] = 1 keeps a

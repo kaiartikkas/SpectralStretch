@@ -124,6 +124,7 @@ void SpectralEngine::allocate (int fftSize)
     pkGhostQi.assign (maxPk, 0.0f);
     pkGhostQOk.assign (maxPk, 0);
     pkLow.assign (maxPk, 0);          // 1 = sub-cut low-band line
+    pkGridSemis.assign (maxPk, 0.0f); // signed pitch-grid snap offset (semitones)
     // bank-cap distribution scratch: one keep flag per detected peak, one quota
     // per octave band, one dropped-power / kept-power accumulator per band.
     pkKeep.assign (maxPk, 0);
@@ -224,6 +225,7 @@ void SpectralEngine::allocate (int fftSize)
         ch->stBorn.assign (maxPk, 0);
         ch->stGhost.assign (maxPk, 0);
         ch->stLow.assign (maxPk, 0);
+        ch->stGrid.assign (maxPk, 0.0f);
         ch->imgCr.assign (kMaxPartials, 1.0f);
         ch->imgCi.assign (kMaxPartials, 0.0f);
         ch->imgOk.assign (kMaxPartials, 0);

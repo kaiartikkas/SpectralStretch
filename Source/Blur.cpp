@@ -370,7 +370,7 @@ int SpectralEngine::appendBlurGhosts (int np, const Params& p, bool master)
             const size_t si = static_cast<size_t> (a++), di = static_cast<size_t> (w++);
             mergePeaks[di] = MergePeak { pkFreq[si], pkAmp[si], pkCr[si], pkCi[si],
                                          pkAmpMeas[si], pkGateTarget[si], pkBin[si], pkBand[si], 0,
-                                         pkLow[si] };
+                                         pkLow[si], 1.0f, 0.0f, 0, pkGridSemis[si] };
         }
         else
         {
@@ -382,7 +382,7 @@ int SpectralEngine::appendBlurGhosts (int np, const Params& p, bool master)
         const size_t si = static_cast<size_t> (a++), di = static_cast<size_t> (w++);
         mergePeaks[di] = MergePeak { pkFreq[si], pkAmp[si], pkCr[si], pkCi[si],
                                      pkAmpMeas[si], pkGateTarget[si], pkBin[si], pkBand[si], 0,
-                                     pkLow[si] };
+                                     pkLow[si], 1.0f, 0.0f, 0, pkGridSemis[si] };
     }
     while (b < ng)
         mergePeaks[static_cast<size_t> (w++)] = blurCloud[static_cast<size_t> (b++)];
@@ -404,6 +404,7 @@ int SpectralEngine::appendBlurGhosts (int np, const Params& p, bool master)
         pkGhostQr[si] = m.gqr;
         pkGhostQi[si] = m.gqi;
         pkGhostQOk[si] = m.gqOk;
+        pkGridSemis[si] = m.gridSemis;
     }
     return w;
 }

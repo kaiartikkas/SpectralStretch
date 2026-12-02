@@ -52,7 +52,7 @@ exception.
 | `PartialBank.h` | Per-channel synthesis voices | `PartialBank::render` (AVX2/FMA or scalar; renders only the live/fading slot prefix), `NoiseLayer` (residual overlap-add ring) |
 | `EngineCore.cpp` | Setup, reset, per-sample render, playhead, frame loading | `allocate`, `prepare`, `reprepare`, `buildFftChange` / `commitFftChange`, `autoFFTSize`, `resetSynth`, `renderSample`, `advancePlayhead`, `copyRange`, `loadFrameN` |
 | `Analysis.cpp` | Short-window and measured-residual analysis | `prepareShortAnalysis`, `prepareNoise`, `hannKernelLut`, `shortBandPower`, `subtractSinusoid`, `updateNoise` (step 9) |
-| `Partials.cpp` | Per-hop orchestrator, peak picking, tracking, rotor updates, clones | `analyseAndPrepare` (orchestrator), `pickPeaks` (steps 1–3), `selectBankPeaks`, `applyBankFold`, `appendClonePeaks` (6b), `trackPartials` (7), `updateRotors` (8), stereo coupling |
+| `Partials.cpp` | Per-hop orchestrator, peak picking, tracking, rotor updates, clones | `analyseAndPrepare` (orchestrator), `pickPeaks` (steps 1–3), `selectBankPeaks`, `applyBankFold`, `applyPitchGrid` (source snap, before 6a), `appendClonePeaks` (6b), `trackPartials` (7), `updateRotors` (8), stereo coupling |
 | `Shaping.cpp` | Sub-bin calibration and the artistic stages | `buildCalibration`, `refinePeaks` (step 4: sub-bin estimate, formant warp, tilt, sine limiter), `applySpectralGate` (5), `envelopeLock` (6) |
 | `Leakage.cpp` | Step-4 pass 1b: joint leakage-corrected re-estimation | `buildLongKernel`, `leakageCorrect` |
 | `LowBand.cpp` | Step 4c: dedicated sub-cut low-band tracker | `prepareLowBand`, `appendLowPeak` |
@@ -179,6 +179,20 @@ hops of overshoot; a deep overshoot (over 10 dB) is followed immediately. This k
 partials' energy locked to the true envelope and avoids pre-echo, without the one-hop
 estimator noise of a source null becoming a net attenuation.
 
+### Pitch grid — source snap (`applyPitchGrid`, `Partials.cpp`)
+
+`pitchQuant > 0` snaps every **measured** peak onto the exponential grid anchored at A4
+before the ghosts and tracking run. The dial maps to
+`d = round(2^(log2(240)*(1-u)))` divisions per octave and the snapped frequency is
+`440 * 2^(round(log2(f/440)*d)/d)`; the signed offset (semitones from the measured
+frequency) is stored per peak. This is a measurement-side step: the pitch grid is the first
+transform, so the blur and clone spawners build their ghosts from the snapped sources and
+Pitch, Refractor, the clone shift and the cloud then move off that grid. The stored offset
+only releases the hard phase lock by the distance the snap moved the partial (step 8), or
+the lock would pull it back onto the measured frequency. `0 %` skips the step entirely
+(exact no-op). Because several peaks can snap onto one grid point, the tracker is
+duplicate-tolerant whenever the grid is on.
+
 ### 6a. Blur — ghost diffusion (`appendBlurGhosts`, `Blur.cpp`)
 
 `blurAmount > 0` spawns a tracked cloud of ghost partials. For each measured source, K
@@ -207,10 +221,10 @@ returns immediately.
 Each peak (measured or ghost) matches the nearest live slot within
 `max(1.5*binHz, 1%*f)`. Unmatched slots fade out linearly over one hop; births take silent
 slots and start at zero amplitude, with measured partials placed before ghosts. While cloning
-is on the matcher is duplicate-tolerant, so a clone that lands on an existing harmonic does
-not churn slots. The frequency-sorted order becomes the bank's `orderCount`. `loopCount` is
-the highest live or still-fading slot rounded up to 8, so a single tone renders 8 lanes
-instead of 512.
+or the pitch grid is on the matcher is duplicate-tolerant, so a clone or a grid collapse that
+puts several peaks on one frequency does not churn slots. The frequency-sorted order becomes
+the bank's `orderCount`. `loopCount` is the highest live or still-fading slot rounded up to 8,
+so a single tone renders 8 lanes instead of 512.
 
 ### 8. Rotors and amplitudes (`updateRotors`, `Partials.cpp`)
 
@@ -230,10 +244,12 @@ Per kept peak:
   measurements. Linear and cubic split the hop into eight sub-blocks and install constant
   increments; the rotor state stays continuous and the increments sum to the hop's integral,
   so there is no per-hop phase creep.
-- **Pitch Grid.** `pitchQuant` (0…100 %, exponential) maps to
-  `d = round(2^(log2(240)*(1-u)))` divisions per octave and snaps every rendered frequency to
-  `440 * 2^(round(log2(fEff/440)*d)/d)`. The snap offset releases the hard phase lock through
-  a per-peak scale, or the lock would pull the partial back. `0 %` skips the block.
+- **Pitch Grid.** `pitchQuant` (0…100 %, exponential) selects
+  `d = round(2^(log2(240)*(1-u)))` divisions per octave. Step 6p (`applyPitchGrid`) snaps the
+  measured source to `440 * 2^(round(log2(f/440)*d)/d)` and stores the signed offset; step 8
+  only uses that offset to release the hard phase lock. Pitch, Refractor, clone shift and the
+  blur cloud therefore act on the snapped source, not on the rendered frequency. `0 %` skips
+  the step entirely.
 - **Hold.** `timeQuant` is a musical time division of the host tempo: `0` = off, `1..12` =
   1/2048 … 1/1 (a whole note is four beats). The engine turns the index and the host BPM into an
   output-time period `T = (240 / bpm) / 2^(12 - index)` seconds, i.e.
@@ -331,7 +347,7 @@ control's default is an exact no-op.
 | `sineLimiterThreshold` | 1.0 (off) | `refinePeaks` (4) via `softLimit`, depth blend, global makeup; compensation exemption in step 5 |
 | `pitchGlide` | Hold | `updateRotors` (8) and sub-block increments in `renderSample` |
 | `hopSize` | Normal (N/32) | `prepare` / `allocate` (hop and latency) |
-| `pitchQuant` | 0 % | grid snap in `updateRotors` (8) |
+| `pitchQuant` | 0 % | source snap in `applyPitchGrid` (before 6a); offset releases the lock in `updateRotors` (8) |
 | `timeQuant` | Off (0) | musical division -> period in `renderSample`; the tick gates `updateRotors` (8) and the whole analysis |
 | `freeRunning` (plugin-only) | false | host transport handling in `processBlock` |
 | engine `setBankSize` | 512 | step 3 selection and slot limit in step 7 |
