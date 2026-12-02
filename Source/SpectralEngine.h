@@ -173,12 +173,11 @@ enum class Interp { off, linear, cubic };
 // Per-partial pitch motion *within* an analysis hop. The analysis-frame resampling
 // (Interp, above) is a separate, offline/test-only concern: the plugin always renders cubic
 // frames and exposes this enum as the visible "Pitch Glide" control instead.
-//   step   - each hop renders at its own measurement (no averaging; the sharpest stairs)
-//   hold   - constant per hop at the midpoint of the two bracketing measurements (today's
-//            behaviour; index 1 in the control, so old presets that left it alone are identical)
+//   hold   - constant per hop at the midpoint of the two bracketing measurements (the default,
+//            and the original behaviour)
 //   linear - the rendered frequency ramps linearly across the hop from the previous measurement
 //   cubic  - a C1 cubic Hermite path through the last three measurements (continuous value/slope)
-enum class PitchGlide { step, hold, linear, cubic };
+enum class PitchGlide { hold, linear, cubic };
 struct Params
 {
     float speed = 1.0f;
@@ -264,8 +263,9 @@ struct Params
     // cap/fold, gate/tilt/blur, tracking incl. births/deaths, amplitudes, phases, grid snap,
     // frame targets). Between ticks the model is frozen; the only thing that moves is the
     // rendered PITCH, which follows the Pitch Glide mode between the last two frame targets
-    // over the frame interval: Hold/Step = a flat staircase, Glide = a linear ramp, Smooth = a
-    // smoothstep ramp. The clock runs in OUTPUT time, so it is independent of the hop divisor.
+    // over the frame interval: Hold = one flat value per frame, Glide = a linear ramp,
+    // Smooth = a smoothstep ramp. The clock runs in OUTPUT time, so it is independent of the
+    // hop divisor.
     // The first hop after enable/reset/seek is a tick.
     float pitchQuant = 0.0f;    // 0..100 % dial; 0 = off (exponential grid, see above)
     int   timeQuant = 0;        // 0 = Off, 1..12 = 1/2048 .. 1/1 (see holdPeriodHopsFor)

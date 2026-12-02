@@ -436,7 +436,7 @@ void SpectralEngine::setSeed (int newSeed, bool force)
 // Inter-frame pitch. The tick wrote frameFreq (this frame's rendered target) and
 // frameFreqPrev (the previous tick's target). Between ticks the model is frozen; only the
 // rotor frequency follows the Pitch Glide mode:
-//   Hold / Step : f = frameFreq                 (a zero-order hold -> a staircase)
+//   Hold        : f = frameFreq                 (a zero-order hold -> a flat step per frame)
 //   Glide       : f = lerp(prev, cur, progress) (a one-frame-delayed linear ramp -> a zigzag)
 //   Smooth      : the smoothstep of the same endpoints
 // This is the same frequency the tap publishes (renderFreq) and the rotor plays, so the
@@ -638,7 +638,7 @@ void SpectralEngine::renderSample (const Params& p, float* wetOut)
     // the hop, while the rotor state itself stays continuous (only the increment changes).
     // `hopCounter - 1` is the sample index inside the hop; updateRotors installed segment 0
     // in bank.rr/ri, so segment k (k >= 1) is installed just before sample index k*hop/S.
-    // step/hold never touch this path (the default hold render is bit-identical). 
+    // hold never touches this path (the default hold render is bit-identical).
     // A frame-held hop uses a single interpolated increment, so the per-hop sub-block glide
     // is bypassed while the hold is on.
     const bool glideOn = p.pitchGlide == PitchGlide::linear || p.pitchGlide == PitchGlide::cubic;

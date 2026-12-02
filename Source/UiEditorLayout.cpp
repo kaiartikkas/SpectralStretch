@@ -83,7 +83,7 @@ namespace
     const std::array<GroupDef, 8> kGroupDefs {{
         // Speed and Pitch share a column so the two 62 px frame dials (Grid,
         // Hold) can stack beside them; Pitch Glide sits at the bottom of the
-        // wide Speed column so "Hold (mid)" keeps its full text at 800x450.
+        // wide Speed column so "Pitch Glide" keeps its full text at 800x450.
         { "group_motion", "MOTION",
           { { "speed", "pitch", "interpolationMode" },
             { "pitchQuant", "timeQuant" } } },

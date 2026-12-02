@@ -11,7 +11,7 @@
 //                                      3b. fractional-speed stationary tone + phase-invariant probes
 //                                      3c. reverse-playback symmetry (1.0x vs -100%, output reversed)
 //                                      3g. pitch modulation: zero-crossing clicks + renderFreq view
-//                                      3h. pitch glide modes: Step/Hold/Glide/Smooth wet frequency
+//                                      3h. pitch glide modes: Hold/Glide/Smooth wet frequency
 //                                      4-6. phase decorrelation / formant / harmonic cloning
 // 7. real-material benchmark: tests/data/prog-amen-8a.wav,
 //                                         residual 0 vs 1 at bank 512 / low bank, plus the CPU/SNR
@@ -3825,11 +3825,11 @@ int main (int argc, char** argv)
     }
 
     // ---- 3h.: per-partial pitch glide modes --------------------------------------
-    // A slow vibrato (440 Hz, +/-6 st at 2 Hz) is rendered in each of the four Pitch Glide
+    // A slow vibrato (440 Hz, +/-6 st at 2 Hz) is rendered in each of the three Pitch Glide
     // modes. The wet's instantaneous frequency is measured at sub-hop resolution from the
     // analytic signal (FFT Hilbert transform, phase unwrap, phase increment over each
-    // 1/8-hop sub-block). Step/Hold are constant inside a hop; Linear/Cubic ramp, and Cubic
-    // additionally has a continuous slope across hop boundaries. All four integrate to the
+    // 1/8-hop sub-block). Hold is constant inside a hop; Glide ramps, and Smooth
+    // additionally has a continuous slope across hop boundaries. All three integrate to the
     // same mean frequency.
     std::printf ("\n== 3h. pitch glide modes ==\n");
     {
@@ -3839,7 +3839,7 @@ int main (int argc, char** argv)
             vib.l[i] = vib.r[i] = static_cast<float> (0.5 * std::sin (2.0 * kPi * 440.0
                                                                      * static_cast<double> (i) / fs));
 
-        // Render one mode. The engine is the same for all four; only Params::pitchGlide changes.
+        // Render one mode. The engine is the same for all three; only Params::pitchGlide changes.
         auto renderMode = [&] (ss::PitchGlide mode, Audio& wet)
         {
             ss::SpectralEngine e;
@@ -3856,8 +3856,8 @@ int main (int argc, char** argv)
                 ss::Params p;
                 // A slow +/-6 st, 2 Hz pitch vibrato. Unlike an input-frequency vibrato, this
                 // releases the hard phase lock (|pitch| > 0.02 st) for almost the whole cycle,
-                // so Step/Hold really render their own per-hop measurement instead of both
-                // being pulled onto the measured hop-average by the lock.
+                // so Hold really renders its own mid-hop value instead of being pulled onto
+                // the measured hop-average by the lock.
                 p.pitchSemis = 6.0f * static_cast<float> (std::sin (2.0 * kPi * 2.0
                                                                     * static_cast<double> (i) / fs));
                 p.pitchGlide = mode;
@@ -3923,18 +3923,18 @@ int main (int argc, char** argv)
                 }
         };
 
-        const ss::PitchGlide modes[4] = { ss::PitchGlide::step, ss::PitchGlide::hold,
-                                          ss::PitchGlide::linear, ss::PitchGlide::cubic };
-        const char* names[4] = { "step", "hold", "linear", "cubic" };
+        const ss::PitchGlide modes[3] = { ss::PitchGlide::hold, ss::PitchGlide::linear,
+                                          ss::PitchGlide::cubic };
+        const char* names[3] = { "hold", "linear", "cubic" };
         constexpr int S = ss::SpectralEngine::kPitchGlideSegments;
         // Use the same hop the engine used (N = 32768 -> hop = N/32 = 1024).
         const int hop = 1024;
 
-        std::vector<double> seg[4];
-        double mean[4] = { 0, 0, 0, 0 };
-        double within[4] = { 0, 0, 0, 0 }, boundary[4] = { 0, 0, 0, 0 };
-        double slopeJump[4] = { 0, 0, 0, 0 };
-        for (int m = 0; m < 4; ++m)
+        std::vector<double> seg[3];
+        double mean[3] = { 0, 0, 0 };
+        double within[3] = { 0, 0, 0 }, boundary[3] = { 0, 0, 0 };
+        double slopeJump[3] = { 0, 0, 0 };
+        for (int m = 0; m < 3; ++m)
         {
             Audio wet; renderMode (modes[m], wet);
             segmentFreqs (wet, hop, S, seg[m]);
@@ -3972,33 +3972,19 @@ int main (int argc, char** argv)
                          names[m], mean[m], within[m], boundary[m], slopeJump[m]);
         }
 
-        // Step/Hold are piecewise constant inside a hop, so their hop-boundary step dwarfs the
-        // (essentially zero) intra-hop change. Step vs Hold differ by half a hop's change.
-        for (int m = 0; m < 2; ++m)
+        // Hold is piecewise constant inside a hop, so its hop-boundary step dwarfs the
+        // (essentially zero) intra-hop change.
         {
             char d[220];
             std::snprintf (d, sizeof d, "(%s: within %.3f Hz, boundary %.3f Hz)",
-                           names[m], within[m], boundary[m]);
-            check (within[m] < 0.20 * boundary[m] && boundary[m] > 0.25,
-                   (std::string (names[m]) + " holds a plateau inside each hop").c_str(), d);
-        }
-        {
-            // The raw step and the midpoint hold differ by half a hop's frequency change.
-            double diff = 0.0;
-            const size_t hops = std::min (seg[0].size(), seg[1].size()) / static_cast<size_t> (S);
-            for (size_t h = 0; h < hops; ++h)
-                diff += std::fabs (seg[0][h * static_cast<size_t> (S)] - seg[1][h * static_cast<size_t> (S)]);
-            diff /= static_cast<double> (hops ? hops : 1);
-            char d[220];
-            std::snprintf (d, sizeof d, "(step-hold plateau difference %.3f Hz, step boundary %.3f Hz)",
-                           diff, boundary[0]);
-            check (diff > 0.25 * boundary[0] && diff < 0.75 * boundary[0],
-                   "step uses the raw measurement, hold the mid-hop average (half a hop apart)", d);
+                           names[0], within[0], boundary[0]);
+            check (within[0] < 0.20 * boundary[0] && boundary[0] > 0.25,
+                   "hold holds a plateau inside each hop", d);
         }
 
         // Linear and Cubic are continuous at hop boundaries: the boundary change is the same
         // order as the ordinary sub-block step, not a full-hop plateau jump.
-        for (int m = 2; m < 4; ++m)
+        for (int m = 1; m < 3; ++m)
         {
             char d[220];
             std::snprintf (d, sizeof d, "(%s: within %.3f Hz, boundary %.3f Hz)",
@@ -4010,19 +3996,19 @@ int main (int argc, char** argv)
         {
             char d[260];
             std::snprintf (d, sizeof d, "(linear slope jump %.3f Hz, cubic slope jump %.3f Hz)",
-                           slopeJump[2], slopeJump[3]);
-            check (slopeJump[3] < 0.5 * slopeJump[2],
+                           slopeJump[1], slopeJump[2]);
+            check (slopeJump[2] < 0.5 * slopeJump[1],
                    "Smooth (cubic) has a continuous slope at hop boundaries", d);
         }
 
-        // All four modes integrate to the same mean frequency (same phase path on average).
+        // All three modes integrate to the same mean frequency (same phase path on average).
         {
             double lo = mean[0], hi = mean[0];
-            for (int m = 1; m < 4; ++m) { lo = std::min (lo, mean[m]); hi = std::max (hi, mean[m]); }
+            for (int m = 1; m < 3; ++m) { lo = std::min (lo, mean[m]); hi = std::max (hi, mean[m]); }
             char d[220];
-            std::snprintf (d, sizeof d, "(mean step %.2f / hold %.2f / linear %.2f / cubic %.2f Hz)",
-                           mean[0], mean[1], mean[2], mean[3]);
-            check (hi - lo <= 0.5, "all four pitch-glide modes share the same mean frequency", d);
+            std::snprintf (d, sizeof d, "(mean hold %.2f / linear %.2f / cubic %.2f Hz)",
+                           mean[0], mean[1], mean[2]);
+            check (hi - lo <= 0.5, "all three pitch-glide modes share the same mean frequency", d);
         }
 
         // ---- 3i. pitch grid dial + time hold -----------------------------------
@@ -4442,12 +4428,15 @@ int main (int argc, char** argv)
             }
 
             // (b): a GLOBAL frame hold with inter-frame pitch interpolation.
-            // A 60 Hz <-> 4 kHz, 1 Hz log vibrato is rendered at 1x and 0.5x with Hold 1/4 (0.5 s),
-            // bank 512. The engine's per-hop renderFreq (the value the tap publishes and the
-            // UI draws) and the wet's instantaneous frequency are recorded. For every frame
+            // A 60 Hz <-> 4 kHz, 1.25 Hz log vibrato is rendered at 1x and 0.5x with Hold 1/4
+            // (0.5 s), bank 512. (The rate is deliberately not an integer number of frames per
+            // cycle: at 1 Hz the tick samples would land on the same two extremes and Hold's
+            // mid-hop average would be a constant, hiding the staircase.) The engine's per-hop
+            // renderFreq (the value the tap publishes and the UI draws) and the wet's
+            // instantaneous frequency are recorded. For every frame
             // interval the wet is compared with two shapes built ONLY from the engine's tick
             // values: a flat "staircase" (the tick value) and a "zigzag" ramp (the two ticks
-            // joined). Glide=linear must match the ramp; Step must match the staircase.
+            // joined). Glide=linear must match the ramp; Hold must match the staircase.
             struct HoldTrace
             {
                 Audio wet;
@@ -4459,7 +4448,7 @@ int main (int argc, char** argv)
             };
 
             // The vibrato is driven through the Pitch parameter on a steady 440 Hz tone, so
-            // the rendered pitch sweeps exactly 60 Hz <-> 4 kHz at 1 Hz while the INPUT stays
+            // the rendered pitch sweeps exactly 60 Hz <-> 4 kHz at 1.25 Hz while the INPUT stays
             // one stable partial. That is the case the frame hold is for: the tracker keeps one
             // identity across the held frames, so the inter-frame pitch is what moves. (An
             // input-frequency sweep of this size is re-measured as a fresh birth at every tick,
@@ -4485,7 +4474,7 @@ int main (int argc, char** argv)
                 for (size_t i = 0; i < ns; ++i)
                 {
                     const double t = static_cast<double> (i) / fs;
-                    const double u = 0.5 * (1.0 - std::cos (2.0 * kPi * 1.0 * t));
+                    const double u = 0.5 * (1.0 - std::cos (2.0 * kPi * 1.25 * t));
                     const double hz = 60.0 * std::pow (ratio, u);
                     s[i] = static_cast<float> (12.0 * std::log2 (hz / 440.0));
                 }
@@ -4611,26 +4600,26 @@ int main (int argc, char** argv)
                 const double secs = (si == 0) ? 4.0 : 7.0;
                 const Audio in = makeTone (secs);
                 const std::vector<float> semis = logVibSemis (secs);
-                HoldTrace stepT, linT;
-                renderHold (in, semis, ss::PitchGlide::step, 10, speeds[si], 2048, stepT);   // 1/4
+                HoldTrace holdT, linT;
+                renderHold (in, semis, ss::PitchGlide::hold, 10, speeds[si], 2048, holdT);   // 1/4
                 renderHold (in, semis, ss::PitchGlide::linear, 10, speeds[si], 2048, linT);   // 1/4
-                const int frameHops = ss::holdPeriodHopsFor (10, 120.0f, fs, stepT.hop);   // 1/4 at 120 BPM
-                ShapeStat stStep, stLin;
-                measureShape (stepT, frameHops, stStep);
+                const int frameHops = ss::holdPeriodHopsFor (10, 120.0f, fs, holdT.hop);   // 1/4 at 120 BPM
+                ShapeStat stHold, stLin;
+                measureShape (holdT, frameHops, stHold);
                 measureShape (linT, frameHops, stLin);
 
                 char d[360];
                 std::snprintf (d, sizeof d,
-                               "(%s Step: wet-vs-staircase %.1f Hz, wet-vs-ramp %.1f Hz, "
+                               "(%s Hold: wet-vs-staircase %.1f Hz, wet-vs-ramp %.1f Hz, "
                                "renderFreq-vs-staircase %.2f Hz over %.0f Hz frames, freeze amp %.2e, count swaps %d)",
-                               shapeName[si], stStep.stairErr, stStep.rampErr, stStep.rfStair,
-                               stStep.span, stStep.freezeAmp, stStep.freezeCountMismatch);
+                               shapeName[si], stHold.stairErr, stHold.rampErr, stHold.rfStair,
+                               stHold.span, stHold.freezeAmp, stHold.freezeCountMismatch);
                 std::printf ("info : staircase %s\n", d);
-                check (stStep.frames >= 4 && stStep.samples > 0 && stStep.span > 500.0
-                         && stStep.rfStair < 1.0
-                         && stStep.stairErr < 0.6 * stStep.rampErr
-                         && stStep.freezeAmp < 1.0e-4 && stStep.freezeCountMismatch == 0,
-                       (std::string ("Hold 1/4 + Step at ") + shapeName[si]
+                check (stHold.frames >= 4 && stHold.samples > 0 && stHold.span > 500.0
+                         && stHold.rfStair < 1.0
+                         && stHold.stairErr < 0.6 * stHold.rampErr
+                         && stHold.freezeAmp < 1.0e-4 && stHold.freezeCountMismatch == 0,
+                       (std::string ("Hold 1/4 at ") + shapeName[si]
                         + " is a flat staircase, frozen between ticks").c_str(), d);
 
                 std::snprintf (d, sizeof d,
@@ -4651,11 +4640,12 @@ int main (int argc, char** argv)
             // (c) sweep: the RENDERED pitch 440 -> 880 over 3 s with Hold 1/1 at 80 BPM
             // (= 3 s; driven through Pitch on the steady tone, so the partial survives the held
             // frames). The wet must be HELD, not the continuous glide: in the first frame
-            // (t = 1.5 s, the
-            // continuous pitch would be 622 Hz) both modes sit near the first tick (440 Hz). One
-            // frame later (t = 4.5 s) Step holds the second tick (~880 Hz) while Glide(linear)
-            // is the ramp between the two ticks (halfway, ~660 Hz). That one-frame delay is the
-            // documented linear ramp.
+            // (t = 1.5 s, the continuous pitch would be 622 Hz) both modes sit near the first
+            // tick (440 Hz). One frame later Hold is flat at that frame's mid-hop value
+            // (~660 Hz, the average of the two bracketing measurements) while Glide(linear)
+            // ramps from the 440 Hz frame target to the 880 Hz one across the frame (~513 Hz
+            // at t = 3.5 s, ~807 Hz at t = 5.5 s). That one-frame delay is the documented
+            // ramp.
             {
                 const double secs = 6.5;
                 const size_t ns = static_cast<size_t> (fs * secs);
@@ -4666,37 +4656,42 @@ int main (int argc, char** argv)
                     const double t = static_cast<double> (i) / fs;
                     semis[i] = static_cast<float> (12.0 * std::min (1.0, t / 3.0));   // 440 -> 880
                 }
-                HoldTrace stepT, linT;
-                renderHold (in, semis, ss::PitchGlide::step, 12, 1.0f, 2048, stepT, 0.0f, 80.0f);   // 1/1 at 80 BPM = 3 s
+                HoldTrace holdT, linT;
+                renderHold (in, semis, ss::PitchGlide::hold, 12, 1.0f, 2048, holdT, 0.0f, 80.0f);   // 1/1 at 80 BPM = 3 s
                 renderHold (in, semis, ss::PitchGlide::linear, 12, 1.0f, 2048, linT, 0.0f, 80.0f);   // 1/1 at 80 BPM = 3 s
 
-                std::vector<double> wfStep, wfLin;
-                segmentFreqs (stepT.wet, stepT.hop, 1, wfStep);
+                std::vector<double> wfHold, wfLin;
+                segmentFreqs (holdT.wet, holdT.hop, 1, wfHold);
                 segmentFreqs (linT.wet, linT.hop, 1, wfLin);
-                const int skipHops = static_cast<int> (fs * 0.25 / static_cast<double> (stepT.hop));
+                const int skipHops = static_cast<int> (fs * 0.25 / static_cast<double> (holdT.hop));
                 auto wetAt = [&] (const std::vector<double>& wf, double t)
                 {
-                    const int h = static_cast<int> (std::lround (t * fs / static_cast<double> (stepT.hop)));
+                    const int h = static_cast<int> (std::lround (t * fs / static_cast<double> (holdT.hop)));
                     int lo = h - skipHops - 2, hi = h - skipHops + 2;
                     lo = std::max (lo, 0); hi = std::min (hi, static_cast<int> (wf.size()) - 1);
                     double sum = 0.0; int n = 0;
                     for (int m = lo; m <= hi; ++m) { sum += wf[static_cast<size_t> (m)]; ++n; }
                     return n > 0 ? sum / static_cast<double> (n) : 0.0;
                 };
-                const double stepMid1 = wetAt (wfStep, 1.5);   // input glide is 622 Hz
+                const double holdMid1 = wetAt (wfHold, 1.5);   // input glide is 622 Hz
                 const double linMid1  = wetAt (wfLin, 1.5);
-                const double stepMid2 = wetAt (wfStep, 4.5);   // second frame: Step holds ~880
-                const double linMid2  = wetAt (wfLin, 4.5);    // second frame: ramp midpoint
-                char d[300];
+                const double holdMidA = wetAt (wfHold, 3.5);   // frame 2: flat at ~660
+                const double holdMidB = wetAt (wfHold, 5.5);
+                const double linMidA  = wetAt (wfLin, 3.5);    // frame 2: ramp low
+                const double linMidB  = wetAt (wfLin, 5.5);    // frame 2: ramp high
+                char d[360];
                 std::snprintf (d, sizeof d,
-                               "(Hold 1/1 at 80 BPM = 3 s: t=1.5 s continuous 622 Hz -> Step %.0f / Linear %.0f Hz; "
-                               "t=4.5 s Step %.0f / Linear %.0f Hz)",
-                               stepMid1, linMid1, stepMid2, linMid2);
+                               "(Hold 1/1 at 80 BPM = 3 s: t=1.5 s continuous 622 Hz -> Hold %.0f / Linear %.0f Hz; "
+                               "frame 2 Hold %.0f..%.0f / Linear %.0f..%.0f Hz)",
+                               holdMid1, linMid1, holdMidA, holdMidB, linMidA, linMidB);
                 std::printf ("info : sweep %s\n", d);
-                check (stepMid1 > 350.0 && stepMid1 < 0.8 * 622.0
+                check (holdMid1 > 350.0 && holdMid1 < 0.8 * 622.0
                          && linMid1 > 350.0 && linMid1 < 0.8 * 622.0
-                         && stepMid2 > 0.85 * 880.0
-                         && linMid2 > 1.3 * stepMid1 && linMid2 < 0.85 * stepMid2,
+                         && holdMidA > 0.85 * 660.0 && holdMidA < 1.15 * 660.0
+                         && holdMidB > 0.85 * 660.0 && holdMidB < 1.15 * 660.0
+                         && std::fabs (holdMidA - holdMidB) < 0.1 * 660.0
+                         && linMidA < 0.9 * holdMidA
+                         && linMidB > 1.1 * holdMidB,
                        "a 3 s (1/1 at 80 BPM) frame holds/ramps the 440->880 sweep instead of following the glide",
                        d);
             }
@@ -4716,7 +4711,7 @@ int main (int argc, char** argv)
                 const double baseHz = gridPoint (470.0, divisions);
                 const double expect = baseHz * std::pow (2.0, 7.0 / 12.0);
                 HoldTrace heldT;
-                renderHold (in, semis, ss::PitchGlide::step, 10, 1.0f, 2048, heldT, dial);   // 1/4
+                renderHold (in, semis, ss::PitchGlide::hold, 10, 1.0f, 2048, heldT, dial);   // 1/4
 
                 const double wetHz = zeroCrossHz (heldT.wet, 2.0, 5.0);
                 const double wetCents = std::fabs (1200.0 * std::log2 (wetHz / expect));

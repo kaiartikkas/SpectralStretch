@@ -250,12 +250,12 @@ Per kept peak:
   pitch, and at nonzero refractor. The pitch factor is one-poled over 15 ms so a pitch sweep
   through zero cannot produce a one-hop phase blip. Ghosts have no measured phase of their
   own and free-run at their shifted rate.
-- **Pitch glide.** `Params::pitchGlide` selects the intra-hop motion: **Step** uses this hop's
-  measurement; **Hold** (default) uses the midpoint of the two bracketing measurements;
-  **Glide** ramps linearly; **Smooth** follows a causal cubic through the last three
-  measurements. Linear and cubic split the hop into eight sub-blocks and install constant
-  increments; the rotor state stays continuous and the increments sum to the hop's integral,
-  so there is no per-hop phase creep.
+- **Pitch glide.** `Params::pitchGlide` selects the motion: **Hold** (the default) is flat, at
+  the midpoint of the two bracketing measurements per hop and at one frame target per held
+  frame; **Glide** ramps linearly; **Smooth** follows a causal cubic through the last three
+  measurements, which becomes a smoothstep between held frames. Linear and cubic split the hop
+  into eight sub-blocks and install constant increments; the rotor state stays continuous and
+  the increments sum to the hop's integral, so there is no per-hop phase creep.
 - **Pitch Grid.** `pitchQuant` (0…100 %, exponential) selects
   `d = round(2^(log2(240)*(1-u)))` divisions per octave. Step 6p (`applyPitchGrid`) snaps the
   measured source to `440 * 2^(round(log2(f/440)*d)/d)` and stores the signed offset; step 8
@@ -529,7 +529,7 @@ Suite sections:
 3g. **Pitch modulation.** A pitch sweep through zero must not create a click; the rendered
    frequency view must follow the pitch while the measured frequency stays put.
 3h. **Pitch glide modes.** Instantaneous-frequency plateaus, continuity and equal means across
-   Step / Hold / Glide / Smooth.
+   Hold / Glide / Smooth.
 3i. **Pitch grid, Hold and combinations.** Grid snap, the audible staircase or ramp between
    held frames, and the Hold tick clock itself: every division (1/2048 … 1/1) is measured from
    the tick counter at 120 and 90 BPM against `round((240/bpm)/2^(12 - index)*fs/hop)`, the first

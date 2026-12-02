@@ -4457,7 +4457,9 @@ int main (int argc, char* argv[])
 
     // ----: the Hold trace reads the engine's real interpolated renderFreq ----------
     // A steady 440 Hz tone is pitch-modulated so the RENDERED pitch sweeps 60 Hz <-> 4 kHz at
-    // 1 Hz while Hold = 1/4 (0.5 s at 120 BPM). With Pitch Glide = Step the drawn row is
+    // 1.25 Hz while Hold = 1/4 (0.5 s at 120 BPM). (Not 1 Hz: at exactly two frames per cycle
+    // the tick samples sit on the same two extremes and Hold's mid-hop average is constant.)
+    // With Pitch Glide = Hold the drawn row is
     // flat within each frame and jumps at the frame boundaries (a staircase); with Glide =
     // Linear it ramps across the whole frame (a zigzag). The newest drawn row must equal
     // rowForHz(engine renderFreq) at every display tick - the UI only reads the tap's
@@ -4469,14 +4471,14 @@ int main (int argc, char* argv[])
         const float audioSpeed = (si == 0) ? 100.0f : 50.0f;
         for (int modeIdx = 0; modeIdx < 2; ++modeIdx)
         {
-            const ss::PitchGlide mode = (modeIdx == 0) ? ss::PitchGlide::step : ss::PitchGlide::linear;
-            const char* modeName = (modeIdx == 0) ? "Step" : "Linear";
+            const ss::PitchGlide mode = (modeIdx == 0) ? ss::PitchGlide::hold : ss::PitchGlide::linear;
+            const char* modeName = (modeIdx == 0) ? "Hold" : "Linear";
             const double twoPi = juce::MathConstants<double>::twoPi;
             const int tickSamples = 2400;   // 0.05 s; 10 ticks per 0.5 s frame
             const int ticks = 100;          // 5 s
             auto pitchAt = [&] (double t)
             {
-                const double u = 0.5 * (1.0 - std::cos (twoPi * 1.0 * t));
+                const double u = 0.5 * (1.0 - std::cos (twoPi * 1.25 * t));
                 const double hz = 60.0 * std::pow (4000.0 / 60.0, u);
                 return (float) (12.0 * std::log2 (hz / 440.0));
             };
@@ -4625,10 +4627,10 @@ int main (int argc, char* argv[])
                            (si == 0 ? "1x" : "0.5x"), modeName, 100.0 * flatFrac, moves,
                            maxD, meanMove, span);
             std::printf ("info : UI shape %s\n", d);
-            if (modeIdx == 0)   // Step: a staircase -> mostly flat, a few large frame jumps
+            if (modeIdx == 0)   // Hold: a staircase -> mostly flat, a few large frame jumps
                 check (flatFrac > 0.6 && maxD > 0.35 * span && span > 8.0,
                        std::string ("the ") + (si == 0 ? "1x" : "0.5x")
-                       + " Step drawn row is flat per frame (a staircase) " + d);
+                       + " Hold drawn row is flat per frame (a staircase) " + d);
             else                // Linear: a zigzag -> moves nearly every column, no big jump
                 check (flatFrac < 0.4 && maxD < 0.45 * span && span > 8.0,
                        std::string ("the ") + (si == 0 ? "1x" : "0.5x")
@@ -4725,7 +4727,7 @@ int main (int argc, char* argv[])
         imageOut = spec->getTrailImage().createCopy();
     };
 
-    // Control shape: four technical items, default Hold (today's behaviour), technical help.
+    // Control shape: three items, default Hold (today's behaviour), technical help.
     {
         auto* combo = dynamic_cast<juce::ComboBox*> (findControl ("interpolationMode"));
         auto* choice = dynamic_cast<juce::AudioParameterChoice*> (
@@ -4734,24 +4736,80 @@ int main (int argc, char* argv[])
                "'interpolationMode' is a choice parameter with a ComboBox");
         if (combo != nullptr && choice != nullptr)
         {
-            check (combo->getNumItems() == 4
-                       && combo->getItemText (0) == "Step"
-                       && combo->getItemText (1) == "Hold (mid)"
-                       && combo->getItemText (2) == "Glide"
-                       && combo->getItemText (3) == "Smooth",
-                   "Pitch Glide offers Step / Hold / Glide / Smooth in that order");
+            check (combo->getNumItems() == 3
+                       && combo->getItemText (0) == "Hold"
+                       && combo->getItemText (1) == "Glide"
+                       && combo->getItemText (2) == "Smooth",
+                   "Pitch Glide offers Hold / Glide / Smooth in that order (no Step)");
             restoreDefaults();
             pump();
-            check (combo->getSelectedItemIndex() == 1,
-                   "Pitch Glide defaults to Hold (hop midpoint), today's partial motion");
+            check (combo->getSelectedItemIndex() == 0,
+                   "Pitch Glide defaults to Hold, today's partial motion");
             const auto help = UiHelpText::forParameter ("interpolationMode");
-            check (help.contains ("Step (per hop)") && help.contains ("Hold (hop midpoint)")
-                       && help.contains ("Glide (linear)") && help.contains ("Smooth (cubic)")
-                       && help.contains ("own measurement")
-                       && help.contains ("average of the two bracketing")
-                       && help.contains ("linear ramp") && help.contains ("cubic"),
-                   "the help text describes the four modes technically");
+            check (help.contains ("Hold") && help.contains ("Glide") && help.contains ("Smooth")
+                       && help.contains ("flat step per frame")
+                       && help.contains ("per hop")
+                       && help.contains ("linear ramp") && help.contains ("smoothstep"),
+                   "the help text describes the three modes technically");
             check (isAscii (help), "the Pitch Glide help text is ASCII-only");
+        }
+    }
+
+    // Preset migration: a state saved with the old four-item Pitch Glide list must land on
+    // the three-item list without silently becoming Glide or Smooth. The old indices are
+    // 0 Step, 1 Hold, 2 Glide, 3 Smooth; the new list is 0 Hold, 1 Glide, 2 Smooth.
+    {
+        auto* choice = dynamic_cast<juce::AudioParameterChoice*> (
+            proc.apvts.getParameter ("interpolationMode"));
+        check (choice != nullptr,
+               "'interpolationMode' exposes its index for the preset migration");
+        if (choice != nullptr)
+        {
+            const int expected[4] = { 0, 0, 1, 2 };
+            for (int oldIndex = 0; oldIndex < 4; ++oldIndex)
+            {
+                // An old preset is exactly what copyState() wrote before the version marker
+                // existed: the APVTS root XML with no `stateVersion` attribute.
+                auto xml = proc.apvts.copyState().createXml();
+                if (xml == nullptr)
+                {
+                    check (false, "the preset migration builds a state XML");
+                    continue;
+                }
+                xml->removeAttribute ("stateVersion");
+                if (auto* param = xml->getChildByAttribute ("id", "interpolationMode"))
+                    param->setAttribute ("value", oldIndex);
+                juce::MemoryBlock state;
+                SpectralStretchAudioProcessor::copyXmlToBinary (*xml, state);
+                proc.setStateInformation (state.getData(), (int) state.getSize());
+                pump();
+                check (choice->getIndex() == expected[oldIndex],
+                       "old Pitch Glide index " + juce::String (oldIndex) + " migrates to "
+                           + juce::String (expected[oldIndex]) + " (actual "
+                           + juce::String (choice->getIndex()) + ")");
+            }
+            restoreDefaults();
+            pump();
+            check (choice->getIndex() == 0, "the migration test restores the Hold default");
+
+            // The current save path writes the version marker, so a preset saved with the
+            // three-item list must round-trip its index unchanged (only a legacy state is
+            // remapped).
+            for (int newIndex = 0; newIndex < 3; ++newIndex)
+            {
+                choice->setValueNotifyingHost (choice->convertTo0to1 ((float) newIndex));
+                pump();
+                juce::MemoryBlock state;
+                proc.getStateInformation (state);
+                proc.setStateInformation (state.getData(), (int) state.getSize());
+                pump();
+                check (choice->getIndex() == newIndex,
+                       "current Pitch Glide index " + juce::String (newIndex)
+                           + " round-trips unchanged (actual "
+                           + juce::String (choice->getIndex()) + ")");
+            }
+            restoreDefaults();
+            pump();
         }
     }
 
@@ -4759,49 +4817,42 @@ int main (int argc, char* argv[])
     setSpeedTo (1);
     paintToImage (*spec);
     const int nModeCols = (int) std::lround ((double) kModeTicks * spec->getScrollSpeed());
-    juce::Image imgStep, imgHold, imgGlide, imgSmooth;
-    pushSineVibrato (0, kModeTicks, 4000.0, 6.0, 0.12, imgStep);
-    const int separatedStep = countSeparatedColumns (nModeCols);
-    pushSineVibrato (1, kModeTicks, 4000.0, 6.0, 0.12, imgHold);
+    juce::Image imgHold, imgGlide, imgSmooth;
+    pushSineVibrato (0, kModeTicks, 4000.0, 6.0, 0.12, imgHold);
     const int separatedHold = countSeparatedColumns (nModeCols);
-    pushSineVibrato (2, kModeTicks, 4000.0, 6.0, 0.12, imgGlide);
+    pushSineVibrato (1, kModeTicks, 4000.0, 6.0, 0.12, imgGlide);
     const int separatedGlide = countSeparatedColumns (nModeCols);
-    pushSineVibrato (3, kModeTicks, 4000.0, 6.0, 0.12, imgSmooth);
+    pushSineVibrato (2, kModeTicks, 4000.0, 6.0, 0.12, imgSmooth);
     const int separatedSmooth = countSeparatedColumns (nModeCols);
 
-    juce::Image stepStep, stepHold, stepGlide, stepSmooth;
-    pushTwoPointVibrato (0, kModeTicks, stepStep);
-    const int stepSeparatedStep = countSeparatedColumns (nModeCols);
-    pushTwoPointVibrato (1, kModeTicks, stepHold);
+    juce::Image stepHold, stepGlide, stepSmooth;
+    pushTwoPointVibrato (0, kModeTicks, stepHold);
     const int stepSeparatedHold = countSeparatedColumns (nModeCols);
-    pushTwoPointVibrato (2, kModeTicks, stepGlide);
+    pushTwoPointVibrato (1, kModeTicks, stepGlide);
     const int stepSeparatedGlide = countSeparatedColumns (nModeCols);
-    pushTwoPointVibrato (3, kModeTicks, stepSmooth);
+    pushTwoPointVibrato (2, kModeTicks, stepSmooth);
     const int stepSeparatedSmooth = countSeparatedColumns (nModeCols);
 
     const int nVibCols = nModeCols;
-    const int diffStepHold = juce::jmax (imageDifference (imgStep, imgHold, nVibCols),
-                                         imageDifference (stepStep, stepHold, nVibCols));
     const int diffHoldGlide = juce::jmax (imageDifference (imgHold, imgGlide, nVibCols),
                                           imageDifference (stepHold, stepGlide, nVibCols));
     const int diffGlideSmooth = juce::jmax (imageDifference (imgGlide, imgSmooth, nVibCols),
                                             imageDifference (stepGlide, stepSmooth, nVibCols));
-    const int diffStepSmooth = juce::jmax (imageDifference (imgStep, imgSmooth, nVibCols),
-                                           imageDifference (stepStep, stepSmooth, nVibCols));
-    std::printf ("info : trace: sine vibrato separated columns step %d / hold %d / "
-                 "glide %d / smooth %d; two-point step %d / hold %d / glide %d / smooth %d; "
-                 "pixel diffs S-H %d, H-G %d, G-M %d, S-M %d\n",
-                 separatedStep, separatedHold, separatedGlide, separatedSmooth,
-                 stepSeparatedStep, stepSeparatedHold, stepSeparatedGlide, stepSeparatedSmooth,
-                 diffStepHold, diffHoldGlide, diffGlideSmooth, diffStepSmooth);
-    check (separatedStep == 0 && separatedHold == 0 && separatedGlide == 0 && separatedSmooth == 0
-               && stepSeparatedStep == 0 && stepSeparatedHold == 0
-               && stepSeparatedGlide == 0 && stepSeparatedSmooth == 0,
+    const int diffHoldSmooth = juce::jmax (imageDifference (imgHold, imgSmooth, nVibCols),
+                                           imageDifference (stepHold, stepSmooth, nVibCols));
+    std::printf ("info : trace: sine vibrato separated columns hold %d / glide %d / smooth %d; "
+                 "two-point hold %d / glide %d / smooth %d; pixel diffs H-G %d, G-M %d, H-M %d\n",
+                 separatedHold, separatedGlide, separatedSmooth,
+                 stepSeparatedHold, stepSeparatedGlide, stepSeparatedSmooth,
+                 diffHoldGlide, diffGlideSmooth, diffHoldSmooth);
+    check (separatedHold == 0 && separatedGlide == 0 && separatedSmooth == 0
+               && stepSeparatedHold == 0 && stepSeparatedGlide == 0
+               && stepSeparatedSmooth == 0,
            "the always-cubic trace stays connected through the fast vibrato and a "
            "one-octave jump (0 separated columns in every Pitch Glide setting)");
-    check (diffStepHold == 0 && diffHoldGlide == 0 && diffGlideSmooth == 0 && diffStepSmooth == 0,
+    check (diffHoldGlide == 0 && diffGlideSmooth == 0 && diffHoldSmooth == 0,
            "the Pitch Glide choice does NOT change the spectrograph trace ("
-               + juce::String (diffStepSmooth) + " differing pixels)");
+               + juce::String (diffHoldSmooth) + " differing pixels)");
 
     {
         setInterpTo (0);

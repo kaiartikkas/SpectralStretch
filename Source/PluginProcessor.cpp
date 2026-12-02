@@ -258,13 +258,14 @@ juce::AudioProcessorValueTreeState::ParameterLayout SpectralStretchAudioProcesso
         juce::StringArray { "Fine", "Normal", "Coarse" }, 1));
 
     // The ID stays `interpolationMode` for preset compatibility, but the control is
-    // now the per-partial PITCH GLIDE. Index 1 is the original behaviour ("each hop holds
-    // the average of the two bracketing measurements"), so every saved preset that left the
-    // old default alone renders exactly as before. The analysis-frame resampling is no longer
+    // now the per-partial PITCH GLIDE. Hold (index 0) is the original behaviour ("each hop
+    // holds the average of the two bracketing measurements"). Older presets stored a
+    // four-item list (0 Step, 1 Hold, 2 Glide, 3 Smooth); setStateInformation remaps that
+    // index to this three-item list. The analysis-frame resampling is no longer
     // user-facing: processBlock always passes Interp::cubic to the engine.
     params.push_back (std::make_unique<juce::AudioParameterChoice> (
         juce::ParameterID { "interpolationMode", 1 }, "Pitch Glide",
-        juce::StringArray { "Step", "Hold (mid)", "Glide", "Smooth" }, 1));
+        juce::StringArray { "Hold", "Glide", "Smooth" }, 0));
 
     // Pitch grid: a 0..100 % EXPONENTIAL dial that pixelates the
     // rendered pitch onto a grid anchored at A4 (440 Hz). 0 % is the exact no-op default (the
@@ -436,9 +437,9 @@ juce::String SpectralStretchAudioProcessor::getParameterTooltip (const juce::Str
     if (parameterID == "bankSize")               return "Number of sine partials (bank size).";
     if (parameterID == "fftSize")                return "Analysis FFT size (Auto follows the sample rate).";
     if (parameterID == "hopSize")                return "Analysis hop divisor: Fine N/64 (smoothest motion, shortest PDC, most CPU), Normal N/32 (default), Coarse N/16 (longest PDC, lightest CPU).";
-    if (parameterID == "interpolationMode")      return "Pitch glide between analysis hops: Step (per hop) = each hop uses its own measurement; Hold (hop midpoint) = each hop holds the average of the two bracketing measurements (the mid-hop value); Glide (linear) = linear ramp between them; Smooth (cubic) = C1 cubic through the last three measurements.";
+    if (parameterID == "interpolationMode")      return "Pitch glide between analysis hops: Hold = one flat value per frame (the mid-hop average; a flat value per hop when the frame hold is off); Glide (linear) = a linear ramp between frames (within the hop when the frame hold is off); Smooth (cubic) = a smoothstep between frames (a C1 cubic through the last three measurements when the frame hold is off).";
     if (parameterID == "pitchQuant")             return "Pixelates the pitch: 0 % = off, higher = coarser grid, 100 % = octaves. Snaps every measured partial onto a grid anchored at A4 = 440 Hz before Pitch, Refractor, Clone and Blur (divisions per octave fall exponentially from ~240 at the bottom to 1 at the top; 25/50/75 % are about 20/80/300-cent steps).";
-    if (parameterID == "timeQuant")              return "Frame hold as a musical division of the host tempo: once per division the whole analysis update runs (partials, tracking, levels, phases), and between updates the model is frozen while the rendered pitch follows Pitch Glide (Hold/Step = flat steps, Glide = a ramp, Smooth = a smooth ramp). 1/2048..1/1 are binary note values (1/1 = a whole note); Off is the per-hop path. Independent of the FFT/hop divisor; works with Pitch Grid.";
+    if (parameterID == "timeQuant")              return "Frame hold as a musical division of the host tempo: once per division the whole analysis update runs (partials, tracking, levels, phases), and between updates the model is frozen while the rendered pitch follows Pitch Glide (Hold = one flat value per frame, Glide = a ramp, Smooth = a smooth ramp). 1/2048..1/1 are binary note values (1/1 = a whole note); Off is the per-hop path. Independent of the FFT/hop divisor; works with Pitch Grid.";
     if (parameterID == "seed")                   return "Determinism seed for clone spread and decorrelation.";
     if (parameterID == "freeRunning")            return "Ignore the host transport and free-run through the input history (default off).";
     if (parameterID == "mix")                    return "Dry/wet mix (%).";
@@ -721,7 +722,7 @@ void SpectralStretchAudioProcessor::processBlock (juce::AudioBuffer<float>& buff
     // The visible combo is the per-partial Pitch Glide; the analysis-frame
     // resampling is an internal detail and is always cubic (the engine API keeps Interp for
     // the offline tests).
-    const int glideIndex = juce::jlimit (0, 3, static_cast<int> (interpolationModeParam->load() + 0.5f));
+    const int glideIndex = juce::jlimit (0, 2, static_cast<int> (interpolationModeParam->load() + 0.5f));
     const ss::PitchGlide glide = static_cast<ss::PitchGlide> (glideIndex);
     const int combNotches = juce::jlimit (1, 16, static_cast<int> (combNotchesParam->load() + 0.5f));
     // Even-only width 2..8; the parameter exposes the four steps, this guard also keeps an
@@ -869,11 +870,11 @@ int SpectralStretchAudioProcessor::getBankSize() const
 int SpectralStretchAudioProcessor::getInterpolationModeIndex() const
 {
     // Read-only view of the choice parameter. Despite the
-    // historical name it is now the Pitch Glide index (0 Step, 1 Hold, 2 Glide,
-    // 3 Smooth); the spectrograph no longer reads it. Never writes the parameter.
+    // historical name it is now the Pitch Glide index (0 Hold, 1 Glide, 2 Smooth);
+    // the spectrograph no longer reads it. Never writes the parameter.
     if (interpolationModeParam == nullptr)
-        return 1;
-    return juce::jlimit (0, 3, static_cast<int> (interpolationModeParam->load() + 0.5f));
+        return 0;
+    return juce::jlimit (0, 2, static_cast<int> (interpolationModeParam->load() + 0.5f));
 }
 
 ss::SpectrumView SpectralStretchAudioProcessor::getEngineSpectrumView() const
@@ -1024,17 +1025,49 @@ juce::AudioProcessorEditor* SpectralStretchAudioProcessor::createEditor()
     return new SpectralStretchEditor (*this);
 }
 
+namespace
+{
+    // Serialised state version. 1 is the current three-item Pitch Glide list. A state with
+    // no marker (or with a marker we do not recognise) predates that list and still carries
+    // the old four-item index, so it is remapped on load.
+    constexpr int kStateVersion = 1;
+
+    void remapLegacyPitchGlide (juce::XmlElement& state)
+    {
+        if (state.getIntAttribute ("stateVersion", 0) == kStateVersion)
+            return;
+        if (auto* param = state.getChildByAttribute ("id", "interpolationMode"))
+        {
+            // Old list: 0 Step, 1 Hold, 2 Glide, 3 Smooth.
+            // New list: 0 Hold, 1 Glide, 2 Smooth.
+            // Both old flat modes become Hold, so a saved staircase never silently turns
+            // into Glide or Smooth.
+            const int oldIndex = juce::jlimit (0, 3, static_cast<int> (
+                std::lround (param->getDoubleAttribute ("value", 0.0))));
+            static constexpr int remap[4] = { 0, 0, 1, 2 };
+            param->setAttribute ("value", remap[oldIndex]);
+        }
+    }
+}
+
 void SpectralStretchAudioProcessor::getStateInformation (juce::MemoryBlock& destData)
 {
     if (auto xml = apvts.copyState().createXml())
+    {
+        xml->setAttribute ("stateVersion", kStateVersion);
         copyXmlToBinary (*xml, destData);
+    }
 }
 
 void SpectralStretchAudioProcessor::setStateInformation (const void* data, int sizeInBytes)
 {
     if (auto xml = getXmlFromBinary (data, sizeInBytes))
         if (xml->hasTagName (apvts.state.getType()))
+        {
+            remapLegacyPitchGlide (*xml);
+            xml->removeAttribute ("stateVersion");   // envelope only, not APVTS state
             apvts.replaceState (juce::ValueTree::fromXml (*xml));
+        }
 }
 
 juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter()

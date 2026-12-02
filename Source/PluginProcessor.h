@@ -58,7 +58,7 @@ public:
     int getAppliedHopIndex() const noexcept { return appliedHopIndex; }
 
     // Read-only view of the `interpolationMode` choice, now the
-    // per-partial Pitch Glide: 0 = Step, 1 = Hold (default), 2 = Glide, 3 = Smooth. The
+    // per-partial Pitch Glide: 0 = Hold (default), 1 = Glide, 2 = Smooth. The
     // spectrograph always draws cubic and no longer reads this; nothing writes the parameter.
     int getInterpolationModeIndex() const;
 

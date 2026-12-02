@@ -1012,7 +1012,7 @@ void SpectralEngine::updateRotors (Channel& ch, int np, const Params& p)
     // fixed time constant (kGateSmearSeconds), so a crossing fades over ~the analysis window
     // instead of stepping in one hop. cutoff == 0 is the exact no-op path (no read, no write).
     const bool gateOn = p.cutoff > 0.0f;
-    // Ramped pitch modes install sub-block increments; step/hold keep the single
+    // Ramped pitch modes install sub-block increments; hold keeps the single
     // per-hop increment path above untouched.
     const bool glideOn = p.pitchGlide == PitchGlide::linear || p.pitchGlide == PitchGlide::cubic;
     // Quantization. Both controls default off, and the blocks below are then
@@ -1105,8 +1105,8 @@ void SpectralEngine::updateRotors (Channel& ch, int np, const Params& p)
         ch.prevEffC2[static_cast<size_t> (s)] = born ? fEffC : prev;
         ch.trkFreq[static_cast<size_t> (s)] = f;
         // Store the frame target per partial. Between ticks the rendered pitch is
-        // interpolated between the last two of these. Hold's staircase lands on the mid-hop
-        // average (0.5*(prev tick + this tick)); Step/Glide/Smooth land on the raw rendered
+        // interpolated between the last two of these. Hold's flat value is the mid-hop
+        // average (0.5*(prev tick + this tick)); Glide/Smooth land on the raw rendered
         // measurement. A born slot (or the first tick after enable/reset/seek) seeds the
         // previous endpoint from itself, so no bogus ramp is heard from 0 Hz.
         if (holdOn)
@@ -1123,15 +1123,10 @@ void SpectralEngine::updateRotors (Channel& ch, int np, const Params& p)
         // Per-hop pitch path. `cyc` is the total phase advance over the hop in
         // cycles: the phase lock predicts with frac(cyc), so for the ramped modes it must be
         // the INTEGRAL of the path (not the endpoint or the mid-point only). Hold is the
-        // original path verbatim (bit-identical default); step uses the raw measurement.
+        // original path verbatim (bit-identical default).
         float fAvgC;
         double cyc;
-        if (p.pitchGlide == PitchGlide::step)
-        {
-            fAvgC = fEffC;
-            cyc = static_cast<double> (fEffC) * hop;
-        }
-        else if (p.pitchGlide == PitchGlide::hold || ghost || holdOn)
+        if (p.pitchGlide == PitchGlide::hold || ghost || holdOn)
         {
             // A blur/clone ghost always takes the constant per-hop increment: its
             // phase is re-anchored to the source every hop, so a ramped sub-block increment
