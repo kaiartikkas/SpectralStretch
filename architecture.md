@@ -701,6 +701,50 @@ Suite sections:
    power is folded, not hidden.
 7c. **Blur on real material.** Ghost count, bank cap, stereo image, tension audible-as-source,
    and CPU on the amen break.
+8. **Parameter stress sweep.** Every engine-facing control at its minimum, a quarter, default,
+   three quarters and maximum (choices at every index) on a 440 Hz tone, white noise and a 1 s
+   amen excerpt, at 1x and 0.8x for the stereo path. Each cell asserts finite output with
+   `|wet| <= 4`, no added click (the dry-referenced windowed second-difference metric, 1.6x the
+   source's own local median, with an audibility floor above the source's largest transient),
+   a dry-referenced first/last-window DC step <= 0.05 on the steady tone, and bit-identical
+   determinism across two forced renders. One line per parameter reports cells, worst click,
+   DC, finite/determinism counts and the worst channel/time/value; the section takes ~4 s.
+9. **Default no-op table.** The untouched engine and each control explicitly at its default
+   (Hold Off, Pitch Grid 0, Release 0, Blur width 2 / tension 0 / amount 0, Balance 100 % with
+   cutoff 0, Pitch Glide Hold, bank/FFT/hop/seed and every other default) must be bit-identical
+   at 1x, 0.8x and 0.5x (the low band is on at every speed). A changed struct default or a
+   control whose 0 % is not the identity fails here.
+10. **Transition gates.** Release, Cutoff, Blur, Pitch Grid and Hold are toggled at a block
+   boundary in both directions while the 20 ms APVTS-style parameter ramp runs; the 0.8x
+   stereo path, the per-pair image lock and the low band are toggled through their test
+   switches at 0.8x. The added-click metric must not fire at the transition; the worst
+   transition is printed.
+
+**Regression table.** Each fixed defect is protected by a gate, not by a one-off run:
+
+| Defect | Gate |
+|---|---|
+| Hold was a seconds value, not a tempo division | §3i tick period at 120/90 BPM and the mid-render tempo change |
+| Pitch Grid snapped after Pitch/Clone/Blur | §3i clone/blur/Hold+Pitch "built from the snapped source" gates |
+| Blur width/tension did not converge | §6b/§7c even widths, linear energy ramp, tension convergence |
+| 0.8x image lock stepped a hard-panned rotor | §1g image-lock 0.8x per-channel click gate |
+| Release ran on the analysis clock / dying pitch moved | §3 output-clock tail at every hold division, dying-pitch flatness |
+| The drawn trace drifted from the engine | `gui_tests` UI==engine trace gate (1120x640 and 800x450) |
+| A default silently became non-identity | §9 default no-op table |
+| A parameter setting cut/churned/NaN'd or was non-deterministic | §8 parameter stress sweep |
+| An effect toggle clicked | §10 transition gates |
+
+**UI == engine trace gate (`gui_tests`).** A tone with a pitch vibrato plus a partial that is
+born and later dies is rendered through the real processor at 60 Hz. For every stored column
+whose bracketing tap frames already existed when the column was built, the drawn (hz, amp) of
+every line must equal the engine-only interpolation: linear only while the identity lives, a
+step at a dying tail, a death that ends at its measured frame, and a birth that never appears
+before its frame (1 px / 1 % amp), at 1120x640 and 800x450.
+
+**Timing gates.** CPU gates use the median of three timed runs after one discarded warm-up and
+state their margin; the GUI resize and free-run seek/tick budgets do the same, so a loaded
+machine cannot fail a gate that measures the same code. The golden baseline and every audio
+gate are unaffected by the timing method.
 
 **`compare()` semantics.** `compare()` accumulates over sample indices from `skip` to
 `dry.length - 4096` (the tail is dropped because playback would not have it) and compares

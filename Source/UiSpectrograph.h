@@ -256,6 +256,46 @@ public:
     }
     double getNewestFrameTime() const noexcept { return newestFrameTime; }
 
+    // Read-only test seams for the UI==engine trace gate: the exact hop-rate frames the
+    // display interpolated (engine tap lines), and the content step of one column. Display
+    // state only; no engine/audio path reads these.
+    int getRecentFrameCount() const noexcept { return static_cast<int> (recentFrames.size()); }
+    double getRecentFrameTime (int f) const noexcept
+    {
+        return (f >= 0 && f < static_cast<int> (recentFrames.size()))
+                   ? recentFrames[static_cast<size_t> (f)].time : 0.0;
+    }
+    int getRecentFrameLineCount (int f) const noexcept
+    {
+        return (f >= 0 && f < static_cast<int> (recentFrames.size()))
+                   ? static_cast<int> (recentFrames[static_cast<size_t> (f)].lines.size()) : 0;
+    }
+    uint64_t getRecentFrameKey (int f, int line) const noexcept
+    {
+        const auto& fr = recentFrames[static_cast<size_t> (f)];
+        return (line >= 0 && line < static_cast<int> (fr.lines.size()))
+                   ? fr.lines[static_cast<size_t> (line)].key : 0;
+    }
+    float getRecentFrameHz (int f, int line) const noexcept
+    {
+        const auto& fr = recentFrames[static_cast<size_t> (f)];
+        return (line >= 0 && line < static_cast<int> (fr.lines.size()))
+                   ? fr.lines[static_cast<size_t> (line)].hz : 0.0f;
+    }
+    float getRecentFrameAmp (int f, int line) const noexcept
+    {
+        const auto& fr = recentFrames[static_cast<size_t> (f)];
+        return (line >= 0 && line < static_cast<int> (fr.lines.size()))
+                   ? fr.lines[static_cast<size_t> (line)].amp : 0.0f;
+    }
+    bool getRecentFrameDying (int f, int line) const noexcept
+    {
+        const auto& fr = recentFrames[static_cast<size_t> (f)];
+        return (line >= 0 && line < static_cast<int> (fr.lines.size()))
+                   ? fr.lines[static_cast<size_t> (line)].dying : false;
+    }
+    double getColumnStep() const noexcept { return columnStep; }
+
 private:
     // One partial as displayed at one column: PRE-tilt linear amplitude and the
     // rendered frequency. The display gain and the frequency axis are applied when

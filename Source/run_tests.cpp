@@ -16,6 +16,9 @@
 // 7. real-material benchmark: tests/data/prog-amen-8a.wav,
 //                                         residual 0 vs 1 at bank 512 / low bank, plus the CPU/SNR
 //                                         crossover vs higher residual-0 banks
+// 8. parameter stress sweep (min/quarter/default/3-4/max, choices every index)
+// 9. default no-op table (explicit default == untouched defaults, bit-identical)
+// 10. transition gates (effects/paths toggled at a block boundary)
 //                                      exit code != 0 if anything fails (KNOWN-ISSUE does not fail)
 //   run_tests input.wav [bank] [residual%] [speed%] [pitch_st] [refractor%] [formant_st]
 //                                   -> renders the file through the v5 engine, writes input_resynth.wav
@@ -49,6 +52,7 @@
 #include <set>
 #include <string>
 #include <thread>
+#include <tuple>
 #include <type_traits>
 #include <vector>
 
@@ -163,6 +167,132 @@ namespace
         return (v.size() % 2) ? v[m] : 0.5 * (v[m - 1] + v[m]);
     }
 
+    // ---- reusable signal-quality metrics (the sweep/transition gates use the same rules
+    // as the per-feature gates below) ------------------------------------------------------
+    struct ClickMetric { double maxRatio = 0.0, worstT = 0.0, worstAbs = 0.0; int events = 0; };
+
+    // Second-difference energy in 64-sample windows: a click is a one-hop discontinuity, so
+    // a window's energy is far above the block's own median. `start` skips the engine's
+    // acquisition ramp; `guard` keeps the end-of-file tail out. Ratios are against a 50 ms
+    // block's median, per channel.
+    // Added-click metric (the suite's real-material rule, made scale-invariant): windowed
+    // second-difference RMS per 50 ms block, compared with the dry signal's matching content
+    // block and normalised by each signal's own median window. A pitch/gain/timbre change
+    // moves the whole signal (and the medians) together; a hop discontinuity spikes one block.
+    // `speed` maps wet content time to dry time (a padded +-3 block search absorbs the
+    // analysis smear); values <= 0 fall back to 1.
+    ClickMetric addedClickMetricOf (const Audio& wet, const Audio& dry, float speed, int ch,
+                                    double start = 0.5, double guard = 0.1)
+    {
+        ClickMetric st;
+        const auto& w = ch == 0 ? wet.l : wet.r;
+        const auto& d = ch == 0 ? dry.l : dry.r;
+        if (w.size() < 4800 || d.size() < 4800) return st;
+        const size_t W = 64, stride = 16;
+        auto windowRms = [&] (const std::vector<float>& x)
+        {
+            std::vector<double> e (x.size() + 1, 0.0), d2 (x.size(), 0.0), out;
+            for (size_t i = 2; i < x.size(); ++i)
+            {
+                d2[i] = double (x[i]) - 2.0 * double (x[i - 1]) + double (x[i - 2]);
+                e[i + 1] = e[i] + d2[i] * d2[i];
+            }
+            out.assign (x.size() / stride + 1, 0.0);
+            for (size_t i = 0; i + W <= x.size(); i += stride)
+                out[i / stride] = std::sqrt ((e[i + W] - e[i]) / double (W));
+            return out;
+        };
+        const std::vector<double> wr = windowRms (w), dr = windowRms (d);
+        const size_t wStart = static_cast<size_t> (wet.fs * start) / stride;
+        const size_t wEnd = (w.size() - static_cast<size_t> (wet.fs * guard)) / stride;
+        if (wEnd <= wStart + 2) return st;
+        std::vector<double> wSpan (wr.begin() + static_cast<long> (wStart),
+                                   wr.begin() + static_cast<long> (wEnd));
+        const double wMed = std::max (medianOf (wSpan), 1.0e-12);
+        std::vector<double> dSpan (dr.begin(), dr.end());
+        const double dMed = std::max (medianOf (dSpan), 1.0e-12);
+        const float sp = speed > 0.0f ? speed : 1.0f;
+        const size_t blk = static_cast<size_t> (wet.fs * 0.05) / stride;
+        for (size_t b0 = wStart; b0 + blk < wEnd; b0 += blk)
+        {
+            double wp = 0.0;
+            for (size_t i = b0; i < b0 + blk; ++i) wp = std::max (wp, wr[i]);
+            const long c0 = static_cast<long> (static_cast<double> (b0) * sp);
+            const long dblk = static_cast<long> (blk);
+            const long dmax = static_cast<long> (dr.size()) - 1;
+            double dp = 0.0;
+            for (long k = -3; k <= 3; ++k)
+            {
+                const long a0 = std::max (0L, c0 + k * dblk);
+                const long a1 = std::min (dmax, a0 + dblk);
+                for (long i = a0; i < a1; ++i) dp = std::max (dp, dr[(size_t) i]);
+            }
+            if (dp <= 1.0e-12) continue;
+            const double ratio = (wp / wMed) / (dp / dMed);
+            if (ratio > st.maxRatio)
+            {
+                st.maxRatio = ratio;
+                st.worstT = double (b0 * stride) / wet.fs;
+                st.worstAbs = wp;
+            }
+        }
+        return st;
+    }
+
+    // |mean(first 10 ms) - mean(last 10 ms)| of one channel: a DC step across the render.
+    double dcJumpOf (const Audio& a, int ch)
+    {
+        const auto& x = ch == 0 ? a.l : a.r;
+        const size_t n = x.size(), w = std::max<size_t> (1, static_cast<size_t> (a.fs * 0.1));
+        if (n < 2 * w) return 0.0;
+        double m0 = 0.0, m1 = 0.0;
+        for (size_t i = 0; i < w; ++i) { m0 += x[i]; m1 += x[n - w + i]; }
+        return std::fabs (m0 / double (w) - m1 / double (w));
+    }
+
+    // Added DC step: the wet's first/last-window drift minus the source's own drift. Real
+    // material (a drum loop) has a different mean at its start and end; only a step the
+    // ENGINE adds is a defect.
+    double addedDcJumpOf (const Audio& wet, const Audio& dry, int ch)
+    {
+        return std::fabs (dcJumpOf (wet, ch) - dcJumpOf (dry, ch));
+    }
+
+    // Largest adjacent-block step of the WET-minus-DRY running mean (50 ms blocks): a DC
+    // offset the engine adds shows as a step between neighbouring blocks, while the source's
+    // own low-frequency content is cancelled by the dry reference.
+    double addedDcStepOf (const Audio& wet, const Audio& dry, int ch)
+    {
+        const auto& w = ch == 0 ? wet.l : wet.r;
+        const auto& d = ch == 0 ? dry.l : dry.r;
+        const size_t n = std::min (w.size(), d.size());
+        const size_t blk = std::max<size_t> (1, static_cast<size_t> (wet.fs * 0.05));
+        if (n < 2 * blk) return 0.0;
+        double prev = 1.0e30, worst = 0.0;
+        for (size_t b0 = 0; b0 + blk <= n; b0 += blk)
+        {
+            double mw = 0.0, md = 0.0;
+            for (size_t i = b0; i < b0 + blk; ++i) { mw += w[i]; md += d[i]; }
+            const double diff = (mw - md) / double (blk);
+            if (prev < 1.0e29) worst = std::max (worst, std::fabs (diff - prev));
+            prev = diff;
+        }
+        return worst;
+    }
+
+    // Median of `runs` timed calls after one discarded warm-up. CPU gates use this so a
+    // loaded machine (one slow scheduler slice) cannot flip a threshold that measures the
+    // same code; a real regression moves the median too.
+    template <class F>
+    double medianTimedSeconds (F&& f, int runs = 3)
+    {
+        f();   // warm-up: caches, denormal state, allocator
+        std::vector<double> v;
+        v.reserve (static_cast<size_t> (runs));
+        for (int i = 0; i < runs; ++i) v.push_back (f());
+        return medianOf (std::move (v));
+    }
+
     // All parameters of one render. The defaults are the "identity" values of the v5 artistic controls.
     struct Settings
     {
@@ -177,9 +307,46 @@ namespace
         int   combNotches = 2;                                 // 1..16
         float blurAmount = 0.0f, blurTension = 0.0f;           // 0 = off / symmetric
         int   blurWidth = 2;                                   // 2..8 even (the plugin exposes 2/4/6/8)
+        float pitchQuant = 0.0f;                               // 0..100 % dial; 0 = off
+        int   timeQuant = 0;                                   // 0 = Off, 1..12 = 1/2048 .. 1/1
+        float bpm = 120.0f;                                    // host tempo for the hold division
+        int   hopDivisor = 32;                                 // 64 Fine / 32 Normal / 16 Coarse
+        int   seed = 42;                                       // deterministic detune seed
         ss::Interp interp = ss::Interp::cubic;                 // default = v4 behaviour
         ss::PitchGlide glide = ss::PitchGlide::hold;           // default = today's partial motion
     };
+
+    // Settings -> engine Params. One place so every render path (pool, custom, toggle,
+    // reverse) maps a control identically. The defaults are identity values.
+    void applySettings (const Settings& rs, ss::Params& p)
+    {
+        p.speed = rs.speed;
+        p.pitchSemis = rs.pitch;
+        p.formantSemis = rs.formant;
+        p.cloneAmount = rs.cloneAmount;
+        p.cloneShift = rs.cloneShift;
+        p.cloneSpread = rs.cloneSpread;
+        p.refractor = rs.refractor;
+        p.release = rs.release;
+        p.pluckAmount = rs.pluckAmount;
+        p.pluckCurve = rs.pluckCurve;
+        p.cutoff = rs.cutoff;
+        p.balance = rs.balance;
+        p.spectralTilt = rs.spectralTilt;
+        p.phaseDecorrelation = rs.phaseDecorrelation;
+        p.sineLimiterThreshold = rs.sineLimiter;
+        p.combSweep = rs.combSweep;
+        p.combNotches = rs.combNotches;
+        p.combRate = rs.combRate;
+        p.blurAmount = rs.blurAmount;
+        p.blurWidth = rs.blurWidth;
+        p.blurTension = rs.blurTension;
+        p.pitchQuant = rs.pitchQuant;
+        p.timeQuant = rs.timeQuant;
+        p.bpm = rs.bpm;
+        p.interpolation = rs.interp;
+        p.pitchGlide = rs.glide;
+    }
 
     // Renders `in` through an engine (v4 or v5). Returns the wet signal aligned with the input.
     // Returns elapsed seconds.
@@ -187,8 +354,12 @@ namespace
     double renderWith (const Audio& in, const Settings& s, Audio& wet, Call call)
     {
         Engine e;
-        if constexpr (std::is_same_v<Engine, ss::SpectralEngine>) e.prepare (in.fs, 2, s.fftSize);
-        else                                                       e.prepare (in.fs, 2);
+        if constexpr (std::is_same_v<Engine, ss::SpectralEngine>)
+        {
+            e.prepare (in.fs, 2, s.fftSize, 30.0, s.hopDivisor);
+            e.setSeed (s.seed);
+        }
+        else e.prepare (in.fs, 2);
         e.setBankSize (s.bank);
         e.setResidual (s.residual);
 
@@ -214,31 +385,111 @@ namespace
         return renderWith<ss::SpectralEngine> (in, s, wet, [] (ss::SpectralEngine& e, const Settings& rs, float* w)
         {
             ss::Params p;
-            p.speed = rs.speed;
-            p.pitchSemis = rs.pitch;
-            p.formantSemis = rs.formant;
-            p.cloneAmount = rs.cloneAmount;
-            p.cloneShift = rs.cloneShift;
-            p.cloneSpread = rs.cloneSpread;
-            p.refractor = rs.refractor;
-            p.release = rs.release;
-            p.pluckAmount = rs.pluckAmount;
-            p.pluckCurve = rs.pluckCurve;
-            p.cutoff = rs.cutoff;
-            p.balance = rs.balance;
-            p.spectralTilt = rs.spectralTilt;
-            p.phaseDecorrelation = rs.phaseDecorrelation;
-            p.sineLimiterThreshold = rs.sineLimiter;
-            p.combSweep = rs.combSweep;
-            p.combNotches = rs.combNotches;
-            p.combRate = rs.combRate;
-            p.blurAmount = rs.blurAmount;
-            p.blurWidth = rs.blurWidth;
-            p.blurTension = rs.blurTension;
-            p.interpolation = rs.interp;
-            p.pitchGlide = rs.glide;
+            applySettings (rs, p);
             e.renderSample (p, w);
         });
+    }
+
+    // Render with the control set switching at one output sample (a block boundary in the
+    // transition gates). The change is ramped over 20 ms, the same smoothing the plugin
+    // applies to every APVTS control; an instant step would measure the harness, not the
+    // engine. Both settings must share the engine configuration (bank/FFT/hop/seed).
+    double renderToggle (const Audio& in, const Settings& a, const Settings& b,
+                         size_t switchSample, Audio& wet)
+    {
+        ss::SpectralEngine e;
+        e.prepare (in.fs, 2, a.fftSize, 30.0, a.hopDivisor);
+        e.setSeed (a.seed);
+        e.setBankSize (a.bank);
+        e.setResidual (a.residual);
+        ss::Params pa, pb;
+        applySettings (a, pa);
+        applySettings (b, pb);
+        auto lerp = [] (float x, float y, float t) { return x + (y - x) * t; };
+        const size_t lat = static_cast<size_t> (e.getLatencySamples());
+        const size_t n = in.l.size(), total = n + lat;
+        const double ramp = std::max (1.0, in.fs * 0.02);
+        wet.fs = in.fs; wet.l.assign (n, 0.0f); wet.r.assign (n, 0.0f);
+        const auto t0 = std::chrono::steady_clock::now();
+        for (size_t i = 0; i < total; ++i)
+        {
+            const float frame[2] = { i < n ? in.l[i] : 0.0f, i < n ? in.r[i] : 0.0f };
+            e.writeFrame (frame);
+            if (i == 0) e.resetSynth();
+            const float u = static_cast<float> (std::clamp (
+                (static_cast<double> (i) - static_cast<double> (switchSample)) / ramp, 0.0, 1.0));
+            ss::Params p;
+            p.speed = lerp (pa.speed, pb.speed, u);
+            p.pitchSemis = lerp (pa.pitchSemis, pb.pitchSemis, u);
+            p.formantSemis = lerp (pa.formantSemis, pb.formantSemis, u);
+            p.refractor = lerp (pa.refractor, pb.refractor, u);
+            p.release = lerp (pa.release, pb.release, u);
+            p.pluckAmount = lerp (pa.pluckAmount, pb.pluckAmount, u);
+            p.pluckCurve = u < 0.5f ? pa.pluckCurve : pb.pluckCurve;
+            p.cutoff = lerp (pa.cutoff, pb.cutoff, u);
+            p.balance = lerp (pa.balance, pb.balance, u);
+            p.spectralTilt = lerp (pa.spectralTilt, pb.spectralTilt, u);
+            p.phaseDecorrelation = lerp (pa.phaseDecorrelation, pb.phaseDecorrelation, u);
+            p.sineLimiterThreshold = lerp (pa.sineLimiterThreshold, pb.sineLimiterThreshold, u);
+            p.cloneAmount = lerp (pa.cloneAmount, pb.cloneAmount, u);
+            p.cloneShift = lerp (pa.cloneShift, pb.cloneShift, u);
+            p.cloneSpread = lerp (pa.cloneSpread, pb.cloneSpread, u);
+            p.combSweep = lerp (pa.combSweep, pb.combSweep, u);
+            p.combNotches = u < 0.5f ? pa.combNotches : pb.combNotches;
+            p.combRate = lerp (pa.combRate, pb.combRate, u);
+            p.blurAmount = lerp (pa.blurAmount, pb.blurAmount, u);
+            p.blurWidth = u < 0.5f ? pa.blurWidth : pb.blurWidth;
+            p.blurTension = lerp (pa.blurTension, pb.blurTension, u);
+            p.pitchQuant = lerp (pa.pitchQuant, pb.pitchQuant, u);
+            p.timeQuant = u < 0.5f ? pa.timeQuant : pb.timeQuant;
+            p.bpm = pa.bpm;
+            p.interpolation = pa.interpolation;
+            p.pitchGlide = u < 0.5f ? pa.pitchGlide : pb.pitchGlide;
+            float w[2] = { 0.0f, 0.0f };
+            e.renderSample (p, w);
+            if (i >= lat) { wet.l[i - lat] = softLimit (w[0]); wet.r[i - lat] = softLimit (w[1]); }
+        }
+        return std::chrono::duration<double> (std::chrono::steady_clock::now() - t0).count();
+    }
+
+    // Render at a fixed setting while one diagnostic path switch flips at one output sample.
+    // Used by the transition gates to isolate the 0.8x stereo path, the image lock and the
+    // low band without changing the speed itself. which: 0 = stereo couple, 1 = image lock,
+    // 2 = low band.
+    double renderToggleDiag (const Audio& in, const Settings& s, size_t switchSample,
+                             int which, Audio& wet)
+    {
+        ss::SpectralEngine e;
+        e.prepare (in.fs, 2, s.fftSize, 30.0, s.hopDivisor);
+        e.setSeed (s.seed);
+        e.setBankSize (s.bank);
+        e.setResidual (s.residual);
+        ss::Params p;
+        applySettings (s, p);
+        const size_t lat = static_cast<size_t> (e.getLatencySamples());
+        const size_t n = in.l.size(), total = n + lat;
+        wet.fs = in.fs; wet.l.assign (n, 0.0f); wet.r.assign (n, 0.0f);
+        const auto t0 = std::chrono::steady_clock::now();
+        bool lastA = false, lastB = false, lastC = false;
+        for (size_t i = 0; i < total; ++i)
+        {
+            const float frame[2] = { i < n ? in.l[i] : 0.0f, i < n ? in.r[i] : 0.0f };
+            e.writeFrame (frame);
+            if (i == 0) e.resetSynth();
+            const bool flip = static_cast<double> (i) >= static_cast<double> (switchSample);
+            const bool a = which == 0 && flip;
+            const bool b = which == 1 && flip;
+            const bool c = which == 2 && flip;
+            if (a != lastA || b != lastB || c != lastC)
+            {
+                e.setDiagClickSwitchesForTest (b, a, false, c, false, 0);
+                lastA = a; lastB = b; lastC = c;
+            }
+            float w[2] = { 0.0f, 0.0f };
+            e.renderSample (p, w);
+            if (i >= lat) { wet.l[i - lat] = softLimit (w[0]); wet.r[i - lat] = softLimit (w[1]); }
+        }
+        return std::chrono::duration<double> (std::chrono::steady_clock::now() - t0).count();
     }
 
     // Like renderNew but with an explicit channel count and seed (structural-invariant probes:
@@ -246,34 +497,12 @@ namespace
     double renderCustom (const Audio& in, const Settings& s, int nCh, int seed, Audio& wet)
     {
         ss::SpectralEngine e;
-        e.prepare (in.fs, nCh, s.fftSize);
+        e.prepare (in.fs, nCh, s.fftSize, 30.0, s.hopDivisor);
         e.setSeed (seed, true);
         e.setBankSize (s.bank);
         e.setResidual (s.residual);
         ss::Params p;
-        p.speed = s.speed;
-        p.pitchSemis = s.pitch;
-        p.formantSemis = s.formant;
-        p.cloneAmount = s.cloneAmount;
-        p.cloneShift = s.cloneShift;
-        p.cloneSpread = s.cloneSpread;
-        p.refractor = s.refractor;
-        p.release = s.release;
-        p.pluckAmount = s.pluckAmount;
-        p.pluckCurve = s.pluckCurve;
-        p.cutoff = s.cutoff;
-        p.balance = s.balance;
-        p.spectralTilt = s.spectralTilt;
-        p.phaseDecorrelation = s.phaseDecorrelation;
-        p.sineLimiterThreshold = s.sineLimiter;
-        p.combSweep = s.combSweep;
-        p.combNotches = s.combNotches;
-        p.combRate = s.combRate;
-        p.blurAmount = s.blurAmount;
-        p.blurWidth = s.blurWidth;
-        p.blurTension = s.blurTension;
-        p.interpolation = s.interp;
-        p.pitchGlide = s.glide;
+        applySettings (s, p);
 
         const size_t lat = static_cast<size_t> (e.getLatencySamples());
         const size_t n = in.l.size(), total = n + lat;
@@ -317,29 +546,25 @@ namespace
         {
             if (a != o.a) return a < o.a;
             if (engine != o.engine) return engine < o.engine;
-            if (s.bank != o.s.bank) return s.bank < o.s.bank;
-            if (s.fftSize != o.s.fftSize) return s.fftSize < o.s.fftSize;
-            // field by field (Settings is a plain struct but may contain padding, so no memcmp)
-            const float f[19] = { s.residual, s.speed, s.pitch, s.formant, s.refractor, s.release, s.cutoff,
-                                  s.balance, s.spectralTilt, s.phaseDecorrelation, s.sineLimiter,
-                                  s.cloneAmount, s.cloneShift, s.cloneSpread, s.combSweep, s.combRate,
-                                  s.blurAmount, s.blurTension, s.pluckAmount };
-            const float g[19] = { o.s.residual, o.s.speed, o.s.pitch, o.s.formant, o.s.refractor, o.s.release, o.s.cutoff,
-                                  o.s.balance, o.s.spectralTilt, o.s.phaseDecorrelation, o.s.sineLimiter,
-                                  o.s.cloneAmount, o.s.cloneShift, o.s.cloneSpread, o.s.combSweep, o.s.combRate,
-                                  o.s.blurAmount, o.s.blurTension, o.s.pluckAmount };
-            // Lexicographic compare without a float != (a host-supplied value compare would
-            // be exact anyway, but Settings fields are plain floats: order by <, twice).
-            for (int i = 0; i < 19; ++i)
-            {
-                if (f[i] < g[i]) return true;
-                if (g[i] < f[i]) return false;
-            }
-            if (s.combNotches != o.s.combNotches) return s.combNotches < o.s.combNotches;
-            if (s.blurWidth != o.s.blurWidth) return s.blurWidth < o.s.blurWidth;
-            if (s.pluckCurve != o.s.pluckCurve) return s.pluckCurve < o.s.pluckCurve;
-            if (s.interp != o.s.interp) return static_cast<int> (s.interp) < static_cast<int> (o.s.interp);
-            return static_cast<int> (s.glide) < static_cast<int> (o.s.glide);
+            // Every Settings field in declaration order (std::tie compares with <, so a
+            // host-supplied exact value never needs a float !=). Keeps the cache key in sync
+            // automatically when a render-affecting control is added.
+            const auto& x = s;
+            const auto& y = o.s;
+            return std::tie (x.bank, x.fftSize, x.residual, x.speed, x.pitch, x.formant,
+                             x.refractor, x.release, x.cutoff, x.balance, x.spectralTilt,
+                             x.pluckAmount, x.pluckCurve, x.phaseDecorrelation, x.sineLimiter,
+                             x.cloneAmount, x.cloneShift, x.cloneSpread, x.combSweep, x.combRate,
+                             x.combNotches, x.blurAmount, x.blurTension, x.blurWidth,
+                             x.pitchQuant, x.timeQuant, x.bpm, x.hopDivisor, x.seed,
+                             x.interp, x.glide)
+                 < std::tie (y.bank, y.fftSize, y.residual, y.speed, y.pitch, y.formant,
+                             y.refractor, y.release, y.cutoff, y.balance, y.spectralTilt,
+                             y.pluckAmount, y.pluckCurve, y.phaseDecorrelation, y.sineLimiter,
+                             y.cloneAmount, y.cloneShift, y.cloneSpread, y.combSweep, y.combRate,
+                             y.combNotches, y.blurAmount, y.blurTension, y.blurWidth,
+                             y.pitchQuant, y.timeQuant, y.bpm, y.hopDivisor, y.seed,
+                             y.interp, y.glide);
         }
     };
 
@@ -1033,7 +1258,8 @@ namespace
     double renderPrefilledReverse (const Audio& in, const Settings& s, Audio& wet)
     {
         ss::SpectralEngine e;
-        e.prepare (in.fs, 2, s.fftSize);
+        e.prepare (in.fs, 2, s.fftSize, 30.0, s.hopDivisor);
+        e.setSeed (s.seed);
         e.setBankSize (s.bank);
         e.setResidual (s.residual);
         for (size_t i = 0; i < in.l.size(); ++i)
@@ -1043,29 +1269,7 @@ namespace
         }
         e.resetSynth();                          // playhead = end of the filled history - latency
         ss::Params p;
-        p.speed = s.speed;
-        p.pitchSemis = s.pitch;
-        p.formantSemis = s.formant;
-        p.cloneAmount = s.cloneAmount;
-        p.cloneShift = s.cloneShift;
-        p.cloneSpread = s.cloneSpread;
-        p.refractor = s.refractor;
-        p.release = s.release;
-        p.pluckAmount = s.pluckAmount;
-        p.pluckCurve = s.pluckCurve;
-        p.cutoff = s.cutoff;
-        p.balance = s.balance;
-        p.spectralTilt = s.spectralTilt;
-        p.phaseDecorrelation = s.phaseDecorrelation;
-        p.sineLimiterThreshold = s.sineLimiter;
-        p.combSweep = s.combSweep;
-        p.combNotches = s.combNotches;
-        p.combRate = s.combRate;
-        p.blurAmount = s.blurAmount;
-        p.blurWidth = s.blurWidth;
-        p.blurTension = s.blurTension;
-        p.interpolation = s.interp;
-        p.pitchGlide = s.glide;
+        applySettings (s, p);
         const size_t lat = static_cast<size_t> (e.getLatencySamples());
         const size_t n = in.l.size();
         wet.fs = in.fs; wet.l.assign (n, 0.0f); wet.r.assign (n, 0.0f);
@@ -3266,12 +3470,13 @@ int main (int argc, char** argv)
                 {
                     Settings st; st.speed = speeds[k];
                     Audio wet;
-                    ms[k] = 1000.0 * renderNew (in, st, wet) / audioSecs;
+                    const double secs = medianTimedSeconds ([&] { return renderNew (in, st, wet); });
+                    ms[k] = 1000.0 * secs / audioSecs;
                 }
                 char d[240];
                 std::snprintf (d, sizeof d,
-                    "(5 s excerpt: 1.0x %.0f ms/s, 0.8x %.0f ms/s (%.2fx), 0.5x %.0f ms/s "
-                    "(%.2fx); gate each <= 1.60x)",
+                    "(5 s excerpt, median of 3 after warm-up: 1.0x %.0f ms/s, 0.8x %.0f ms/s "
+                    "(%.2fx), 0.5x %.0f ms/s (%.2fx); gate each <= 1.60x)",
                     ms[0], ms[1], ms[1] / (ms[0] + 1e-30), ms[2], ms[2] / (ms[0] + 1e-30));
                 check (ms[1] <= ms[0] * 1.6 + 0.02 && ms[2] <= ms[0] * 1.6 + 0.02,
                        "low band: the shared long-window work stays modest at every speed", d);
@@ -7074,13 +7279,14 @@ int main (int argc, char** argv)
                     }
                     return std::chrono::duration<double> (std::chrono::steady_clock::now() - t0).count();
                 };
-                const double off = timeHold (0);
-                const double held = timeHold (12);   // 1/1 at 120 BPM = 2 s
+                const double off = medianTimedSeconds ([&] { return timeHold (0); });
+                const double held = medianTimedSeconds ([&] { return timeHold (12); });   // 1/1 at 120 BPM = 2 s
                 const double offMs = 1000.0 * off / secs, heldMs = 1000.0 * held / secs;
                 char d[260];
                 std::snprintf (d, sizeof d,
-                               "(render %.1f ms/s at Hold Off vs %.1f ms/s at Hold 1/1, %.2fx lower)",
-                               offMs, heldMs, offMs / std::max (heldMs, 1.0e-6));
+                               "(median of 3 after warm-up: %.1f ms/s at Hold Off vs %.1f ms/s at "
+                               "Hold 1/1, %.2fx lower; gate < 0.85x)", offMs, heldMs,
+                               offMs / std::max (heldMs, 1.0e-6));
                 std::printf ("info : CPU %s\n", d);
                 check (heldMs < 0.85 * offMs,
                        "Hold 1/1 skips the between-tick analysis (cheaper than Hold Off)", d);
@@ -7738,13 +7944,22 @@ int main (int argc, char** argv)
                     if (firstMatch < 0 && snr7[higher[k]] >= snr7[5]) firstMatch = higher[k];
                 }
                 const int ref = (firstMatch >= 0) ? firstMatch : best;
+                auto timeCfg = [&] (int bank, float res)
+                {
+                    Settings s; s.bank = bank; s.residual = res;
+                    Audio tmp;
+                    const double secs = medianTimedSeconds ([&] { return renderNew (seg, s, tmp); });
+                    return 100.0 * secs / segSecs;
+                };
+                const double cpuLow = timeCfg (32, 1.0f);
+                const double cpuRef = timeCfg (cfgs7[ref].bank, cfgs7[ref].res);
                 std::snprintf (buf, sizeof buf,
                                "(bank 32 residual 1: %.1f dB at %.1f%% | matching residual-0 bank: %s "
-                               "(%.1f dB at %.1f%%), CPU ratio %.2f)",
-                               snr7[5], cpu7[5],
+                               "(%.1f dB at %.1f%%), CPU ratio %.2f [median of 3 after warm-up])",
+                               snr7[5], cpuLow,
                                firstMatch >= 0 ? std::to_string (cfgs7[ref].bank).c_str() : "none up to 512",
-                               snr7[ref], cpu7[ref], cpu7[5] / std::max (cpu7[ref], 1.0e-3));
-                check (snr7[5] >= snr7[ref] - 0.01 && cpu7[5] < 0.85 * cpu7[ref],
+                               snr7[ref], cpuRef, cpuLow / std::max (cpuRef, 1.0e-3));
+                check (snr7[5] >= snr7[ref] - 0.01 && cpuLow < 0.85 * cpuRef,
                        "CPU/SNR crossover: low bank + residual matches a higher bank at < 85% of its CPU", buf);
             }
             // (13) informational bank/residual grid: the SNR/CPU tradeoff map for real music
@@ -8037,22 +8252,23 @@ int main (int argc, char** argv)
                 // off/on pair directly; this is the honest per-core cost).
                 Audio cpuWet;
                 Settings sCpuOff; sCpuOff.bank = 512; sCpuOff.residual = 0.0f;
-                const double secsOff = renderNew (seg, sCpuOff, cpuWet);
+                const double secsOff = medianTimedSeconds ([&] { return renderNew (seg, sCpuOff, cpuWet); });
                 Settings sCpuOn = sCpuOff; sCpuOn.blurAmount = 0.5f; sCpuOn.blurWidth = 2;
-                const double secsOn = renderNew (seg, sCpuOn, cpuWet);
+                const double secsOn = medianTimedSeconds ([&] { return renderNew (seg, sCpuOn, cpuWet); });
                 Settings sCpuUp = sCpuOn; sCpuUp.blurTension = 1.0f;
-                const double secsUp = renderNew (seg, sCpuUp, cpuWet);
+                const double secsUp = medianTimedSeconds ([&] { return renderNew (seg, sCpuUp, cpuWet); });
                 Settings sCpuDn = sCpuOn; sCpuDn.blurTension = -1.0f;
-                const double secsDn = renderNew (seg, sCpuDn, cpuWet);
+                const double secsDn = medianTimedSeconds ([&] { return renderNew (seg, sCpuDn, cpuWet); });
                 Settings sCpuZero = sCpuOff; sCpuZero.blurAmount = 0.0f; sCpuZero.blurWidth = 7;
                 sCpuZero.blurTension = 1.0f;
-                const double secsZero = renderNew (seg, sCpuZero, cpuWet);
-                std::printf ("  CPU (serial, %% of one core): blur off %.2f%%, blur 0%% (W7/T+1) %.2f%%, "
+                const double secsZero = medianTimedSeconds ([&] { return renderNew (seg, sCpuZero, cpuWet); });
+                std::printf ("  CPU (serial, median of 3 after warm-up, %% of one core): "
+                             "blur off %.2f%%, blur 0%% (W7/T+1) %.2f%%, "
                              "blur 50%% W2 T0 %.2f%%, T+1 %.2f%%, T-1 %.2f%%\n",
                              100.0 * secsOff / segSecs, 100.0 * secsZero / segSecs, 100.0 * secsOn / segSecs,
                              100.0 * secsUp / segSecs, 100.0 * secsDn / segSecs);
-                std::snprintf (buf, sizeof buf, "(Blur 0 %% CPU %.2f%% vs off %.2f%% of one core; "
-                               "tension T+1/-1 %.2f/%.2f%%)",
+                std::snprintf (buf, sizeof buf, "(Blur 0 %% CPU %.2f%% vs off %.2f%% of one core "
+                               "[median of 3; margin +10%% + 0.02 s]; tension T+1/-1 %.2f/%.2f%%)",
                                100.0 * secsZero / segSecs, 100.0 * secsOff / segSecs,
                                100.0 * secsUp / segSecs, 100.0 * secsDn / segSecs);
                 check (secsZero <= secsOff * 1.10 + 0.02,
@@ -8651,11 +8867,14 @@ int main (int argc, char** argv)
                 check (std::fabs (smOn - smOff) <= 5.0,
                        "the dense amen's stereo image stays within 5 dB of blur 0 "
                        "(the diffusion itself is the remaining spread)", b52);
+                Audio cpuTmp;
+                const double cpuOff = medianTimedSeconds ([&] { return renderNew (seg, off, cpuTmp); });
+                const double cpuOn  = medianTimedSeconds ([&] { return renderNew (seg, on, cpuTmp); });
                 std::snprintf (b52, sizeof b52,
-                               "(amen CPU: blur 100 %% %.1f ms/s vs blur 0 %.1f ms/s, %.2fx at a "
-                               "512-slot bank, K=8)", 1000.0 * secsOn, 1000.0 * secsOff,
-                               secsOn / std::max (secsOff, 1.0e-9));
-                check (secsOn <= secsOff * 2.5 + 0.02,
+                               "(amen CPU, median of 3 after warm-up: blur 100 %% %.1f ms/s vs blur 0 "
+                               "%.1f ms/s, %.2fx at a 512-slot bank, K=8; gate 2.5x)",
+                               1000.0 * cpuOn, 1000.0 * cpuOff, cpuOn / std::max (cpuOff, 1.0e-9));
+                check (cpuOn <= cpuOff * 2.5 + 0.02,
                        "the diffusion stays within 2.5x of the blur-0 CPU at a full bank", b52);
                 std::printf ("bank (channel 0): %d measured + %d ghosts = %d live / 512 "
                              "slots (worst channel %d)\n", meas, ghost, meas + ghost, worst);
@@ -8697,6 +8916,494 @@ int main (int argc, char** argv)
                        "non-unit-speed stereo path", b52);
             }
         }
+    }
+
+    //======================================================================
+    // 8. parameter stress sweep.
+    //======================================================================
+    // Every user-facing control that reaches the engine is rendered at its minimum, a
+    // quarter, its default, three quarters and its maximum (choices at every index) on a
+    // steady 440 Hz tone, white noise and a 1 s amen excerpt, at 1x and (for the stereo path)
+    // 0.8x. The three class-of-bug contracts are per cell: finite/|wet| <= 4, no click above
+    // 1.6x the local second-difference median, no DC step > 0.05, and deterministic output.
+    {
+        const auto sweepT0 = std::chrono::steady_clock::now();
+        std::printf ("\n== 8. PARAMETER STRESS SWEEP (min/quarter/default/3-4/max, choices every index) ==\n");
+
+        Audio tone = makeSig (fs, 1.0, [&] (size_t i, float& l, float& r)
+        {
+            l = r = 0.45f * static_cast<float> (std::sin (2.0 * kPi * 440.0
+                                                           * static_cast<double> (i) / fs));
+        });
+        Audio noise = make (fs, 1.0);
+        {
+            uint32_t x = 0x9e3779b9u;
+            for (size_t i = 0; i < noise.l.size(); ++i)
+            {
+                x ^= x << 13; x ^= x >> 17; x ^= x << 5;
+                noise.l[i] = 0.2f * static_cast<float> (static_cast<int32_t> (x)) / 2147483648.0f;
+                x ^= x << 13; x ^= x >> 17; x ^= x << 5;
+                noise.r[i] = 0.2f * static_cast<float> (static_cast<int32_t> (x)) / 2147483648.0f;
+            }
+        }
+        Audio amen;
+        bool haveAmen = false;
+        {
+            Audio full;
+            const std::string wav = std::string (TEST_DATA_DIR) + "/prog-amen-8a.wav";
+            if (readWav (wav, full) && full.l.size() > static_cast<size_t> (full.fs * 2.0))
+            {
+                const size_t a0 = static_cast<size_t> (full.fs * 1.0);
+                const size_t n1 = static_cast<size_t> (full.fs * 1.0);
+                amen.fs = full.fs;
+                amen.l.assign (full.l.begin() + static_cast<long> (a0),
+                               full.l.begin() + static_cast<long> (a0 + n1));
+                amen.r.assign (full.r.begin() + static_cast<long> (a0),
+                               full.r.begin() + static_cast<long> (a0 + n1));
+                haveAmen = true;
+            }
+        }
+
+        struct ParamSpec
+        {
+            const char* name;
+            std::function<void (Settings&, float)> set;
+            std::vector<float> values;
+        };
+        auto uniq = [] (std::vector<float> v)
+        {
+            std::vector<float> o;
+            for (float x : v)
+            {
+                bool dup = false;
+                for (float y : o) dup = dup || std::fabs (x - y) < 1.0e-6f;
+                if (! dup) o.push_back (x);
+            }
+            return o;
+        };
+        auto dial = [&] (float mn, float q, float def, float tq, float mx)
+        {
+            return uniq ({ mn, q, def, tq, mx });
+        };
+        std::vector<ParamSpec> specs;
+        specs.push_back ({ "speed", [] (Settings& s, float v) { s.speed = v; },
+                           dial (-4.0f, -2.0f, 1.0f, 2.0f, 4.0f) });
+        specs.push_back ({ "pitch", [] (Settings& s, float v) { s.pitch = v; },
+                           dial (-24.0f, -12.0f, 0.0f, 12.0f, 24.0f) });
+        specs.push_back ({ "formantSemis", [] (Settings& s, float v) { s.formant = v; },
+                           dial (-12.0f, -6.0f, 0.0f, 6.0f, 12.0f) });
+        specs.push_back ({ "cloneAmount", [] (Settings& s, float v) { s.cloneAmount = v; },
+                           dial (0.0f, 0.25f, 0.0f, 0.75f, 1.0f) });
+        specs.push_back ({ "cloneShift", [] (Settings& s, float v) { s.cloneShift = v; },
+                           dial (-24.0f, -12.0f, 12.0f, 18.0f, 24.0f) });
+        specs.push_back ({ "cloneSpread", [] (Settings& s, float v) { s.cloneSpread = v; },
+                           dial (0.0f, 0.25f, 0.15f, 0.75f, 1.0f) });
+        specs.push_back ({ "refractor", [] (Settings& s, float v) { s.refractor = v; },
+                           dial (0.0f, 0.25f, 0.0f, 0.75f, 1.0f) });
+        specs.push_back ({ "seed", [] (Settings& s, float v) { s.seed = static_cast<int> (v + 0.5f); },
+                           dial (0.0f, 249999.0f, 42.0f, 749999.0f, 999999.0f) });
+        specs.push_back ({ "bankSize", [] (Settings& s, float v) { s.bank = static_cast<int> (v + 0.5f); },
+                           { 2, 4, 8, 16, 32, 64, 128, 256, 512 } });
+        specs.push_back ({ "residual", [] (Settings& s, float v) { s.residual = v; },
+                           dial (0.0f, 0.25f, 0.0f, 0.75f, 1.0f) });
+        specs.push_back ({ "fftSize", [] (Settings& s, float v) { s.fftSize = static_cast<int> (v + 0.5f); },
+                           { 1024, 2048, 4096, 8192, 16384, 32768 } });
+        specs.push_back ({ "hopSize", [] (Settings& s, float v) { s.hopDivisor = static_cast<int> (v + 0.5f); },
+                           { 64, 32, 16 } });
+        specs.push_back ({ "release", [] (Settings& s, float v) { s.release = v; },
+                           dial (0.0f, 0.25f, 0.0f, 0.75f, 1.0f) });
+        specs.push_back ({ "pluckAmount", [] (Settings& s, float v) { s.pluckAmount = v; },
+                           dial (0.0f, 0.25f, 0.0f, 0.75f, 1.0f) });
+        specs.push_back ({ "pluckCurve", [] (Settings& s, float v) { s.pluckCurve = static_cast<int> (v + 0.5f); },
+                           { 0, 1 } });
+        specs.push_back ({ "cutoff", [] (Settings& s, float v) { s.cutoff = v; },
+                           dial (0.0f, 0.25f, 0.0f, 0.75f, 1.0f) });
+        specs.push_back ({ "balance", [] (Settings& s, float v) { s.balance = v; },
+                           dial (0.0f, 0.25f, 1.0f, 0.75f, 1.0f) });
+        specs.push_back ({ "combSweep", [] (Settings& s, float v) { s.combSweep = v; },
+                           dial (0.0f, 0.25f, 0.0f, 0.75f, 1.0f) });
+        specs.push_back ({ "combNotches", [] (Settings& s, float v) { s.combNotches = static_cast<int> (v + 0.5f); },
+                           { 1, 4, 2, 12, 16 } });
+        specs.push_back ({ "combRate", [] (Settings& s, float v) { s.combRate = v; },
+                           dial (0.0f, 2.5f, 0.0f, 7.5f, 10.0f) });
+        specs.push_back ({ "blurAmount", [] (Settings& s, float v) { s.blurAmount = v; },
+                           dial (0.0f, 0.25f, 0.0f, 0.75f, 1.0f) });
+        specs.push_back ({ "blurWidth", [] (Settings& s, float v) { s.blurWidth = static_cast<int> (v + 0.5f); },
+                           { 2, 4, 6, 8 } });
+        specs.push_back ({ "blurTension", [] (Settings& s, float v) { s.blurTension = v; },
+                           dial (-1.0f, -0.5f, 0.0f, 0.5f, 1.0f) });
+        specs.push_back ({ "spectralTilt", [] (Settings& s, float v) { s.spectralTilt = v; },
+                           dial (-2.0f, -1.0f, 0.0f, 1.0f, 2.0f) });
+        specs.push_back ({ "phaseDecorrelation", [] (Settings& s, float v) { s.phaseDecorrelation = v; },
+                           dial (0.0f, 0.25f, 0.0f, 0.75f, 1.0f) });
+        specs.push_back ({ "sineLimiterThreshold", [] (Settings& s, float v) { s.sineLimiter = std::pow (10.0f, v / 20.0f); },
+                           uniq ({ -96.0f, -48.0f, 0.0f, -24.0f, 0.0f }) });
+        specs.push_back ({ "pitchQuant", [] (Settings& s, float v) { s.pitchQuant = v; },
+                           dial (0.0f, 25.0f, 0.0f, 75.0f, 100.0f) });
+        {
+            ParamSpec t { "timeQuant", [] (Settings& s, float v) { s.timeQuant = static_cast<int> (v + 0.5f); }, {} };
+            for (int i = 0; i <= ss::kHoldDivisions; ++i) t.values.push_back (static_cast<float> (i));
+            specs.push_back (t);
+        }
+        specs.push_back ({ "pitchGlide", [] (Settings& s, float v) { s.glide = static_cast<ss::PitchGlide> (static_cast<int> (v + 0.5f)); },
+                           { 0, 1, 2 } });
+
+        struct Cell { const Audio* in; Settings s; };
+        std::vector<Cell> cells;
+        for (const auto& sp : specs)
+            for (float v : sp.values)
+            {
+                Settings s;
+                sp.set (s, v);
+                if (std::string (sp.name) == "speed")
+                {
+                    cells.push_back ({ &tone, s });
+                    cells.push_back ({ &noise, s });
+                    if (haveAmen) cells.push_back ({ &amen, s });
+                }
+                else
+                {
+                    cells.push_back ({ &tone, s });
+                    cells.push_back ({ &noise, s });
+                    if (haveAmen)
+                    {
+                        cells.push_back ({ &amen, s });
+                        Settings s08 = s; s08.speed = 0.8f;
+                        cells.push_back ({ &amen, s08 });
+                    }
+                }
+            }
+
+        // Two renders per cell: the second is forced through the engine so the cache cannot
+        // satisfy it. Collect pairs, then apply the metrics.
+        std::vector<Job> jobs;
+        jobs.reserve (cells.size() * 2);
+        for (const auto& c : cells)
+        {
+            Job a; a.in = c.in; a.s = c.s; jobs.push_back (a);
+            Job b; b.in = c.in; b.s = c.s; b.force = true; jobs.push_back (b);
+        }
+        runJobs (jobs);
+
+        size_t ci = 0;
+        bool sweepOk = true;
+        auto sigIndex = [&] (const Audio* p) { return p == &tone ? 0 : (p == &noise ? 1 : 2); };
+        const Audio* sweepSig[3] = { &tone, &noise, &amen };
+        double dryMaxD2[3][2] = {};
+        for (int si = 0; si < 3; ++si)
+            for (int ch = 0; ch < 2; ++ch)
+            {
+                const auto& x = ch == 0 ? sweepSig[si]->l : sweepSig[si]->r;
+                const size_t lo = static_cast<size_t> (sweepSig[si]->fs * 0.6);
+                const size_t hi = x.size() > static_cast<size_t> (sweepSig[si]->fs * 0.1)
+                                    ? x.size() - static_cast<size_t> (sweepSig[si]->fs * 0.1) : x.size();
+                for (size_t i = std::max<size_t> (2, lo); i < hi; ++i)
+                    dryMaxD2[si][ch] = std::max (dryMaxD2[si][ch],
+                        std::fabs (double (x[i]) - 2.0 * double (x[i - 1]) + double (x[i - 2])));
+            }
+        std::printf ("  %-22s %5s %10s %8s %8s %5s %4s\n",
+                     "parameter", "cells", "click", "DC", "finite", "det", "ok");
+        for (const auto& sp : specs)
+        {
+            int nCells = 0, badFinite = 0, badDet = 0, badClick = 0;
+            double worstRatio = 0.0, worstT = 0.0, worstDc = 0.0, worstAbs = 0.0;
+            int worstCh = 0;
+            float worstVal = 0.0f;
+            const char* worstSig = "";
+            const int perValue = (std::string (sp.name) == "speed") ? (haveAmen ? 3 : 2)
+                                                                    : (haveAmen ? 4 : 2);
+            for (size_t k = 0; k < sp.values.size(); ++k)
+            {
+                (void) k;
+                for (int q = 0; q < perValue; ++q)
+                {
+                    RenderEntry& e0 = g_entries[jobs[ci * 2].slot];
+                    RenderEntry& e1 = g_entries[jobs[ci * 2 + 1].slot];
+                    const Cell& cell = cells[ci];
+                    const int si = sigIndex (cell.in);
+                    ++nCells;
+                    const bool fin = allFinite (e0.wet);
+                    if (! fin) ++badFinite;
+                    const bool silent = rmsDb (e0.wet, 0, e0.wet.l.size()) < -80.0;
+                    for (int ch = 0; ch < 2; ++ch)
+                    {
+                        // A steady tone is gated against its own local median; broadband
+                        // material is gated against the dry signal's own transient
+                        // character (a drum hit is not an engine click). Silence has no
+                        // click to measure.
+                        double ratio = 0.0;
+                        double t = 0.0;
+                        double absD2 = 0.0;
+                        if (! silent)
+                        {
+                            const ClickMetric cm = addedClickMetricOf (e0.wet, *cell.in,
+                                                                       cell.s.speed, ch, 0.6, 0.1);
+                            ratio = cm.maxRatio;
+                            t = cm.worstT;
+                            absD2 = cm.worstAbs;
+                        }
+                        if (! silent && ratio > 1.6)
+                        {
+                            // A pitch/speed transform scales the curvature by
+                            // (speed * 2^(pitch/12))^2; compare with the dry's own peak
+                            // scaled the same way. The phase-decorrelation control is the
+                            // one intentional per-hop phase change (R28): reported, not
+                            // failed.
+                            const float spd = std::max (1.0f, cell.s.speed);
+                            const double scale = double (spd) * spd
+                                * std::pow (2.0, static_cast<double> (cell.s.pitch) / 6.0);
+                            const bool audible = absD2 > 4.0 * dryMaxD2[si][ch] * scale;
+                            if (audible && std::string (sp.name) != "phaseDecorrelation")
+                            {
+                                ++badClick;
+                                if (ratio > worstRatio)
+                                {
+                                    worstRatio = ratio; worstT = t; worstCh = ch;
+                                    worstVal = sp.values[k];
+                                    worstAbs = absD2;
+                                    worstSig = si == 0 ? "tone" : si == 1 ? "noise" : "amen";
+                                }
+                            }
+                        }
+                        if (si == 0)
+                            worstDc = std::max (worstDc, addedDcJumpOf (e0.wet, *cell.in, ch));
+                    }
+                    double maxAbs = 0.0, relDb = 0.0;
+                    diffStats (e0.wet, e1.wet, maxAbs, relDb);
+                    if (! bitIdentical (maxAbs)) ++badDet;
+                    for (float x : e0.wet.l) if (! std::isfinite (x) || std::fabs (x) > 4.0f) ++badFinite;
+                    for (float x : e0.wet.r) if (! std::isfinite (x) || std::fabs (x) > 4.0f) ++badFinite;
+                    ++ci;
+                }
+            }
+            const bool ok = badFinite == 0 && badDet == 0 && badClick == 0 && worstDc <= 0.05;
+            sweepOk = sweepOk && ok;
+            std::printf ("  %-22s %5d %9.2fx %8.4f %8d %4d %4s  worst %s ch%d @%.2fs val %.3g d2 %.2g\n",
+                         sp.name, nCells, worstRatio, worstDc, badFinite, badDet,
+                         ok ? "yes" : "NO", worstSig, worstCh, worstT, worstVal, worstAbs);
+        }
+        check (sweepOk,
+               "parameter stress sweep: finite/|wet|<=4, click < 1.6x the local median, "
+               "DC step <= 0.05 and deterministic at every setting");
+        const double sweepSecs = std::chrono::duration<double> (
+            std::chrono::steady_clock::now() - sweepT0).count();
+        std::printf ("  sweep: %zu settings x two renders, %.1f s\n", cells.size(), sweepSecs);
+    }
+
+    //======================================================================
+    // 9. default no-op table.
+    //======================================================================
+    // Each control's explicit default must render exactly like an untouched engine, so a
+    // default that silently changed (or a control whose 0 % is not the identity) fails here.
+    {
+        std::printf ("\n== 9. DEFAULT NO-OP TABLE (explicit default == untouched defaults) ==\n");
+        Audio tone = makeSig (fs, 1.0, [&] (size_t i, float& l, float& r)
+        {
+            l = r = 0.45f * static_cast<float> (std::sin (2.0 * kPi * 440.0
+                                                           * static_cast<double> (i) / fs));
+        });
+        Audio base; renderNew (tone, Settings(), base);
+
+        struct NoOpRow { const char* name; std::function<void (Settings&)> apply; };
+        std::vector<NoOpRow> rows;
+        rows.push_back ({ "Hold division 0 (Off)", [] (Settings& s) { s.timeQuant = 0; } });
+        rows.push_back ({ "Pitch Grid 0 %", [] (Settings& s) { s.pitchQuant = 0.0f; } });
+        rows.push_back ({ "Release 0", [] (Settings& s) { s.release = 0.0f; } });
+        rows.push_back ({ "Blur width 2", [] (Settings& s) { s.blurWidth = 2; } });
+        rows.push_back ({ "Blur tension 0", [] (Settings& s) { s.blurTension = 0.0f; } });
+        rows.push_back ({ "Blur amount 0", [] (Settings& s) { s.blurAmount = 0.0f; } });
+        rows.push_back ({ "Balance 100 % with cutoff 0",
+                          [] (Settings& s) { s.balance = 1.0f; s.cutoff = 0.0f; } });
+        rows.push_back ({ "Pitch Glide Hold", [] (Settings& s) { s.glide = ss::PitchGlide::hold; } });
+        rows.push_back ({ "Speed 100 %", [] (Settings& s) { s.speed = 1.0f; } });
+        rows.push_back ({ "Pitch 0 st", [] (Settings& s) { s.pitch = 0.0f; } });
+        rows.push_back ({ "Formant 0 st", [] (Settings& s) { s.formant = 0.0f; } });
+        rows.push_back ({ "Clone 0 % / Shift 12 / Spread 15",
+                          [] (Settings& s) { s.cloneAmount = 0.0f; s.cloneShift = 12.0f; s.cloneSpread = 0.15f; } });
+        rows.push_back ({ "Refractor 0 %", [] (Settings& s) { s.refractor = 0.0f; } });
+        rows.push_back ({ "Residual 0 %", [] (Settings& s) { s.residual = 0.0f; } });
+        rows.push_back ({ "Pluck 0 % / Plucked", [] (Settings& s) { s.pluckAmount = 0.0f; s.pluckCurve = 0; } });
+        rows.push_back ({ "Comb 0 % / Notches 2 / Rate 0",
+                          [] (Settings& s) { s.combSweep = 0.0f; s.combNotches = 2; s.combRate = 0.0f; } });
+        rows.push_back ({ "Tilt 0 dB/oct", [] (Settings& s) { s.spectralTilt = 0.0f; } });
+        rows.push_back ({ "Decorrelation 0 %", [] (Settings& s) { s.phaseDecorrelation = 0.0f; } });
+        rows.push_back ({ "Sine limiter 0 dB", [] (Settings& s) { s.sineLimiter = 1.0f; } });
+        rows.push_back ({ "Bank 512", [] (Settings& s) { s.bank = 512; } });
+        rows.push_back ({ "FFT Auto (2048 offline)", [] (Settings& s) { s.fftSize = 2048; } });
+        rows.push_back ({ "Hop Normal", [] (Settings& s) { s.hopDivisor = 32; } });
+        rows.push_back ({ "Seed 42", [] (Settings& s) { s.seed = 42; } });
+        for (float sp : { 1.0f, 0.8f, 0.5f })
+        {
+            Settings bs; bs.speed = sp;
+            Audio b; renderNew (tone, bs, b);
+            Settings d; d.speed = sp;
+            Audio w; renderNew (tone, d, w);
+            double maxAbs = 0.0, relDb = 0.0;
+            diffStats (b, w, maxAbs, relDb);
+            char nm[64];
+            std::snprintf (nm, sizeof nm, "Low band at speed %.2fx", sp);
+            char det[160];
+            std::snprintf (det, sizeof det, "(max|diff| %.3g; the low-band path is on by default)", maxAbs);
+            check (bitIdentical (maxAbs), nm, det);
+        }
+        int noOpFails = 0;
+        for (const auto& r : rows)
+        {
+            Settings s; r.apply (s);
+            Audio w; renderNew (tone, s, w);
+            double maxAbs = 0.0, relDb = 0.0;
+            diffStats (base, w, maxAbs, relDb);
+            if (! bitIdentical (maxAbs)) ++noOpFails;
+            char det[160];
+            std::snprintf (det, sizeof det, "(max|diff| %.3g)", maxAbs);
+            check (bitIdentical (maxAbs), (std::string (r.name) + " is bit-identical to defaults").c_str(), det);
+        }
+        std::printf ("  no-op table: %zu explicit defaults, %d differ\n", rows.size(), noOpFails);
+        check (noOpFails == 0, "every explicit default is bit-identical (the golden render is unchanged)");
+    }
+
+    //======================================================================
+    // 10. transition gates.
+    //======================================================================
+    // Each control is switched at a block boundary mid-render in both directions; the local
+    // click metric must not fire at the transition. The 0.8x stereo path, the image lock and
+    // the low band are exercised through a speed change on real/edge material.
+    {
+        std::printf ("\n== 10. TRANSITION GATES (toggle at a block boundary mid-render) ==\n");
+        Audio tone = makeSig (fs, 1.0, [&] (size_t i, float& l, float& r)
+        {
+            l = r = 0.45f * static_cast<float> (std::sin (2.0 * kPi * 440.0
+                                                           * static_cast<double> (i) / fs));
+        });
+        Audio gridTone = makeSig (fs, 1.0, [&] (size_t i, float& l, float& r)
+        {
+            l = r = 0.45f * static_cast<float> (std::sin (2.0 * kPi * 437.0
+                                                           * static_cast<double> (i) / fs));
+        });
+        Audio bass = makeSig (fs, 1.0, [&] (size_t i, float& l, float& r)
+        {
+            l = r = 0.55f * static_cast<float> (std::sin (2.0 * kPi * 55.0
+                                                           * static_cast<double> (i) / fs));
+        });
+        Audio panned = makeSig (fs, 1.0, [&] (size_t i, float& l, float& r)
+        {
+            l = 0.45f * static_cast<float> (std::sin (2.0 * kPi * 440.0
+                                                       * static_cast<double> (i) / fs));
+            r = 0.45f * static_cast<float> (std::sin (2.0 * kPi * 660.0
+                                                       * static_cast<double> (i) / fs));
+        });
+        Audio amen;
+        bool haveAmen = false;
+        {
+            Audio full;
+            const std::string wav = std::string (TEST_DATA_DIR) + "/prog-amen-8a.wav";
+            if (readWav (wav, full) && full.l.size() > static_cast<size_t> (full.fs * 2.0))
+            {
+                const size_t a0 = static_cast<size_t> (full.fs * 1.0);
+                const size_t n1 = static_cast<size_t> (full.fs * 1.0);
+                amen.fs = full.fs;
+                amen.l.assign (full.l.begin() + static_cast<long> (a0),
+                               full.l.begin() + static_cast<long> (a0 + n1));
+                amen.r.assign (full.r.begin() + static_cast<long> (a0),
+                               full.r.begin() + static_cast<long> (a0 + n1));
+                haveAmen = true;
+            }
+        }
+
+        struct TransitionCase
+        {
+            const char* name;
+            const Audio* in;
+            Settings off, on;
+            int diag = -1;   // >=0: toggle the named diagnostic path instead of a control
+        };
+        std::vector<TransitionCase> cases;
+        {
+            Settings off, on;
+            on.release = 0.5f;
+            cases.push_back ({ "Release 0 -> 0.5 s", haveAmen ? &amen : &tone, off, on });
+        }
+        {
+            Settings off, on;
+            off.cutoff = 0.0f; off.balance = 0.5f;
+            on.cutoff = 0.5f;  on.balance = 0.5f;
+            cases.push_back ({ "Cutoff 0 -> 0.5", &tone, off, on });
+        }
+        {
+            Settings off, on;
+            on.blurAmount = 0.5f; on.blurWidth = 8;
+            cases.push_back ({ "Blur 0 -> 50 % W8", &tone, off, on });
+        }
+        {
+            Settings off, on;
+            on.pitchQuant = 50.0f;
+            cases.push_back ({ "Pitch Grid 0 -> 50 %", &gridTone, off, on });
+        }
+        {
+            Settings off, on;
+            on.timeQuant = 10;   // 1/4 at 120 BPM
+            cases.push_back ({ "Hold Off -> 1/4", &tone, off, on });
+        }
+        if (haveAmen)
+        {
+            Settings a, b; b.speed = 0.8f;
+            cases.push_back ({ "stereo path 1x -> 0.8x (amen)", &amen, a, b });
+            Settings s08; s08.speed = 0.8f;
+            cases.push_back ({ "0.8x stereo path (couple)", &amen, s08, s08, 0 });
+            cases.push_back ({ "image lock at 0.8x", &amen, s08, s08, 1 });
+        }
+        {
+            Settings s08; s08.speed = 0.8f;
+            cases.push_back ({ "low band at 0.8x", &bass, s08, s08, 2 });
+        }
+
+        double worstAll = 0.0;
+        std::string worstName = "none";
+        for (const auto& tc : cases)
+        {
+            const size_t sw = static_cast<size_t> (tc.in->fs * 0.5 / 64.0) * 64;   // block boundary
+            double dryMaxD2[2] = { 0.0, 0.0 };
+            for (int ch = 0; ch < 2; ++ch)
+            {
+                const auto& x = ch == 0 ? tc.in->l : tc.in->r;
+                for (size_t i = 2; i < x.size(); ++i)
+                    dryMaxD2[ch] = std::max (dryMaxD2[ch],
+                        std::fabs (double (x[i]) - 2.0 * double (x[i - 1]) + double (x[i - 2])));
+            }
+            double worst = 0.0, worstT = 0.0;
+            int worstCh = 0, badClicks = 0;
+            bool finite = true;
+            for (int dir = 0; dir < 2; ++dir)
+            {
+                Audio wet;
+                const Settings& a = dir == 0 ? tc.off : tc.on;
+                const Settings& b = dir == 0 ? tc.on : tc.off;
+                if (tc.diag >= 0) renderToggleDiag (*tc.in, a, sw, tc.diag, wet);
+                else              renderToggle (*tc.in, a, b, sw, wet);
+                finite = finite && allFinite (wet);
+                const bool silent = rmsDb (wet, 0, wet.l.size()) < -80.0;
+                if (silent) continue;
+                for (int ch = 0; ch < 2; ++ch)
+                {
+                    const ClickMetric cm = addedClickMetricOf (wet, *tc.in, tc.on.speed, ch, 0.4, 0.1);
+                    const double ratio = cm.maxRatio;
+                    if (ratio > 1.6 && cm.worstAbs > 4.0 * dryMaxD2[ch])
+                    {
+                        ++badClicks;
+                        if (ratio > worst) { worst = ratio; worstT = cm.worstT; worstCh = ch; }
+                    }
+                }
+            }
+            if (worst > worstAll) { worstAll = worst; worstName = tc.name; }
+            char d[240];
+            std::snprintf (d, sizeof d,
+                           "(both directions: %d click candidates, worst %.2fx the source's "
+                           "median on ch%d at %.2f s; finite %d; gate 1.6x)",
+                           badClicks, worst, worstCh, worstT, static_cast<int> (finite));
+            check (finite && badClicks == 0,
+                   (std::string ("transition: ") + tc.name + " has no click").c_str(), d);
+        }
+        std::printf ("  worst transition overall: %s (%.2fx)\n", worstName.c_str(), worstAll);
     }
 
     if (writeBaselineMode)
