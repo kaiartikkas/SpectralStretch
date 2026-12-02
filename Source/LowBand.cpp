@@ -237,31 +237,100 @@ int SpectralEngine::appendLowPeak (Channel& ch, int np, float& ePart, double cen
             // the long window. The short frame cannot resolve this bin, so at speed != 1 its
             // per-hop estimate would step the free-running rotor; the stable long-window
             // frequency is held between updates instead. Presence, amplitude and phase stay
-            // the main scan's (nothing is injected or removed).
+            // the main scan's (nothing is injected or removed). The diagnostic extra-bin
+            // variant widens the band to the strongest tonal line in the first few bins
+            // above the cut, to test whether the whole bass band is the unstable one.
             if (stabiliseNearCut)
             {
-                const bool foundNear = candHz >= mainCut && candHz < mainCut + binHz
-                                    && candAmp >= kLowBandMinAmp;
-                if (foundNear)
+                auto noteNearCut = [&] (bool found, float hz, float amp)
                 {
-                    const bool same = ch.nearStable > 0
-                        && std::fabs (candHz - ch.nearCandHz) < 0.6f
-                        && candAmp > 0.5f * ch.nearCandAmp && candAmp < 2.0f * ch.nearCandAmp;
-                    ch.nearStable = same ? ch.nearStable + 1 : 1;
-                    ch.nearCandHz = candHz;
-                    ch.nearCandAmp = candAmp;
-                    ch.nearMiss = 0;
-                    if (ch.nearStable >= kLowBandStableUpdates)
+                    if (found)
                     {
-                        ch.nearValid = true;
-                        ch.nearHz = ch.nearStable == kLowBandStableUpdates ? candHz
-                                                                           : 0.5f * (ch.nearHz + candHz);
+                        const bool same = ch.nearStable > 0
+                            && std::fabs (hz - ch.nearCandHz) < 0.6f
+                            && amp > 0.5f * ch.nearCandAmp && amp < 2.0f * ch.nearCandAmp;
+                        ch.nearStable = same ? ch.nearStable + 1 : 1;
+                        ch.nearCandHz = hz;
+                        ch.nearCandAmp = amp;
+                        ch.nearMiss = 0;
+                        if (ch.nearStable >= kLowBandStableUpdates)
+                        {
+                            ch.nearValid = true;
+                            ch.nearHz = ch.nearStable == kLowBandStableUpdates ? hz
+                                                                              : 0.5f * (ch.nearHz + hz);
+                        }
                     }
+                    else
+                    {
+                        ch.nearStable = 0;
+                        if (ch.nearValid && ++ch.nearMiss > 4) ch.nearValid = false;
+                    }
+                };
+
+                if (diagNearCutExtraBins == 0)
+                {
+                    const bool foundNear = candHz >= mainCut && candHz < mainCut + binHz
+                                        && candAmp >= kLowBandMinAmp;
+                    noteNearCut (foundNear, candHz, candAmp);
                 }
                 else
                 {
-                    ch.nearStable = 0;
-                    if (ch.nearValid && ++ch.nearMiss > 4) ch.nearValid = false;
+                    const int nearHi = std::min (lowM - 2, static_cast<int> (std::ceil (
+                        (static_cast<double> (mainCut)
+                         + static_cast<double> (1 + diagNearCutExtraBins) * binHz) / lowBinHz)));
+                    int nb = -1;
+                    float nbP = 0.0f;
+                    for (int k = std::max (1, lowKLo); k <= nearHi; ++k)
+                    {
+                        const float v = lowMag2[static_cast<size_t> (k)];
+                        if (v > lowMag2[static_cast<size_t> (k - 1)]
+                            && v >= lowMag2[static_cast<size_t> (k + 1)] && v > nbP)
+                        {
+                            nb = k;
+                            nbP = v;
+                        }
+                    }
+                    float nHz = 0.0f, nAmp = 0.0f;
+                    if (nb > 0)
+                    {
+                        // Tonal gate only: the widened band can hold several harmonics, so the
+                        // single-line purity share the sub-cut path uses would reject it.
+                        float band[64];
+                        int nfl = 0;
+                        for (int k = lowKLo; k <= nearHi && nfl < 64; ++k)
+                            if (k < nb - 2 || k > nb + 2) band[nfl++] = lowMag2[static_cast<size_t> (k)];
+                        float floorN = 0.0f;
+                        if (nfl > 0)
+                        {
+                            std::nth_element (band, band + nfl / 2, band + nfl);
+                            floorN = band[nfl / 2];
+                        }
+                        if (nbP >= kLowBandPeakToMedian * floorN)
+                        {
+                            const float l0 = fastLog (lowMag2[static_cast<size_t> (nb - 1)] + 1.0e-30f);
+                            const float l1 = fastLog (nbP + 1.0e-30f);
+                            const float l2 = fastLog (lowMag2[static_cast<size_t> (nb + 1)] + 1.0e-30f);
+                            const float den = l0 - 2.0f * l1 + l2;
+                            float delta = 0.0f, gain = 1.0f;
+                            if (den < -1.0e-6f)
+                            {
+                                const float pb = std::clamp (0.5f * (l0 - l2) / den, -0.5f, 0.5f);
+                                const float pos = (pb + 0.5f) * static_cast<float> (kCalibPoints - 1);
+                                const int i0c = std::min (static_cast<int> (pos), kCalibPoints - 2);
+                                const float tt = pos - static_cast<float> (i0c);
+                                delta = calibDelta[static_cast<size_t> (i0c)] * (1.0f - tt)
+                                      + calibDelta[static_cast<size_t> (i0c + 1)] * tt;
+                                gain = calibGain[static_cast<size_t> (i0c)] * (1.0f - tt)
+                                     + calibGain[static_cast<size_t> (i0c + 1)] * tt;
+                            }
+                            nHz = (static_cast<float> (nb) + delta) * lowBinHz;
+                            nAmp = std::sqrt (nbP) * gain * (4.0f / static_cast<float> (lowN));
+                        }
+                    }
+                    const bool foundNear = nHz >= mainCut
+                        && nHz < mainCut + static_cast<float> (1 + diagNearCutExtraBins) * binHz
+                        && nAmp >= kLowBandMinAmp;
+                    noteNearCut (foundNear, nHz, nAmp);
                 }
             }
         }

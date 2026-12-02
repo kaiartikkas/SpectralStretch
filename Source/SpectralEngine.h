@@ -571,6 +571,25 @@ public:
     void setClosePairResolutionForTest (bool on) noexcept { closePairTestOff = ! on; }
     void setResidual (float r01) noexcept { residual = std::clamp (r01, 0.0f, 1.0f); }
 
+    // Offline click-localisation switches. Plain fields, never plugin parameters; every one
+    // defaults off/0, so the normal render is bit-identical. `noLowBand` skips the dedicated
+    // low-band line and the close-pair resolver on the non-unit-speed path only;
+    // `nearCutExtraBins` widens the near-cut stabilisation band by that many main bins
+    // (1 -> ~23-70 Hz, 3 -> ~23-94 Hz at the default FFT size). The hop tap publishes the
+    // partial list every analysis hop instead of at the ~250 Hz UI cadence, for the
+    // per-hop jump metrics.
+    void setDiagClickSwitchesForTest (bool noImageLock, bool noStereoCouple, bool noStereoFix,
+                                      bool noLowBand, bool forceLock, int nearCutExtraBins) noexcept
+    {
+        diagNoImageLock = noImageLock;
+        diagNoStereoCouple = noStereoCouple;
+        diagNoStereoFix = noStereoFix;
+        diagNoLowBand = noLowBand;
+        diagForceLock = forceLock;
+        diagNearCutExtraBins = nearCutExtraBins;
+    }
+    void setHopTapForTest (bool on) noexcept { diagHopTap = on; }
+
     // ------------------------------------------------------------------ audio
     // Call once per sample, BEFORE renderSample / delayedDry.
     void writeFrame (const float* in) noexcept
@@ -891,6 +910,14 @@ private:
     int bankSize = kMaxPartials;
     float residual = 0.0f;
     bool closePairTestOff = false;   // offline A/B only, see setClosePairResolutionForTest
+    // Diagnostic-only switches, see setDiagClickSwitchesForTest. Never read by a control.
+    bool diagNoImageLock = false;
+    bool diagNoStereoCouple = false;
+    bool diagNoStereoFix = false;
+    bool diagNoLowBand = false;
+    bool diagForceLock = false;
+    int  diagNearCutExtraBins = 0;
+    bool diagHopTap = false;
 
     RealFFT fft;
     std::vector<float> window, frame, tmp, re, im, m2, selTilt;

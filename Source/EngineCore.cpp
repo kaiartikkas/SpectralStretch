@@ -695,14 +695,16 @@ void SpectralEngine::renderSample (const Params& p, float* wetOut)
                     analyseFrame (ch, center, p, true);
                     updateNoise (ch, ch.npPeaks, center, nCenter, p);
                 }
-                coupleStereoFrequencies (*chan[0], *chan[1], p);
+                if (! diagNoStereoCouple)
+                    coupleStereoFrequencies (*chan[0], *chan[1], p);
                 for (int c = 0; c < nCh; ++c)
                 {
                     auto& ch = *chan[static_cast<size_t> (c)];
                     restorePeaks (ch);
                     updateRotors (ch, ch.npPeaks, p);
                 }
-                lockStereoImage (*chan[0], *chan[1], p);
+                if (! diagNoImageLock)
+                    lockStereoImage (*chan[0], *chan[1], p);
             }
             if (holdOn)
             {
@@ -726,10 +728,16 @@ void SpectralEngine::renderSample (const Params& p, float* wetOut)
             for (int c = 0; c < nCh; ++c)
                 applyReleaseStage (*chan[static_cast<size_t> (c)], p);
 
-        // Publish the live partials at ~250 Hz for the spectrograph. This is a
-        // read-only tap of the state just computed (or held); no audio value is touched.
-        if ((partialFrameHop++ % static_cast<uint64_t> (std::max (1, partialFrameStride))) == 0)
-            publishPartialFrame (center);
+        // Publish the live partials at ~250 Hz for the spectrograph (every hop in the offline
+        // diagnostic tap mode). This is a read-only tap of the state just computed (or held);
+        // no audio value is touched.
+        {
+            const bool tapThis = diagHopTap
+                || (partialFrameHop % static_cast<uint64_t> (std::max (1, partialFrameStride))) == 0;
+            ++partialFrameHop;
+            if (tapThis)
+                publishPartialFrame (center);
+        }
 
         hopCounter = 0;
         // Advance the frame clock by one output hop (the period is recomputed

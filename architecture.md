@@ -540,10 +540,22 @@ engine code.
 
 ## 8. Test harness (`run_tests.cpp`)
 
-Two modes: the synthetic suite (no arguments) and a CLI WAV renderer
-(`run_tests <in.wav> [bank] [residual%] [speed%] [pitch_st] [refractor%]`). The CLI mode
-renders the file through the current engine, writes `<in>_resynth.wav` time-aligned to the
-latency, also renders the frozen v4, and prints both SNRs, CPU and the maximum difference.
+Three modes: the synthetic suite (no arguments), a CLI WAV renderer
+(`run_tests <in.wav> [bank] [residual%] [speed%] [pitch_st] [refractor%]`) and an offline
+click-localisation renderer. The CLI mode renders the file through the current engine, writes
+`<in>_resynth.wav` time-aligned to the latency, also renders the frozen v4, and prints both
+SNRs, CPU and the maximum difference.
+
+**Click localisation** (`run_tests --diag-clicks <in.wav> <outDir>`). Renders the excerpt at
+0.8x once per diagnostic switch combination (`base`, `no-image`, `no-couple`, `no-fix`,
+`no-lowpair`, `lock-on`, `nearcut2`, `nearcut3`, `ref1x`) and writes the wet stereo plus
+single-channel listening WAVs, `metrics.csv`, `events.csv` and `README.txt`. The switches are
+plain engine fields (`setDiagClickSwitchesForTest`, `setHopTapForTest`), never plugin
+parameters, and all default off, so the normal suite and the golden render are unchanged. The
+click count compares the second difference of a band-passed channel at each analysis-hop
+boundary with the local mean curvature of the same band (a frequency/amplitude step at a hop is
+a boundary spike; real transients raise both terms). The events file lists the largest per-hop
+frequency/amplitude jumps of partials below 250 Hz.
 
 Suite sections:
 

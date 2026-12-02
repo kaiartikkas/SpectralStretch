@@ -20,6 +20,12 @@
 //   run_tests input.wav [bank] [residual%] [speed%] [pitch_st] [refractor%] [formant_st]
 //                                   -> renders the file through the v5 engine, writes input_resynth.wav
 //                                      (time-aligned with the original) and reports the v4 difference
+//   run_tests --diag-clicks input.wav outDir
+//                                   -> offline click localisation: renders the excerpt at 0.8x for
+//                                      each diagnostic switch combination, writes the wet L/R WAVs,
+//                                      metrics.csv, events.csv and README.txt. The switches are
+//                                      test-only engine fields (all off by default); the suite is
+//                                      unchanged.
 //
 // Build (Windows, Developer Command Prompt):  cl /O2 /std:c++17 /arch:AVX2 /EHsc run_tests.cpp
 // Build (Linux/macOS):                        g++ -O2 -std=c++17 -mavx2 -mfma -pthread run_tests.cpp -o run_tests
@@ -32,6 +38,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 // <functional>/<memory>/<random> are required by the frozen v4 header below; keep them
 // even though this file does not use those facilities directly (removing them makes the
 // v4 include pull standard headers into namespace ss_v4).
@@ -1209,6 +1216,399 @@ namespace
         std::printf ("  [%s] %s %s\n", ok ? "PASS" : "KNOWN-ISSUE", what, detail);
         if (!ok) ++g_known;
     }
+
+    // =====================================================================================
+    // Offline click localisation (`--diag-clicks`).
+    //
+    // Renders one excerpt once per diagnostic switch combination and writes the wet L/R
+    // WAVs plus a metric table, so an audible artifact can be attributed to one stage by
+    // listening and by counting hop discontinuities. The switches are plain engine fields
+    // (setDiagClickSwitchesForTest) that default off; the normal suite never touches them.
+    // =====================================================================================
+    struct DiagSwitch
+    {
+        const char* name;
+        const char* note;
+        float speed;
+        bool noImage, noCouple, noFix, noLowBand, forceLock;
+        int nearCutBins;
+    };
+
+    struct HopJump
+    {
+        double time = 0.0;
+        int channel = 0, slot = 0;
+        uint32_t birth = 0;
+        float hz = 0.0f, amp = 0.0f;
+        double cents = 0.0, db = 0.0;
+    };
+
+    struct ChannelHopStats
+    {
+        std::map<uint64_t, std::pair<float, float>> prev;   // key -> (rendered Hz, linear amp)
+        bool started = false;
+        double maxCents = 0.0, maxDb = 0.0;
+        int freqJumps = 0, ampJumps = 0;                     // > 10 cents / > 2 dB
+        int births = 0, deaths = 0;                          // below 250 Hz
+        std::vector<HopJump> top;                            // the largest 20
+    };
+
+    double jumpScore (const HopJump& e)
+    {
+        return std::max (std::fabs (e.cents) / 20.0, std::fabs (e.db) / 3.0);
+    }
+
+    void pushTopJump (std::vector<HopJump>& top, const HopJump& e)
+    {
+        if (top.size() < 20) { top.push_back (e); return; }
+        size_t worst = 0;
+        double ws = jumpScore (top[0]);
+        for (size_t i = 1; i < top.size(); ++i)
+        {
+            const double s = jumpScore (top[i]);
+            if (s < ws) { ws = s; worst = i; }
+        }
+        if (jumpScore (e) > ws) top[worst] = e;
+    }
+
+    // One frame's per-channel partial lists are compared with the previous hop's. A key is
+    // (channel, bank slot, birth generation), so a reused slot reads as a death + a birth,
+    // never as a jump. Only the bass band (< 250 Hz) feeds the jump/birth/death metrics.
+    void updateHopStats (ChannelHopStats& st, int channel,
+                         const std::map<uint64_t, std::pair<float, float>>& cur, double t)
+    {
+        if (! st.started) { st.prev = cur; st.started = true; return; }
+
+        for (const auto& kv : st.prev)
+            if (cur.find (kv.first) == cur.end() && kv.second.first < 250.0f)
+                ++st.deaths;
+
+        for (const auto& kv : cur)
+        {
+            const float hz = kv.second.first, amp = kv.second.second;
+            const auto it = st.prev.find (kv.first);
+            if (it == st.prev.end())
+            {
+                if (hz < 250.0f) ++st.births;
+                continue;
+            }
+            const float ph = it->second.first, pa = it->second.second;
+            if (hz >= 250.0f && ph >= 250.0f) continue;
+            if (! (hz > 0.0f) || ! (ph > 0.0f) || ! (amp > 0.0f) || ! (pa > 0.0f)) continue;
+
+            const double cents = 1200.0 * std::log2 (double (hz) / double (ph));
+            const double db = 20.0 * std::log10 (double (amp) / double (pa));
+            st.maxCents = std::max (st.maxCents, std::fabs (cents));
+            st.maxDb = std::max (st.maxDb, std::fabs (db));
+            if (std::fabs (cents) > 10.0) ++st.freqJumps;
+            if (std::fabs (db) > 2.0) ++st.ampJumps;
+            if (std::fabs (cents) > 10.0 || std::fabs (db) > 2.0)
+            {
+                HopJump e;
+                e.time = t;
+                e.channel = channel;
+                e.slot = static_cast<int> ((kv.first >> 32) & 0xFFFFu);
+                e.birth = static_cast<uint32_t> (kv.first & 0xFFFFFFFFu);
+                e.hz = hz;
+                e.amp = amp;
+                e.cents = cents;
+                e.db = db;
+                pushTopJump (st.top, e);
+            }
+        }
+        st.prev = cur;
+    }
+
+    struct DiagBiquad { double b0 = 1.0, b1 = 0.0, b2 = 0.0, a1 = 0.0, a2 = 0.0; };
+
+    // RBJ constant-0-dB-peak band-pass, Q = f0 / bandwidth.
+    DiagBiquad diagBandPass (double fs, double lo, double hi)
+    {
+        const double f0 = std::sqrt (lo * hi);
+        const double q = f0 / std::max (1.0, hi - lo);
+        const double w0 = 2.0 * kPi * f0 / fs;
+        const double alpha = std::sin (w0) / (2.0 * q);
+        const double a0 = 1.0 + alpha;
+        DiagBiquad bq;
+        bq.b0 = alpha / a0;
+        bq.b1 = 0.0;
+        bq.b2 = -alpha / a0;
+        bq.a1 = -2.0 * std::cos (w0) / a0;
+        bq.a2 = (1.0 - alpha) / a0;
+        return bq;
+    }
+
+    std::vector<double> diagBandSignal (const std::vector<float>& x, const DiagBiquad& bq)
+    {
+        std::vector<double> y (x.size(), 0.0);
+        double z1 = 0.0, z2 = 0.0;
+        for (size_t i = 0; i < x.size(); ++i)
+        {
+            const double v = double (x[i]);
+            const double o = bq.b0 * v + z1;
+            z1 = bq.b1 * v - bq.a1 * o + z2;
+            z2 = bq.b2 * v - bq.a2 * o;
+            y[i] = o;
+        }
+        return y;
+    }
+
+    struct DiagClicks { int events = 0; double maxRatio = 0.0, worstT = 0.0; };
+
+    // Hop-synchronous discontinuity count for one band. A frequency/amplitude step at an
+    // analysis hop is a kink in the waveform, i.e. a spike in the second difference of the
+    // band-passed signal right at the hop boundary. Each boundary value is compared with the
+    // LOCAL mean curvature of the same band over +-2 hops (the surrounding material's own
+    // roughness), so a real transient at a random sample raises both terms and does not
+    // count. The suite's old metric integrated over 64-sample windows inside drum-driven
+    // blocks, which buried this artifact (0 events).
+    DiagClicks diagHopClicks (const std::vector<float>& x, double fs, int hop, int latency,
+                              double lo, double hi)
+    {
+        DiagClicks r;
+        const size_t n = x.size();
+        if (n < size_t (fs * 0.7) || hop <= 0) return r;
+
+        const std::vector<double> y = diagBandSignal (x, diagBandPass (fs, lo, hi));
+        std::vector<double> ad2 (n, 0.0);
+        for (size_t i = 2; i < n; ++i)
+            ad2[i] = std::fabs (y[i] - 2.0 * y[i - 1] + y[i - 2]);
+
+        const int offset = ((hop - (latency % hop)) % hop + hop) % hop;
+        const size_t start = size_t (fs * 0.3), end = n > size_t (fs * 0.1) ? n - size_t (fs * 0.1) : 0;
+        std::vector<double> ratios;
+        std::vector<double> times;
+        for (size_t j = start; j + 3 < end; ++j)
+        {
+            if (static_cast<int> (j % size_t (hop)) != offset) continue;
+            double pk = 0.0;
+            for (size_t k = j - 1; k <= j + 2; ++k) pk = std::max (pk, ad2[k]);
+
+            const size_t w0 = j > size_t (2 * hop) ? j - size_t (2 * hop) : 0;
+            const size_t w1 = std::min (n - 1, j + size_t (2 * hop));
+            double sum = 0.0;
+            size_t cnt = 0;
+            for (size_t k = w0; k <= w1; ++k)
+                if (k + 2 < j || k > j + 3) { sum += ad2[k]; ++cnt; }
+            const double base = cnt > 0 ? sum / double (cnt) : 0.0;
+            ratios.push_back (pk / (base + 1.0e-12));
+            times.push_back (double (j) / fs);
+        }
+        if (ratios.empty()) return r;
+
+        long last = -1000000;
+        for (size_t i = 0; i < ratios.size(); ++i)
+        {
+            if (ratios[i] <= 6.0) continue;
+            if (last < 0 || static_cast<long> (i) - last > 2) ++r.events;
+            last = static_cast<long> (i);
+            if (ratios[i] > r.maxRatio) { r.maxRatio = ratios[i]; r.worstT = times[i]; }
+        }
+        return r;
+    }
+
+    struct DiagResult
+    {
+        Audio wet;
+        ChannelHopStats track[2];
+        int hopSize = 0, latency = 0;
+        double secs = 0.0;
+    };
+
+    DiagResult diagRender (const Audio& in, const DiagSwitch& v)
+    {
+        DiagResult out;
+        ss::SpectralEngine e;
+        e.prepare (in.fs, 2, 2048);
+        e.setBankSize (512);
+        e.setResidual (0.0f);
+        e.setDiagClickSwitchesForTest (v.noImage, v.noCouple, v.noFix, v.noLowBand,
+                                       v.forceLock, v.nearCutBins);
+        e.setHopTapForTest (true);
+
+        ss::Params p;
+        p.speed = v.speed;   // all other controls stay at their defaults
+
+        const size_t lat = static_cast<size_t> (e.getLatencySamples());
+        const int hop = e.getHopSize();
+        out.hopSize = hop;
+        out.latency = static_cast<int> (lat);
+        const size_t n = in.l.size(), total = n + lat;
+        out.wet.fs = in.fs;
+        out.wet.l.assign (n, 0.0f);
+        out.wet.r.assign (n, 0.0f);
+
+        uint64_t cursor = 0;
+        std::vector<ss::PartialLineView> frames;
+        const auto t0 = std::chrono::steady_clock::now();
+        for (size_t i = 0; i < total; ++i)
+        {
+            const float fr[2] = { i < n ? in.l[i] : 0.0f, i < n ? in.r[i] : 0.0f };
+            e.writeFrame (fr);
+            if (i == 0) e.resetSynth();
+            float w[2] = { 0.0f, 0.0f };
+            e.renderSample (p, w);
+            if (i >= lat) { out.wet.l[i - lat] = softLimit (w[0]); out.wet.r[i - lat] = softLimit (w[1]); }
+
+            frames.clear();
+            e.drainPartialFrames (cursor, frames);
+            if (frames.empty()) continue;
+            const double t = i >= lat ? double (i - lat) / in.fs : 0.0;
+            std::map<uint64_t, std::pair<float, float>> cur[2];
+            for (const auto& l : frames)
+            {
+                if (l.key == 0) continue;
+                const int c = static_cast<int> ((l.key >> 48) & 0xFFFFu);
+                if (c < 0 || c > 1) continue;
+                cur[c][l.key] = { l.hz, l.amp };
+            }
+            for (int c = 0; c < 2; ++c)
+                updateHopStats (out.track[c], c, cur[c], t);
+        }
+        out.secs = std::chrono::duration<double> (std::chrono::steady_clock::now() - t0).count();
+        return out;
+    }
+
+    int runDiagClicks (const std::string& inPath, const std::string& outDir)
+    {
+        Audio in;
+        if (! readWav (inPath, in))
+        {
+            std::printf ("Could not read %s (PCM16/24/32 or float32 WAV expected)\n", inPath.c_str());
+            return 1;
+        }
+        std::error_code ec;
+        std::filesystem::create_directories (outDir, ec);
+        if (ec)
+        {
+            std::printf ("Could not create %s: %s\n", outDir.c_str(), ec.message().c_str());
+            return 1;
+        }
+
+        const DiagSwitch variants[] = {
+            { "base",       "current engine at 0.8x",                                   0.8f, false, false, false, false, false, 0 },
+            { "no-image",   "step 8b L/R phase-image lock off",                          0.8f, true,  false, false, false, false, 0 },
+            { "no-couple",  "step 7b L/R frequency coupling off",                        0.8f, false, true,  false, false, false, 0 },
+            { "no-fix",     "single pass per channel (no staging/coupling/image lock)",  0.8f, false, false, true,  false, false, 0 },
+            { "no-lowpair", "low-band line + close pairs off on the two-pass path",      0.8f, false, false, false, true,  false, 0 },
+            { "lock-on",    "force lockS = 1 (step-8 phase lock on at 0.8x)",            0.8f, false, false, false, false, true,  0 },
+            { "nearcut2",   "near-cut stabilisation widened to ~23-70 Hz",               0.8f, false, false, false, false, false, 1 },
+            { "nearcut3",   "near-cut stabilisation widened to ~23-94 Hz",               0.8f, false, false, false, false, false, 3 },
+            { "ref1x",      "same excerpt at 1.0x (reference)",                          1.0f, false, false, false, false, false, 0 },
+        };
+
+        FILE* csv = std::fopen ((outDir + "/metrics.csv").c_str(), "w");
+        FILE* evCsv = std::fopen ((outDir + "/events.csv").c_str(), "w");
+        if (! csv || ! evCsv)
+        {
+            std::printf ("Could not write the CSV files in %s\n", outDir.c_str());
+            if (csv) std::fclose (csv);
+            if (evCsv) std::fclose (evCsv);
+            return 1;
+        }
+        std::fprintf (csv, "variant,speed,channel,low_clicks_20_250,low_max_ratio,low_worst_s,"
+                           "high_clicks_2k_10k,high_max_ratio,high_worst_s,max_bass_freq_jump_cents,"
+                           "max_bass_amp_jump_db,bass_freq_jumps,bass_amp_jumps,"
+                           "bass_births,bass_deaths,render_ms_per_s\n");
+        std::fprintf (evCsv, "variant,time_s,channel,slot,birth,freq_hz,amp,jump_cents,jump_db,kind\n");
+
+        std::printf ("\n== click localisation: %s ==\n", inPath.c_str());
+        std::printf ("All renders: 48 kHz stereo, defaults, bank 512, FFT 2048; WAVs in %s\n\n",
+                     outDir.c_str());
+        std::printf ("%-10s %-6s | %-26s | %-26s | %s\n", "variant", "speed", "L: low / high clicks",
+                     "R: low / high clicks", "bass max f-jump / a-jump (L / R) | births/deaths L,R");
+
+        for (const auto& v : variants)
+        {
+            const DiagResult r = diagRender (in, v);
+            {
+                Audio l = r.wet; l.r = l.l;      // listening file: the left channel on both sides
+                Audio rr = r.wet; rr.l = rr.r;   // listening file: the right channel on both sides
+                writeWav (outDir + "/" + v.name + ".wav", r.wet);
+                writeWav (outDir + "/" + v.name + "-L.wav", l);
+                writeWav (outDir + "/" + v.name + "-R.wav", rr);
+            }
+
+            const double audioSecs = double (in.l.size()) / in.fs;
+            const DiagClicks lowL = diagHopClicks (r.wet.l, in.fs, r.hopSize, r.latency, 20.0, 250.0);
+            const DiagClicks lowR = diagHopClicks (r.wet.r, in.fs, r.hopSize, r.latency, 20.0, 250.0);
+            const DiagClicks hiL = diagHopClicks (r.wet.l, in.fs, r.hopSize, r.latency, 2000.0, 10000.0);
+            const DiagClicks hiR = diagHopClicks (r.wet.r, in.fs, r.hopSize, r.latency, 2000.0, 10000.0);
+
+            std::printf ("%-10s %-6.1f | %3d (%4.1fx) / %3d (%4.1fx) | %3d (%4.1fx) / %3d (%4.1fx) | "
+                         "%6.1f/%6.1f ct, %4.1f/%4.1f dB | %3d,%3d / %3d,%3d\n",
+                         v.name, double (v.speed),
+                         lowL.events, lowL.maxRatio, hiL.events, hiL.maxRatio,
+                         lowR.events, lowR.maxRatio, hiR.events, hiR.maxRatio,
+                         r.track[0].maxCents, r.track[1].maxCents,
+                         r.track[0].maxDb, r.track[1].maxDb,
+                         r.track[0].births, r.track[1].births,
+                         r.track[0].deaths, r.track[1].deaths);
+
+            for (int c = 0; c < 2; ++c)
+            {
+                const DiagClicks low = c == 0 ? lowL : lowR;
+                const DiagClicks hi = c == 0 ? hiL : hiR;
+                std::fprintf (csv, "%s,%.2f,%c,%d,%.2f,%.4f,%d,%.2f,%.4f,%.1f,%.1f,%d,%d,%d,%d,%.0f\n",
+                              v.name, double (v.speed), c == 0 ? 'L' : 'R',
+                              low.events, low.maxRatio, low.worstT,
+                              hi.events, hi.maxRatio, hi.worstT,
+                              r.track[c].maxCents, r.track[c].maxDb,
+                              r.track[c].freqJumps, r.track[c].ampJumps,
+                              r.track[c].births, r.track[c].deaths,
+                              1000.0 * r.secs / audioSecs);
+            }
+            for (int c = 0; c < 2; ++c)
+            {
+                auto top = r.track[c].top;
+                std::sort (top.begin(), top.end(), [] (const HopJump& a, const HopJump& b)
+                { return jumpScore (a) > jumpScore (b); });
+                for (const auto& e : top)
+                {
+                    const char* kind = std::fabs (e.cents) / 20.0 >= std::fabs (e.db) / 3.0
+                                     ? "freq" : "amp";
+                    std::fprintf (evCsv, "%s,%.4f,%c,%d,%u,%.2f,%.5f,%.1f,%.2f,%s\n",
+                                  v.name, e.time, c == 0 ? 'L' : 'R', e.slot, e.birth,
+                                  double (e.hz), double (e.amp), e.cents, e.db, kind);
+                }
+            }
+        }
+
+        std::fclose (csv);
+        std::fclose (evCsv);
+
+        FILE* rd = std::fopen ((outDir + "/README.txt").c_str(), "w");
+        if (rd)
+        {
+            std::fprintf (rd,
+                "Click localisation renders\n"
+                "==========================\n"
+                "Input: %s (%.2f s)\n"
+                "All renders are 48 kHz stereo, engine defaults, bank 512, FFT 2048 (Auto),\n"
+                "time-aligned with the input. <variant>.wav is the natural stereo render;\n"
+                "<variant>-L.wav and <variant>-R.wav carry one channel on both sides, so the\n"
+                "right-channel artifact can be heard in isolation. Listen to the -R files and\n"
+                "compare against base-R.wav and ref1x-R.wav.\n\n"
+                "variant      speed  what it changes\n",
+                inPath.c_str(), double (in.l.size()) / in.fs);
+            for (const auto& v : variants)
+                std::fprintf (rd, "%-11s %.1fx   %s\n", v.name, double (v.speed), v.note);
+            std::fprintf (rd,
+                "\nmetrics.csv: per-channel low-band (20-250 Hz) and high-band (2-10 kHz)\n"
+                "hop-discontinuity counts, the largest per-hop frequency/amplitude jumps of\n"
+                "partials below 250 Hz, and the bass birth/death counts.\n"
+                "events.csv: the largest 20 jump events per variant and channel.\n"
+                "A hop click is counted when the second difference of the band-passed wet at\n"
+                "an analysis-hop boundary exceeds 6x the local mean curvature of the same band.\n");
+            std::fclose (rd);
+        }
+
+        std::printf ("\nwrote %s/<variant>.wav, <variant>-L.wav, <variant>-R.wav\n"
+                     "wrote %s/metrics.csv, %s/events.csv, %s/README.txt\n",
+                     outDir.c_str(), outDir.c_str(), outDir.c_str(), outDir.c_str());
+        return 0;
+    }
+
 }
 
 int main (int argc, char** argv)
@@ -1216,6 +1616,14 @@ int main (int argc, char** argv)
 #if defined(__SSE__) || defined(_M_X64)
     _mm_setcsr (_mm_getcsr() | 0x8040);   // flush denormals, like the plugin does
 #endif
+
+    if (argc > 1 && std::string (argv[1]) == "--diag-clicks")
+    {
+        const std::string inPath = argc > 2 ? argv[2]
+                                            : std::string (TEST_DATA_DIR) + "/prog-bass-5s.wav";
+        const std::string outDir = argc > 3 ? argv[3] : "/tmp/opencode/diag-clicks";
+        return runDiagClicks (inPath, outDir);
+    }
 
     if (argc > 1)
     {

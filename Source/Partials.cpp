@@ -117,7 +117,16 @@ void SpectralEngine::analyseFrame (Channel& ch, double center, const Params& p, 
     // the STABLE frequency of a near-cut main-scan line, which the short frame cannot resolve;
     // that line keeps the main scan's presence/amplitude/phase and nothing is injected for it.
     const bool nonUnitSpeed = std::fabs (std::fabs (effSpeed) - 1.0) > 1.0e-9;
-    np = appendLowPeak (ch, np, ePart, center, p, ! closePairTestOff, nonUnitSpeed);
+    // Diagnostic variant: skip the dedicated low-band line and the close-pair split on the
+    // non-unit-speed path (the sub-cut tracker and near-cut stabilisation live here too).
+    if (! (diagNoLowBand && nonUnitSpeed))
+        np = appendLowPeak (ch, np, ePart, center, p, ! closePairTestOff, nonUnitSpeed);
+    else
+    {
+        ch.nPairs = 0;
+        ch.nCand = 0;
+        nSharedPairs = 0;
+    }
     // the residual layer's model uses the measured, unshaped and pre-gate
     // amplitudes; copy them before the spectral gate reduces the shaped ones. residual == 0
     // is the default and skips the copy entirely (the layer's exact-no-op path).
@@ -882,6 +891,7 @@ void SpectralEngine::trackPartials (Channel& ch, int np, const Params& p)
 // stereo, which the fix deliberately leaves alone.
 bool SpectralEngine::stereoFixApplies (const Params& p) const noexcept
 {
+    if (diagNoStereoFix) return false;
     if (std::fabs (std::fabs (effSpeed) - 1.0) < 0.01) return false;
 #if defined(__GNUC__)
 #pragma GCC diagnostic push
@@ -1105,7 +1115,9 @@ void SpectralEngine::updateRotors (Channel& ch, int np, const Params& p)
     // input content, as the forward render - which is exactly what the time-reversed output
     // has to be. Measured (section 3c): clicks now focus into their true impulse.
     const bool rev = effSpeed < 0.0;
-    const float lockS = std::clamp (1.0f - static_cast<float> (std::fabs (std::fabs (effSpeed) - 1.0)) / 0.01f, 0.0f, 1.0f);
+    const float lockS = diagForceLock
+        ? 1.0f
+        : std::clamp (1.0f - static_cast<float> (std::fabs (std::fabs (effSpeed) - 1.0)) / 0.01f, 0.0f, 1.0f);
     // lockP fades with the PITCH offset only. Formant is an amplitude-envelope
     // warp (step 4, Shaping.cpp) and leaves every partial frequency at its measured value,
     // so it must not release the hard phase lock (that would fight the reconstruction).
