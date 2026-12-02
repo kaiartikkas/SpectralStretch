@@ -18,8 +18,8 @@ class SpectralStretchAudioProcessor;
 // Modes:
 //   * whole buffer (default): the used input history (up to the engine's 30 s
 //     horizon) maps to the full plot width. While the history is shorter than
-//     the horizon this shows as much as exists and displays a faint ASCII
-//     `WARMING UP` caption in the header (never over the trace).
+//     the horizon this shows as much as exists and draws a large translucent
+//     `WARMING UP` pill over the upper-centre of the plot.
 //   * Follow (`followPlayhead`): one live window centred on the engine analysis
 //     playhead; the playhead stays centred and the waveform scrolls. The window
 //     is at least two display frames of playhead motion, so consecutive frames
@@ -53,13 +53,19 @@ class SpectralStretchAudioProcessor;
 // Follow history copy in one lock and remaps the columns at 60 Hz, so Follow and
 // the full-buffer scroll move every frame. `paint()` never recomputes on an
 // unchanged snapshot; a direct headless paint (no editor tick) refreshes only when
-// the processor's cheap `getUiDataRevision()` changed, so the GUI tests still see
-// the current state.
+// the processor's cheap `getUiDataRevision()` or `getUiResetEpoch()` changed, so
+// the GUI tests still see the current state (including a just-committed FFT change).
 //
 // Non-follow cursor: hovering draws a dim ghost line; a left click seeks
-// to that input position when FREE RUN is on (audible locate, wet fade-in), and
-// otherwise shows a transient footer warning that seeking is only available in
-// FREE RUN.
+// to that input position when FREE RUN is on (audible locate, wet fade-in),
+// and otherwise shows a transient large warning that seeking is only
+// available in FREE RUN.
+//
+// Warming: used < capacity, or the short post-reset hold the processor
+// publishes after a history-preserving FFT/hop change. A cleared history
+// (prepare) stays warming until the 30 s horizon is full; the FFT/hop hold
+// is one second of input time so the change is visible without discarding
+// the trace.
 class UiWaveform : public juce::Component
 {
 public:
@@ -100,8 +106,15 @@ public:
     int64_t getUsedSamples() const noexcept     { return usedSamples; }
     int64_t getCapacitySamples() const noexcept { return capacitySamples; }
     juce::Rectangle<int> getPlotBounds() const noexcept { return plotBounds; }
-    juce::Rectangle<int> getWarmingLabelBounds() const noexcept { return warmingLabelBounds; }
-    float getWarmingLabelAlpha() const noexcept { return warmingAlpha; }
+    // The large warning pills (empty when not shown). Both live inside the
+    // plot; warming is upper-centre, the seek warning lower-centre.
+    juce::Rectangle<int> getWarmingPillBounds() const noexcept { return warmingPillBounds; }
+    juce::Rectangle<int> getSeekPillBounds() const noexcept { return seekPillBounds; }
+    // The warning text size (px), ~2x the old small caption.
+    float getWarningFontHeight() const noexcept { return kWarningFontHeight; }
+    // Display metric for the warning font, so the full seek text can be gated
+    // against the pill width at the minimum editor size.
+    int measureWarningTextWidth (const juce::String& text) const;
 
     // Playhead position inside the 30 s buffer + readout.
     double getPlayheadSeconds() const noexcept  { return playheadSeconds; }
@@ -143,6 +156,12 @@ private:
     void updateModeText();
     void drawEnvelopes (juce::Graphics&) const;
     void drawTextRows (juce::Graphics&);
+    // Large warning pills: the translucent dark backing is painted BEFORE the
+    // envelopes (so the trace is never hidden), the 19 px text AFTER them.
+    // Warming is upper-centre, the seek warning lower-centre.
+    juce::Rectangle<int> warningPillRect (const juce::String&, bool upper) const;
+    void drawWarningBackgrounds (juce::Graphics&);
+    void drawWarningText (juce::Graphics&, const juce::String&, const juce::Rectangle<int>&) const;
     void updateLegend();
 
     // An envelope in amplitude units (-1..1); `has` false when empty.
@@ -175,6 +194,9 @@ private:
     bool followPlayhead = false;
     bool showWet = false;
     bool warming = false;
+    // Latest snapshot reset metadata (see WaveSnapshot::resetEpoch).
+    uint64_t lastResetEpoch = 0;
+    int64_t warmUntilWrite = 0;
 
     int followSamples = 480;
     int playheadX = 0;
@@ -194,8 +216,13 @@ private:
     long long dataSamples = 0;
 
     juce::Rectangle<int> plotBounds;
-    juce::Rectangle<int> warmingLabelBounds;
-    float warmingAlpha = 0.35f;
+    juce::Rectangle<int> warmingPillBounds;
+    juce::Rectangle<int> seekPillBounds;
+    // 19 px = 2x the old 9.5 px caption/footer warning; the pill adds a few px
+    // of dark translucent backing so the text reads over a bright trace.
+    static constexpr float kWarningFontHeight = 19.0f;
+    static constexpr float kWarningPillPadX = 10.0f;
+    static constexpr float kWarningPillPadY = 3.0f;
 
     // Non-follow cursor / seek / warning state, and the current column
     // mapping used to turn a click x into an absolute input sample.

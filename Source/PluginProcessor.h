@@ -126,6 +126,15 @@ public:
         return uiDataRevision.load (std::memory_order_acquire);
     }
 
+    // Monotonic UI-only reset counter: one bump on prepareToPlay (the history is
+    // cleared) and one on each committed FFT/hop change (the history is kept).
+    // The waveform compares it on the display tick so a reset's WARMING UP state
+    // reaches the screen on the next frame, not on the next 20 Hz data sample.
+    uint64_t getUiResetEpoch() const noexcept
+    {
+        return uiResetEpoch.load (std::memory_order_acquire);
+    }
+
     // Test-only seam: adds a deliberate sample offset to the wet
     // ring tag, so gui_tests can prove the A/B alignment gate fails when B is
     // mis-tagged (default 0; UI display data only, never the audio path).
@@ -185,6 +194,14 @@ private:
     ss::UiWaveHistory uiHistory;
     std::atomic<int64_t> wetTagOffset { 0 };   // test seam, default 0
     std::atomic<uint64_t> uiDataRevision { 0 }; // one relaxed bump per block
+
+    // UI-only reset/warm signal (see WaveSnapshot::resetEpoch). prepareToPlay
+    // clears the history and does not need a hold; a committed FFT/hop change
+    // keeps it, so it sets warmUntilWrite to one second of input time past the
+    // write head at the commit. The audio path never reads these.
+    std::atomic<uint64_t> uiResetEpoch { 0 };
+    std::atomic<int64_t> uiWarmUntilWrite { 0 };
+    static constexpr double kWarmHoldSeconds = 1.0;
 
     // Reader side of the engine's hop-rate partial tap. Guarded by
     // engineLock; only the message thread touches these fields.

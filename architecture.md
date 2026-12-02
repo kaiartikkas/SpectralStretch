@@ -472,7 +472,10 @@ engine code.
   its expensive work (`sampleData()`: one snapshot copy and envelope rebuild). The
   spectrograph runs on every tick, draining the engine's hop-rate partial tap and advancing
   its content-time columns. The processor exposes a cheap `getUiDataRevision()` atomic so a
-  headless paint can tell whether its snapshot is stale.
+  headless paint can tell whether its snapshot is stale, plus a monotonic
+  `getUiResetEpoch()` that the waveform checks every display frame: a prepare or a committed
+  FFT/hop change therefore updates the WARMING UP state on the next frame instead of
+  waiting for the 20 Hz sample.
 - **Waveform.** `UiWaveform` draws the whole used input history (up to 30 s) mapped to the
   width; there is no zoom. It is **mono** (the processor pushes the mono mix). The trace is an
   antialiased filled envelope sampled at every column boundary. Dry A is magenta, wet B is
@@ -481,9 +484,20 @@ engine code.
   `t <pos> s / <capacity> s` relative to the buffer. Follow is one adaptive live window
   (10–150 ms, at least two display frames of playhead motion) centred on the playhead; its A
   trace is read from the engine's real history around the playhead, and B from the live wet
-  ring. The playhead is always white. Before the history is full, a faint `WARMING UP` caption
-  is shown. In the non-follow view, hovering draws a ghost playhead; a click seeks audibly
-  when FREE RUN is on and otherwise shows a warning.
+  ring. The playhead is always white.
+- **Waveform warnings.** Two large 19 px warnings (2x the old small caption) sit on a
+  translucent dark pill over the plot, warm-white text on black, with the trace still visible
+  beneath the backing: `WARMING UP` upper-centre and the transient seek warning
+  (`Seeking is only available in FREE RUN`) lower-centre, so neither collides with the footer
+  time text. The backing is painted below the envelopes and the text above them; on a plot
+  too short for both pills the transient seek warning wins. Warming is true while the used
+  history is shorter than the 30 s horizon, or during a short post-reset hold. The processor
+  publishes a UI-only `resetEpoch` and `warmUntilWrite`: `prepareToPlay` clears the history
+  (so the normal 30 s filling keeps the warning up), while a committed FFT/hop change keeps
+  the history and sets `warmUntilWrite` to one second of input past the write head, so the
+  change shows a brief toast and then clears with the trace intact. In the non-follow view,
+  hovering draws a ghost playhead; a click seeks audibly when FREE RUN is on and otherwise
+  shows the seek warning.
 - **Waveform history.** `UiHistory` keeps a decimated min/max envelope (4096 buckets over the
   horizon) plus a 4096-sample high-resolution recent ring. Input A and wet B are pushed from
   `processBlock` without changing the audio output. The follow copy comes from a const read of

@@ -472,8 +472,11 @@ void SpectralStretchAudioProcessor::prepareToPlay (double sampleRate, int)
     startTimer (50);   // message-thread watch for mid-playback FFT-size changes
 
     // fresh UI waveform history for this sample rate; no audio
-    // path effect (UI-only, lock-free atomics).
+    // path effect (UI-only, lock-free atomics). The cleared history is the
+    // warming signal by itself, so no extra hold is needed here.
     uiHistory.prepare (sampleRate, kEngineMaxZoneSeconds);
+    uiWarmUntilWrite.store (0, std::memory_order_release);
+    uiResetEpoch.fetch_add (1, std::memory_order_release);
     uiDataRevision.fetch_add (1, std::memory_order_release);   // invalidate the UI caches
 
     const bool isEnabled = enabledParam->load() > 0.5f;
@@ -571,13 +574,24 @@ void SpectralStretchAudioProcessor::timerCallback()
     const int seed = static_cast<int> (seedParam->load() + 0.5f);
     engine.buildFftChange (fftSize, bankSize, residual, seed,
                            hopDivisorForIndex (hopIndex));   // message thread, no audio lock
+    int64_t writeHead = 0;
     {
         juce::ScopedLock lock (engineLock);
         engine.commitFftChange();                  // brief critical section: the only pause
+        writeHead = engine.getWriteCount();        // still under the lock: the commit keeps it
     }
     appliedFftIndex = index;
     appliedHopIndex = hopIndex;
     setLatencySamples (engine.getLatencySamples());
+
+    // The re-prepare keeps the input history, so the waveform cannot detect it
+    // from used < capacity. Publish a one-second input-time warm hold past the
+    // current write head; the waveform shows its WARMING UP toast while the
+    // engine writes into that window, then clears. UI-only metadata.
+    const int64_t holdSamples = (int64_t) std::llround (preparedSampleRate * kWarmHoldSeconds);
+    uiWarmUntilWrite.store (writeHead + holdSamples, std::memory_order_release);
+    uiResetEpoch.fetch_add (1, std::memory_order_release);
+    uiDataRevision.fetch_add (1, std::memory_order_release);
 }
 
 bool SpectralStretchAudioProcessor::isBusesLayoutSupported (const BusesLayout& layouts) const
@@ -927,6 +941,9 @@ ss::WaveSnapshot SpectralStretchAudioProcessor::getWaveformSnapshot() const
     // extendWithPlayhead, both const pure reads.
     ss::WaveSnapshot snap;
     uiHistory.getSnapshot (snap);
+    // UI-only reset/warm metadata (message-thread atomics; no audio state).
+    snap.resetEpoch = uiResetEpoch.load (std::memory_order_acquire);
+    snap.warmUntilWrite = uiWarmUntilWrite.load (std::memory_order_acquire);
 
     juce::ScopedLock lock (engineLock);
     ss::SpectrumView meta;   // metadata only: no partial/noise copy needed

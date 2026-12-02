@@ -131,6 +131,15 @@ struct WaveSnapshot
     // with SpectralEngine::copyHistoryAt (pure read) at 20 Hz.
     int64_t followStart = 0;
     std::vector<float> followMono;
+
+    // UI-only warm signal. `resetEpoch` advances on a prepare (the history is
+    // cleared) and on a history-preserving FFT/hop re-prepare. A cleared
+    // history is already detected by used < capacity; `warmUntilWrite` adds a
+    // short input-time hold after a history-preserving reset so the waveform
+    // can show a brief WARMING UP toast even though the trace is kept. Both
+    // are display metadata only and never reach the audio path.
+    uint64_t resetEpoch = 0;
+    int64_t warmUntilWrite = 0;
 };
 
 class UiWaveHistory

@@ -5,6 +5,31 @@
 #include <algorithm>
 #include <cmath>
 
+namespace
+{
+    // Display-only text metric. The deprecated Font::getStringWidth (JUCE 8
+    // points at the text layout classes) is deliberately kept for the pill
+    // sizing: it is the same simple metric the card layout uses, and the size
+    // is only a display bound. The deprecation warning is scoped like the
+    // existing layout helper's.
+    int warningTextWidth (const juce::Font& font, const juce::String& text)
+    {
+#if defined (__GNUC__)
+   #pragma GCC diagnostic push
+   #pragma GCC diagnostic ignored "-Wdeprecated-declarations"
+#elif defined (_MSC_VER)
+   #pragma warning (push)
+   #pragma warning (disable: 4996)
+#endif
+        return juce::roundToInt (font.getStringWidth (text));
+#if defined (__GNUC__)
+   #pragma GCC diagnostic pop
+#elif defined (_MSC_VER)
+   #pragma warning (pop)
+#endif
+    }
+}
+
 
 //==============================================================================
 juce::Colour UiWaveform::inputColour() { return UiTheme::accent; }
@@ -31,6 +56,11 @@ juce::Colour UiWaveform::getPlayheadColour() const noexcept
     // Always white: the old coverage-weighted black-on-bright
     // contrast decision was removed (the trace has no white fill).
     return juce::Colours::white;
+}
+
+int UiWaveform::measureWarningTextWidth (const juce::String& text) const
+{
+    return warningTextWidth (juce::Font { juce::FontOptions (kWarningFontHeight) }, text);
 }
 
 UiWaveform::UiWaveform (SpectralStretchAudioProcessor& p)
@@ -124,6 +154,15 @@ void UiWaveform::sampleData()
 
 void UiWaveform::onDisplayTick()
 {
+    // A prepare or a committed FFT/hop change bumps the processor's reset epoch.
+    // Refresh on the very next display frame so the large WARMING UP pill
+    // appears immediately instead of waiting for the 20 Hz data sample.
+    if (proc.getUiResetEpoch() != lastResetEpoch)
+    {
+        refresh();
+        return;
+    }
+
     // 60 Hz live Follow window: one processor lock reads readPos AND copies
     // the mono history centred on that same readPos, so A is present every frame and
     // the trace matches the playhead. The span follows the live playhead motion.
@@ -239,8 +278,13 @@ void UiWaveform::refresh()
                     : 0;
     usedSamples = capacitySamples > 0 ? juce::jmin (written, capacitySamples) : written;
 
-    // The engine horizon is the 30 s capacity: short history => warming.
-    warming = capacitySamples > 0 && usedSamples < capacitySamples;
+    // The engine horizon is the 30 s capacity: short history => warming. A
+    // history-preserving reset (FFT/hop change) also holds a short post-reset
+    // window, so the change is visible even though the trace is kept.
+    warmUntilWrite = snap.warmUntilWrite;
+    warming = (capacitySamples > 0 && usedSamples < capacitySamples)
+           || (warmUntilWrite > 0 && written < warmUntilWrite);
+    lastResetEpoch = snap.resetEpoch;
 
     // Playhead position INSIDE the buffer relative to the
     // capacity, clamped to [0, capacity] — not a growing absolute time.
@@ -297,7 +341,8 @@ void UiWaveform::refreshIfNeededForPaint()
     const bool headless = getPeer() == nullptr;
     if (headless)
     {
-        if (proc.getUiDataRevision() != lastDataRevision)
+        if (proc.getUiDataRevision() != lastDataRevision
+            || proc.getUiResetEpoch() != lastResetEpoch)
             refresh();
         else if (geometryChanged || neverComputed)
         {
@@ -340,7 +385,11 @@ void UiWaveform::paint (juce::Graphics& g)
 
     const auto plot = plotBounds;
     if (plot.getWidth() <= 1 || plot.getHeight() <= 1)
+    {
+        warmingPillBounds = {};
+        seekPillBounds = {};
         return;
+    }
 
     // Zero line + light horizontal grid.
     g.setColour (UiTheme::line);
@@ -352,6 +401,7 @@ void UiWaveform::paint (juce::Graphics& g)
         g.drawHorizontalLine ((int) y, (float) plot.getX(), (float) plot.getRight());
     }
 
+    drawWarningBackgrounds (g);
     drawEnvelopes (g);
 
     // Hover ghost: a dim vertical line under the white playhead, non-follow only.
@@ -371,43 +421,82 @@ void UiWaveform::paint (juce::Graphics& g)
 
 void UiWaveform::drawTextRows (juce::Graphics& g)
 {
-    auto header = getLocalBounds().reduced (6, 3).removeFromTop (18);
-    g.setFont (juce::Font (juce::FontOptions (9.5f)));
-
-    const int lx = legendMix.isVisible() ? legendMix.getRight()
-                 : legendB.isVisible()  ? legendB.getRight()
-                                        : legendA.getRight();
-
-    if (warming)
-    {
-        const int wx = lx + 8;
-        const int ww = juce::jmax (0, followButton.getX() - 4 - wx);
-        warmingLabelBounds = juce::Rectangle<int> (wx, header.getY(), ww, header.getHeight());
-        if (ww > 20)
-        {
-            g.setColour (UiTheme::muted.withAlpha (warmingAlpha));
-            g.drawText ("WARMING UP", warmingLabelBounds,
-                        juce::Justification::centredLeft, false);
-        }
-    }
-    else
-    {
-        warmingLabelBounds = {};
-    }
+    drawWarningText (g, "WARMING UP", warmingPillBounds);
+    if (! seekPillBounds.isEmpty())
+        drawWarningText (g, seekWarning, seekPillBounds);
 
     auto footer = getLocalBounds().reduced (6, 3).removeFromBottom (14);
-    if (isSeekWarningVisible())
-    {
-        g.setColour (UiTheme::accent);
-        g.drawText (seekWarning, footer, juce::Justification::centredLeft, true);
-    }
-    else
-    {
-        g.setColour (UiTheme::muted);
-        g.drawText (modeText, footer, juce::Justification::centredLeft, false);
-    }
+    g.setFont (juce::Font (juce::FontOptions (9.5f)));
     g.setColour (UiTheme::muted);
+    g.drawText (modeText, footer, juce::Justification::centredLeft, false);
     g.drawText (timeText, footer, juce::Justification::centredRight, false);
+}
+
+juce::Rectangle<int> UiWaveform::warningPillRect (const juce::String& text, bool upper) const
+{
+    if (text.isEmpty() || plotBounds.getWidth() < 24 || plotBounds.getHeight() < 8)
+        return {};
+
+    const juce::Font font { juce::FontOptions (kWarningFontHeight) };
+    const int padX = juce::roundToInt (kWarningPillPadX);
+    const int padY = juce::roundToInt (kWarningPillPadY);
+    const int textW = warningTextWidth (font, text);
+    const int pillW = juce::jmin (juce::jmax (1, plotBounds.getWidth() - 4), textW + 2 * padX);
+    const int pillH = juce::jmin (juce::jmax (1, plotBounds.getHeight() - 2),
+                                  juce::roundToInt (kWarningFontHeight) + 2 * padY);
+    const int x = plotBounds.getCentreX() - pillW / 2;
+    const int y = upper ? plotBounds.getY() + 1
+                        : plotBounds.getBottom() - 1 - pillH;
+    return { x, y, pillW, pillH };
+}
+
+void UiWaveform::drawWarningBackgrounds (juce::Graphics& g)
+{
+    warmingPillBounds = {};
+    seekPillBounds = {};
+
+    // Large warnings live over the plot: warming upper-centre, the transient
+    // seek warning lower-centre. The backing is drawn below the envelopes so
+    // the trace is never hidden; the text goes on top. On a plot too short for
+    // two pills the transient seek warning wins and warming waits (its state
+    // is still true).
+    const bool seekVisible = isSeekWarningVisible();
+    const int pillH = juce::jmin (juce::jmax (0, plotBounds.getHeight() - 2),
+                                  juce::roundToInt (kWarningFontHeight
+                                                    + 2.0f * kWarningPillPadY));
+    const bool bothFit = pillH > 0 && plotBounds.getHeight() >= 2 * pillH + 2;
+    if (warming && (! seekVisible || bothFit))
+    {
+        warmingPillBounds = warningPillRect ("WARMING UP", true);
+        if (! warmingPillBounds.isEmpty())
+        {
+            g.setColour (juce::Colours::black.withAlpha (0.62f));
+            g.fillRoundedRectangle (warmingPillBounds.toFloat(), 5.0f);
+        }
+    }
+    if (seekVisible)
+    {
+        seekPillBounds = warningPillRect (seekWarning, false);
+        if (! seekPillBounds.isEmpty())
+        {
+            g.setColour (juce::Colours::black.withAlpha (0.62f));
+            g.fillRoundedRectangle (seekPillBounds.toFloat(), 5.0f);
+        }
+    }
+}
+
+void UiWaveform::drawWarningText (juce::Graphics& g, const juce::String& text,
+                                  const juce::Rectangle<int>& pill) const
+{
+    if (text.isEmpty() || pill.isEmpty())
+        return;
+
+    const int padX = juce::roundToInt (kWarningPillPadX);
+    g.setColour (juce::Colours::white.withAlpha (0.20f));
+    g.drawRoundedRectangle (pill.toFloat().reduced (0.5f), 5.0f, 1.0f);
+    g.setColour (juce::Colours::white.withAlpha (0.95f));
+    g.setFont (juce::Font { juce::FontOptions (kWarningFontHeight) });
+    g.drawText (text, pill.reduced (padX, 0), juce::Justification::centred, false);
 }
 
 //==============================================================================

@@ -37,8 +37,9 @@
    12. ASCII-only visible Label/Button/Combo text
    13. snapshots at 800x450 / 1120x640 / 1600x900 (non-blank; advisory PNGs)
        plus a 1120x640 A+B overlay snapshot (its three colours are gated)
-   14. display gates: FFT-change A/B/envelope survival,
-       the far-clamp wet dropout, sub-column envelope continuity + painted
+   14. display gates: FFT-change A/B/envelope survival, the reset WARMING UP
+       pill (prepare and committed FFT/hop changes), the far-clamp wet dropout,
+       sub-column envelope continuity + painted
        edge match, the live adaptive Follow window, the clamped buffer readout
        vs the drawn playhead, the contrast playhead, lag-0 A/B alignment (and
        a deliberate +250 ms mis-tag), the four opaque colours, trail history
@@ -1869,13 +1870,28 @@ int main (int argc, char* argv[])
                + juce::String ((double) wave->getUsedSamples(), 0) + " samples)");
 
     const auto wavePlot = wave->getPlotBounds();
-    const auto warmLabel = wave->getWarmingLabelBounds();
-    check (warmLabel.getWidth() > 0 && warmLabel.getHeight() > 0
-               && wave->getWarmingLabelAlpha() <= 0.5f
-               && ! warmLabel.intersects (wavePlot),
-           "waveform: faint WARMING UP label (alpha "
-               + juce::String (wave->getWarmingLabelAlpha(), 2)
-               + ") is inside the header and does not cover the trace");
+    const auto warmPill = wave->getWarmingPillBounds();
+    check (warmPill.getWidth() > 0 && warmPill.getHeight() > 0
+               && wave->getWarningFontHeight() >= 18.5f
+               && wave->getWarningFontHeight() <= 20.0f
+               && wavePlot.contains (warmPill),
+           "waveform: large WARMING UP pill ("
+               + juce::String (wave->getWarningFontHeight(), 1) + " px text, "
+               + juce::String (warmPill.getWidth()) + "x"
+               + juce::String (warmPill.getHeight()) + " at "
+               + juce::String (warmPill.getX()) + "," + juce::String (warmPill.getY())
+               + ") sits inside the plot");
+    int pillTextPixels = 0;
+    for (int y = warmPill.getY(); y < warmPill.getBottom(); ++y)
+        for (int x = warmPill.getX(); x < warmPill.getRight(); ++x)
+        {
+            const auto c = waveImg.getPixelAt (x, y);
+            if (c.getRed() > 180 && c.getGreen() > 180 && c.getBlue() > 180)
+                ++pillTextPixels;
+        }
+    check (pillTextPixels > 20,
+           "waveform: the WARMING UP pill paints light text over the trace ("
+               + juce::String (pillTextPixels) + " px)");
 
     // A non-silent input envelope should reach across the mapped used history.
     int aColumns = 0;
@@ -2217,6 +2233,89 @@ int main (int argc, char* argv[])
                + " (one latency = " + juce::String (allowed - 4) + " columns)";
         return newest >= w - 1 - allowed;
     };
+
+    //----------------------------------------------------------------------
+    // Waveform reset warning: a committed FFT/hop change keeps the input
+    // history, so it must publish a short WARMING UP hold. Auto -> 8192, then
+    // 2048 -> 32768, each seen on the very next paint, clearing after ~1 s of
+    // input time.
+    restoreDefaults();
+    setWet (false);
+    setFollow (false);
+    proc.prepareToPlay (kTestSampleRate, kTestBlock);
+    processSine (220.0, 31.0, 0.30, 0);                // > 30 s: history full
+    paintToImage (*wave);
+    check (! wave->isWarmingUp(),
+           "waveform: no WARMING UP once the 30 s history is full");
+
+    auto checkFftWarm = [&] (int choiceIndex, const juce::String& label)
+    {
+        const uint64_t epochBefore = proc.getUiResetEpoch();
+        const int fftBefore = proc.getAppliedFFTSize();
+        changeFft (choiceIndex);
+        const uint64_t epochAfter = proc.getUiResetEpoch();
+        // The 60 Hz display tick must pick up the reset without waiting for
+        // the 20 Hz data sample.
+        wave->onDisplayTick();
+        check (wave->isWarmingUp(),
+               "waveform: " + label + " is warming on the next display tick");
+        // No audio processed after the commit: the next paint must already show
+        // the large pill (the reset epoch forces a headless refresh).
+        auto img = paintToImage (*wave);
+        const auto pill = wave->getWarmingPillBounds();
+        const auto plot = wave->getPlotBounds();
+        int light = 0;
+        for (int y = pill.getY(); y < pill.getBottom(); ++y)
+            for (int x = pill.getX(); x < pill.getRight(); ++x)
+            {
+                const auto c = img.getPixelAt (x, y);
+                if (c.getRed() > 180 && c.getGreen() > 180 && c.getBlue() > 180)
+                    ++light;
+            }
+        check (wave->isWarmingUp() && epochAfter == epochBefore + 1,
+               "waveform: " + label + " (fft " + juce::String (fftBefore) + " -> "
+                   + juce::String (proc.getAppliedFFTSize())
+                   + ") is warming on the next paint, reset epoch "
+                   + juce::String ((juce::int64) epochBefore) + " -> "
+                   + juce::String ((juce::int64) epochAfter));
+        check (pill.getWidth() > 0 && pill.getHeight() > 0 && plot.contains (pill),
+               "waveform: " + label + " paints the large pill inside the plot ("
+                   + juce::String (pill.getWidth()) + "x"
+                   + juce::String (pill.getHeight()) + ")");
+        check (light > 20,
+               "waveform: " + label + " pill text is readable ("
+                   + juce::String (light) + " light px)");
+        std::printf ("info : %s warming after commit; epoch %lld, fft %d, pill %dx%d\n",
+                     label.toRawUTF8(), (long long) epochAfter,
+                     proc.getAppliedFFTSize(), pill.getWidth(), pill.getHeight());
+    };
+
+    checkFftWarm (3, "Auto -> 8192");
+    // Measure the hold: process in 0.1 s steps until the pill clears.
+    double holdSeconds = 0.0;
+    while (wave->isWarmingUp() && holdSeconds < 2.0)
+    {
+        processSine (220.0, 0.1, 0.30, 0);
+        holdSeconds += 0.1;
+        paintToImage (*wave);
+    }
+    check (! wave->isWarmingUp() && holdSeconds >= 0.8 && holdSeconds <= 1.2,
+           "waveform: the FFT-change WARMING UP hold clears after ~1 s of input ("
+               + juce::String (holdSeconds, 1) + " s)");
+    std::printf ("info : FFT-change warm hold cleared after %.1f s of input\n", holdSeconds);
+
+    // 2048 next (a second committed change), immediately followed by 32768:
+    // both must publish a fresh hold, and the last one must clear when its
+    // 1 s of input has been processed.
+    changeFft (1);
+    paintToImage (*wave);
+    check (wave->isWarmingUp(),
+           "waveform: 8192 -> 2048 also restarts the WARMING UP hold");
+    checkFftWarm (6, "2048 -> 32768");
+    processSine (220.0, 1.2, 0.30, 0);
+    paintToImage (*wave);
+    check (! wave->isWarmingUp(),
+           "waveform: the 2048 -> 32768 hold clears after its 1 s of input");
 
     //----------------------------------------------------------------------
     // Item 4: playhead readout = position inside the buffer, clamped.
@@ -5455,6 +5554,16 @@ int main (int argc, char* argv[])
         {
             const auto plot = wave->getPlotBounds();
             const auto img = paintToImage (*wave);
+            // The large WARMING UP / seek warning pill is a deliberate overlay
+            // above the trace; the trace-quality gate measures the rest of the
+            // plot, which must still be a >= 2 px band.
+            const auto warmPill = wave->getWarmingPillBounds();
+            const auto seekPill = wave->getSeekPillBounds();
+            auto underWarning = [&] (int cx)
+            {
+                return (! warmPill.isEmpty() && cx >= warmPill.getX() && cx < warmPill.getRight())
+                    || (! seekPill.isEmpty() && cx >= seekPill.getX() && cx < seekPill.getRight());
+            };
             const auto isTrace = [] (juce::Colour p)
             {
                 return maxChannelDifference (p, UiWaveform::inputColour()) <= 40
@@ -5464,6 +5573,8 @@ int main (int argc, char* argv[])
             painted = 0; minThickness = 1 << 30; columns = 0; minColumn = -1;
             for (int x = 0; x < plot.getWidth(); ++x)
             {
+                if (underWarning (plot.getX() + x))
+                    continue;
                 int n = 0;
                 for (int y = plot.getY(); y < plot.getBottom(); ++y)
                 {
@@ -5827,6 +5938,64 @@ int main (int argc, char* argv[])
         check (wave->getHoverX() == -1,
                "Follow mode does not show the non-follow ghost cursor");
         setFollow (false);
+        setValue ("freeRunning", 0.0f);
+        restoreDefaults();
+    }
+
+    //----------------------------------------------------------------------
+    // The large seek warning fits its full text at the minimum and default
+    // sizes. Measured against the warning font, not a hard-coded guess.
+    {
+        restoreDefaults();
+        setFollow (false);
+        setValue ("freeRunning", 0.0f);
+        proc.prepareToPlay (kTestSampleRate, kTestBlock);
+        processSine (440.0, 0.5, 0.35, 0);
+
+        const juce::String seekText = "Seeking is only available in FREE RUN";
+        const int textW = wave->measureWarningTextWidth (seekText);
+        for (const auto size : { std::pair<int, int> { 800, 450 },
+                                 std::pair<int, int> { 1120, 640 } })
+        {
+            editor->setSize (size.first, size.second);
+            wave->sampleData();
+            paintToImage (*wave);
+            const auto plot = wave->getPlotBounds();
+            wave->clickAt (plot.getCentreX());
+            auto img = paintToImage (*wave);
+            const auto pill = wave->getSeekPillBounds();
+
+            int light = 0;
+            for (int y = pill.getY(); y < pill.getBottom(); ++y)
+                for (int x = pill.getX(); x < pill.getRight(); ++x)
+                {
+                    const auto c = img.getPixelAt (x, y);
+                    if (c.getRed() > 180 && c.getGreen() > 180 && c.getBlue() > 180)
+                        ++light;
+                }
+
+            check (! pill.isEmpty() && plot.contains (pill)
+                       && pill.getWidth() >= textW
+                       && pill.getBottom() <= plot.getBottom()
+                       && wave->getWarningFontHeight() >= 18.5f,
+                   "waveform: seek warning at " + juce::String (size.first) + "x"
+                       + juce::String (size.second) + " fits its full text ("
+                       + juce::String (textW) + " px text in "
+                       + juce::String (pill.getWidth()) + " px pill, plot "
+                       + juce::String (plot.getWidth()) + " px wide)");
+            const auto warmPill = wave->getWarmingPillBounds();
+            check (warmPill.isEmpty() || ! warmPill.intersects (pill),
+                   "waveform: the WARMING UP and seek pills never overlap at "
+                       + juce::String (size.first) + "x" + juce::String (size.second)
+                       + (warmPill.isEmpty() ? " (warming held back)" : ""));
+            check (light > 20,
+                   "waveform: seek warning text is visible at " + juce::String (size.first)
+                       + "x" + juce::String (size.second) + " ("
+                       + juce::String (light) + " light px)");
+            std::printf ("info : seek pill %dx%d at %dx%d (text %d px, plot %d px)\n",
+                         pill.getWidth(), pill.getHeight(), size.first, size.second,
+                         textW, plot.getWidth());
+        }
         setValue ("freeRunning", 0.0f);
         restoreDefaults();
     }
