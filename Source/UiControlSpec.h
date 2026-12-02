@@ -22,7 +22,7 @@ namespace UiControlSpec
         // Group-relative display names: the visible group
         // header already carries the context, so the control does not repeat
         // it (BLUR shows Amount/Width/Tension, not Blur Amount/...). Tooltips
-        // keep the full names. MOTION/OUTPUT read naturally as-is.
+        // keep the full names. MOTION/ENGINE read naturally as-is.
         if (id == "speed")               return "Speed";
         if (id == "pitch")               return "Pitch";
         if (id == "formantSemis")        return "Formant";
@@ -69,14 +69,17 @@ namespace UiControlSpec
     {
         // Three tiers only: four heroes, then the large effects (the
         // former medium main controls now live here too), then the white
-        // small/niche tier.
+        // small/niche tier. The three frame dials (Sweep, Grid, Hold) sit in
+        // the large tier because they define the effect; Pitch is a fine trim
+        // and sits in the small tier.
         if (id == "speed" || id == "refractor" || id == "cutoff" || id == "blurAmount")
             return Tier::hero;
 
-        if (id == "pitch" || id == "formantSemis" || id == "residual" || id == "release"
+        if (id == "formantSemis" || id == "residual" || id == "release"
             || id == "phaseDecorrelation" || id == "spectralTilt" || id == "balance"
             || id == "sineLimiterThreshold" || id == "mix" || id == "gain"
-            || id == "cloneAmount")
+            || id == "cloneAmount" || id == "combSweep" || id == "pitchQuant"
+            || id == "timeQuant")
             return Tier::large;
 
         return Tier::small;

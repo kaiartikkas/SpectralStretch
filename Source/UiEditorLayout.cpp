@@ -66,7 +66,7 @@ namespace
 #endif
     }
 
-    // The nine visible functional groups, in column order:
+    // The eight visible functional groups, in column order:
     // columns 0..3 are packed left -> right. Each inner vector is one control
     // column inside the card; each cell in it is stacked vertically.
     struct GroupDef
@@ -76,20 +76,16 @@ namespace
         std::vector<std::vector<const char*>> columns;
     };
 
-    // The four logical card columns keep their
-    // current grouping and relative order. Their physical width now follows the
-    // available dial-zone width; the cards stay content-sized and are stacked
-    // vertically inside each column.
-    const std::array<GroupDef, 9> kGroupDefs {{
-        // Speed and Pitch keep a column each; the Pitch Grid dial 
-        // and Hold share the third column. This keeps the card 142 px tall (the combo
-        // layout was shorter, but the dial is a real 48 px knob): the card is wider, and R26
-        // gives the spectrograph 104 px at the absolute 800x450 minimum instead of 120.
+    // Four logical card columns. The merged ENGINE card (engine settings plus
+    // the output stage) is taller than either of its old cards, so it shares a
+    // column with BLUR instead of stacking MOTION, ENGINE and COMB in one. The
+    // cards stay content-sized and are stacked vertically inside each column.
+    const std::array<GroupDef, 8> kGroupDefs {{
+        // Speed and Pitch share a column so the two 62 px frame dials (Grid,
+        // Hold) can stack beside them without making the card too tall for the
+        // 800x450 dial zone.
         { "group_motion", "MOTION",
-          { { "speed" }, { "pitch" }, { "pitchQuant", "timeQuant" } } },
-        // Hop joins the Bank/FFT combo column.
-        { "group_engine", "ENGINE",
-          { { "bankSize", "fftSize", "hopSize" }, { "interpolationMode", "seed" } } },
+          { { "speed", "pitch" }, { "pitchQuant", "timeQuant" } } },
         { "group_comb", "COMB",
           { { "combSweep" }, { "combNotches" }, { "combRate" } } },
 
@@ -98,10 +94,14 @@ namespace
         { "group_clone", "CLONE",
           { { "cloneAmount" }, { "cloneShift" }, { "cloneSpread" } } },
 
+        // The output stage (enabled / mix / gain / free run) is part of the
+        // ENGINE card: one card holds the whole engine and its output.
         { "group_blur", "BLUR",
-          { { "blurAmount", "blurWidth" }, { "blurTension" } } },
-        { "group_output", "OUTPUT",
-          { { "enabled", "mix" }, { "gain", "freeRunning" } } },
+          { { "blurAmount" }, { "blurWidth", "blurTension" } } },
+        { "group_engine", "ENGINE",
+          { { "bankSize", "fftSize", "hopSize", "interpolationMode" },
+            { "seed", "enabled", "freeRunning" },
+            { "mix", "gain" } } },
 
         { "group_spectral", "SPECTRAL",
           { { "cutoff", "balance" }, { "spectralTilt", "sineLimiterThreshold" } } },
@@ -109,9 +109,9 @@ namespace
           { { "residual" }, { "phaseDecorrelation" } } },
     }};
 
-    // Column 0: motion/engine/comb, column 1: tonal/clone, column 2:
-    // blur/output, column 3: spectral/texture.
-    constexpr int kColumnStart[] = { 0, 3, 5, 7, 9 };
+    // Column 0: motion/comb, column 1: tonal/clone, column 2: blur/engine,
+    // column 3: spectral/texture.
+    constexpr int kColumnStart[] = { 0, 2, 4, 6, 8 };
 
     bool isHeroGroup (const juce::String& id)
     {
@@ -170,12 +170,6 @@ void SpectralStretchEditor::buildLayout()
                 cells.push_back (buildControl (id, *card));
             group.columns.push_back (std::move (cells));
         }
-        // Keep the ordered cell list so resized can reflow MOTION between its
-        // 2-column (normal) and 3-column (800x450 minimum) arrangements without rebuilding
-        // any component or attachment.
-        for (const auto& column : group.columns)
-            for (const auto& cell : column)
-                group.flatCells.push_back (cell);
         groups.push_back (std::move (group));
     }
 }
@@ -405,50 +399,10 @@ void SpectralStretchEditor::prepareCellMetrics()
         }
 }
 
-// MOTION carries four cells (Speed, Pitch, Grid, Hold). The normal 2-column
-// packing (Speed/Grid | Pitch/Hold: 158 x 190 px) fits everywhere except the 800x450
-// minimum, where the tallest card column would exceed the zone by 27 px. There the same
-// cells reflow into 3 columns (Speed | Pitch | Grid+Hold: 206 x 142 px), trading 48 px of
-// card width (the spectrograph minimum, R26) for the height. No component is rebuilt: only
-// the Group's column assignment changes, so every attachment and test pointer stays valid.
-void SpectralStretchEditor::reflowMotionColumns (int maxZoneH)
-{
-    Group* motion = nullptr;
-    for (auto& g : groups)
-        if (g.card != nullptr && g.card->getComponentID() == "group_motion")
-            motion = &g;
-    if (motion == nullptr || motion->flatCells.empty())
-        return;
-
-    auto pack = [&] (int n)
-    {
-        std::vector<CellColumn> cols ((size_t) n);
-        std::vector<int> heights ((size_t) n, 0);
-        for (const auto& cell : motion->flatCells)
-        {
-            int best = 0;
-            for (int c = 1; c < n; ++c)
-                if (heights[(size_t) c] < heights[(size_t) best])
-                    best = c;
-            cols[(size_t) best].push_back (cell);
-            heights[(size_t) best] += cellHeightFor (cell);
-        }
-        motion->columns = std::move (cols);
-    };
-
-    pack (2);
-    int tallest = 0;
-    for (int c = 0; c < 4; ++c)
-    {
-        int columnH = 0;
-        for (int g = kColumnStart[c]; g < kColumnStart[c + 1]; ++g)
-            columnH += groupCardHeight (groups[(size_t) g]);
-        tallest = juce::jmax (tallest, columnH);
-    }
-    if (tallest > maxZoneH)
-        pack (3);
-}
-
+// MOTION carries four cells (Speed, Pitch, Grid, Hold) in two fixed columns:
+// Speed shares a column with the small Pitch trim, and the two large frame
+// dials (Grid, Hold) share the other. The card is 158 px wide and 190 px tall
+// at every size, so it never needs a size-dependent repack.
 void SpectralStretchEditor::resized()
 {
     // The dial zone takes the space the window gives it. Its width
@@ -463,10 +417,7 @@ void SpectralStretchEditor::resized()
     const int H = getHeight();
     const int leftX = kPad;
 
-    // Reflow MOTION before anything measures the cards: 2 columns normally,
-    // 3 only when the 2-column stack cannot fit the tallest zone the window allows.
     const int maxZoneH = H - 2 * kPad - kHeaderH - kGap - kWaveAbsMinH;
-    reflowMotionColumns (maxZoneH);
 
     // Content-driven width: the four card columns' natural widths, bounded by
     // the room the spectrograph minimum leaves.

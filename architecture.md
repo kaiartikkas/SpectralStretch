@@ -349,9 +349,9 @@ The editor is a real JUCE `AudioProcessorEditor` returned by
 `SpectralStretchAudioProcessor::createEditor()`. It is built from small UI modules and adds no
 engine code.
 
-- **Layout.** Horizontal, default 1120x640, minimum 800x450, resizable. Nine group cards live
+- **Layout.** Horizontal, default 1120x640, minimum 800x450, resizable. Eight group cards live
   in one bounded, scroll-free dial zone, stacked in four columns:
-  `[MOTION, ENGINE, COMB] [TONAL, CLONE] [BLUR, OUTPUT] [SPECTRAL, TEXTURE]`. The zone width
+  `[MOTION, COMB] [TONAL, CLONE] [BLUR, ENGINE] [SPECTRAL, TEXTURE]`. The zone width
   follows the four columns' natural content width and its height fills the region below the
   waveform; the layout is re-packed on every resize, and paint never reflows. Extra window
   width goes to the full-height spectrograph. The waveform keeps a 22 % height baseline and
@@ -360,10 +360,13 @@ engine code.
 - **Controls.** Every APVTS parameter has exactly one bound control with
   `setComponentID(paramID)`. Continuous parameters are rotary `Slider`s with no text box;
   choice parameters are `ComboBox`es; `enabled` and `freeRunning` are `ToggleButton`s in
-  OUTPUT. All knobs stay circular and never shrink below 48 px; the three tiers are 96 (hero),
-  62 (large) and 48 (small). The four heroes are Speed, Refractor, Cutoff and Blur Amount.
+  ENGINE. All knobs stay circular and never shrink below 48 px; the three tiers are 96 (hero),
+  62 (large) and 48 (small). The four heroes are Speed, Refractor, Cutoff and Blur Amount; the
+  three frame dials (Comb Sweep, Pitch Grid, Hold) are large, and Pitch is the small trim.
   Visible labels are group-relative (the group header supplies context); tooltips carry the
-  full parameter name. All visible text is ASCII-only.
+  full parameter name. All visible text is ASCII-only. The ENGINE card is the engine settings
+  and the output stage in one card: Bank, FFT, Hop, Pitch Glide, Seed, Enabled, Mix, Gain and
+  FREE RUN.
 - **Value display.** The value line uses the parameter's own `getCurrentValueAsText()`:
   semitones are `st`, Release is seconds, Cutoff and the Limiter read `Off` at 0 and dB
   otherwise, Hold reads `Off` or its division (`1/8`, `1/1`), Spectral Tilt reads `dB/oct`,

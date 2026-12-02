@@ -156,11 +156,12 @@ suites, which is why the quick blocks above do not use them.
 
 ## The controls
 
-The editor is laid out as nine cards, and the dials come in exactly three sizes: **hero**
+The editor is laid out as eight cards, and the dials come in exactly three sizes: **hero**
 (96 px), **large** (62 px) and **small** (48 px). Four controls are deliberately large
 white discs - **Speed**, **Refractor**, **Cutoff** and **Blur Amount** - because they are
-the ones you reach for most; the main effect and mix controls are **large**; the niche
-controls are **small**. The dial sizes never change: the cards reflow to use the space the
+the ones you reach for most; the main effect and mix controls are **large**, and so are the
+three frame dials (**Sweep**, **Grid** and **Hold**); the niche controls and the **Pitch**
+trim are **small**. The dial sizes never change: the cards reflow to use the space the
 window gives them, the extra room goes to the waveform and the spectrograph, and no knob
 shrinks below 48 px. The ranges below are what the knobs show on screen.
 
@@ -266,15 +267,13 @@ Limiter (-10 dB) gives a dense, saturated spectral tone that still holds its pit
 | **Hop** | How often the analysis runs inside the window. **Fine** (N/64) is the smoothest and has the shortest latency but costs the most CPU; **Normal** (N/32) is the original behaviour; **Coarse** (N/16) is lightest but has the longest latency. A change is a host latency (PDC) jump. | Fine (N/64) / Normal (N/32) / Coarse (N/16) | Normal (N/32) |
 | **Pitch Glide** | How the partials move in pitch *inside* each analysis hop, and between tick frames when **Hold** is on. **Step** uses each hop's own measurement; **Hold** (the default) holds the average of the two bracketing measurements (the mid-hop value); **Glide** ramps linearly between them; **Smooth** follows a continuous cubic through the last three measurements. | Step / Hold / Glide / Smooth | Hold |
 | **Seed** | Fixes the randomness used by Spread and Phase Decorr, so the same settings always give the same result. Change it for a different "take". | 0 ... 999999 | 42 |
-
-### OUTPUT
-
-| Control | What it does | Range | Default |
-|---|---|---|---|
 | **Enabled** | Master switch for the engine. When off, the plugin fades the wet signal out and passes the (latency-aligned) dry input. | On / Off | On |
 | **Mix** | Dry/wet. 0 % is the input, 100 % is the full resynthesis. | 0 ... 100 % | 100 % |
 | **Gain** | Output trim. | -24 ... +24 dB | 0 dB |
 | **FREE RUN** | Ignore the host transport and free-run through the input history (default off). With it off, starting playback or locating snaps the wet playhead to the latest input, and once playback has started, pausing/stopping fades the wet to silence (the dry path is unchanged); with it on the engine keeps running exactly as it did before transport follow existed, and a click on the non-follow waveform seeks audibly and instantly, keeping the spectrograph history (with it off the click shows a short "FREE RUN only" warning instead). | Off / On | Off |
+
+The ENGINE card holds the engine settings and the output stage; there is no separate OUTPUT
+card.
 
 **HELP mode.** The **HELP** toggle at the right of the header is a UI-only switch: it is not
 an audio parameter, so it is never automated and never changes the sound. With it on, every
@@ -301,7 +300,7 @@ resynthesiser**:
   playhead can move through that history at any rate, so stretching, freezing and reversing
   are all just playhead arithmetic. The host transport snaps the playhead to the latest
   input on start/locate and fades the wet path out while the host is paused or stopped
-  (FREE RUN in OUTPUT turns that off and keeps the old continuous free-run).
+  (FREE RUN in ENGINE turns that off and keeps the old continuous free-run).
 - **Analysis.** Per channel, a Hann-windowed STFT of 1024 to 32768 points (hop = N/32 by
   default; Hop offers N/64 / N/32 / N/16. Auto picks 2048 at 44.1/48 kHz and doubles with the
   sample rate). Peaks are picked per

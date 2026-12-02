@@ -12,7 +12,7 @@ class SpectralStretchAudioProcessor;
 
 // SpectralStretchEditor — fresh horizontal editor (19, 20, 21, 54).
 //
-// Layout: the 800x450 editor is the minimum. The nine group cards
+// Layout: the 800x450 editor is the minimum. The eight group cards
 // live in ONE bounded, scroll-free dial zone anchored at the bottom-left. The
 // zone is no longer a fixed 658x305 px rectangle: its width follows the four
 // card columns' natural content width (extra width goes to the spectrograph,
@@ -20,21 +20,20 @@ class SpectralStretchAudioProcessor;
 // waveform. The waveform keeps a 22 % baseline that may shrink to a sensible
 // minimum when the cards need the space. At 800x450 the spectrograph keeps at
 // least ~13 % of the editor width and the waveform ~14 % of its height. The left region is a
-// header (name + live engine status), the waveform, then NINE visible group
+// header (name + live engine status), the waveform, then EIGHT visible group
 // cards:
 //
 //   MOTION   Speed (hero), Pitch, Grid, Hold
-//   TONAL    Formant, Refractor (hero), Release, Pluck, Pluck Curve
-//   TEXTURE  Residual, Phase Decorrelation
-//   CLONE    Clone, Clone Shift, Clone Spread
 //   COMB     Comb Sweep, Comb Notches, Comb Rate
+//   TONAL    Formant, Refractor (hero), Release, Pluck, Pluck Curve
+//   CLONE    Clone, Clone Shift, Clone Spread
 //   BLUR     Blur (hero), Blur Width, Blur Tension
+//   ENGINE   Bank Size, FFT Size, Hop Size, Pitch Glide, Seed, Enabled, Mix, Gain, Free Run
 //   SPECTRAL Cutoff (hero), Weak/Strong, Spectral Tilt, Sine Limiter
-//   ENGINE   Bank Size, FFT Size, Hop Size, Pitch Glide, Seed
-//   OUTPUT   Enabled, Mix, Gain, Free Run
+//   TEXTURE  Residual, Phase Decorrelation
 //
 // The cards keep their four grouped columns (left -> right):
-//   [MOTION, ENGINE, COMB] [TONAL, CLONE] [BLUR, OUTPUT] [SPECTRAL, TEXTURE]
+//   [MOTION, COMB] [TONAL, CLONE] [BLUR, ENGINE] [SPECTRAL, TEXTURE]
 // so each control sits inside exactly one labelled card. Every APVTS
 // parameter has exactly one bound control; each control's component ID is its
 // parameter ID. The spectrograph and waveform carry the stable IDs
@@ -112,12 +111,10 @@ private:
     {
         UiGroupCard* card = nullptr;          // owned by groupCards
         std::vector<CellColumn> columns;      // left -> right
-        std::vector<Cell> flatCells;          // MOTION reflow source, in order
     };
 
     void buildLayout();
     void prepareCellMetrics();          // standard text/tier metrics
-    void reflowMotionColumns (int maxZoneH);
     void layoutDialZone();              // reflow from the live zone bounds
     Cell buildControl (const juce::String& paramID, juce::Component& parent);
     void layoutCell (Cell&, juce::Rectangle<int>);
