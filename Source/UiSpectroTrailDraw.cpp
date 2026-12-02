@@ -217,7 +217,15 @@ void UiSpectrograph::drawColumn (juce::Graphics& g, int x, int width, int height
                         const int nb = binFor (juce::jmax (t, levelOf ((double) pl->hz, pl->amp)),
                                                kConnectorBins, connT.data(), connUsed.data());
                         auto& conn = scratch.previousConn[(size_t) nb];
-                        if (traceInterp == 1)
+                        // A dying line's pitch is constant in the engine, so the boundary from
+                        // the last live value is a STEP, never an interpolated ramp.
+                        if (line.dying || pl->dying)
+                        {
+                            conn.startNewSubPath (-0.5f, yPrev);
+                            conn.lineTo (0.5f, yPrev);
+                            conn.lineTo (0.5f, y);
+                        }
+                        else if (traceInterp == 1)
                             appendCubic (conn, -1.5f, yPrev2, -0.5f, yPrev,
                                          0.5f, y, 1.5f, yNext);
                         else
@@ -238,7 +246,13 @@ void UiSpectrograph::drawColumn (juce::Graphics& g, int x, int width, int height
                         const int nb = binFor (juce::jmax (t, levelOf ((double) nl->hz, nl->amp)),
                                                kConnectorBins, connT.data(), connUsed.data());
                         auto& conn = scratch.nextConn[(size_t) nb];
-                        if (traceInterp == 1)
+                        if (line.dying || nl->dying)
+                        {
+                            conn.startNewSubPath (0.5f, y);
+                            conn.lineTo (1.5f, y);
+                            conn.lineTo (1.5f, yNext);
+                        }
+                        else if (traceInterp == 1)
                             appendCubic (conn, -0.5f, yPrev, 0.5f, y,
                                          1.5f, yNext, 2.5f, yNext2);
                         else

@@ -332,6 +332,7 @@ UiSpectrograph::DisplayColumn UiSpectrograph::makeColumn (const ss::SpectrumView
             dl.hz = hz;
             dl.amp = part.amp;
             dl.key = ss::partialKey (c, part.slot, part.birth);
+            dl.dying = part.dying;
             column.lines.push_back (dl);
         }
     std::sort (column.lines.begin(), column.lines.end(),
@@ -403,7 +404,7 @@ void UiSpectrograph::appendRecentFrames (const std::vector<ss::PartialLineView>&
         }
 
         if (l.amp > 0.0f && l.hz > 0.0f)
-            frame.lines.push_back (ss::PartialFrameLine { l.key, l.hz, l.amp });
+            frame.lines.push_back (ss::PartialFrameLine { l.key, l.hz, l.amp, l.dying });
     }
     flush();
 
@@ -467,7 +468,7 @@ UiSpectrograph::DisplayColumn UiSpectrograph::makeColumnAt (double time) const
         held.time = time;
         for (const auto& l : f.lines)
             if (l.amp > 1.0e-6f && l.hz > 0.0f)
-                held.lines.push_back (DisplayLine { l.hz, l.amp, l.key });
+                held.lines.push_back (DisplayLine { l.hz, l.amp, l.key, l.dying });
         std::sort (held.lines.begin(), held.lines.end(),
                    [] (const DisplayLine& a, const DisplayLine& b) { return a.hz < b.hz; });
         buildColumnIndex (held);
@@ -495,11 +496,11 @@ UiSpectrograph::DisplayColumn UiSpectrograph::makeColumnAt (double time) const
     };
 
     DisplayColumn column;
-    auto addLine = [&] (float hz, float amp, uint64_t key)
+    auto addLine = [&] (float hz, float amp, uint64_t key, bool dying)
     {
         if (amp <= 1.0e-6f || hz <= 0.0f)
             return;
-        column.lines.push_back (DisplayLine { hz, amp, key });
+        column.lines.push_back (DisplayLine { hz, amp, key, dying });
     };
 
     for (const auto& a : lo->lines)
@@ -509,16 +510,25 @@ UiSpectrograph::DisplayColumn UiSpectrograph::makeColumnAt (double time) const
         {
             const double gap = std::abs (std::log2 (juce::jmax (1.0e-3f, b->hz)
                                                    / juce::jmax (1.0e-3f, a.hz)));
-            if (gap <= kMaxConnectOct)
+            // A dying line keeps the constant pitch the engine freezes at death. Interpolating
+            // to it from the last live glide value would draw a ramp the audio does not have,
+            // so step (nearest endpoint) at the live->dying boundary instead.
+            if (gap <= kMaxConnectOct && ! a.dying && ! b->dying)
             {
                 const float hz = (float) ((double) a.hz + u * ((double) b->hz - (double) a.hz));
                 const float amp = (float) ((double) a.amp + u * ((double) b->amp - (double) a.amp));
-                addLine (hz, amp, a.key);
+                addLine (hz, amp, a.key, false);
+            }
+            else if (gap <= kMaxConnectOct)
+            {
+                const auto& src = (u < 0.5) ? a : *b;
+                const float amp = (float) ((double) a.amp + u * ((double) b->amp - (double) a.amp));
+                addLine (src.hz, amp, a.key, a.dying || b->dying);
             }
             else
             {
                 const auto& src = (u < 0.5) ? a : *b;
-                addLine (src.hz, src.amp, a.key);
+                addLine (src.hz, src.amp, a.key, src.dying);
             }
         }
         else
@@ -529,7 +539,7 @@ UiSpectrograph::DisplayColumn UiSpectrograph::makeColumnAt (double time) const
             // visible line is the engine's death column. When hi == lo there is no newer
             // measurement and u == 0, so a single-frame window keeps its measured level.
             const float amp = (float) ((double) a.amp * (1.0 - u));
-            addLine (a.hz, amp, a.key);
+            addLine (a.hz, amp, a.key, a.dying);
         }
     }
 
@@ -540,7 +550,7 @@ UiSpectrograph::DisplayColumn UiSpectrograph::makeColumnAt (double time) const
         {
             if (findIn (*lo, b.key) != nullptr || u < 0.5)
                 continue;
-            addLine (b.hz, b.amp, b.key);
+            addLine (b.hz, b.amp, b.key, b.dying);
         }
 
     std::sort (column.lines.begin(), column.lines.end(),

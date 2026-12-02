@@ -154,6 +154,9 @@ struct PartialFrameLine
     uint64_t key = 0;   // (channel, slot, birth)
     float hz = 0.0f;    // renderFreq (fEff, incl. pitch/refractor/clone)
     float amp = 0.0f;   // linear bank amplitude
+    // Display metadata: true while the slot is in its dying tail. A dying line's pitch is
+    // constant (the engine freezes it at death), so the trail must step rather than ramp it.
+    bool dying = false;
 };
 
 struct PartialLineView
@@ -162,6 +165,7 @@ struct PartialLineView
     uint64_t key = 0;
     float hz = 0.0f;
     float amp = 0.0f;
+    bool dying = false;
 };
 
 // One identity-key packing shared by the engine tap and the UI (the same
@@ -634,6 +638,13 @@ private:
         // Without release every array is zero, so the default path is unchanged.
         std::vector<uint8_t> dying;
         std::vector<float> dyingTauHops, dyingAmp0, dyingElapsed;
+        // Live-slot release state written at a tick and consumed by the per-hop release
+        // stage (release > 0 only). relTarget is the tick's amplitude target, relTauHops the
+        // Pluck-shaped time constant in hops; relActive marks a slot whose current amplitude
+        // is decaying toward it. The stage advances amp one output hop toward the frozen
+        // target every hop, so the release time does not stretch with the frame-hold period.
+        std::vector<uint8_t> relActive;
+        std::vector<float> relTarget, relTauHops;
         std::vector<int> slotRank;
         // Slow-follow peak of each slot's rendered amplitude (release > 0 only). It is the
         // reference for the dying cleanup: the tail ends ~60 dB below the level the partial
@@ -721,10 +732,16 @@ private:
     void allocate (int fftSize);   // (re)creates all N-dependent state; leaves history/playhead alone
     void advancePlayhead (double speed) noexcept;
     // Between ticks: set every live rotor's increment and renderFreq from the
-    // Pitch Glide interpolation between the last two frame targets. `progress` is the elapsed
+    // Pitch Glide interpolation between the last two frame targets. Dying slots are skipped
+    // (they keep the increment and frequency frozen at death). `progress` is the elapsed
     // fraction of the current frame interval (0 at a tick, ->1 just before the next one).
     // freezeAmp also zeroes bank.step so the amplitudes hold between ticks.
     void applyHeldPitch (Channel& ch, const Params& p, float progress, bool freezeAmp);
+    // Per-hop release envelope, run on the output clock after the frame-hold stage and
+    // before the bank renders. Dying slots fade and clean up every hop; live slots move
+    // toward the tick's frozen relTarget at the same per-hop exponential. release == 0
+    // returns immediately (the one-hop path is bit-identical).
+    void applyReleaseStage (Channel& ch, const Params& p);
     void publishPartialFrame (double center) noexcept;   // hop-rate UI tap
     void copyRange (const Channel& ch, int64_t start, int count, float* dst) const noexcept;
     void loadFrameN (const Channel& ch, double center, int n, const float* win, float* dst, Interp interp);

@@ -242,6 +242,7 @@ public:
     // Engine identity of a stored line (channel, slot, birth), so the reverse gate can
     // prove the same partial connects across the speed change. Display-only.
     uint64_t getHistoryKey (int back, int line) const;
+    bool getHistoryDying (int back, int line) const;   // engine dying metadata of a stored line
     double getHistoryTime (int back) const;
     // Content time of the newest drained tap frame that actually carried a line (the
     // engine's last published partial), and of the newest frame marker (which may be empty).
@@ -265,6 +266,7 @@ private:
         float hz = 0.0f;
         float amp = 0.0f;
         uint64_t key = 0;
+        bool dying = false;   // engine metadata: a dying tail's pitch is constant
     };
     struct IdEntry
     {

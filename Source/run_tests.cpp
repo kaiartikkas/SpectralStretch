@@ -3001,7 +3001,361 @@ int main (int argc, char** argv)
                buf);
     }
 
-    // ---- Release on dense material: measured peaks keep priority ---------------------
+    // ---- Release runs on the output clock: same tail at every hold division ------------
+    // A 440 Hz tone stops at 0.5 s. The frame hold freezes the model (and therefore the
+    // audible level) until its next tick; the release then runs every output hop. Time
+    // quantization is the first transform, so the hold delay (input stop -> release onset) is
+    // reported separately and the release tail after that onset must be ~6.9*tau at every
+    // division, not stretched by the hold period.
+    {
+        const int holdIdx[4] = { 0, 8, 10, 12 };
+        const char* holdName[4] = { "Off", "1/16", "1/4", "1/1" };
+        const float relDial[2] = { 0.01f, 0.5f };
+
+        // One-cycle RMS envelope at 440 Hz (phase independent; the same measurement the
+        // release gates above use).
+        auto envAt = [&] (const Audio& a, double t)
+        {
+            const size_t c = std::min (static_cast<size_t> (t * a.fs), a.l.size());
+            const size_t W = 109;
+            const size_t lo = c > W ? c - W : 0;
+            double e = 0.0;
+            for (size_t i = lo; i < c; ++i) e += double (a.l[i]) * a.l[i];
+            return c > lo ? std::sqrt (2.0 * e / double (c - lo)) : 0.0;
+        };
+
+        struct HoldRow { double onset = -1.0, t60 = -1.0, die = -1.0; };
+        const double toneStart = 1.8;   // a 0.5 s tone placed across the hold tick grid
+        const double toneStop  = 2.3;
+        auto renderRow = [&] (float release, int hold, double seconds, HoldRow& row)
+        {
+            const size_t n = static_cast<size_t> (fs * seconds);
+            const Audio in = makeSig (fs, seconds, [&] (size_t i, float& l, float& rr)
+            {
+                const double t = static_cast<double> (i) / fs;
+                const float s = (t >= toneStart && t < toneStop)
+                    ? static_cast<float> (0.5 * std::sin (2.0 * kPi * 440.0 * t)) : 0.0f;
+                l = rr = s;
+            });
+            ss::SpectralEngine e;
+            e.prepare (fs, 2, 2048);
+            e.setBankSize (512);
+            e.setResidual (0.0f);
+            const size_t lat = static_cast<size_t> (e.getLatencySamples());
+            const int ehop = std::max (1, e.getHopSize());
+            Audio wet; wet.fs = fs; wet.l.assign (n, 0.0f); wet.r.assign (n, 0.0f);
+            ss::Params p;
+            p.release = release;
+            p.timeQuant = hold;
+            p.bpm = 120.0f;
+            for (size_t i = 0; i < n + lat; ++i)
+            {
+                const float fr[2] = { i < n ? in.l[i] : 0.0f, i < n ? in.r[i] : 0.0f };
+                e.writeFrame (fr);
+                if (i == 0) e.resetSynth();
+                float w[2];
+                e.renderSample (p, w);
+                if (i >= lat) { wet.l[i - lat] = softLimit (w[0]); wet.r[i - lat] = softLimit (w[1]); }
+                if (row.die < 0.0 && i >= lat + 2
+                    && i % static_cast<size_t> (ehop) == static_cast<size_t> (ehop - 1))
+                {
+                    const ss::SpectrumView v = e.takeSpectrumView();
+                    for (const auto& cv : v.channels)
+                        for (const auto& pi : cv.partials)
+                            if (pi.dying && pi.renderFreq > 400.0f && pi.renderFreq < 480.0f)
+                                row.die = static_cast<double> (i - lat) / fs;
+                }
+            }
+
+            // Steady level just before the stop (mean, not peak, so the 1-cycle RMS ripple
+            // cannot make the onset threshold trip early).
+            double steady = 0.0;
+            int ns = 0;
+            for (double t = toneStop - 0.20; t < toneStop - 0.005; t += 0.001)
+            {
+                steady += envAt (wet, t);
+                ++ns;
+            }
+            steady = ns > 0 ? steady / double (ns) : 0.0;
+            const double envDelay = 109.0 / (2.0 * fs);   // causal 1-cycle window centre lag
+
+            // Release onset: first envelope departure from the steady level (5 % below, so the
+            // 1-cycle RMS ripple cannot trip it before the actual release). With the hold on
+            // this is the tick that starts the release; at Off it is the per-hop onset.
+            for (double t = toneStop - 0.01; t < toneStop + 2.60; t += 0.0005)
+                if (envAt (wet, t) < 0.95 * steady) { row.onset = t - envDelay; break; }
+
+            // -60 dB crossing relative to the steady level.
+            const double floorA = 0.001 * steady;
+            double prevT = toneStop, prevA = envAt (wet, toneStop);
+            for (double t = toneStop + 0.001; t <= static_cast<double> (wet.l.size()) / fs - 0.005; t += 0.001)
+            {
+                const double v = envAt (wet, t);
+                if (prevA > floorA && v <= floorA)
+                {
+                    row.t60 = prevT + (prevA - floorA) / std::max (prevA - v, 1.0e-30)
+                                     * (t - prevT) - envDelay;
+                    break;
+                }
+                prevT = t; prevA = v;
+            }
+        };
+
+        bool tailOk = true;
+        for (int r = 0; r < 2; ++r)
+        {
+            const double tau = static_cast<double> (ss::releaseSeconds (relDial[r]));
+            const double expect = 6.9 * tau;
+            std::printf ("info : release dial %.2f (tau %.4f s; expected tail %.4f s):\n",
+                         relDial[r], tau, expect);
+            for (int h = 0; h < 4; ++h)
+            {
+                HoldRow row;
+                renderRow (relDial[r], holdIdx[h], 6.0, row);
+                const bool held = holdIdx[h] > 0;
+                // At Off there is no quantization delay: the release starts at the input stop
+                // (the centred-window pre-fade is part of the one-hop path). With a hold the
+                // release starts at the tick that first sees the stop, which is the delay.
+                const double ref = (held && row.onset > 0.0) ? row.onset : toneStop;
+                const double holdDelay = held && row.onset > 0.0 ? row.onset - toneStop : 0.0;
+                const double tail = row.t60 > 0.0 ? row.t60 - ref : -1.0;
+                std::printf ("info :   hold %-4s hold delay %7.1f ms, dying from %6.1f ms, "
+                             "release tail %7.1f ms (%+.0f %% of expected)\n",
+                             holdName[h], 1.0e3 * holdDelay,
+                             1.0e3 * (row.die > 0.0 ? row.die - toneStop : -1.0),
+                             1.0e3 * tail,
+                             expect > 0.0 ? 100.0 * (tail - expect) / expect : 0.0);
+                if (! (row.t60 > 0.0 && tail > 0.0
+                       && std::fabs (tail - expect) <= 0.25 * expect))
+                    tailOk = false;
+            }
+        }
+        check (tailOk,
+               "release tail after the quantized onset is ~6.9*tau at Hold Off/1/16/1/4/1/1 "
+               "(the hold delays the onset, it does not stretch the tail)");
+    }
+
+    // ---- A dying tail keeps its pitch: flat while live lines still glide -----------------
+    // A 440 -> 560 Hz sweep stops at 0.5 s. With release 0.5 and hold 1/16 the partial dies at
+    // a tick and must keep the last reliable frequency for the whole tail: the tap cannot show
+    // a glide between stale frame targets, and the wet must agree with the frozen pitch.
+    {
+        struct PitchRow
+        {
+            Audio wet;
+            std::vector<ss::PartialLineView> lines;
+            double death = -1.0, tapHz = 0.0, tapDriftCents = 0.0;
+            double liveRangeCents = 0.0, wetCents = 0.0, wetDriftCents = 0.0;
+            int dyingFrames = 0;
+        };
+
+        auto renderPitch = [&] (ss::PitchGlide glide, double seconds, PitchRow& r)
+        {
+            const size_t n = static_cast<size_t> (fs * seconds);
+            Audio in; in.fs = fs; in.l.assign (n, 0.0f); in.r.assign (n, 0.0f);
+            double ph = 0.0;
+            for (size_t i = 0; i < n; ++i)
+            {
+                const double t = static_cast<double> (i) / fs;
+                if (t < 0.5)
+                {
+                    const double hz = 440.0 + 120.0 * (t / 0.5);   // 440 -> 560, within the matcher tolerance per tick
+                    in.l[i] = in.r[i] = static_cast<float> (0.45 * std::sin (ph));
+                    ph += 2.0 * kPi * hz / fs;
+                }
+            }
+
+            ss::SpectralEngine e;
+            e.prepare (fs, 2, 2048);
+            e.setBankSize (512);
+            e.setResidual (0.0f);
+            const size_t lat = static_cast<size_t> (e.getLatencySamples());
+            const int ehop = std::max (1, e.getHopSize());
+            r.wet.fs = fs; r.wet.l.assign (n, 0.0f); r.wet.r.assign (n, 0.0f);
+            ss::Params p;
+            p.release = 0.5f;
+            p.timeQuant = 8;   // 1/16 at 120 BPM
+            p.bpm = 120.0f;
+            p.pitchGlide = glide;
+            uint64_t cursor = 0;
+            std::vector<ss::PartialLineView> batch;
+            for (size_t i = 0; i < n + lat; ++i)
+            {
+                const float fr[2] = { i < n ? in.l[i] : 0.0f, i < n ? in.r[i] : 0.0f };
+                e.writeFrame (fr);
+                if (i == 0) e.resetSynth();
+                float w[2];
+                e.renderSample (p, w);
+                if (i >= lat) { r.wet.l[i - lat] = softLimit (w[0]); r.wet.r[i - lat] = softLimit (w[1]); }
+                if (i >= lat + 2 && i % static_cast<size_t> (ehop) == static_cast<size_t> (ehop - 1))
+                {
+                    const ss::SpectrumView v = e.takeSpectrumView();
+                    for (const auto& cv : v.channels)
+                        for (const auto& pi : cv.partials)
+                            if (r.death < 0.0 && pi.dying
+                                && pi.renderFreq > 500.0f && pi.renderFreq < 620.0f)
+                                r.death = static_cast<double> (i - lat) / fs;
+                }
+                if (i % 128 == 0)
+                {
+                    batch.clear();
+                    e.drainPartialFrames (cursor, batch);
+                    r.lines.insert (r.lines.end(), batch.begin(), batch.end());
+                }
+            }
+            batch.clear();
+            e.drainPartialFrames (cursor, batch);
+            r.lines.insert (r.lines.end(), batch.begin(), batch.end());
+
+            // Follow the strongest partial that survives into the dying state: a sweep can
+            // shed weak spurious slots early, and they must not be mistaken for the main line.
+            uint64_t key = 0;
+            float keyAmp = 0.0f;
+            for (const auto& l : r.lines)
+                if (l.dying && l.amp > keyAmp && l.hz > 0.0f)
+                {
+                    key = l.key;
+                    keyAmp = l.amp;
+                }
+            if (key == 0)
+                return;
+            double first = 0.0, lo = 0.0, hi = 0.0;
+            bool haveFirst = false, haveLive = false;
+            for (const auto& l : r.lines)
+            {
+                if (l.key != key || l.amp <= 0.0f || l.hz <= 0.0f)
+                    continue;
+                if (l.dying)
+                {
+                    ++r.dyingFrames;
+                    if (! haveFirst) { first = l.hz; haveFirst = true; }
+                    else r.tapDriftCents = std::max (r.tapDriftCents,
+                        std::fabs (1200.0 * std::log2 (static_cast<double> (l.hz) / first)));
+                }
+                else if (l.time > 0.30 && l.time < 0.50)
+                {
+                    if (! haveLive) { lo = hi = l.hz; haveLive = true; }
+                    else { lo = std::min (lo, static_cast<double> (l.hz));
+                           hi = std::max (hi, static_cast<double> (l.hz)); }
+                }
+            }
+            r.tapHz = first;
+            if (haveLive && lo > 0.0)
+                r.liveRangeCents = 1200.0 * std::log2 (hi / lo);
+
+            // Wet frequency of the dying partial from interpolated positive zero crossings.
+            // Two windows (early and late tail) show that the wet frequency itself does not
+            // drift; the mean is compared with the tap's frozen frequency.
+            auto wetZeroHz = [&] (double t0, double t1)
+            {
+                const size_t i0 = std::min (r.wet.l.size(), static_cast<size_t> (t0 * fs));
+                const size_t i1 = std::min (r.wet.l.size(), static_cast<size_t> (t1 * fs));
+                int count = 0;
+                double zfirst = 0.0, zlast = 0.0;
+                for (size_t i = i0 + 1; i < i1; ++i)
+                {
+                    if (r.wet.l[i - 1] <= 0.0f && r.wet.l[i] > 0.0f)
+                    {
+                        const double frac = -static_cast<double> (r.wet.l[i - 1])
+                                          / static_cast<double> (r.wet.l[i] - r.wet.l[i - 1]);
+                        const double pos = static_cast<double> (i - 1) + frac;
+                        if (count == 0) zfirst = pos;
+                        zlast = pos;
+                        ++count;
+                    }
+                }
+                return count >= 2 ? static_cast<double> (count - 1) * fs / (zlast - zfirst) : 0.0;
+            };
+            if (r.death > 0.0 && r.tapHz > 0.0)
+            {
+                const double early = wetZeroHz (r.death + 0.02, r.death + 0.20);
+                const double late  = wetZeroHz (r.death + 0.20, r.death + 0.38);
+                const double all   = wetZeroHz (r.death + 0.02, r.death + 0.38);
+                if (all > 0.0)
+                    r.wetCents = 1200.0 * std::log2 (all / static_cast<double> (r.tapHz));
+                if (early > 0.0 && late > 0.0)
+                    r.wetDriftCents = 1200.0 * std::log2 (late / early);
+            }
+        };
+
+        const ss::PitchGlide modes[2] = { ss::PitchGlide::linear, ss::PitchGlide::cubic };
+        const char* modeName[2] = { "Glide", "Smooth" };
+        bool pitchOk = true;
+        for (int m = 0; m < 2; ++m)
+        {
+            PitchRow row;
+            renderPitch (modes[m], 3.0, row);
+            std::printf ("info : %s: dying tap %.2f Hz over %d frames (drift %.3f cents); "
+                         "live glide range %.1f cents; wet dying partial %+.3f cents vs tap "
+                         "(early/late drift %+.3f cents)\n",
+                         modeName[m], row.tapHz, row.dyingFrames, row.tapDriftCents,
+                         row.liveRangeCents, row.wetCents, row.wetDriftCents);
+            if (! (row.death > 0.0 && row.dyingFrames >= 8 && row.tapHz > 500.0f
+                   && row.tapDriftCents < 1.0 && row.liveRangeCents > 80.0
+                   && std::fabs (row.wetCents) <= 2.0
+                   && std::fabs (row.wetDriftCents) <= 2.0))
+                pitchOk = false;
+        }
+        check (pitchOk,
+               "a dying tail keeps one constant frequency (<1 cent in the tap, <2 cents in the "
+               "wet) while the live lines still follow the glide");
+    }
+
+    // ---- Release 0 with the hold on never enters the dying path -------------------------
+    // The release stage is skipped at release 0, so the hold render is the one-hop path: no
+    // slot is ever reported dying and two identical runs are bit-identical.
+    {
+        const size_t n = static_cast<size_t> (fs * 1.5);
+        const Audio in = makeSig (fs, 1.5, [&] (size_t i, float& l, float& rr)
+        {
+            const double t = static_cast<double> (i) / fs;
+            const float s = t < 0.5 ? static_cast<float> (0.5 * std::sin (2.0 * kPi * 440.0 * t))
+                                    : 0.0f;
+            l = rr = s;
+        });
+        auto renderR0 = [&] (Audio& wet, bool& sawDying)
+        {
+            ss::SpectralEngine e;
+            e.prepare (fs, 2, 2048);
+            e.setBankSize (512);
+            e.setResidual (0.0f);
+            const size_t lat = static_cast<size_t> (e.getLatencySamples());
+            wet.fs = fs; wet.l.assign (n, 0.0f); wet.r.assign (n, 0.0f);
+            ss::Params p;
+            p.timeQuant = 8;   // hold 1/16
+            p.bpm = 120.0f;
+            uint64_t cursor = 0;
+            std::vector<ss::PartialLineView> batch;
+            for (size_t i = 0; i < n + lat; ++i)
+            {
+                const float fr[2] = { i < n ? in.l[i] : 0.0f, i < n ? in.r[i] : 0.0f };
+                e.writeFrame (fr);
+                if (i == 0) e.resetSynth();
+                float w[2];
+                e.renderSample (p, w);
+                if (i >= lat) { wet.l[i - lat] = w[0]; wet.r[i - lat] = w[1]; }
+                if (i % 128 == 0)
+                {
+                    batch.clear();
+                    e.drainPartialFrames (cursor, batch);
+                    for (const auto& l : batch) if (l.dying) sawDying = true;
+                }
+            }
+            batch.clear();
+            e.drainPartialFrames (cursor, batch);
+            for (const auto& l : batch) if (l.dying) sawDying = true;
+        };
+        Audio a0, a1;
+        bool dying0 = false, dying1 = false;
+        renderR0 (a0, dying0);
+        renderR0 (a1, dying1);
+        double maxDiff = 0.0;
+        for (size_t i = 0; i < a0.l.size(); ++i)
+            maxDiff = std::max (maxDiff, (double) std::fabs (a0.l[i] - a1.l[i]));
+        check (! dying0 && ! dying1 && maxDiff == 0.0,
+               "release 0 + hold 1/16 stays the one-hop path: no dying slot, identical re-render");
+    }
+
     // 1 s of the real amen break, release 0.1 vs 1.0. A long release leaves many partials in
     // the dying state; if they could hold the bank, new measured peaks would be refused and
     // the model would collapse. The measured-partial count must hold and the reclaim counter

@@ -16,9 +16,11 @@
 // 6b  appendClonePeaks Partials.cpp (clone ghost peaks, slot-budgeted)
 //   7   trackPartials()        Partials.cpp
 // 7b coupleStereoFrequencies Partials.cpp (common L/R frequency per matched pair)
-//   8   updateRotors()         Partials.cpp (phase lock, amplitude steps; release hook)
+//   8   updateRotors()         Partials.cpp (phase lock, amplitude targets; release state)
 // 8b lockStereoImage Partials.cpp (measured L/R relative phase per pair)
 //   9   updateNoise()          Analysis.cpp
+// out release applyReleaseStage EngineCore.cpp (per output hop, after the frame hold,
+//                                before the bank renders; release > 0 only)
 //
 // The pipeline runs in two passes over the channels so both channels' steps 1-9
 // complete before either channel's step 8: the peak list of each channel is staged in the
@@ -650,7 +652,8 @@ void SpectralEngine::trackPartials (Channel& ch, int np, const Params& p)
     for (int i = 0; i < ch.orderCount; ++i)
     {
         const int s = ch.order[static_cast<size_t> (i)];
-        if (s >= bankSize) { alive[s] = 0; ch.slotGhost[static_cast<size_t> (s)] = 0; }
+        if (s >= bankSize) { alive[s] = 0; ch.slotGhost[static_cast<size_t> (s)] = 0;
+                             ch.relActive[static_cast<size_t> (s)] = 0; }
         else ch.order[static_cast<size_t> (oc++)] = s;
     }
     ch.orderCount = oc;
@@ -727,6 +730,7 @@ void SpectralEngine::trackPartials (Channel& ch, int np, const Params& p)
         // pass skips every alive slot (a dying slot included).
         dying[s] = 1;
         dyingElapsed[s] = 0.0f;
+        ch.relActive[static_cast<size_t> (s)] = 0;   // the dying stage owns the fade now
         dyingAmp0[s] = std::max (std::fabs (amp[s]), ch.slotRefAmp[static_cast<size_t> (s)]);
         // Freeze the rotor at the partial's last RELIABLE rendered frequency. Both the last
         // tracked hop's phase-lock correction and the frequency estimate of a peak fading
@@ -740,6 +744,11 @@ void SpectralEngine::trackPartials (Channel& ch, int np, const Params& p)
         if (rf > 0.0f)
         {
             ch.renderFreq[static_cast<size_t> (s)] = rf;   // the tap/display keep the real pitch
+            // Freeze the frame-hold endpoints too: between ticks only Pitch Glide reads them,
+            // and a dying slot must not ramp between stale live targets. applyHeldPitch skips
+            // dying slots; these keep every other path on the same constant value.
+            ch.frameFreq[static_cast<size_t> (s)] = rf;
+            ch.frameFreqPrev[static_cast<size_t> (s)] = rf;
             const float invFsD = static_cast<float> (1.0 / fs);
             const float rfC = std::clamp (rf * invFsD, 5.0f * invFsD, 0.49f);
             float sn, cs;
@@ -792,6 +801,7 @@ void SpectralEngine::trackPartials (Channel& ch, int np, const Params& p)
 
             alive[slot] = 1;
             dying[slot] = 0;
+            ch.relActive[static_cast<size_t> (slot)] = 0;
             ++ch.birthGen[static_cast<size_t> (slot)];   // new UI identity
             amp[slot] = 0.0f;
             step[slot] = 0.0f;
@@ -821,36 +831,26 @@ void SpectralEngine::trackPartials (Channel& ch, int np, const Params& p)
     // 33-41 % of the default CPU). Slots between the highest live/fading one and bankSize stay
     // covered by `scanTo`, so a birth can never land outside loopCount (births take the lowest
     // free slot, and the alive/amp checks below raise newLoop before this hop renders).
+    //
+    // A dying slot's exponential decay and cleanup run in applyReleaseStage every output hop;
+    // this tick only accounts for the render range. If release was just turned off while a tail
+    // was still alive, its slots fall back to the ordinary release-0 one-hop fade here (the
+    // stage is skipped at release 0).
     const int scanTo = std::max (ch.loopCount, roundUp8 (bankSize));
     const float invHop = 1.0f / static_cast<float> (hop);
+    if (! releaseOn)
+        for (int i = 0; i < scanTo; ++i)
+            if (alive[i] && dying[i])
+            {
+                dying[i] = 0;
+                ch.relActive[static_cast<size_t> (i)] = 0;
+                alive[i] = 0;
+            }
     int newLoop = 8;   // bank.render() needs a multiple of 8
     for (int i = 0; i < scanTo; ++i)
     {
         if (alive[i])
         {
-            if (dying[i])
-            {
-                // Exponential dying tail: keep rendering on the last rotor increment and fade
-                // the amplitude per hop. It ends ~60 dB below the level the partial had while
-                // alive (kDyingCleanupGain), with a 1e-4 absolute floor for a quiet partial
-                // and a 7-tau cap. The per-hop step is a short linear segment of the
-                // exponential, the same construction the tracked release uses.
-                const float tauH = std::max (dyingTauHops[static_cast<size_t> (i)], 1.0e-3f);
-                const float a0 = amp[i];
-                const float a1 = a0 * std::exp (-1.0f / tauH);
-                dyingElapsed[i] += 1.0f;
-                const float floorA = std::max (kDyingCleanupFloor,
-                                               kDyingCleanupGain * dyingAmp0[static_cast<size_t> (i)]);
-                if (std::fabs (a1) < floorA || dyingElapsed[i] >= kDyingMaxTaus * tauH)
-                {
-                    dying[i] = 0;
-                    alive[i] = 0;
-                    amp[i] = 0.0f;
-                    step[i] = 0.0f;
-                    continue;
-                }
-                step[i] = (a1 - a0) * invHop;
-            }
             newLoop = std::max (newLoop, roundUp8 (i + 1));
             continue;
         }
@@ -1543,6 +1543,9 @@ void SpectralEngine::updateRotors (Channel& ch, int np, const Params& p)
         // Amplitude ramp. Attacks always reach the target within the hop (a linear ramp, as in v4).
         // Decays (target < current) follow an exponential release when release > 0, so a hard-gated
         // tone leaves a smooth, longer tail. release = 0 is the exact linear ramp (v4 behaviour).
+        // The decay itself is stored (relTarget/relTauHops) and advanced one output hop at a time
+        // by applyReleaseStage after the frame hold, so a hold division cannot stretch it; the
+        // tick only freezes the target it moves toward.
         const float ampStart = amp[s];
         float ampEnd = target;
         if (target < ampStart && p.release > 0.0f)
@@ -1556,8 +1559,17 @@ void SpectralEngine::updateRotors (Channel& ch, int np, const Params& p)
             // The control maps exponentially to 0..kReleaseMaxSecs (1 s at the top).
             const float tau = releaseSeconds (p.release)
                               * static_cast<float> (fs) * pluckShape;   // samples
-            const float decay = std::exp (-static_cast<float> (hop) / tau);
-            ampEnd = target + (ampStart - target) * decay;
+            ch.relActive[static_cast<size_t> (s)] = 1;
+            ch.relTarget[static_cast<size_t> (s)] = target;
+            ch.relTauHops[static_cast<size_t> (s)] = tau / static_cast<float> (hop);
+            // The per-hop stage advances amp this hop; keep the tick's own ramp at zero so the
+            // two do not both run. max(|ampStart|, |target|) is the same reference the old
+            // in-tick ampEnd would have produced (ampEnd lies between the two).
+            ampEnd = ampStart;
+        }
+        else
+        {
+            ch.relActive[static_cast<size_t> (s)] = 0;
         }
         step[s] = (ampEnd - ampStart) * invHop;
 

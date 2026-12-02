@@ -81,6 +81,23 @@ Each hop is `hop = max(16, N/hopDivisor)` samples, where `hopDivisor` is 64 (Fin
 All steps run once per hop from `analyseAndPrepare` (`Partials.cpp`). The step functions are
 kept one-per-method; the header comment in `Partials.cpp` is canonical.
 
+The output render order inside `renderSample` (`EngineCore.cpp`) is:
+
+1. **Time quantization (`timeQuant`).** The hold period decides whether this hop is a tick.
+   A tick runs the analysis and pitch grid (steps 1–8); a non-tick hop freezes the analysis
+   model, births/deaths and amplitude targets and only re-installs the interpolated frame
+   pitch (`applyHeldPitch`). The clock is output time, independent of the hop divisor.
+2. **Release envelope (`applyReleaseStage`).** Runs every hop, after the hold stage and before
+   the bank renders. A dying slot advances its exponential decay one output hop at a time; a
+   live releasing slot moves toward the target frozen at the tick. This is the one continuous
+   output-time process inside a frozen frame, so a release is the dial's time at any hold
+   division. `release == 0` skips the stage (the one-hop path is bit-identical).
+3. **Tap.** `publishPartialFrame` copies the just-computed rendered pitch/amplitude (including
+   the dying flag) for the spectrograph. The bank then renders the hop's samples.
+
+Only the rendered pitch and the release envelope move between ticks; everything else is the
+held model.
+
 ### 1–3. Frame, FFT, peak picking (`pickPeaks`, `selectBankPeaks`)
 
 - Load a centred periodic-Hann frame of length N (`loadFrameN`), run `RealFFT::forward`, and
@@ -245,11 +262,14 @@ one-hop linear fade (the golden default). With `release > 0` it enters a **dying
 instead: the slot stays alive, rendered and tapped, keeps its current rotor phase and its last
 reliable rendered frequency (the frequency estimate of a peak fading through the analysis
 window's edge is biased, so it is only updated while the measured peak is still within 12 dB
-of the slot's recent level), and its amplitude decays exponentially with
-`tau = releaseSeconds(release) * pluckShape(rank)`. A dying slot is not in the tracker's
-frequency order, so it is never matched again and never re-birthed into. It is cleaned up when
-the amplitude reaches ~-60 dB below its recent level (1e-4 absolute for a quiet partial) or
-after 7 tau, whichever comes first.
+of the slot's recent level). At death the rendered frequency and both frame-hold endpoints are
+frozen to that value, and `applyHeldPitch` skips dying slots, so the tail is a constant pitch:
+the tap publishes the same Hz every hop and the wet partial does not glide. Its amplitude
+decays exponentially with `tau = releaseSeconds(release) * pluckShape(rank)`; the decay and the
+cleanup run in `applyReleaseStage` every output hop, not only at hold ticks. A dying slot is
+not in the tracker's frequency order, so it is never matched again and never re-birthed into.
+It is cleaned up when the amplitude reaches ~-60 dB below its recent level (1e-4 absolute for a
+quiet partial) or after 7 tau, whichever comes first.
 
 Measured peaks always keep priority. When the bank is full, a new measured birth reclaims the
 quietest dying slot (truncating its tail) before giving up; a ghost birth never reclaims a dying
@@ -284,23 +304,26 @@ Per kept peak:
   output-time period `T = (240 / bpm) / 2^(12 - index)` seconds, i.e.
   `max(1, round(T * fs / hop))` hops, recomputed every hop. A tempo change is honoured on the
   next hop, and a period shorter than the elapsed hops ticks immediately. Every period one tick
-  runs the full pipeline; the hops in between freeze the model (no analysis, amplitudes held)
-  and only the rendered pitch moves, through the Pitch Glide interpolation of the last two
-  frame targets. The phase lock is released during a hold. The clock runs in output time, so it
-  is independent of the hop divisor. The finest divisions at a fast tempo are shorter than one
-  hop and clamp to it (they behave like the per-hop path); `0` is the ordinary per-hop path.
+  runs the full pipeline; the hops in between freeze the model (no analysis, amplitude targets
+  held) and move only the rendered pitch (Pitch Glide interpolation of the last two frame
+  targets) and the release envelope (`applyReleaseStage`). The phase lock is released during a
+  hold. The clock runs in output time, so it is independent of the hop divisor. The finest
+  divisions at a fast tempo are shorter than one hop and clamp to it (they behave like the
+  per-hop path); `0` is the ordinary per-hop path.
   A preset that stored the old seconds value loads that number as the integer index, so reset
   the dial after loading one.
 - **Amplitude ramp and release.** The target is
   `pkAmp * ch.comp * envGain[band] * gateGain[slot]`; the band is the measured (original)
   frequency's band, because pitch and formant move the rotor or the amplitude envelope, not
   the band. Attacks reach the target within one hop. Decays follow an exponential release
-  when `release > 0`: `tau = releaseSeconds(release)`. The dial is one exponential from 0 to
-  1 s (`releaseSeconds`, shared with the value text): 0.25/0.5/0.75/1 map to
-  ~78/223/494/1000 ms. `release = 0` is the one-hop ramp (bit-identical default). Pluck makes
-  the time constant a function of the partial's rank: Plucked `1/(1 + amount*h)` (highs die
-  first), Bloom `1 + 3*amount*min(h,8)/8` (highs ring). Pluck shapes the tracked decay and the
-  death tail; it has no effect at `release = 0`.
+  when `release > 0`: `tau = releaseSeconds(release)`. The tick stores the target and the
+  per-hop time constant; `applyReleaseStage` then advances `amp` toward that frozen target
+  once per output hop, so the tail is the dial's time at any hold division. The dial is one
+  exponential from 0 to 1 s (`releaseSeconds`, shared with the value text):
+  0.25/0.5/0.75/1 map to ~78/223/494/1000 ms. `release = 0` is the one-hop ramp
+  (bit-identical default). Pluck makes the time constant a function of the partial's rank:
+  Plucked `1/(1 + amount*h)` (highs die first), Bloom `1 + 3*amount*min(h,8)/8` (highs ring).
+  Pluck shapes the tracked decay and the death tail; it has no effect at `release = 0`.
 - **Phase decorrelation.** `phaseDecorrelation > 0` rotates each partial's unit rotor by a
   seeded uniform angle in `[-0.8*depth, +0.8*depth]` rad. Phase-only; the cap keeps the energy
   loss within about 1 dB.
@@ -371,7 +394,7 @@ control's default is an exact no-op.
 | `formantSemis` | 0.0 | amplitude-envelope warp in `refinePeaks` (step 4); residual follows in `updateNoise` |
 | `cloneAmount` / `cloneShift` / `cloneSpread` | 0 / +12 st / 15 % | `appendClonePeaks` (6b) and the ghost detune in `updateRotors` (8) |
 | `refractor` | 0.0 | seeded per-slot detune in `updateRotors` (8) |
-| `release` | 0.0 | amplitude ramp in `updateRotors` (8) and the dying tail in `trackPartials` (7); `releaseSeconds` is 0..1 s exponential (0.5 = 223 ms) |
+| `release` | 0.0 | amplitude target in `updateRotors` (8), advanced by the per-hop `applyReleaseStage` (EngineCore, after the hold); the dying tail uses the same state; `releaseSeconds` is 0..1 s exponential (0.5 = 223 ms) |
 | `pluckAmount` / `pluckCurve` | 0 / Plucked | release time constant scaled by partial rank, for both the tracked decay and the death tail (7/8) |
 | `cutoff` / `balance` | 0 / 1.0 | target in `applySpectralGate` (5), applied in `updateRotors` (8), residual gated per bin (9) |
 | `spectralTilt` | 0.0 | `refinePeaks` (4) |
@@ -455,10 +478,13 @@ engine code.
   display pixel (capped at `kTrailMax = 2208` px); each column stores its display data
   (frequency, pre-tilt level, partial identity), so a display change re-renders existing
   history instead of refilling it. The engine publishes a read-only partial tap at about
-  250 Hz (including the dying partials), and the spectrograph interpolates each column at its
-  own content time on a signed, uniform content-time grid, so forward and reverse playback are
-  both smooth and a stopped playhead freezes honestly. A trace is drawn only where the tap
-  actually measured it: a line in the older frame and not in the newer one ends at the newer
+  250 Hz (including the dying partials and their dying flag), and the spectrograph
+  interpolates each column at its own content time on a signed, uniform content-time grid, so
+  forward and reverse playback are both smooth and a stopped playhead freezes honestly. A
+  dying line's pitch is constant in the engine, so the trail steps (never interpolates the Hz)
+  at the live-to-dying boundary and draws the tail flat; the live lines keep their glide. A
+  trace is drawn only where the tap actually measured it: a line in the older frame and not
+  in the newer one ends at the newer
   frame, and a column later than the newest stored frame is empty (a single coarse column may
   still hold a transient measured inside its content interval). The display therefore ends a
   trace at the engine's death time and never repaints the last non-empty frame after the
@@ -553,7 +579,10 @@ Suite sections:
    dying-tail battery: the wet's -60 dB tail is ~6.9*tau for release 0.1/0.5/1.0 (and release
    0 keeps the one-hop fade), the tap's last line lands on the wet's -60 dB end, the tone-off
    second difference stays within 1.6x the steady median, and the dense amen keeps its measured
-   partial count and reclaims dying slots without a model collapse.
+   partial count and reclaims dying slots without a model collapse. The release runs on the
+   output clock: its tail after the quantized onset is the same ~6.9*tau at Hold Off/1/16/1/4/1/1
+   (the hold delay is printed separately), and a dying tail keeps one constant frequency
+   (<1 cent in the tap, <2 cents in the wet) while the live lines still follow the glide.
 3b. **Fractional-speed stationary tone.** Phase-invariant measurement of a 0.5x tone: correct
    pitch, no octave error, no drift and no per-granule wander; a broadband harmonic-envelope
    probe backs it up.

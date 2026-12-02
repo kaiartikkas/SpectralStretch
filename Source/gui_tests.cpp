@@ -6324,7 +6324,164 @@ int main (int argc, char* argv[])
         restoreDefaults();
     }
 
-    // Representative snapshots: feed the real engine the user's amen break
+    // ---- UI: a dying row is flat, no release ramp ------------------------------------
+    // Reported case: release 0.01, hold 1/16, Pitch Glide = Glide, with a modulated tone.
+    // The dying slots now carry a constant engine frequency, so the trail must step at the
+    // live->dying boundary and draw a flat row, while the live rows still follow the glide.
+    // A longer release is run too so the tail spans enough display columns to measure.
+    {
+        restoreDefaults();
+        setValue ("speed", 100.0f);
+        setValue ("timeQuant", 8.0f);   // 1/16 at the default 120 BPM
+        paintToImage (*spec);
+
+        struct UiRow
+        {
+            int dyingCols = 0, newer = 0;
+            double slopeCents = 0.0, rangeCents = 0.0, liveCents = 0.0;
+            double end = -1.0, line = -1.0, step = 0.05;
+        };
+
+        auto inspect = [&] (UiRow& r)
+        {
+            const int n = spec->getHistorySize();
+            int lastLine = -1;
+            for (int back = 0; back < n; ++back)
+                if (spec->getHistoryLineCount (back) > 0) { lastLine = back; break; }
+            r.newer = 0;
+            for (int back = 0; back < lastLine; ++back)
+                if (spec->getHistoryLineCount (back) > 0) ++r.newer;
+            r.end = lastLine >= 0 ? spec->getHistoryTime (lastLine) : -1.0;
+            r.line = spec->getNewestLineTime();
+            r.step = n > 1 ? std::abs (spec->getHistoryTime (0) - spec->getHistoryTime (1)) : 0.05;
+
+            std::vector<std::pair<int, float>> dy;   // (back, hz) newest first
+            std::vector<float> live;
+            for (int back = 0; back < n; ++back)
+            {
+                const int nl = spec->getHistoryLineCount (back);
+                const double time = spec->getHistoryTime (back);
+                int bestDying = -1;
+                float bestDyingAmp = 0.0f;
+                int bestLive = -1;
+                float bestLiveAmp = 0.0f;
+                for (int ln = 0; ln < nl; ++ln)
+                {
+                    const float amp = spec->getHistoryAmp (back, ln);
+                    if (spec->getHistoryDying (back, ln))
+                    {
+                        if (amp > bestDyingAmp) { bestDyingAmp = amp; bestDying = ln; }
+                    }
+                    else if (time > 0.25 && time < 0.5)
+                    {
+                        if (amp > bestLiveAmp) { bestLiveAmp = amp; bestLive = ln; }
+                    }
+                }
+                if (bestDying >= 0) dy.push_back ({ back, spec->getHistoryHz (back, bestDying) });
+                if (bestLive >= 0) live.push_back (spec->getHistoryHz (back, bestLive));
+            }
+            r.dyingCols = (int) dy.size();
+            if (! dy.empty())
+            {
+                // The oldest dying column straddles the live->dying boundary; it is allowed
+                // to step once. Every column inside the tail must be flat.
+                const int oldest = dy.back().first;
+                std::vector<float> core;
+                for (const auto& e : dy)
+                    if (e.first != oldest) core.push_back (e.second);
+                if (core.empty())
+                    core.push_back (dy.front().second);
+                const float hz0 = core.front();
+                for (float hz : core)
+                    r.rangeCents = std::max (r.rangeCents,
+                        std::abs (1200.0 * std::log2 (static_cast<double> (hz) / hz0)));
+                for (size_t i = 1; i < core.size(); ++i)
+                    r.slopeCents = std::max (r.slopeCents,
+                        std::abs (1200.0 * std::log2 (static_cast<double> (core[i])
+                                                      / static_cast<double> (core[i - 1]))));
+            }
+            if (! live.empty())
+            {
+                float lo = live[0], hi = live[0];
+                for (float hz : live) { lo = std::min (lo, hz); hi = std::max (hi, hz); }
+                if (lo > 0.0f) r.liveCents = 1200.0 * std::log2 (static_cast<double> (hi) / lo);
+            }
+        };
+
+        auto run = [&] (float release, int glide, double seconds, UiRow& r)
+        {
+            setValue ("release", release);
+            setValue ("interpolationMode", static_cast<float> (glide));   // 1 Glide, 2 Smooth
+            proc.prepareToPlay (kTestSampleRate, 800);
+            paintToImage (*spec);
+            spec->clearTrail();
+            const int tick = 800;
+            juce::AudioBuffer<float> buf (2, tick);
+            juce::MidiBuffer midi;
+            double ph = 0.0;
+            const int blocks = (int) std::lround (seconds * kTestSampleRate / static_cast<double> (tick));
+            for (int b = 0; b < blocks; ++b)
+            {
+                for (int i = 0; i < tick; ++i)
+                {
+                    const double ct = static_cast<double> (b * tick + i) / kTestSampleRate;
+                    float s = 0.0f;
+                    if (ct < 0.5)
+                    {
+                        const double hz = 440.0 + 120.0 * (ct / 0.5);
+                        s = static_cast<float> (0.35 * std::sin (ph));
+                        ph += juce::MathConstants<double>::twoPi * hz / kTestSampleRate;
+                    }
+                    buf.setSample (0, i, s);
+                    buf.setSample (1, i, s);
+                }
+                proc.processBlock (buf, midi);
+                spec->onDisplayTick();
+            }
+            inspect (r);
+        };
+
+        UiRow shortRow, glideRow, smoothRow;
+        run (0.01f, 1, 2.0, shortRow);
+        run (0.5f, 1, 2.2, glideRow);
+        run (0.5f, 2, 2.2, smoothRow);
+
+        auto printRow = [&] (const char* name, const UiRow& r)
+        {
+            std::printf ("info : UI dying rows %s: %d dying columns, slope max %.3f cents "
+                         "(range %.3f), live ramp %.1f cents; trace end %.3f s vs tap %.3f s "
+                         "(step %.3f s, %d newer lit)\n",
+                         name, r.dyingCols, r.slopeCents, r.rangeCents, r.liveCents,
+                         r.end, r.line, r.step, r.newer);
+        };
+        printRow ("release 0.01 hold 1/16 Glide", shortRow);
+        printRow ("release 0.5 hold 1/16 Glide", glideRow);
+        printRow ("release 0.5 hold 1/16 Smooth", smoothRow);
+
+        auto endsAtEngine = [&] (const UiRow& r)
+        {
+            return r.end > 0.0 && r.line >= 0.0 && r.newer == 0
+                && std::abs (r.end - r.line) <= 1.5 * r.step;
+        };
+        check (endsAtEngine (shortRow) && shortRow.dyingCols > 0 && shortRow.dyingCols <= 8,
+               "release 0.01 + hold 1/16 + Glide: the dying tail is short ("
+                   + juce::String (shortRow.dyingCols) + " dying columns, not the hold-stretched "
+                     "tail) and the trace ends at the engine's last line");
+        check (endsAtEngine (glideRow) && glideRow.dyingCols >= 8
+                 && glideRow.slopeCents < 0.5 && glideRow.rangeCents < 1.0
+                 && glideRow.liveCents > 40.0,
+               "release 0.5 + hold 1/16 + Glide: the drawn dying rows are flat (slope "
+                   + juce::String (glideRow.slopeCents, 3) + " cents) while the live rows ramp ("
+                   + juce::String (glideRow.liveCents, 1) + " cents)");
+        check (endsAtEngine (smoothRow) && smoothRow.dyingCols >= 8
+                 && smoothRow.slopeCents < 0.5 && smoothRow.rangeCents < 1.0
+                 && smoothRow.liveCents > 40.0,
+               "release 0.5 + hold 1/16 + Smooth: the drawn dying rows are flat (slope "
+                   + juce::String (smoothRow.slopeCents, 3) + " cents) while the live rows ramp ("
+                   + juce::String (smoothRow.liveCents, 1) + " cents)");
+        restoreDefaults();
+    }
+
     // at a true 1/60 s (800 samples at 48 kHz) per 60 Hz display tick, so every
     // spectrograph column is one real content step instead of a held/repeated 11 ms
     // block. The trail is cleared first and the same history survives the resize loop.

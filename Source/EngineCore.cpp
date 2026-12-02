@@ -207,6 +207,9 @@ void SpectralEngine::allocate (int fftSize)
         ch->dyingTauHops.assign (kMaxPartials, 0.0f);
         ch->dyingAmp0.assign (kMaxPartials, 0.0f);
         ch->dyingElapsed.assign (kMaxPartials, 0.0f);
+        ch->relActive.assign (kMaxPartials, 0);
+        ch->relTarget.assign (kMaxPartials, 0.0f);
+        ch->relTauHops.assign (kMaxPartials, 0.0f);
         ch->slotRank.assign (kMaxPartials, 0);
         ch->slotRefAmp.assign (kMaxPartials, 0.0f);
         ch->slotRefFreq.assign (kMaxPartials, 0.0f);
@@ -365,6 +368,9 @@ void SpectralEngine::resetSynth()
         std::fill (ch.dyingTauHops.begin(), ch.dyingTauHops.end(), 0.0f);
         std::fill (ch.dyingAmp0.begin(), ch.dyingAmp0.end(), 0.0f);
         std::fill (ch.dyingElapsed.begin(), ch.dyingElapsed.end(), 0.0f);
+        std::fill (ch.relActive.begin(), ch.relActive.end(), static_cast<uint8_t> (0));
+        std::fill (ch.relTarget.begin(), ch.relTarget.end(), 0.0f);
+        std::fill (ch.relTauHops.begin(), ch.relTauHops.end(), 0.0f);
         std::fill (ch.slotRank.begin(), ch.slotRank.end(), 0);
         std::fill (ch.slotRefAmp.begin(), ch.slotRefAmp.end(), 0.0f);
         std::fill (ch.slotRefFreq.begin(), ch.slotRefFreq.end(), 0.0f);
@@ -474,8 +480,12 @@ void SpectralEngine::applyHeldPitch (Channel& ch, const Params& p, float progres
     {
         const size_t ss = static_cast<size_t> (s);
         if (freezeAmp)
-            ch.bank.step[ss] = 0.0f;   // amplitudes (and dying fades) hold between ticks
+            ch.bank.step[ss] = 0.0f;   // amplitudes hold between ticks
         if (ch.alive[ss] == 0)
+            continue;
+        // A dying slot keeps the rotor increment and the render frequency it had at death:
+        // the tail must be a constant pitch, not a glide between stale frame targets.
+        if (ch.dying[ss])
             continue;
         const float cur = ch.frameFreq[ss];
         float f = cur;
@@ -490,6 +500,75 @@ void SpectralEngine::applyHeldPitch (Channel& ch, const Params& p, float progres
         ch.bank.ri[ss] = sn;
         ch.renderFreq[ss] = f;
     }
+}
+
+// Per-hop release envelope (the output clock). The frame hold freezes the analysis model,
+// births/deaths and amplitude targets at its ticks; the release is the one continuous
+// output-time process on top of that, so its time constant is the dial's time at every hold
+// division. It runs on the tick hop too, after applyHeldPitch has zeroed the held steps, so
+// a dying or releasing slot keeps a non-zero step while every other slot holds.
+void SpectralEngine::applyReleaseStage (Channel& ch, const Params& p)
+{
+#if defined(__GNUC__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wfloat-equal"
+#endif
+    if (p.release == 0.0f)
+        return;   // the original one-hop path, bit-identical
+#if defined(__GNUC__)
+#pragma GCC diagnostic pop
+#endif
+
+    auto& bank = ch.bank;
+    const float invHop = 1.0f / static_cast<float> (hop);
+    const int scanTo = std::max (ch.loopCount, roundUp8 (bankSize));
+    int newLoop = 8;   // bank.render() needs a multiple of 8
+    for (int i = 0; i < scanTo; ++i)
+    {
+        const size_t si = static_cast<size_t> (i);
+        if (ch.alive[si] == 0)
+        {
+            // A slot outside the live set can still be finishing the release-0 one-hop fade
+            // (a bank-size change). Keep it rendered exactly as trackPartials set it up.
+            if (std::fabs (bank.amp[si]) >= 1.0e-4f)
+                newLoop = std::max (newLoop, roundUp8 (i + 1));
+            continue;
+        }
+        newLoop = std::max (newLoop, roundUp8 (i + 1));
+        if (ch.dying[si])
+        {
+            // Exponential dying tail, one output hop per step. It ends ~60 dB below the level
+            // the partial had while alive, with the absolute floor and 7-tau cap documented
+            // on kDyingCleanupGain. The per-hop step is a short linear segment of the
+            // exponential, the same construction the tracked release uses.
+            const float tauH = std::max (ch.dyingTauHops[si], 1.0e-3f);
+            const float a0 = bank.amp[si];
+            const float a1 = a0 * std::exp (-1.0f / tauH);
+            ch.dyingElapsed[si] += 1.0f;
+            const float floorA = std::max (kDyingCleanupFloor,
+                                           kDyingCleanupGain * ch.dyingAmp0[si]);
+            if (std::fabs (a1) < floorA || ch.dyingElapsed[si] >= kDyingMaxTaus * tauH)
+            {
+                ch.dying[si] = 0;
+                ch.alive[si] = 0;
+                bank.amp[si] = 0.0f;
+                bank.step[si] = 0.0f;
+                continue;
+            }
+            bank.step[si] = (a1 - a0) * invHop;
+        }
+        else if (ch.relActive[si])
+        {
+            // Live release: approach the target stored at the tick with the per-hop
+            // exponential. The target is frozen between ticks, so a coarse hold cannot
+            // stretch or re-shape the decay.
+            const float tauH = std::max (ch.relTauHops[si], 1.0e-3f);
+            const float a0 = bank.amp[si];
+            const float a1 = ch.relTarget[si] + (a0 - ch.relTarget[si]) * std::exp (-1.0f / tauH);
+            bank.step[si] = (a1 - a0) * invHop;
+        }
+    }
+    ch.loopCount = std::min (newLoop, kMaxPartials);
 }
 
 void SpectralEngine::renderSample (const Params& p, float* wetOut)
@@ -640,6 +719,13 @@ void SpectralEngine::renderSample (const Params& p, float* wetOut)
             for (int c = 0; c < nCh; ++c)
                 applyHeldPitch (*chan[static_cast<size_t> (c)], p, interp, !tick);
 
+        // The release is the output-time process on top of the (possibly held) model: it runs
+        // every hop, after the hold stage and before the bank renders, so its time constant is
+        // the release dial's time at any hold division. release == 0 skips it entirely.
+        if (p.release > 0.0f)
+            for (int c = 0; c < nCh; ++c)
+                applyReleaseStage (*chan[static_cast<size_t> (c)], p);
+
         // Publish the live partials at ~250 Hz for the spectrograph. This is a
         // read-only tap of the state just computed (or held); no audio value is touched.
         if ((partialFrameHop++ % static_cast<uint64_t> (std::max (1, partialFrameStride))) == 0)
@@ -740,7 +826,8 @@ void SpectralEngine::publishPartialFrame (double center) noexcept
             if (amp <= 1.0e-6f || hz <= 0.0f)
                 continue;
             f.lines[n++] = PartialFrameLine {
-                partialKey (c, s, ch.birthGen[static_cast<size_t> (s)]), hz, amp };
+                partialKey (c, s, ch.birthGen[static_cast<size_t> (s)]), hz, amp,
+                ch.dying[static_cast<size_t> (s)] != 0 };
         }
     }
     f.count = n;
@@ -774,13 +861,13 @@ void SpectralEngine::drainPartialFrames (uint64_t& cursor,
         // marker carries the time and is ignored by the line builders (amp/hz == 0).
         if (f.count == 0)
         {
-            out.push_back (PartialLineView { f.time, 0, 0.0f, 0.0f });
+            out.push_back (PartialLineView { f.time, 0, 0.0f, 0.0f, false });
             continue;
         }
         for (int j = 0; j < f.count; ++j)
         {
             const auto& l = f.lines[static_cast<size_t> (j)];
-            out.push_back (PartialLineView { f.time, l.key, l.hz, l.amp });
+            out.push_back (PartialLineView { f.time, l.key, l.hz, l.amp, l.dying });
         }
     }
     cursor = w;
