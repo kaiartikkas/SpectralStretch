@@ -978,7 +978,7 @@ void SpectralEngine::updateRotors (Channel& ch, int np, const Params& p)
     // bypassed.
     const bool gridOn = p.pitchQuant > 0.0f;
     const int  quantDiv = gridOn ? pitchQuantDivisions (p.pitchQuant) : 0;
-    const bool holdOn = p.timeQuant > 0.0f;
+    const bool holdOn = p.timeQuant > 0;
     const float gateSmooth = gateOn
         ? 1.0f - std::exp (-static_cast<float> (hop) / (kGateSmearSeconds * static_cast<float> (fs)))
         : 0.0f;

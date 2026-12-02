@@ -49,6 +49,25 @@ inline int pitchQuantDivisions (float percent)
     return static_cast<int> (std::lround (std::exp2 (k * (1.0f - u))));
 }
 
+// Hold dial -> output-time period in hops. The dial is a binary note value:
+// index 0 = Off, 1..12 = 1/2048 .. 1/1. A whole note is four beats, so the period is
+//     T = (240 / bpm) / 2^(12 - index)   seconds
+// and the period in output hops is round(T * fs / hop), at least one hop. The finest
+// divisions at a fast tempo are shorter than the analysis hop; clamped to one hop they
+// behave like the per-hop path. bpm <= 0 falls back to the 120 BPM default.
+constexpr int kHoldDivisions = 12;
+inline int holdPeriodHopsFor (int index, float bpm, double fs, int hop)
+{
+    if (index <= 0)
+        return 0;
+    const int i = std::min (index, kHoldDivisions);
+    const double b = (bpm > 0.0f) ? static_cast<double> (bpm) : 120.0;
+    const double division = std::pow (2.0, 12 - i);
+    const double seconds = (240.0 / b) / division;
+    const long long hops = std::llround (seconds * fs / static_cast<double> (std::max (1, hop)));
+    return static_cast<int> (std::max (1LL, hops));
+}
+
 // All per-sample parameters in one struct. speed/pitch/refractor are v4 controls;
 // every artistic control is an exact identity at its default:
 //   formantSemis (0), release (0), cutoff (0 = spectral gate off),
@@ -231,16 +250,20 @@ struct Params
     //     f = 440 * 2^(round(log2(f/440) * d) / d),  d = pitchQuantDivisions(pitchQuant)
     // d falls exponentially from ~240 divisions (5-cent pixels) to 1 (octaves) as the dial
     // rises; 0 % skips the block entirely (exact no-op = the golden render is bit-identical).
-    // timeQuant is a GLOBAL frame hold in seconds (0 = off = the per-hop path,
-    // bit-identical). Every T seconds one "tick" runs the whole analysis/synthesis update
-    // (peaks, close pairs, bank cap/fold, gate/tilt/blur, tracking incl. births/deaths,
-    // amplitudes, phases, grid snap, frame targets). Between ticks the model is frozen; the
-    // only thing that moves is the rendered PITCH, which follows the Pitch Glide mode between
-    // the last two frame targets over the frame interval: Hold/Step = a flat staircase, Glide =
-    // a linear ramp, Smooth = a smoothstep ramp. Expressed in seconds, not hops, so it is
-    // independent of the hop divisor. The first hop after enable/reset/seek is a tick.
+    // timeQuant is a GLOBAL frame hold expressed as a musical time division: 0 = off (the
+    // per-hop path, bit-identical), 1..12 = 1/2048 .. 1/1 relative to the host tempo. Every
+    // period one "tick" runs the whole analysis/synthesis update (peaks, close pairs, bank
+    // cap/fold, gate/tilt/blur, tracking incl. births/deaths, amplitudes, phases, grid snap,
+    // frame targets). Between ticks the model is frozen; the only thing that moves is the
+    // rendered PITCH, which follows the Pitch Glide mode between the last two frame targets
+    // over the frame interval: Hold/Step = a flat staircase, Glide = a linear ramp, Smooth = a
+    // smoothstep ramp. The clock runs in OUTPUT time, so it is independent of the hop divisor.
+    // The first hop after enable/reset/seek is a tick.
     float pitchQuant = 0.0f;    // 0..100 % dial; 0 = off (exponential grid, see above)
-    float timeQuant = 0.0f;
+    int   timeQuant = 0;        // 0 = Off, 1..12 = 1/2048 .. 1/1 (see holdPeriodHopsFor)
+    // Host tempo for the hold division. Default 120 so a direct engine render is
+    // deterministic; <= 0 also falls back to 120.
+    float bpm = 120.0f;
 };
 
 // ============================================================================
@@ -456,6 +479,10 @@ public:
     // No DSP path reads these; they are const noexcept accessors like the three above.
     double getReadPos() const noexcept { return readPos; }
     int64_t getWriteCount() const noexcept { return writeCount; }
+    // Test-only read of the global frame-hold clock: the number of hold ticks since the
+    // last reset. A plain counter incremented where a tick runs, so it has no audio effect;
+    // the offline gate uses it to measure the tick period of each hold division.
+    int getHoldTickCountForTest() const noexcept { return holdTickCount; }
 
     // Read-only UI snapshot: copies the live partials
     // (freq/amp, plus 's rendered frequency renderFreq, per channel)
@@ -757,13 +784,15 @@ private:
     // phase). Deterministic: reset by resetSynth() and advanced only from hop count / rate / fs.
     float combPhase = 0.0f;
     // Global frame-hold clock. holdHopCount is the number of output hops since the
-    // last tick (the period is recomputed from timeQuant in hops each hop, so the average is
-    // within half a hop of the requested seconds and hop-divisor independent); holdActive is
-    // false after reset/a disable so the next hold hop is a tick; holdFramesValid gates the
-    // first-tick seeding of frameFreqPrev (no bogus ramp from 0).
+    // last tick (the period is recomputed from timeQuant and the host tempo in hops each
+    // hop, so the average is within half a hop of the requested division and hop-divisor
+    // independent); holdActive is false after reset/a disable so the next hold hop is a tick;
+    // holdFramesValid gates the first-tick seeding of frameFreqPrev (no bogus ramp from 0).
+    // holdTickCount is a test-only tick counter (no audio effect).
     int   holdHopCount = 0;
     bool  holdActive = false;
     bool  holdFramesValid = false;
+    int   holdTickCount = 0;
 
     int seed = 42;
     int bankSize = kMaxPartials;

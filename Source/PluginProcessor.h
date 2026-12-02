@@ -155,7 +155,7 @@ private:
     std::atomic<float>* hopSizeParam     = nullptr;   // N/64, N/32, N/16
     std::atomic<float>* interpolationModeParam = nullptr;
     std::atomic<float>* pitchQuantParam  = nullptr;   // pitch grid dial 0..100 %
-    std::atomic<float>* timeQuantParam   = nullptr;   // hold time in seconds
+    std::atomic<float>* timeQuantParam   = nullptr;   // hold division index 0..12 (0 = Off)
     std::atomic<float>* releaseParam     = nullptr;
     std::atomic<float>* pluckAmountParam = nullptr;   // pluck depth
     std::atomic<float>* pluckCurveParam  = nullptr;   // 0 = Plucked, 1 = Bloom
@@ -221,7 +221,6 @@ private:
     juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> enableSmoothed;
     juce::SmoothedValue<float, juce::ValueSmoothingTypes::Multiplicative> gainSmoothed;
     juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> releaseSmoothed;
-    juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> timeQuantSmoothed;
     juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> pluckAmountSmoothed;
     juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> cutoffSmoothed;
     juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> balanceSmoothed;

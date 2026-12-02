@@ -171,7 +171,7 @@ shrinks below 48 px. The ranges below are what the knobs show on screen.
 | **Speed** | How fast the playhead moves through the captured audio. 100 % is the original speed; lower is slower and longer; 0 holds a single moment frozen; negative plays backwards. | -400 ... 400 % | 100 % |
 | **Pitch** | Transposes the partials in semitones without changing the speed. | -24 ... +24 st | 0 st |
 | **Pitch Grid** | Pixelates the pitch onto a grid anchored at A4 = 440 Hz. The dial is exponential: 0 % is off (the exact unquantized reconstruction), higher is coarser, and 100 % snaps to octave steps. 25 / 50 / 75 / 100 % are about 20 / 80 / 300 / 1200-cent steps. | 0 ... 100 % | 0 % |
-| **Hold** | Freezes the whole analysis update for a set time: once every T seconds the partials, levels and phases refresh, and in between the model holds while Pitch Glide moves the rendered pitch. 0 is off. | 0 ... 3 s | 0 s (Off) |
+| **Hold** | Freezes the whole analysis update at a musical time division of the host tempo: once per division the partials, levels and phases refresh, and in between the model holds while Pitch Glide moves the rendered pitch. 1/1 is a whole note, 1/8 an eighth; short divisions stutter, long ones hold a frame. Off runs the analysis every hop. | Off, 1/2048 ... 1/1 | Off |
 
 *Try it:* set Speed to 0 on a sustained chord, then sweep Pitch. You are now playing the
 harmonics of a frozen moment.
@@ -180,6 +180,11 @@ harmonics of a frozen moment.
 Tritone / Major third / Minor third). A preset saved then stores the old choice index as the
 dial's value, so it loads as 0-4 % (effectively off). This is a beta reset: set the dial again
 after loading an old preset.
+
+**Preset note (Hold):** the Hold used to be a time in seconds (0 ... 3 s). It is now a musical
+division, and an old preset's seconds value loads as that integer index - for example 1.0 s
+becomes position 1 (1/2048), effectively a per-hop hold. This is a beta reset: set the Hold
+dial again after loading an old preset.
 
 ### TONAL
 

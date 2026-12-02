@@ -234,11 +234,18 @@ Per kept peak:
   `d = round(2^(log2(240)*(1-u)))` divisions per octave and snaps every rendered frequency to
   `440 * 2^(round(log2(fEff/440)*d)/d)`. The snap offset releases the hard phase lock through
   a per-peak scale, or the lock would pull the partial back. `0 %` skips the block.
-- **Hold.** `timeQuant` (0…3 s, 0 = off) is a global clock in output seconds. Every `T` one
-  tick runs the full pipeline; the hops in between freeze the model (no analysis, amplitudes
-  held) and only the rendered pitch moves, through the Pitch Glide interpolation of the last
-  two frame targets. The phase lock is released during a hold. `0` is the ordinary per-hop
-  path.
+- **Hold.** `timeQuant` is a musical time division of the host tempo: `0` = off, `1..12` =
+  1/2048 … 1/1 (a whole note is four beats). The engine turns the index and the host BPM into an
+  output-time period `T = (240 / bpm) / 2^(12 - index)` seconds, i.e.
+  `max(1, round(T * fs / hop))` hops, recomputed every hop. A tempo change is honoured on the
+  next hop, and a period shorter than the elapsed hops ticks immediately. Every period one tick
+  runs the full pipeline; the hops in between freeze the model (no analysis, amplitudes held)
+  and only the rendered pitch moves, through the Pitch Glide interpolation of the last two
+  frame targets. The phase lock is released during a hold. The clock runs in output time, so it
+  is independent of the hop divisor. The finest divisions at a fast tempo are shorter than one
+  hop and clamp to it (they behave like the per-hop path); `0` is the ordinary per-hop path.
+  A preset that stored the old seconds value loads that number as the integer index, so reset
+  the dial after loading one.
 - **Amplitude ramp and release.** The target is
   `pkAmp * ch.comp * envGain[band] * gateGain[slot]`; the band is the measured (original)
   frequency's band, because pitch and formant move the rotor or the amplitude envelope, not
@@ -325,15 +332,16 @@ control's default is an exact no-op.
 | `pitchGlide` | Hold | `updateRotors` (8) and sub-block increments in `renderSample` |
 | `hopSize` | Normal (N/32) | `prepare` / `allocate` (hop and latency) |
 | `pitchQuant` | 0 % | grid snap in `updateRotors` (8) |
-| `timeQuant` | 0 s | global frame hold in `renderSample` / `updateRotors` |
+| `timeQuant` | Off (0) | musical division -> period in `renderSample`; the tick gates `updateRotors` (8) and the whole analysis |
 | `freeRunning` (plugin-only) | false | host transport handling in `processBlock` |
 | engine `setBankSize` | 512 | step 3 selection and slot limit in step 7 |
 | engine `setResidual` | 0.0 | `updateNoise` (9) and the step-5 `(1-residual)` split |
 | engine `setSeed` | 42 | detune table and per-channel phase RNG |
 
 Parameter smoothing in the plugin is 20 ms (`kSmoothSeconds`), except `enabled` (15 ms).
-`mix`, `gain` and `enabled` live only in the plugin; the dry path is `engine.delayedDry`,
-delayed by exactly the engine latency and soft-limited at knee 0.95.
+The discrete Hold division is read once per block (no smoothing: it switches the frame clock,
+it is not a level). `mix`, `gain` and `enabled` live only in the plugin; the dry path is
+`engine.delayedDry`, delayed by exactly the engine latency and soft-limited at knee 0.95.
 
 ## 5. User interface
 
@@ -358,7 +366,8 @@ engine code.
   full parameter name. All visible text is ASCII-only.
 - **Value display.** The value line uses the parameter's own `getCurrentValueAsText()`:
   semitones are `st`, Release is seconds, Cutoff and the Limiter read `Off` at 0 and dB
-  otherwise, Spectral Tilt reads `dB/oct`, and percentages read `%`.
+  otherwise, Hold reads `Off` or its division (`1/8`, `1/1`), Spectral Tilt reads `dB/oct`,
+  and percentages read `%`.
 - **Help mode.** A header `HELP` toggle (not an APVTS parameter) turns on magenta outlines
   around every bound control and opens a nearby plain-language dialog on hover, using the
   per-parameter musician text in `UiHelpText.h`. Moving off the control, clicking, resizing or
@@ -487,8 +496,11 @@ Suite sections:
    frequency view must follow the pitch while the measured frequency stays put.
 3h. **Pitch glide modes.** Instantaneous-frequency plateaus, continuity and equal means across
    Step / Hold / Glide / Smooth.
-3i. **Pitch grid, Hold and combinations.** Grid snap, hold period, and the audible staircase or
-   ramp between held frames.
+3i. **Pitch grid, Hold and combinations.** Grid snap, the audible staircase or ramp between
+   held frames, and the Hold tick clock itself: every division (1/2048 … 1/1) is measured from
+   the tick counter at 120 and 90 BPM against `round((240/bpm)/2^(12 - index)*fs/hop)`, the first
+   tick after a mid-render 120 -> 90 BPM change already has the new spacing, and Off never
+   ticks. The CPU drop at 1/1 confirms the between-tick analysis is skipped.
 4. **Phase decorrelation.** Determinism, L==R at depth 0 and L!=R above it, energy within 1 dB,
    and a steady tone above the noise floor.
 5. **Formant shift.** No-op quality equivalence, no pitch change, the pitch+formant

@@ -393,6 +393,7 @@ void SpectralEngine::resetSynth()
     holdHopCount = 0;
     holdActive = false;
     holdFramesValid = false;
+    holdTickCount = 0;
 }
 
 // Audible locate within the retained input history. resetSynth clears the
@@ -522,16 +523,14 @@ void SpectralEngine::renderSample (const Params& p, float* wetOut)
         // Channel, shared scratch), then the common-frequency coupling (step 7b), then each
         // rotor update (step 8) and finally the relative-phase image lock (step 8b).
         //
-        // The frame hold gates the WHOLE update: every T output seconds is a tick
+        // The frame hold gates the WHOLE update: every hold period is a tick
         // that runs this block unchanged; the hops in between skip it and only re-install the
         // interpolated pitch (applyHeldPitch below). timeQuant == 0 always ticks, so the
-        // default path is exactly the original code.
-        const bool holdOn = p.timeQuant > 0.0f;
-        const float holdSecs = holdOn ? std::clamp (p.timeQuant, 0.001f, 10.0f) : 0.0f;
-        const int holdPeriodHops = holdOn
-            ? std::max (1, static_cast<int> (std::lround (static_cast<double> (holdSecs) * fs
-                                                          / static_cast<double> (hop))))
-            : 0;
+        // default path is exactly the original code. The period is a musical division
+        // recomputed from the host tempo every hop.
+        const int holdIndex = std::clamp (p.timeQuant, 0, kHoldDivisions);
+        const bool holdOn = holdIndex > 0;
+        const int holdPeriodHops = holdOn ? holdPeriodHopsFor (holdIndex, p.bpm, fs, hop) : 0;
         bool tick = true;
         float interp = 0.0f;
         if (holdOn)
@@ -602,7 +601,10 @@ void SpectralEngine::renderSample (const Params& p, float* wetOut)
                 lockStereoImage (*chan[0], *chan[1], p);
             }
             if (holdOn)
+            {
                 holdFramesValid = true;   // this tick's targets are the new "current" frame
+                ++holdTickCount;          // test-only clock
+            }
         }
 
         // Between ticks the model is frozen; only the rendered pitch moves. This
@@ -619,8 +621,8 @@ void SpectralEngine::renderSample (const Params& p, float* wetOut)
             publishPartialFrame (center);
 
         hopCounter = 0;
-        // Advance the frame clock by one output hop (holdPeriodHops is recomputed
-        // from the current timeQuant every hop).
+        // Advance the frame clock by one output hop (the period is recomputed
+        // from the hold division and the host tempo every hop).
         if (holdOn)
             ++holdHopCount;
     }
@@ -634,7 +636,7 @@ void SpectralEngine::renderSample (const Params& p, float* wetOut)
     // A frame-held hop uses a single interpolated increment, so the per-hop sub-block glide
     // is bypassed while the hold is on.
     const bool glideOn = p.pitchGlide == PitchGlide::linear || p.pitchGlide == PitchGlide::cubic;
-    if (!(p.timeQuant > 0.0f) && glideOn && hopCounter > 1)
+    if (p.timeQuant == 0 && glideOn && hopCounter > 1)
     {
         const int idx = hopCounter - 1;
         if (idx % (hop / kPitchGlideSegments) == 0)

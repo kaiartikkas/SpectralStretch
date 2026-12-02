@@ -279,20 +279,18 @@ juce::AudioProcessorValueTreeState::ParameterLayout SpectralStretchAudioProcesso
         juce::AudioParameterFloatAttributes().withLabel ("%")
             .withStringFromValueFunction ([] (float v, int) { return percentText (v); })));
 
-    // Hold time: each partial latches its rendered frequency every T seconds and
-    // holds it. 0 = Off (exact no-op). Skew < 1 spends most of the travel on 0.05-0.5 s,
-    // where the stepping is musically useful; the engine reads it in SECONDS, not hops.
-    {
-        juce::NormalisableRange<float> quantRange (0.0f, 3.0f, 0.001f, 0.5f);
-        params.push_back (std::make_unique<juce::AudioParameterFloat> (
-            juce::ParameterID { "timeQuant", 1 }, "Hold",
-            quantRange, 0.0f,
-            juce::AudioParameterFloatAttributes().withLabel ("s")
-                .withStringFromValueFunction ([] (float v, int) {
-                    if (v <= 0.0f) return juce::String ("Off");
-                    return juce::String (v, 2) + " s";
-                })));
-    }
+    // Hold: the global frame hold is a musical time division of the host tempo.
+    // Index 0 = Off (exact no-op); 1..12 = 1/2048 .. 1/1 (binary note values, a whole note is
+    // four beats). An AudioParameterInt keeps a rotary dial in the editor and the value text
+    // shows the division. The engine reads the index and the BPM, not seconds.
+    params.push_back (std::make_unique<juce::AudioParameterInt> (
+        juce::ParameterID { "timeQuant", 1 }, "Hold", 0, ss::kHoldDivisions, 0,
+        juce::AudioParameterIntAttributes().withStringFromValueFunction ([] (int v, int) {
+            static const char* names[] = { "Off", "1/2048", "1/1024", "1/512", "1/256",
+                                           "1/128", "1/64", "1/32", "1/16", "1/8",
+                                           "1/4", "1/2", "1/1" };
+            return juce::String (names[juce::jlimit (0, ss::kHoldDivisions, v)]);
+        })));
 
     params.push_back (std::make_unique<juce::AudioParameterFloat> (
         juce::ParameterID { "release", 1 }, "Partial Release",
@@ -436,7 +434,7 @@ juce::String SpectralStretchAudioProcessor::getParameterTooltip (const juce::Str
     if (parameterID == "hopSize")                return "Analysis hop divisor: Fine N/64 (smoothest motion, shortest PDC, most CPU), Normal N/32 (default), Coarse N/16 (longest PDC, lightest CPU).";
     if (parameterID == "interpolationMode")      return "Pitch glide between analysis hops: Step (per hop) = each hop uses its own measurement; Hold (hop midpoint) = each hop holds the average of the two bracketing measurements (the mid-hop value); Glide (linear) = linear ramp between them; Smooth (cubic) = C1 cubic through the last three measurements.";
     if (parameterID == "pitchQuant")             return "Pixelates the pitch: 0 % = off, higher = coarser grid, 100 % = octaves. Snaps every rendered partial onto a grid anchored at A4 = 440 Hz (divisions per octave fall exponentially from ~240 at the bottom to 1 at the top; 25/50/75 % are about 20/80/300-cent steps).";
-    if (parameterID == "timeQuant")              return "Frame hold time in seconds: once every T seconds the whole analysis update runs (partials, tracking, levels, phases), and between updates the model is frozen while the rendered pitch follows Pitch Glide (Hold/Step = flat steps, Glide = a ramp, Smooth = a smooth ramp). 0 = Off. Independent of the FFT/hop divisor; works with Pitch Grid.";
+    if (parameterID == "timeQuant")              return "Frame hold as a musical division of the host tempo: once per division the whole analysis update runs (partials, tracking, levels, phases), and between updates the model is frozen while the rendered pitch follows Pitch Glide (Hold/Step = flat steps, Glide = a ramp, Smooth = a smooth ramp). 1/2048..1/1 are binary note values (1/1 = a whole note); Off is the per-hop path. Independent of the FFT/hop divisor; works with Pitch Grid.";
     if (parameterID == "seed")                   return "Determinism seed for clone spread and decorrelation.";
     if (parameterID == "freeRunning")            return "Ignore the host transport and free-run through the input history (default off).";
     if (parameterID == "mix")                    return "Dry/wet mix (%).";
@@ -485,7 +483,6 @@ void SpectralStretchAudioProcessor::prepareToPlay (double sampleRate, int)
     enableSmoothed.reset (sampleRate, kEnableFadeSeconds);
     gainSmoothed.reset (sampleRate, kSmoothSeconds);
     releaseSmoothed.reset (sampleRate, kSmoothSeconds);
-    timeQuantSmoothed.reset (sampleRate, kSmoothSeconds);
     pluckAmountSmoothed.reset (sampleRate, kSmoothSeconds);
     cutoffSmoothed.reset (sampleRate, kSmoothSeconds);
     balanceSmoothed.reset (sampleRate, kSmoothSeconds);
@@ -514,7 +511,6 @@ void SpectralStretchAudioProcessor::prepareToPlay (double sampleRate, int)
     enableSmoothed.setCurrentAndTargetValue (isEnabled ? 1.0f : 0.0f);
     gainSmoothed.setCurrentAndTargetValue (juce::Decibels::decibelsToGain (gainParam->load()));
     releaseSmoothed.setCurrentAndTargetValue (releaseParam->load());
-    timeQuantSmoothed.setCurrentAndTargetValue (timeQuantParam->load());
     pluckAmountSmoothed.setCurrentAndTargetValue (pluckAmountParam->load() * 0.01f);
     cutoffSmoothed.setCurrentAndTargetValue (cutoffParam->load());
     balanceSmoothed.setCurrentAndTargetValue (balanceParam->load());
@@ -611,7 +607,6 @@ void SpectralStretchAudioProcessor::processBlock (juce::AudioBuffer<float>& buff
     enableSmoothed.setTargetValue (isEnabled ? 1.0f : 0.0f);
     gainSmoothed.setTargetValue (juce::Decibels::decibelsToGain (gainParam->load()));
     releaseSmoothed.setTargetValue (releaseParam->load());
-    timeQuantSmoothed.setTargetValue (timeQuantParam->load());
     pluckAmountSmoothed.setTargetValue (pluckAmountParam->load() * 0.01f);
     cutoffSmoothed.setTargetValue (cutoffParam->load());
     balanceSmoothed.setTargetValue (balanceParam->load());
@@ -622,6 +617,16 @@ void SpectralStretchAudioProcessor::processBlock (juce::AudioBuffer<float>& buff
     spectralTiltSmoothed.setTargetValue (spectralTiltParam->load());
     phaseDecorrelationSmoothed.setTargetValue (phaseDecorrelationParam->load() * 0.01f);
     sineLimiterThresholdSmoothed.setTargetValue (juce::Decibels::decibelsToGain (sineLimiterThresholdParam->load()));
+
+    // ---- host tempo ---------------------------------------------------------
+    // The Hold division is relative to the host tempo. Read it every block; 120 BPM
+    // when the host reports no position or no valid tempo. This is independent of the
+    // transport follow below: the tempo is a project property, not a transport state.
+    float blockBpm = 120.0f;
+    if (auto* hostHead = getPlayHead())
+        if (const auto info = hostHead->getPosition())
+            if (const auto bpm = info->getBpm(); bpm.hasValue() && *bpm > 0.0)
+                blockBpm = static_cast<float> (*bpm);
 
     // ---- host transport follow ---------------------------------
     // freeRunning == true, a null playhead, or position info without a valid
@@ -716,6 +721,9 @@ void SpectralStretchAudioProcessor::processBlock (juce::AudioBuffer<float>& buff
     const ss::PitchGlide glide = static_cast<ss::PitchGlide> (glideIndex);
     const int combNotches = juce::jlimit (1, 16, static_cast<int> (combNotchesParam->load() + 0.5f));
     const int blurWidth = juce::jlimit (1, 8, static_cast<int> (blurWidthParam->load() + 0.5f));
+    // Discrete hold division: 0 = Off, 1..12 = 1/2048 .. 1/1.
+    const int holdIndex = juce::jlimit (0, ss::kHoldDivisions,
+                                        static_cast<int> (std::lround (timeQuantParam->load())));
 
     float* data[2] = { buffer.getWritePointer (0), numCh > 1 ? buffer.getWritePointer (1) : nullptr };
 
@@ -777,7 +785,8 @@ void SpectralStretchAudioProcessor::processBlock (juce::AudioBuffer<float>& buff
             p.interpolation = ss::Interp::cubic;   // internal analysis resampling
             p.pitchGlide = glide;
             p.pitchQuant = juce::jlimit (0.0f, 100.0f, pitchQuantParam->load());   // 0..100 % dial
-            p.timeQuant = timeQuantSmoothed.getNextValue();
+            p.timeQuant = holdIndex;   // 0 = Off, 1..12 = 1/2048 .. 1/1
+            p.bpm = blockBpm;
 
             // The wet sample is tagged with the engine's ACTUAL analysis
             // position for THIS sample, read BEFORE renderSample(): renderSample()

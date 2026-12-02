@@ -907,6 +907,69 @@ int main (int argc, char* argv[])
     }
 
     //======================================================================
+    // 4g2. Hold is a tempo-synced musical division: a 13-position rotary
+    //      dial (Off, 1/2048 .. 1/1), not a time in seconds.
+    {
+        auto* slider = dynamic_cast<juce::Slider*> (findControl ("timeQuant"));
+        auto* param = dynamic_cast<juce::AudioParameterInt*> (
+            proc.apvts.getParameter ("timeQuant"));
+        check (slider != nullptr && isRotary (*slider),
+               "'timeQuant' is a rotary Slider (dial)");
+        check (param != nullptr && dynamic_cast<juce::AudioParameterChoice*> (
+                   proc.apvts.getParameter ("timeQuant")) == nullptr,
+               "'timeQuant' is an integer parameter (not a choice combo)");
+        if (param != nullptr)
+        {
+            check (param->getNormalisableRange().start == 0.0f
+                       && param->getNormalisableRange().end == 12.0f
+                       && param->getNormalisableRange().interval == 1.0f,
+                   "the Hold dial has 13 positions (0..12)");
+            restoreDefaults();
+            pump();
+            check (param->get() == 0 && param->getCurrentValueAsText() == "Off",
+                   "the Hold dial defaults to Off");
+            const char* divisions[13] = { "Off", "1/2048", "1/1024", "1/512", "1/256",
+                                          "1/128", "1/64", "1/32", "1/16", "1/8",
+                                          "1/4", "1/2", "1/1" };
+            bool namesOk = true;
+            for (int i = 0; i <= 12; ++i)
+            {
+                setValue ("timeQuant", (float) i);
+                pump();
+                if (param->getCurrentValueAsText() != divisions[i])
+                    namesOk = false;
+            }
+            check (namesOk, "the Hold readout shows the musical division at every position");
+            setValue ("timeQuant", 9.0f);
+            pump();
+            check (param->getCurrentValueAsText() == "1/8"
+                       && slider != nullptr
+                       && std::abs (slider->getValue() - 9.0) < 1.0e-6,
+                   "position 1/8 reads '1/8' on the dial");
+            setValue ("timeQuant", 12.0f);
+            pump();
+            check (param->getCurrentValueAsText() == "1/1",
+                   "position 1/1 reads '1/1' (a whole note)");
+            restoreDefaults();
+            pump();
+        }
+        if (slider != nullptr)
+        {
+            check (std::abs (slider->getValue()) < 1.0e-6,
+                   "the Hold dial sits at Off after restoring defaults");
+            const auto tip = slider->getTooltip();
+            check (tip.containsIgnoreCase ("musical division")
+                       && tip.contains ("1/1") && tip.containsIgnoreCase ("whole note"),
+                   "the Hold tooltip explains the tempo-synced divisions");
+        }
+        const auto help = UiHelpText::forParameter ("timeQuant");
+        check (help.contains ("whole note") && help.contains ("1/8")
+                   && help.containsIgnoreCase ("host tempo"),
+               "the Hold help text describes the musical divisions at the host tempo");
+        check (isAscii (help), "the Hold help text is ASCII");
+    }
+
+    //======================================================================
     // 4h. Group cards: nine visible headers, every control in
     //     exactly one group, the four heroes in their groups, and no card /
     //     control overlap or clipping at every contract size.
@@ -4180,10 +4243,11 @@ int main (int argc, char* argv[])
 
     // ----: the Hold trace reads the engine's real interpolated renderFreq ----------
     // A steady 440 Hz tone is pitch-modulated so the RENDERED pitch sweeps 60 Hz <-> 4 kHz at
-    // 1 Hz while Hold = 0.5 s. With Pitch Glide = Step the drawn row is flat within each frame
-    // and jumps at the frame boundaries (a staircase); with Glide = Linear it ramps across the
-    // whole frame (a zigzag). The newest drawn row must equal rowForHz(engine renderFreq) at
-    // every display tick - the UI only reads the tap's renderFreq, it does not smooth it.
+    // 1 Hz while Hold = 1/4 (0.5 s at 120 BPM). With Pitch Glide = Step the drawn row is
+    // flat within each frame and jumps at the frame boundaries (a staircase); with Glide =
+    // Linear it ramps across the whole frame (a zigzag). The newest drawn row must equal
+    // rowForHz(engine renderFreq) at every display tick - the UI only reads the tap's
+    // renderFreq, it does not smooth it.
     // The vibrato is driven through Pitch (not an input-frequency sweep) so the partial keeps
     // one identity across the held frames, which is the case the inter-frame pitch is for.
     for (int si = 0; si < 2; ++si)
@@ -4208,7 +4272,7 @@ int main (int argc, char* argv[])
             setAxisTo (0.0f);
             setTiltTo (0.0f);
             setValue ("speed", audioSpeed);
-            setValue ("timeQuant", 0.5f);
+            setValue ("timeQuant", 10.0f);   // 1/4 at 120 BPM = 0.5 s
             setValue ("interpolationMode", (float) static_cast<int> (mode));
             setValue ("pitch", pitchAt (0.0));      // seed the first tick at 60 Hz
             editor->setSize (1120, 640);

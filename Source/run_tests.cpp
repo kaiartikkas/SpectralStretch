@@ -4012,7 +4012,7 @@ int main (int argc, char** argv)
         {
             const size_t nq = n;
 
-            auto renderQuant = [&] (float quantPct, float hold, ss::PitchGlide mode,
+            auto renderQuant = [&] (float quantPct, int hold, ss::PitchGlide mode,
                                     Audio& wetOut, std::vector<float>& freqs,
                                     int divisor = ss::SpectralEngine::kHopDivisor)
             {
@@ -4062,13 +4062,13 @@ int main (int argc, char** argv)
                 Audio ref;
                 renderMode (ss::PitchGlide::hold, ref);   // the pre-quantization per-hop path
                 Audio off; std::vector<float> offFreqs;
-                renderQuant (0.0f, 0.0f, ss::PitchGlide::hold, off, offFreqs);
+                renderQuant (0.0f, 0, ss::PitchGlide::hold, off, offFreqs);
                 double maxDiff = 0.0;
                 for (size_t i = 0; i < ref.l.size(); ++i)
                     maxDiff = std::max (maxDiff, (double) std::fabs (ref.l[i] - off.l[i]));
                 char d[260];
                 std::snprintf (d, sizeof d, "(0 %% vs unquantized: max|diff| %.3g)", maxDiff);
-                check (maxDiff == 0.0, "Pitch Grid 0 % is bit-identical to the unquantized render", d);
+                check (maxDiff == 0.0, "Pitch Grid 0 % and Hold Off are bit-identical to the unquantized per-hop render", d);
 
                 const float dials[4] = { 25.0f, 50.0f, 75.0f, 100.0f };
                 double prevSnap = 0.0;
@@ -4078,7 +4078,7 @@ int main (int argc, char** argv)
                     const float pct = dials[q];
                     const int divisions = ss::pitchQuantDivisions (pct);
                     Audio wet; std::vector<float> freqs;
-                    renderQuant (pct, 0.0f, ss::PitchGlide::hold, wet, freqs);
+                    renderQuant (pct, 0, ss::PitchGlide::hold, wet, freqs);
                     double maxErr = 0.0, snapSum = 0.0;
                     int offGrid = 0, paired = 0;
                     for (size_t k = 0; k < freqs.size(); ++k)
@@ -4118,7 +4118,7 @@ int main (int argc, char** argv)
             }
 
             // (b): a GLOBAL frame hold with inter-frame pitch interpolation.
-            // A 60 Hz <-> 4 kHz, 1 Hz log vibrato is rendered at 1x and 0.5x with Hold 0.5 s,
+            // A 60 Hz <-> 4 kHz, 1 Hz log vibrato is rendered at 1x and 0.5x with Hold 1/4 (0.5 s),
             // bank 512. The engine's per-hop renderFreq (the value the tap publishes and the
             // UI draws) and the wet's instantaneous frequency are recorded. For every frame
             // interval the wet is compared with two shapes built ONLY from the engine's tick
@@ -4169,8 +4169,9 @@ int main (int argc, char** argv)
             };
 
             auto renderHold = [&] (const Audio& in, const std::vector<float>& semis,
-                                   ss::PitchGlide mode, float hold, float speed,
-                                   int fftSize, HoldTrace& out, float quantPct = 0.0f)
+                                   ss::PitchGlide mode, int hold, float speed,
+                                   int fftSize, HoldTrace& out, float quantPct = 0.0f,
+                                   float bpm = 120.0f)
             {
                 ss::SpectralEngine e;
                 e.prepare (fs, 2, fftSize, 30.0);
@@ -4204,6 +4205,7 @@ int main (int argc, char** argv)
                     p.pitchSemis = i < n ? semis[i] : 0.0f;
                     p.pitchGlide = mode;
                     p.timeQuant = hold;
+                    p.bpm = bpm;
                     p.pitchQuant = quantPct;   // grid snap at the ticks
                     float w[2];
                     e.renderSample (p, w);
@@ -4286,9 +4288,9 @@ int main (int argc, char** argv)
                 const Audio in = makeTone (secs);
                 const std::vector<float> semis = logVibSemis (secs);
                 HoldTrace stepT, linT;
-                renderHold (in, semis, ss::PitchGlide::step, 0.5f, speeds[si], 2048, stepT);
-                renderHold (in, semis, ss::PitchGlide::linear, 0.5f, speeds[si], 2048, linT);
-                const int frameHops = static_cast<int> (std::lround (0.5 / (static_cast<double> (stepT.hop) / fs)));
+                renderHold (in, semis, ss::PitchGlide::step, 10, speeds[si], 2048, stepT);   // 1/4
+                renderHold (in, semis, ss::PitchGlide::linear, 10, speeds[si], 2048, linT);   // 1/4
+                const int frameHops = ss::holdPeriodHopsFor (10, 120.0f, fs, stepT.hop);   // 1/4 at 120 BPM
                 ShapeStat stStep, stLin;
                 measureShape (stepT, frameHops, stStep);
                 measureShape (linT, frameHops, stLin);
@@ -4304,7 +4306,7 @@ int main (int argc, char** argv)
                          && stStep.rfStair < 1.0
                          && stStep.stairErr < 0.6 * stStep.rampErr
                          && stStep.freezeAmp < 1.0e-4 && stStep.freezeCountMismatch == 0,
-                       (std::string ("Hold 0.5 s + Step at ") + shapeName[si]
+                       (std::string ("Hold 1/4 + Step at ") + shapeName[si]
                         + " is a flat staircase, frozen between ticks").c_str(), d);
 
                 std::snprintf (d, sizeof d,
@@ -4317,14 +4319,15 @@ int main (int argc, char** argv)
                          && stLin.rfRamp < 1.0
                          && stLin.rampErr < 0.6 * stLin.stairErr
                          && stLin.freezeAmp < 1.0e-4 && stLin.freezeCountMismatch == 0,
-                       (std::string ("Hold 0.5 s + Glide (linear) at ") + shapeName[si]
+                       (std::string ("Hold 1/4 + Glide (linear) at ") + shapeName[si]
                         + " ramps between the tick values (a zigzag), frozen amplitudes").c_str(), d);
             }
 
 
-            // (c) sweep: the RENDERED pitch 440 -> 880 over 3 s with Hold 3 s (driven
-            // through Pitch on the steady tone, so the partial survives the held frames). The
-            // wet must be HELD, not the continuous glide: in the first frame (t = 1.5 s, the
+            // (c) sweep: the RENDERED pitch 440 -> 880 over 3 s with Hold 1/1 at 80 BPM
+            // (= 3 s; driven through Pitch on the steady tone, so the partial survives the held
+            // frames). The wet must be HELD, not the continuous glide: in the first frame
+            // (t = 1.5 s, the
             // continuous pitch would be 622 Hz) both modes sit near the first tick (440 Hz). One
             // frame later (t = 4.5 s) Step holds the second tick (~880 Hz) while Glide(linear)
             // is the ramp between the two ticks (halfway, ~660 Hz). That one-frame delay is the
@@ -4340,8 +4343,8 @@ int main (int argc, char** argv)
                     semis[i] = static_cast<float> (12.0 * std::min (1.0, t / 3.0));   // 440 -> 880
                 }
                 HoldTrace stepT, linT;
-                renderHold (in, semis, ss::PitchGlide::step, 3.0f, 1.0f, 2048, stepT);
-                renderHold (in, semis, ss::PitchGlide::linear, 3.0f, 1.0f, 2048, linT);
+                renderHold (in, semis, ss::PitchGlide::step, 12, 1.0f, 2048, stepT, 0.0f, 80.0f);   // 1/1 at 80 BPM = 3 s
+                renderHold (in, semis, ss::PitchGlide::linear, 12, 1.0f, 2048, linT, 0.0f, 80.0f);   // 1/1 at 80 BPM = 3 s
 
                 std::vector<double> wfStep, wfLin;
                 segmentFreqs (stepT.wet, stepT.hop, 1, wfStep);
@@ -4362,7 +4365,7 @@ int main (int argc, char** argv)
                 const double linMid2  = wetAt (wfLin, 4.5);    // second frame: ramp midpoint
                 char d[300];
                 std::snprintf (d, sizeof d,
-                               "(Hold 3 s: t=1.5 s continuous 622 Hz -> Step %.0f / Linear %.0f Hz; "
+                               "(Hold 1/1 at 80 BPM = 3 s: t=1.5 s continuous 622 Hz -> Step %.0f / Linear %.0f Hz; "
                                "t=4.5 s Step %.0f / Linear %.0f Hz)",
                                stepMid1, linMid1, stepMid2, linMid2);
                 std::printf ("info : sweep %s\n", d);
@@ -4370,11 +4373,11 @@ int main (int argc, char** argv)
                          && linMid1 > 350.0 && linMid1 < 0.8 * 622.0
                          && stepMid2 > 0.85 * 880.0
                          && linMid2 > 1.3 * stepMid1 && linMid2 < 0.85 * stepMid2,
-                       "a 3 s frame holds/ramps the 440->880 sweep instead of following the glide",
+                       "a 3 s (1/1 at 80 BPM) frame holds/ramps the 440->880 sweep instead of following the glide",
                        d);
             }
 
-            // (c2) combined gate: with a Hold time + Glide (linear), the grid dial
+            // (c2) combined gate: with a Hold division + Glide (linear), the grid dial
             // snaps the frame TARGETS at the ticks, and the wet must land on those grid
             // steps (measured from the audio, not from renderFreq). A slow 440 -> ~660 Hz
             // Pitch sweep advances under one 80-cent grid step per 0.5 s frame; the wet is
@@ -4394,13 +4397,13 @@ int main (int argc, char** argv)
                 const float dial = 50.0f;
                 const int divisions = ss::pitchQuantDivisions (dial);   // d = 15
                 HoldTrace linT;
-                renderHold (in, semis, ss::PitchGlide::linear, 0.5f, 1.0f, 2048, linT, dial);
+                renderHold (in, semis, ss::PitchGlide::linear, 10, 1.0f, 2048, linT, dial);   // 1/4
 
                 std::vector<double> wf;
                 segmentFreqs (linT.wet, linT.hop, 1, wf);
                 const int skipHops = static_cast<int> (fs * 0.25 / static_cast<double> (linT.hop));
                 const int latHops = static_cast<int> (linT.latency / static_cast<size_t> (linT.hop));
-                const int frameHops = static_cast<int> (std::lround (0.5 / (static_cast<double> (linT.hop) / fs)));
+                const int frameHops = ss::holdPeriodHopsFor (10, 120.0f, fs, linT.hop);   // 1/4 at 120 BPM
                 const int numHops = static_cast<int> (linT.wet.l.size()) / linT.hop;
                 const int numFrames = frameHops > 0 ? (numHops - 1) / frameHops : 0;
 
@@ -4432,7 +4435,7 @@ int main (int argc, char** argv)
                 const double rawMean = count > 0 ? rawSum / count : 0.0;
                 char d[320];
                 std::snprintf (d, sizeof d,
-                               "(Hold 0.5 s + Glide, dial %.0f %% d %d (%.2f-cent steps): wet mean "
+                               "(Hold 1/4 + Glide, dial %.0f %% d %d (%.2f-cent steps): wet mean "
                                "grid error %.2f / max %.2f cents over %d frame ends; raw glide "
                                "mean %.2f cents)",
                                dial, divisions, 1200.0 / divisions, wetMean, wetMax, count, rawMean);
@@ -4441,9 +4444,9 @@ int main (int argc, char** argv)
                        "Hold + Glide lands the wet on the dial's grid steps", d);
             }
 
-            // (d) CPU: at Hold 3 s the analysis (FFT, peak pick, refine, tracking) runs
-            // once per 3 s, so the render cost drops sharply against Hold 0. A harmonically
-            // rich input keeps the per-tick analysis expensive.
+            // (d) CPU: at Hold 1/1 (a whole note = 2 s at 120 BPM) the analysis (FFT, peak
+            // pick, refine, tracking) runs once per 2 s, so the render cost drops sharply
+            // against Hold Off. A harmonically rich input keeps the per-tick analysis expensive.
             {
                 const double secs = 1.5;
                 const size_t ns = static_cast<size_t> (fs * secs);
@@ -4456,7 +4459,7 @@ int main (int argc, char** argv)
                         s += std::sin (2.0 * kPi * 110.0 * static_cast<double> (h) * t) / static_cast<double> (h);
                     in.l[i] = in.r[i] = static_cast<float> (0.15 * s);
                 }
-                auto timeHold = [&] (float hold)
+                auto timeHold = [&] (int hold)
                 {
                     ss::SpectralEngine e;
                     e.prepare (fs, 2, 2048, 30.0);
@@ -4476,16 +4479,155 @@ int main (int argc, char** argv)
                     }
                     return std::chrono::duration<double> (std::chrono::steady_clock::now() - t0).count();
                 };
-                const double off = timeHold (0.0f);
-                const double held = timeHold (3.0f);
+                const double off = timeHold (0);
+                const double held = timeHold (12);   // 1/1 at 120 BPM = 2 s
                 const double offMs = 1000.0 * off / secs, heldMs = 1000.0 * held / secs;
                 char d[260];
                 std::snprintf (d, sizeof d,
-                               "(render %.1f ms/s at Hold 0 vs %.1f ms/s at Hold 3 s, %.2fx lower)",
+                               "(render %.1f ms/s at Hold Off vs %.1f ms/s at Hold 1/1, %.2fx lower)",
                                offMs, heldMs, offMs / std::max (heldMs, 1.0e-6));
                 std::printf ("info : CPU %s\n", d);
                 check (heldMs < 0.85 * offMs,
-                       "Hold 3 s skips the between-tick analysis (cheaper than Hold 0)", d);
+                       "Hold 1/1 skips the between-tick analysis (cheaper than Hold Off)", d);
+            }
+
+            // (e) tempo divisions: the tick clock must follow the musical division, not
+            // the parameter value. A steady tone is driven through the engine and the hold tick
+            // counter is sampled after every sample; the hop index of each tick gives the
+            // measured period in hops. It must equal
+            //     round((240 / bpm) / 2^(12 - index) * fs / hop)
+            // within one hop for every division at 120 and 90 BPM; Off must never tick.
+            auto driveHold = [&] (float bpm, int index, double seconds, size_t switchSample,
+                                  float bpmAfter, std::vector<int>& tickHops) -> int
+            {
+                ss::SpectralEngine e;
+                e.prepare (fs, 2, 2048, 30.0);
+                e.setBankSize (64);
+                e.setResidual (0.0f);
+                const int ehop = e.getHopSize();
+                const Audio in = makeTone (seconds);
+                const size_t ns = in.l.size();
+                const size_t lat = static_cast<size_t> (e.getLatencySamples());
+                tickHops.clear();
+                int lastTick = 0;
+                for (size_t i = 0; i < ns + lat; ++i)
+                {
+                    const float fr[2] = { i < ns ? in.l[i] : 0.0f, i < ns ? in.r[i] : 0.0f };
+                    e.writeFrame (fr);
+                    if (i == 0) e.resetSynth();
+                    ss::Params p;
+                    p.timeQuant = index;
+                    p.bpm = (i >= switchSample) ? bpmAfter : bpm;
+                    float w[2];
+                    e.renderSample (p, w);
+                    const int ticks = e.getHoldTickCountForTest();
+                    if (ticks != lastTick)
+                    {
+                        tickHops.push_back (static_cast<int> (i / static_cast<size_t> (ehop)));
+                        lastTick = ticks;
+                    }
+                }
+                return ehop;
+            };
+            auto divisionPeriodHops = [&] (float bpm, int index, int ehop)
+            {
+                const double division = std::pow (2.0, 12 - index);
+                const double t = (240.0 / static_cast<double> (bpm)) / division;
+                return std::max (1, static_cast<int> (std::lround (t * fs / static_cast<double> (ehop))));
+            };
+            auto meanSpacing = [] (const std::vector<int>& hops)
+            {
+                if (hops.size() < 2)
+                    return -1.0;
+                return (static_cast<double> (hops.back()) - static_cast<double> (hops.front()))
+                     / static_cast<double> (hops.size() - 1);
+            };
+            const char* divName[13] = { "Off", "1/2048", "1/1024", "1/512", "1/256",
+                                        "1/128", "1/64", "1/32", "1/16", "1/8", "1/4",
+                                        "1/2", "1/1" };
+            const float probeBpm[2] = { 120.0f, 90.0f };
+            for (int bi = 0; bi < 2; ++bi)
+            {
+                const float bpm = probeBpm[bi];
+                std::printf ("info : hold tick period at %.0f BPM (expected -> measured mean, hops)\n", bpm);
+                bool allOk = true;
+                double worst = 0.0;
+                std::string badDiv;
+                for (int idx = 1; idx <= 12; ++idx)
+                {
+                    const double period = (240.0 / static_cast<double> (bpm))
+                                        / std::pow (2.0, 12 - idx);
+                    const double secs = std::max (0.3, 2.25 * period + 8.0 * 64.0 / fs);
+                    std::vector<int> ticks;
+                    const int ehop = driveHold (bpm, idx, secs, static_cast<size_t> (-1), bpm, ticks);
+                    const int expHops = divisionPeriodHops (bpm, idx, ehop);
+                    const double mean = meanSpacing (ticks);
+                    const double err = (mean < 0.0) ? 1.0e9 : std::fabs (mean - expHops);
+                    worst = std::max (worst, std::min (err, 999.0));
+                    if (ticks.size() < 2 || err > 1.0)
+                    {
+                        allOk = false;
+                        badDiv = divName[idx];
+                    }
+                    std::printf ("info :   %-7s %5d -> %8.2f  (%d ticks, %d spacings, err %.2f)\n",
+                                 divName[idx], expHops, mean, static_cast<int> (ticks.size()),
+                                 static_cast<int> (ticks.size()) - 1, err);
+                }
+                // Off: the hold clock never ticks (the per-hop path).
+                std::vector<int> offTicks;
+                driveHold (bpm, 0, 0.5, static_cast<size_t> (-1), bpm, offTicks);
+                if (! offTicks.empty())
+                {
+                    allOk = false;
+                    badDiv = "Off";
+                }
+                char d[260];
+                std::snprintf (d, sizeof d,
+                               "(Off ticks %d; worst division error %.2f hops%s%s)",
+                               static_cast<int> (offTicks.size()), worst,
+                               badDiv.empty() ? "" : ", first mismatch ", badDiv.c_str());
+                char what[160];
+                std::snprintf (what, sizeof what,
+                               "every hold division ticks once per its note value at %.0f BPM",
+                               bpm);
+                check (allOk, what, d);
+            }
+
+            // A tempo change is honoured on the next hop: at 1/8 the spacing goes from
+            // 120 BPM (0.25 s) to 90 BPM (0.333 s) at the first tick after the switch, and the
+            // gap straddling the switch already has the new length.
+            {
+                std::vector<int> ticks;
+                const double secs = 5.0;
+                const double switchSecs = 2.0;
+                const int ehop = driveHold (120.0f, 9, secs,
+                                            static_cast<size_t> (fs * switchSecs), 90.0f, ticks);
+                const int p120 = divisionPeriodHops (120.0f, 9, ehop);
+                const int p90 = divisionPeriodHops (90.0f, 9, ehop);
+                const int switchHop = static_cast<int> (fs * switchSecs) / ehop;
+                int bad = 0, straddle = -1, before = -1;
+                for (size_t i = 1; i < ticks.size(); ++i)
+                {
+                    const int gap = ticks[i] - ticks[i - 1];
+                    const int exp = (ticks[i] <= switchHop) ? p120 : p90;
+                    if (ticks[i - 1] <= switchHop && ticks[i] > switchHop)
+                        straddle = gap;
+                    if (ticks[i] <= switchHop)
+                        before = gap;
+                    if (std::abs (gap - exp) > 1)
+                        ++bad;
+                }
+                std::printf ("info : tempo change 120 -> 90 BPM at 1/8: %d -> %d hops, "
+                             "last gap before %d, straddling gap %d, %d ticks total\n",
+                             p120, p90, before, straddle, static_cast<int> (ticks.size()));
+                char d[220];
+                std::snprintf (d, sizeof d,
+                               "(%d -> %d hops expected at 1/8; last before %d, straddling %d; "
+                               "%d wrong spacings)",
+                               p120, p90, before, straddle, bad);
+                check (ticks.size() >= 4 && bad == 0
+                           && std::abs (before - p120) <= 1 && std::abs (straddle - p90) <= 1,
+                       "a mid-render tempo change moves the hold tick period on the next hop", d);
             }
         }
     }
