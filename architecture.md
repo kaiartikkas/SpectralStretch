@@ -353,8 +353,10 @@ engine code.
   in one bounded, scroll-free dial zone, stacked in four columns:
   `[MOTION, COMB] [TONAL, CLONE] [BLUR, ENGINE] [SPECTRAL, TEXTURE]`. The zone width
   follows the four columns' natural content width and its height fills the region below the
-  waveform; the layout is re-packed on every resize, and paint never reflows. Extra window
-  width goes to the full-height spectrograph. The waveform keeps a 22 % height baseline and
+  waveform; the layout is re-packed on every resize, and paint never reflows. Each column's
+  first card starts at the top of the zone, so the four hero cards put the Speed, Refractor,
+  Blur Amount and Cutoff dials on one horizontal line at every size. Extra window width goes
+  to the full-height spectrograph. The waveform keeps a 22 % height baseline and
   may shrink towards a 64 px floor when the cards need the height. Each card is a bordered
   `UiGroupCard` with its group name in the header strip.
 - **Controls.** Every APVTS parameter has exactly one bound control with
@@ -362,11 +364,12 @@ engine code.
   choice parameters are `ComboBox`es; `enabled` and `freeRunning` are `ToggleButton`s in
   ENGINE. All knobs stay circular and never shrink below 48 px; the three tiers are 96 (hero),
   62 (large) and 48 (small). The four heroes are Speed, Refractor, Cutoff and Blur Amount; the
-  three frame dials (Comb Sweep, Pitch Grid, Hold) are large, and Pitch is the small trim.
+  three frame dials (Comb Sweep, Pitch Grid, Hold) are large, and Pitch and Spectral Tilt are
+  the small trims.
   Visible labels are group-relative (the group header supplies context); tooltips carry the
-  full parameter name. All visible text is ASCII-only. The ENGINE card is the engine settings
-  and the output stage in one card: Bank, FFT, Hop, Pitch Glide, Seed, Enabled, Mix, Gain and
-  FREE RUN.
+  full parameter name. All visible text is ASCII-only. MOTION holds Speed, Pitch, Pitch Glide,
+  Grid and Hold; the ENGINE card is the engine settings and the output stage in one card:
+  Bank, FFT, Hop, Seed, Enabled, Mix, Gain and FREE RUN.
 - **Value display.** The value line uses the parameter's own `getCurrentValueAsText()`:
   semitones are `st`, Release is seconds, Cutoff and the Limiter read `Off` at 0 and dB
   otherwise, Hold reads `Off` or its division (`1/8`, `1/1`), Spectral Tilt reads `dB/oct`,

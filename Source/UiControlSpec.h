@@ -70,13 +70,13 @@ namespace UiControlSpec
         // Three tiers only: four heroes, then the large effects (the
         // former medium main controls now live here too), then the white
         // small/niche tier. The three frame dials (Sweep, Grid, Hold) sit in
-        // the large tier because they define the effect; Pitch is a fine trim
-        // and sits in the small tier.
+        // the large tier because they define the effect; Pitch and Spectral
+        // Tilt are fine trims and sit in the small tier.
         if (id == "speed" || id == "refractor" || id == "cutoff" || id == "blurAmount")
             return Tier::hero;
 
         if (id == "formantSemis" || id == "residual" || id == "release"
-            || id == "phaseDecorrelation" || id == "spectralTilt" || id == "balance"
+            || id == "phaseDecorrelation" || id == "balance"
             || id == "sineLimiterThreshold" || id == "mix" || id == "gain"
             || id == "cloneAmount" || id == "combSweep" || id == "pitchQuant"
             || id == "timeQuant")

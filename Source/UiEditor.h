@@ -23,12 +23,12 @@ class SpectralStretchAudioProcessor;
 // header (name + live engine status), the waveform, then EIGHT visible group
 // cards:
 //
-//   MOTION   Speed (hero), Pitch, Grid, Hold
+//   MOTION   Speed (hero), Pitch, Pitch Glide, Grid, Hold
 //   COMB     Comb Sweep, Comb Notches, Comb Rate
 //   TONAL    Formant, Refractor (hero), Release, Pluck, Pluck Curve
 //   CLONE    Clone, Clone Shift, Clone Spread
 //   BLUR     Blur (hero), Blur Width, Blur Tension
-//   ENGINE   Bank Size, FFT Size, Hop Size, Pitch Glide, Seed, Enabled, Mix, Gain, Free Run
+//   ENGINE   Bank Size, FFT Size, Hop Size, Seed, Enabled, Mix, Gain, Free Run
 //   SPECTRAL Cutoff (hero), Weak/Strong, Spectral Tilt, Sine Limiter
 //   TEXTURE  Residual, Phase Decorrelation
 //

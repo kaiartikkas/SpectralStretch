@@ -608,12 +608,12 @@ int main (int argc, char* argv[])
     // (Comb Sweep, Pitch Grid, Hold) are large, and Pitch is the small trim.
     const char* heroIDs[]   = { "speed", "refractor", "cutoff", "blurAmount" };
     const char* largeIDs[]  = { "formantSemis", "residual", "release",
-                                "phaseDecorrelation", "spectralTilt", "balance",
+                                "phaseDecorrelation", "balance",
                                 "sineLimiterThreshold", "mix", "gain", "cloneAmount",
                                 "combSweep", "pitchQuant", "timeQuant" };
-    const char* smallIDs[]  = { "pitch", "cloneShift", "cloneSpread", "combNotches",
-                                "combRate", "blurWidth", "blurTension", "pluckAmount",
-                                "seed" };
+    const char* smallIDs[]  = { "pitch", "spectralTilt", "cloneShift", "cloneSpread",
+                                "combNotches", "combRate", "blurWidth", "blurTension",
+                                "pluckAmount", "seed" };
 
     auto checkTiers = [&] (const juce::String& where, int hero, int large, int small)
     {
@@ -717,6 +717,38 @@ int main (int argc, char* argv[])
         check (ok, "hierarchy at " + where + ": Sweep/Grid/Hold are 62 px and Pitch is 48 px");
     };
     checkFrameDials ("1120x640");
+
+    // The four hero dials share one horizontal line at every size: the hero
+    // cards are the first card of their column and those top edges align, so
+    // their knobs (and labels) line up across the whole UI.
+    auto checkHeroAlignment = [&] (const juce::String& where)
+    {
+        const char* heroes[] = { "speed", "refractor", "cutoff", "blurAmount" };
+        int top[4] = { 0, 0, 0, 0 };
+        int height[4] = { 0, 0, 0, 0 };
+        bool ok = true;
+        for (int i = 0; i < 4; ++i)
+            if (auto* s = knobOf (heroes[i]))
+            {
+                top[i] = s->getScreenBounds().getY();
+                height[i] = s->getHeight();
+            }
+            else
+                ok = false;
+
+        const int minTop = juce::jmin (juce::jmin (top[0], top[1]), juce::jmin (top[2], top[3]));
+        const int maxTop = juce::jmax (juce::jmax (top[0], top[1]), juce::jmax (top[2], top[3]));
+        const bool sameHeight = height[0] > 0 && height[0] == height[1]
+                             && height[1] == height[2] && height[2] == height[3];
+        check (ok && maxTop - minTop <= 1 && sameHeight,
+               "hero alignment at " + where + ": speed/refractor/cutoff/blur top "
+                   + juce::String (top[0]) + "/" + juce::String (top[1]) + "/"
+                   + juce::String (top[2]) + "/" + juce::String (top[3])
+                   + " px, heights " + juce::String (height[0]) + " px");
+        std::printf ("info : hero rows %s: speed %d, refractor %d, cutoff %d, blur %d "
+                     "(height %d)\n",
+                     where.toRawUTF8(), top[0], top[1], top[2], top[3], height[0]);
+    };
 
     //======================================================================
     // 4e. Arc properties and knob style.
@@ -1008,15 +1040,15 @@ int main (int argc, char* argv[])
     };
 
     const std::vector<GroupSpec> groupSpecs {
-        { "group_motion",   "MOTION",   { "speed", "pitch", "pitchQuant", "timeQuant" } },
+        { "group_motion",   "MOTION",   { "speed", "pitch", "pitchQuant", "timeQuant",
+                                          "interpolationMode" } },
         { "group_comb",     "COMB",     { "combSweep", "combNotches", "combRate" } },
         { "group_tonal",    "TONAL",    { "formantSemis", "refractor", "release",
                                           "pluckAmount", "pluckCurve" } },
         { "group_clone",    "CLONE",    { "cloneAmount", "cloneShift", "cloneSpread" } },
         { "group_blur",     "BLUR",     { "blurAmount", "blurWidth", "blurTension" } },
-        { "group_engine",   "ENGINE",   { "bankSize", "fftSize", "hopSize",
-                                          "interpolationMode", "seed", "enabled",
-                                          "mix", "gain", "freeRunning" } },
+        { "group_engine",   "ENGINE",   { "bankSize", "fftSize", "hopSize", "seed",
+                                          "enabled", "mix", "gain", "freeRunning" } },
         { "group_spectral", "SPECTRAL", { "cutoff", "balance", "spectralTilt",
                                           "sineLimiterThreshold" } },
         { "group_texture",  "TEXTURE",  { "residual", "phaseDecorrelation" } },
@@ -1083,13 +1115,13 @@ int main (int argc, char* argv[])
                + " parameter controls belongs to exactly one group");
 
     // The output stage is merged into ENGINE: there is no separate OUTPUT card,
-    // and the nine engine/output controls all live inside group_engine.
+    // and the eight engine/output controls all live inside group_engine.
     auto* engineCard = findById (all, "group_engine");
     check (findById (all, "group_output") == nullptr,
            "group: the separate OUTPUT card is gone");
 
     bool engineMerged = engineCard != nullptr;
-    for (const char* id : { "bankSize", "fftSize", "hopSize", "interpolationMode", "seed",
+    for (const char* id : { "bankSize", "fftSize", "hopSize", "seed",
                             "enabled", "mix", "gain", "freeRunning" })
     {
         auto* control = findControl (id);
@@ -1100,7 +1132,7 @@ int main (int argc, char* argv[])
             engineMerged = false;
         }
     }
-    check (engineMerged, "group: one ENGINE card holds the nine engine/output controls");
+    check (engineMerged, "group: one ENGINE card holds the eight engine/output controls");
 
     // The four heroes live in their functional groups.
     struct HeroGroup { const char* control; const char* group; };
@@ -1324,6 +1356,74 @@ int main (int argc, char* argv[])
                              + juce::String (minComboFont, 1) + " px)");
     };
 
+    // Text fit: every combo and toggle inside the dial zone must have room to
+    // paint its full current text. The metrics mirror the editor's own:
+    // UiLookAndFeel draws the combo text at x=4 and leaves 16 px for the arrow
+    // (label width = box width - 20), and the toggle text follows a tick box of
+    // min(height - 4, 22) plus 4 px, inset 2 px either side.
+    auto fontTextWidth = [] (const juce::Font& font, const juce::String& text)
+    {
+#if defined (__GNUC__)
+   #pragma GCC diagnostic push
+   #pragma GCC diagnostic ignored "-Wdeprecated-declarations"
+#elif defined (_MSC_VER)
+   #pragma warning (push)
+   #pragma warning (disable: 4996)
+#endif
+        const int w = juce::roundToInt (font.getStringWidth (text));
+#if defined (__GNUC__)
+   #pragma GCC diagnostic pop
+#elif defined (_MSC_VER)
+   #pragma warning (pop)
+#endif
+        return w;
+    };
+
+    auto checkTextFits = [&] (const juce::String& where)
+    {
+        auto* zone = findById (all, "dial_zone");
+        bool ok = true;
+        int checked = 0;
+        for (auto* c : all)
+        {
+            if (zone == nullptr || ! c->isVisible() || ! zone->isParentOf (c))
+                continue;
+
+            juce::String shown;
+            int needed = 0, available = 0;
+            if (auto* combo = dynamic_cast<juce::ComboBox*> (c))
+            {
+                const float fontH = (float) (double) combo->getProperties()
+                                                    .getWithDefault ("fontHeight", 11.0);
+                shown = combo->getText();
+                needed = fontTextWidth (juce::Font (juce::FontOptions (fontH)), shown) + 20;
+                available = combo->getWidth();
+            }
+            else if (auto* toggle = dynamic_cast<juce::ToggleButton*> (c))
+            {
+                const int box = juce::jmin (toggle->getHeight() - 4, 22);
+                shown = toggle->getButtonText();
+                needed = fontTextWidth (juce::Font (juce::FontOptions (11.0f)), shown)
+                       + box + 8;
+                available = toggle->getWidth();
+            }
+            else
+                continue;
+
+            ++checked;
+            if (needed > available)
+            {
+                check (false, "text fit at " + where + ": '" + c->getComponentID()
+                                  + "' shows '" + shown + "' and needs "
+                                  + juce::String (needed) + " px, has "
+                                  + juce::String (available));
+                ok = false;
+            }
+        }
+        check (ok && checked > 0, "text fit at " + where + ": " + juce::String (checked)
+                                      + " combos/toggles show their full text");
+    };
+
     auto printLayout = [&] (const juce::String& where)
     {
         auto* zone = findById (all, "dial_zone");
@@ -1368,7 +1468,9 @@ int main (int argc, char* argv[])
         checkGroupOrder (where);
         checkKnobMinimums (where);
         checkTextMinimums (where);
+        checkTextFits (where);
         checkFrameDials (where);
+        checkHeroAlignment (where);
         printLayout (where);
     }
 

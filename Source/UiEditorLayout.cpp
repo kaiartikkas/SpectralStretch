@@ -82,26 +82,32 @@ namespace
     // cards stay content-sized and are stacked vertically inside each column.
     const std::array<GroupDef, 8> kGroupDefs {{
         // Speed and Pitch share a column so the two 62 px frame dials (Grid,
-        // Hold) can stack beside them without making the card too tall for the
-        // 800x450 dial zone.
+        // Hold) can stack beside them; Pitch Glide sits at the bottom of the
+        // wide Speed column so "Hold (mid)" keeps its full text at 800x450.
         { "group_motion", "MOTION",
-          { { "speed", "pitch" }, { "pitchQuant", "timeQuant" } } },
+          { { "speed", "pitch", "interpolationMode" },
+            { "pitchQuant", "timeQuant" } } },
         { "group_comb", "COMB",
           { { "combSweep" }, { "combNotches" }, { "combRate" } } },
 
+        // Curve sits in the hero column so its "Plucked 1/h" selection has the
+        // full combo width even when the card is compressed at 800x450.
         { "group_tonal", "TONAL",
-          { { "refractor", "formantSemis" }, { "release", "pluckAmount", "pluckCurve" } } },
+          { { "refractor", "formantSemis", "pluckCurve" },
+            { "release", "pluckAmount" } } },
         { "group_clone", "CLONE",
           { { "cloneAmount" }, { "cloneShift" }, { "cloneSpread" } } },
 
-        // The output stage (enabled / mix / gain / free run) is part of the
-        // ENGINE card: one card holds the whole engine and its output.
+        // Three columns keep BLUR short; the merged ENGINE card next to it is
+        // the tallest card in the zone.
         { "group_blur", "BLUR",
-          { { "blurAmount" }, { "blurWidth", "blurTension" } } },
+          { { "blurAmount" }, { "blurWidth" }, { "blurTension" } } },
+        // Two columns: the engine settings (Bank, FFT, Hop) and Mix, then Seed
+        // and the output stage. The columns are wide enough for "FREE RUN" at
+        // 800x450.
         { "group_engine", "ENGINE",
-          { { "bankSize", "fftSize", "hopSize", "interpolationMode" },
-            { "seed", "enabled", "freeRunning" },
-            { "mix", "gain" } } },
+          { { "bankSize", "fftSize", "hopSize", "mix" },
+            { "seed", "enabled", "gain", "freeRunning" } } },
 
         { "group_spectral", "SPECTRAL",
           { { "cutoff", "balance" }, { "spectralTilt", "sineLimiterThreshold" } } },
@@ -399,10 +405,11 @@ void SpectralStretchEditor::prepareCellMetrics()
         }
 }
 
-// MOTION carries four cells (Speed, Pitch, Grid, Hold) in two fixed columns:
-// Speed shares a column with the small Pitch trim, and the two large frame
-// dials (Grid, Hold) share the other. The card is 158 px wide and 190 px tall
-// at every size, so it never needs a size-dependent repack.
+// MOTION carries five cells (Speed, Pitch, Pitch Glide, Grid, Hold) in two
+// fixed columns: Speed shares a column with the small Pitch trim and the Pitch
+// Glide combo, and the two large frame dials (Grid, Hold) share the other. The
+// card is 158 px wide and 215 px tall at every size, so it never needs a
+// size-dependent repack.
 void SpectralStretchEditor::resized()
 {
     // The dial zone takes the space the window gives it. Its width
@@ -591,10 +598,14 @@ void SpectralStretchEditor::layoutDialZone()
             totalHeight += heights[(size_t) i];
         }
 
+        // The first card in every column starts at the top of the zone, so the
+        // four hero cards (always the first card of their column) put their
+        // hero dials on one horizontal line. The remaining slack is shared by
+        // the gaps between the cards and below the last one.
         const int slack = juce::jmax (0, area.getHeight() - totalHeight);
-        const int gap = n + 1 > 0 ? slack / (n + 1) : 0;
+        const int gap = n > 0 ? slack / n : 0;
 
-        int y = area.getY() + gap;
+        int y = area.getY();
         for (int i = 0; i < n; ++i)
         {
             const int h = heights[(size_t) i];
