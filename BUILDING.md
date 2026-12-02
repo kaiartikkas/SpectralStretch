@@ -6,16 +6,18 @@ engine has a scalar fallback. The offline tests (`engine_tests`, `vst3smoke`, `g
 a **hard gate** on every platform.
 
 The canonical repository is **https://github.com/kaiartikkas/SpectralStretch**, branch
-`main`. This v7 fork is an **internal pre-alpha**; the **public build remains v1**.
-Prebuilt unsigned downloads are attached to the **`v0.2` (beta) GitHub pre-release** at
+`main`. This tree builds version **0.2.0 (beta)**; the **public build remains v1**, and the
+earlier `v7.0.0-prealpha` tag is historical. Prebuilt unsigned downloads are attached to the
+**`v0.2` (beta) GitHub pre-release** at
 <https://github.com/kaiartikkas/SpectralStretch/releases> (`v*` tags). The pre-release flag
 keeps a preview tag out of GitHub's "latest stable release" slot; the normal workflow only
 publishes when the maintainer explicitly pushes a `v*` tag.
 
-> **This fork's engine diverges from `specfreeze6` since task 23** (pitch-LFO zero-crossing
-> fix and the exposed render frequency / playhead). Do not assume the `specfreeze6` engine
-> reference still matches this tree byte for byte; `tests/reconstruction-baseline.txt` in
-> this repository is the golden baseline for this fork.
+> **This fork's engine diverges from `specfreeze6`** (pitch-lock smoothing, the exposed
+> render frequency and playhead, and later engine work). Do not assume the `specfreeze6`
+> engine reference matches this tree byte for byte;
+> `tests/reconstruction-baseline.txt` in this repository is the golden baseline for this
+> fork.
 
 ---
 
@@ -65,8 +67,8 @@ cmake --build build-scalar --parallel
 ctest --test-dir build-scalar --output-on-failure
 ```
 
-The golden reconstruction floors must pass with AVX2 off as well; task 25 verified this on
-Linux (see the session report / `architecture.md` §10).
+The golden reconstruction floors must pass with AVX2 off as well; this is verified on
+Linux in CI and locally.
 
 ### Windows (MSVC x64)
 
@@ -150,11 +152,11 @@ ctest --test-dir build -C Release --output-on-failure   # Windows (multi-config)
 Expected: **3/3**
 
 1. `engine_tests` — the offline oracle: absolute wet-vs-dry reconstruction against
-   `tests/reconstruction-baseline.txt` (220 PASS lines), per-FFT-size rows, structural
-   invariants, feature checks, and the real-material benchmark. Only `FAIL` fails the run.
+   `tests/reconstruction-baseline.txt`, per-FFT-size rows, structural invariants, feature
+   checks, and the real-material benchmark. Only `FAIL` fails the run.
 2. `vst3smoke` — headless in-process VST3 host load: discover, instantiate, parameters,
    1 s render, real editor created/sized/painted.
-3. `gui_tests` — headless GUI contract (709 `ok` lines plus advisory PNG snapshots).
+3. `gui_tests` — headless GUI contract plus advisory PNG snapshots.
 
 The golden baseline is monotone and must never regress: a change that lowers a §1/§1b row
 is a failure, not a baseline update.
@@ -180,12 +182,11 @@ artifacts.
 **Tag releases.** The `release` job runs only when the maintainer explicitly creates and
 pushes a `v*` tag (after the three platform jobs pass). It downloads all artifacts and
 creates/updates a GitHub Release with `softprops/action-gh-release` using the built-in
-`GITHUB_TOKEN`, with `prerelease: true` so v7 previews never claim the stable "latest"
-slot. The first such tag, **`v7.0.0-prealpha`** (cut from the validated `7a1defe`), published
-the Linux tarball, the Windows zip/installer and the macOS universal `.pkg`; the current
-beta release is **`v0.2`** (product version 0.2.0). Normal work on
-this fork never tags or publishes anything: it is an **internal pre-alpha** and the public
-build remains **v1**. No signing secrets are used and no artifact is signed.
+`GITHUB_TOKEN`, with `prerelease: true` so preview builds never claim the stable "latest"
+slot. The historical `v7.0.0-prealpha` tag published the Linux tarball, the Windows
+zip/installer and the macOS universal `.pkg`; the current beta release is **`v0.2`**
+(product version 0.2.0). Normal work on this tree never tags or publishes anything: the
+public build remains **v1**. No signing secrets are used and no artifact is signed.
 
 ---
 
@@ -222,25 +223,23 @@ git remote add github https://github.com/kaiartikkas/SpectralStretch.git   # if 
 git push github main
 ```
 
-To cut a v7 pre-alpha release:
+To cut a release (example: the next beta):
 
 ```bash
 # 1. Validate locally and push the exact tree you want to release.
 ctest --test-dir build --output-on-failure
 git push github main
 # 2. Wait for the Linux/Windows/macOS matrix to pass, then tag that commit.
-git tag -a v7.0.1-prealpha -m "SpectralStretch v7.0.1 pre-alpha (unsigned)"
-git push github v7.0.1-prealpha
+git tag -a v0.3.0 -m "SpectralStretch v0.3.0 (unsigned)"
+git push github v0.3.0
 ```
 
 The tag push triggers the `release` job, which rebuilds all three platforms from the tag,
 runs the tests again, packages the unsigned artifacts and publishes them as a **GitHub
-pre-release** (the README's "Releases page" link). The first release, `v7.0.0-prealpha`, was
-cut this way from `7a1defe`. This v7 fork is an internal pre-alpha and the public build
-remains **v1**, so the `prerelease: true` flag is deliberate: preview builds stay out of
-GitHub's stable "latest release" slot. Force-pushing `main` after a local rebase would drop
-GitHub history; do it deliberately and re-point any existing tag if you rewrite a released
-commit.
+pre-release** (the README's "Releases page" link). The public build remains **v1**, so the
+`prerelease: true` flag is deliberate: preview builds stay out of GitHub's stable "latest
+release" slot. Force-pushing `main` after a local rebase would drop GitHub history; do it
+deliberately and re-point any existing tag if you rewrite a released commit.
 
 ---
 

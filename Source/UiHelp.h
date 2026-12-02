@@ -5,7 +5,7 @@
 
 #include <vector>
 
-// UiHelpOverlay — the help-mode highlight layer (task 34).
+// UiHelpOverlay — the help-mode highlight layer.
 //
 // A mouse-transparent child of the editor that sits above the dial zone and
 // paints a 2 px accent ring around every bound parameter cell while help mode
@@ -29,7 +29,7 @@ private:
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (UiHelpOverlay)
 };
 
-// UiHelpPanel — the small nearby help dialog (task 34).
+// UiHelpPanel — the small nearby help dialog.
 //
 // A non-interactive card with the parameter's group-relative name and the
 // musician-friendly text from UiHelpText. The editor positions it beside the

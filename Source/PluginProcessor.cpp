@@ -21,7 +21,7 @@ namespace
 
     constexpr double kSmoothSeconds = 0.02;
     constexpr double kEnableFadeSeconds = 0.015;
-    // (task 30) Transport pause/stop: the wet path fades to silence over this
+    // Transport pause/stop: the wet path fades to silence over this
     // long; a start/locate snaps first and fades back in over the same time.
     constexpr double kTransportFadeSeconds = 0.05;
     // The engine's playback look-back horizon (SpectralEngine::prepare's
@@ -29,7 +29,7 @@ namespace
     // up to this horizon - no zoom window.
     constexpr double kEngineMaxZoneSeconds = 30.0;
 
-    // (task 05b) FFT-size choice table. Auto (index 4) maps to 0 == "Auto" and keeps the old
+    // FFT-size choice table. Auto (index 4) maps to 0 == "Auto" and keeps the old
     // saved-state index, so appending 16384/32768 does not change what an old state selects.
     constexpr int kFftSizes[] = { 1024, 2048, 4096, 8192, 0, 16384, 32768 };
     constexpr int kFftChoiceCount = static_cast<int> (sizeof (kFftSizes) / sizeof (kFftSizes[0]));
@@ -39,7 +39,7 @@ namespace
         return (index >= 0 && index < kFftChoiceCount) ? kFftSizes[index] : 0;
     }
 
-    // (task 46) Hop divisor choice: Fine N/64, Normal N/32 (the engine default), Coarse N/16.
+    // Hop divisor choice: Fine N/64, Normal N/32 (the engine default), Coarse N/16.
     constexpr int kHopDivisors[] = { 64, 32, 16 };
     constexpr int kHopChoiceCount = static_cast<int> (sizeof (kHopDivisors) / sizeof (kHopDivisors[0]));
 
@@ -49,7 +49,7 @@ namespace
                                                         : ss::SpectralEngine::kHopDivisor;
     }
 
-    // (task 19) Display-only value formatting. These lambdas only feed
+    // Display-only value formatting. These lambdas only feed
     // AudioProcessorParameter::getText()/getCurrentValueAsText(); they never
     // touch the value, range, default, or the engine. Trailing zeros are
     // trimmed so 100.0 % reads as "100 %" and 0.0 st as "0.0 st" (the unit
@@ -104,7 +104,7 @@ namespace
 
     inline juce::String releaseText (float value)
     {
-        // (task 53) Squared skew: the engine time constant is release^2 · kReleaseMaxSecs.
+        // Squared skew: the engine time constant is release^2 · kReleaseMaxSecs.
         return juce::String (value * value * ss::SpectralEngine::kReleaseMaxSecs, 2) + " s";
     }
 
@@ -177,7 +177,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout SpectralStretchAudioProcesso
         juce::AudioParameterFloatAttributes().withLabel ("st")
             .withStringFromValueFunction ([] (float v, int) { return semitoneText (v); })));
 
-    // (task 02b) Formant: a spectral-ENVELOPE warp, not a frequency shift. Every partial
+    // Formant: a spectral-ENVELOPE warp, not a frequency shift. Every partial
     // keeps its measured frequency (the note/pitch is unchanged); its amplitude is taken
     // from the envelope sampled at f / 2^(formantSemis/12), so the formant peaks move while
     // the pitch stays put. Independently composed with Pitch (pitch and formant do not
@@ -189,7 +189,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout SpectralStretchAudioProcesso
         juce::AudioParameterFloatAttributes().withLabel ("st")
             .withStringFromValueFunction ([] (float v, int) { return semitoneText (v); })));
 
-    // (task 03) Harmonic cloning / Harmonizer: duplicate the live partial set at a fixed
+    // Harmonic cloning / Harmonizer: duplicate the live partial set at a fixed
     // shift with a per-clone amplitude (Clone %) and a small seeded per-clone detune
     // (Spread %), so the copies do not stack in phase. Clone 0 % = exact no-op; Shift is
     // inert while Clone is 0. Shift default +12 st (octave-up "chime"); Spread default 15 %.
@@ -242,14 +242,14 @@ juce::AudioProcessorValueTreeState::ParameterLayout SpectralStretchAudioProcesso
         juce::AudioParameterFloatAttributes().withLabel ("%")
             .withStringFromValueFunction ([] (float v, int) { return percentText (v); })));
 
-    // (task 05b) 16384/32768 added (32768 = the reference's maximum stable size). Auto stays
+    // 16384/32768 added (32768 = the reference's maximum stable size). Auto stays
     // at index 4 so old saved states keep their meaning: 0-3 = 1024..8192, 4 = Auto,
     // 5 = 16384, 6 = 32768.
     params.push_back (std::make_unique<juce::AudioParameterChoice> (
         juce::ParameterID { "fftSize", 1 }, "FFT Size",
         juce::StringArray { "1024", "2048", "4096", "8192", "Auto", "16384", "32768" }, 4));
 
-    // (task 46) Analysis hop divisor. Normal (N/32) is index 1 and is exactly the pre-task-46
+    // Analysis hop divisor. Normal (N/32) is index 1 and is exactly the original
     // hop, so the default render and the golden baseline are unchanged. Fine analyses twice
     // as often (shorter latency, more CPU); Coarse half as often. A change is a host PDC jump
     // (latency = M + hop), applied by the message-thread timer like an FFT-size change.
@@ -257,8 +257,8 @@ juce::AudioProcessorValueTreeState::ParameterLayout SpectralStretchAudioProcesso
         juce::ParameterID { "hopSize", 1 }, "Hop Size",
         juce::StringArray { "Fine", "Normal", "Coarse" }, 1));
 
-    // (task 45) The ID stays `interpolationMode` for preset compatibility, but the control is
-    // now the per-partial PITCH GLIDE. Index 1 is the pre-task-45 behaviour ("each hop holds
+    // The ID stays `interpolationMode` for preset compatibility, but the control is
+    // now the per-partial PITCH GLIDE. Index 1 is the original behaviour ("each hop holds
     // the average of the two bracketing measurements"), so every saved preset that left the
     // old default alone renders exactly as before. The analysis-frame resampling is no longer
     // user-facing: processBlock always passes Interp::cubic to the engine.
@@ -266,12 +266,12 @@ juce::AudioProcessorValueTreeState::ParameterLayout SpectralStretchAudioProcesso
         juce::ParameterID { "interpolationMode", 1 }, "Pitch Glide",
         juce::StringArray { "Step", "Hold (mid)", "Glide", "Smooth" }, 1));
 
-    // (task 51, dial task 59) Pitch grid: a 0..100 % EXPONENTIAL dial that pixelates the
+    // Pitch grid: a 0..100 % EXPONENTIAL dial that pixelates the
     // rendered pitch onto a grid anchored at A4 (440 Hz). 0 % is the exact no-op default (the
     // grid block is skipped). Higher = coarser: divisions per octave fall from ~240 (5-cent
     // pixels) to 1 (octaves) at 100 %; the engine mapping lives in pitchQuantDivisions()
     // (SpectralEngine.h). Together with the time hold it makes Pitch Glide audible. A preset
-    // saved before task 59 stores the old choice index (0..4) as the dial's value, i.e. 0..4 %
+    // saved before stores the old choice index (0..4) as the dial's value, i.e. 0..4 %
     // (effectively off): reset the dial after loading an old preset (beta migration, documented).
     params.push_back (std::make_unique<juce::AudioParameterFloat> (
         juce::ParameterID { "pitchQuant", 1 }, "Pitch Grid (%)",
@@ -279,7 +279,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout SpectralStretchAudioProcesso
         juce::AudioParameterFloatAttributes().withLabel ("%")
             .withStringFromValueFunction ([] (float v, int) { return percentText (v); })));
 
-    // (task 51) Hold time: each partial latches its rendered frequency every T seconds and
+    // Hold time: each partial latches its rendered frequency every T seconds and
     // holds it. 0 = Off (exact no-op). Skew < 1 spends most of the travel on 0.05-0.5 s,
     // where the stepping is musically useful; the engine reads it in SECONDS, not hops.
     {
@@ -300,7 +300,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout SpectralStretchAudioProcesso
         juce::AudioParameterFloatAttributes().withLabel ("s")
             .withStringFromValueFunction ([] (float v, int) { return releaseText (v); })));
 
-    // (task 08) Pluck / per-harmonic decay (report §2.7): the partial release time becomes a
+    // Pluck / per-harmonic decay (report §2.7): the partial release time becomes a
     // function of the partial's rank. Plucked makes the high partials decay first ("bright
     // then dull", a struck string); Bloom lets them ring longer. It SHAPES an existing
     // release (release 0 = the v4 one-hop ramp = no effect). Amount 0 = exact no-op;
@@ -314,7 +314,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout SpectralStretchAudioProcesso
         juce::ParameterID { "pluckCurve", 1 }, "Pluck Curve",
         juce::StringArray { "Plucked 1/h", "Bloom linear" }, 0));
 
-    // (task 05b) Spectral gate (SpectralSuite-style): replaces the old floor + loudness
+    // Spectral gate (SpectralSuite-style): replaces the old floor + loudness
     // gates. Cutoff 0 = OFF (exact no-op; the reference's 0.6 is deliberately not used so the
     // fork's default is transparent). Displayed in dB, skew 2 like the reference slider.
     // The gate law (applied as a smeared per-partial gain, never as a peak removal):
@@ -334,7 +334,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout SpectralStretchAudioProcesso
         juce::AudioParameterFloatAttributes().withLabel ("%")
             .withStringFromValueFunction ([] (float v, int) { return percentText (v * 100.0f); })));
 
-    // (task 05, reworked task 29) Spectral comb: a per-partial AMPLITUDE notch pattern that is
+    // Spectral comb: a per-partial AMPLITUDE notch pattern that is
     // a function of each partial's frequency (gain = 1 - depth*0.5*(1 - cos(...))). Sweep =
     // depth (0 % = exact no-op); Notches = pattern cycles per octave (1..16); Rate moves the
     // pattern (0 = static). Partials near the notches are attenuated and the rest pass; it is
@@ -352,7 +352,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout SpectralStretchAudioProcesso
         juce::AudioParameterFloatAttributes().withLabel ("Hz")
             .withStringFromValueFunction ([] (float v, int) { return juce::String (v, 2) + " Hz"; })));
 
-    // (task 07) Harmonic blur (report §2.6): distribute each partial's energy across the live
+    // Harmonic blur (report §2.6): distribute each partial's energy across the live
     // peaks within a frequency-proportional width w·f (so the smear is "one harmonic wide" in
     // relative terms at every pitch), with a unity-gain, optionally top/bottom-tilted kernel.
     // Blur 0 % = exact no-op (Width/Tension inert). Width 2 (1..8 "harmonics"), Tension 0
@@ -382,10 +382,10 @@ juce::AudioProcessorValueTreeState::ParameterLayout SpectralStretchAudioProcesso
         juce::AudioParameterFloatAttributes().withLabel ("%")
             .withStringFromValueFunction ([] (float v, int) { return percentText (v); })));
 
-    // (task 01b / 29 / 37) range capped at -96 dB. The knee is hard with a 0.1x threshold floor;
-    // the dB value also sets the depth (task 29): the limited shape is blended progressively
+    // (29 / 37) range capped at -96 dB. The knee is hard with a 0.1x threshold floor;
+    // the dB value also sets the depth: the limited shape is blended progressively
     // toward the measured amplitude, and one global makeup restores the total partial energy
-    // (task 37: no per-band makeup, so every partial is capped to the same ceiling), so the
+    // (no per-band makeup, so every partial is capped to the same ceiling), so the
     // control is monotone/audible across the whole range.
     // 0 dB = off (exact no-op); step 0.1 unchanged.
     params.push_back (std::make_unique<juce::AudioParameterFloat> (
@@ -394,7 +394,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout SpectralStretchAudioProcesso
         juce::AudioParameterFloatAttributes().withLabel ("dB")
             .withStringFromValueFunction ([] (float v, int) { return limiterText (v); })));
 
-    // (task 30) Host transport follow. Default false: start/locate snaps the
+    // Host transport follow. Default false: start/locate snaps the
     // playhead to the latest input and pause/stop fades the wet path to silence.
     // true = the old escape hatch: ignore the host transport entirely and keep
     // free-running through the input history.
@@ -406,7 +406,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout SpectralStretchAudioProcesso
 
 juce::String SpectralStretchAudioProcessor::getParameterTooltip (const juce::String& parameterID)
 {
-    // (task 19) One-line ASCII tooltips, display metadata only (the editor
+    // One-line ASCII tooltips, display metadata only (the editor
     // sets these on each control/label). No ID/range/default change.
     if (parameterID == "enabled")                return "Master enable for the spectral engine.";
     if (parameterID == "speed")                  return "Playback speed in percent (100 = original).";
@@ -467,10 +467,10 @@ void SpectralStretchAudioProcessor::prepareToPlay (double sampleRate, int)
     prepared = true;
     startTimer (50);   // message-thread watch for mid-playback FFT-size changes
 
-    // (task 22) fresh UI waveform history for this sample rate; no audio
+    // fresh UI waveform history for this sample rate; no audio
     // path effect (UI-only, lock-free atomics).
     uiHistory.prepare (sampleRate, kEngineMaxZoneSeconds);
-    uiDataRevision.fetch_add (1, std::memory_order_release);   // (task 35) invalidate the UI caches
+    uiDataRevision.fetch_add (1, std::memory_order_release);   // invalidate the UI caches
 
     const bool isEnabled = enabledParam->load() > 0.5f;
 
@@ -537,7 +537,7 @@ void SpectralStretchAudioProcessor::releaseResources()
 
 // Message-thread side of an FFT-size change: re-prepares the engine WITHOUT touching the
 // input history or the playhead (reprepare() keeps both; a plain prepare() would wipe them).
-// (task 10, P1-3b) The expensive part (the sub-bin calibration table + FFT tables + buffers,
+// The expensive part (the sub-bin calibration table + FFT tables + buffers,
 // measured ~22 ms at N = 32768 on the optimized build) is built here with NO lock held, so
 // audio keeps running; the audio thread is excluded only for commitFftChange(), which copies
 // the recent history and swaps the state in (measured 0.65 ms for a full 35 s history; the
@@ -553,7 +553,7 @@ void SpectralStretchAudioProcessor::timerCallback()
     const int hopIndex = juce::jlimit (0, kHopChoiceCount - 1,
                                        static_cast<int> (hopSizeParam->load() + 0.5f));
 
-    // (task 46) Rebuild when the APPLIED FFT size OR hop divisor differs from the parameters.
+    // Rebuild when the APPLIED FFT size OR hop divisor differs from the parameters.
     // A hop change is a host PDC jump exactly like an FFT-size change (latency = M + hop).
     const bool fftChanged = index != appliedFftIndex;
     const bool hopChanged = hopIndex != appliedHopIndex;
@@ -561,7 +561,7 @@ void SpectralStretchAudioProcessor::timerCallback()
         return;
 
     const int fftSize = fftSizeForIndex (index);   // 0 == "Auto"
-    // (task 10, P1-3b) The runtime settings are written from the audio thread every block, so
+    // The runtime settings are written from the audio thread every block, so
     // pass them in explicitly: the build below runs with no lock held and must not read any
     // field the audio thread owns.
     const int bankSize = 2 << juce::jlimit (0, 8, static_cast<int> (bankSizeParam->load() + 0.5f));
@@ -623,7 +623,7 @@ void SpectralStretchAudioProcessor::processBlock (juce::AudioBuffer<float>& buff
     phaseDecorrelationSmoothed.setTargetValue (phaseDecorrelationParam->load() * 0.01f);
     sineLimiterThresholdSmoothed.setTargetValue (juce::Decibels::decibelsToGain (sineLimiterThresholdParam->load()));
 
-    // ---- (task 30) host transport follow ---------------------------------
+    // ---- host transport follow ---------------------------------
     // freeRunning == true, a null playhead, or position info without a valid
     // time mean "free-run": exactly today's behaviour (no snap, no fade). A
     // start (isPlaying false -> true) or a locate (a host-time jump beyond the
@@ -709,7 +709,7 @@ void SpectralStretchAudioProcessor::processBlock (juce::AudioBuffer<float>& buff
     engine.setBankSize (2 << juce::jlimit (0, 8, static_cast<int> (bankSizeParam->load() + 0.5f)));
     engine.setResidual (residualParam->load() * 0.01f);
 
-    // (task 45) The visible combo is the per-partial Pitch Glide; the analysis-frame
+    // The visible combo is the per-partial Pitch Glide; the analysis-frame
     // resampling is an internal detail and is always cubic (the engine API keeps Interp for
     // the offline tests).
     const int glideIndex = juce::jlimit (0, 3, static_cast<int> (interpolationModeParam->load() + 0.5f));
@@ -724,7 +724,7 @@ void SpectralStretchAudioProcessor::processBlock (juce::AudioBuffer<float>& buff
         float in[2] = { data[0][n], numCh > 1 ? data[1][n] : 0.0f };
         engine.writeFrame (in);
 
-        // (task 22) UI waveform A: the input sample just written, at its
+        // UI waveform A: the input sample just written, at its
         // absolute input position (mono mix; display only).
         uiHistory.pushInput (numCh > 1 ? 0.5f * (in[0] + in[1]) : in[0]);
 
@@ -774,12 +774,12 @@ void SpectralStretchAudioProcessor::processBlock (juce::AudioBuffer<float>& buff
             p.spectralTilt = spectralTiltSmoothed.getNextValue();
             p.phaseDecorrelation = phaseDecorrelationSmoothed.getNextValue();
             p.sineLimiterThreshold = sineLimiterThresholdSmoothed.getNextValue();
-            p.interpolation = ss::Interp::cubic;   // (task 45) internal analysis resampling
+            p.interpolation = ss::Interp::cubic;   // internal analysis resampling
             p.pitchGlide = glide;
-            p.pitchQuant = juce::jlimit (0.0f, 100.0f, pitchQuantParam->load());   // (task 59) 0..100 % dial
+            p.pitchQuant = juce::jlimit (0.0f, 100.0f, pitchQuantParam->load());   // 0..100 % dial
             p.timeQuant = timeQuantSmoothed.getNextValue();
 
-            // (task 24) The wet sample is tagged with the engine's ACTUAL analysis
+            // The wet sample is tagged with the engine's ACTUAL analysis
             // position for THIS sample, read BEFORE renderSample(): renderSample()
             // advances the playhead at its end, and resetSynth() (also reached from
             // commitFftChange()) re-syncs it. The old UI-side `uiWetPos` mirror was
@@ -791,7 +791,7 @@ void SpectralStretchAudioProcessor::processBlock (juce::AudioBuffer<float>& buff
                                  + wetTagOffset.load (std::memory_order_relaxed);
             engine.renderSample (p, wet);
 
-            // (task 22) UI waveform B: the wet component as heard, stored at
+            // UI waveform B: the wet component as heard, stored at
             // the input position the playhead reconstructs (so it overlays A
             // in the same input-time axis). UI only.
             const float wetMono = numCh > 1 ? 0.5f * (wet[0] + wet[1]) : wet[0];
@@ -807,7 +807,7 @@ void SpectralStretchAudioProcessor::processBlock (juce::AudioBuffer<float>& buff
         for (int c = 0; c < numCh; ++c)
         {
             // Dry signal is delayed by the plugin latency so wet and dry stay time-aligned.
-            // (task 30) wetGate silences only the wet path on transport pause/stop
+            // wetGate silences only the wet path on transport pause/stop
             // (exactly 1.0f when free-running, so the default render is bit-identical).
             const float dry = engine.delayedDry (c);
             const float wetSample = softLimit (wet[c]) * gain * m;
@@ -815,14 +815,14 @@ void SpectralStretchAudioProcessor::processBlock (juce::AudioBuffer<float>& buff
         }
     }
 
-    // (task 35) One UI-cache invalidation per block. Relaxed/acquire-release
+    // One UI-cache invalidation per block. Relaxed/acquire-release
     // only: the displays use it as a "did anything change" flag, never for
     // synchronising the data itself (UiWaveHistory publishes its own fields).
     uiDataRevision.fetch_add (1, std::memory_order_release);
 }
 
 //==============================================================================
-// Read-only status getters for the editor's HEADER readout (task 14).
+// Read-only status getters for the editor's HEADER readout.
 // Message-thread only; each takes engineLock (the audio thread holds it
 // during a render block) and reads engine state — no audio path, no writes.
 int SpectralStretchAudioProcessor::getAppliedFFTSize() const
@@ -852,7 +852,7 @@ int SpectralStretchAudioProcessor::getBankSize() const
 
 int SpectralStretchAudioProcessor::getInterpolationModeIndex() const
 {
-    // (task 32, reworked task 45) Read-only view of the choice parameter. Despite the
+    // Read-only view of the choice parameter. Despite the
     // historical name it is now the Pitch Glide index (0 Step, 1 Hold, 2 Glide,
     // 3 Smooth); the spectrograph no longer reads it. Never writes the parameter.
     if (interpolationModeParam == nullptr)
@@ -862,9 +862,9 @@ int SpectralStretchAudioProcessor::getInterpolationModeIndex() const
 
 ss::SpectrumView SpectralStretchAudioProcessor::getEngineSpectrumView() const
 {
-    // The single lock-serialised UI read (task 17, spec §3). Both engine
+    // The single lock-serialised UI read. Both engine
     // getters are const pure reads (EngineCore.cpp) — this only adds the
-    // lock, never a write. (task 22) The metadata-only playhead extension:
+    // lock, never a write. The metadata-only playhead extension:
     // the waveform no longer copies the whole 30 s history every frame; its
     // decimated/high-resolution copies live in UiWaveHistory instead.
     juce::ScopedLock lock (engineLock);
@@ -876,7 +876,7 @@ ss::SpectrumView SpectralStretchAudioProcessor::getEngineSpectrumView() const
 bool SpectralStretchAudioProcessor::collectPartialFrames (std::vector<ss::PartialLineView>& out,
                                                            bool* isSeek)
 {
-    // (task 39) Read-only hop-rate tap drain. The audio thread holds engineLock
+    // Read-only hop-rate tap drain. The audio thread holds engineLock
     // for the whole render block, so this copy never races the ring writer.
     out.clear();
     if (isSeek != nullptr)
@@ -888,7 +888,7 @@ bool SpectralStretchAudioProcessor::collectPartialFrames (std::vector<ss::Partia
     if (epoch != partialEpochSeen)
     {
         partialEpochSeen = epoch;
-        // (task 44) A prepare resets the ring (write 0) so drain from the start; a seek
+        // A prepare resets the ring (write 0) so drain from the start; a seek
         // keeps the ring but must not replay pre-seek frames into the kept UI history.
         // The caller distinguishes the two through `isSeek`: a seek keeps the trace.
         const bool seek = engine.getPartialEpochIsSeek();
@@ -903,7 +903,7 @@ bool SpectralStretchAudioProcessor::collectPartialFrames (std::vector<ss::Partia
 
 ss::WaveSnapshot SpectralStretchAudioProcessor::getWaveformSnapshot() const
 {
-    // (task 22) UI-only waveform data: the lock-free decimated/hi-res history
+    // UI-only waveform data: the lock-free decimated/hi-res history
     // copy, then the cheap playhead metadata from the engine (no history
     // copy). The engine lock is held only for takeSpectrumView /
     // extendWithPlayhead, both const pure reads.
@@ -920,7 +920,7 @@ ss::WaveSnapshot SpectralStretchAudioProcessor::getWaveformSnapshot() const
     snap.effSpeed = meta.effSpeed;
     snap.lagMax = meta.lagMax;
 
-    // (task 27, bug 1) The Follow window draws A from the engine's REAL 30 s
+    // The Follow window draws A from the engine's REAL 30 s
     // history around the playhead, not from the newest-only hi-res ring: with
     // the playhead mid-history (slow speed, locate, a full buffer) the ring
     // has no sample at readPos and A vanished. engine.copyHistoryAt is a const
@@ -935,7 +935,7 @@ ss::WaveSnapshot SpectralStretchAudioProcessor::getWaveformSnapshot() const
 
 ss::PlaybackInfo SpectralStretchAudioProcessor::getPlaybackInfo() const
 {
-    // (task 40) 60 Hz metadata only: the engine lock covers the block, but this is a
+    // 60 Hz metadata only: the engine lock covers the block, but this is a
     // pure read of the playhead fields (no arrays), so it is cheap enough for every
     // display tick.
     juce::ScopedLock lock (engineLock);
@@ -947,7 +947,7 @@ ss::PlaybackInfo SpectralStretchAudioProcessor::getPlaybackInfo() const
 ss::FollowWindowInfo SpectralStretchAudioProcessor::getFollowWindow (std::vector<float>& monoOut,
                                                                     std::vector<float>* wetOut) const
 {
-    // (task 43) The 60 Hz live Follow read. readPos, the live span and the history
+    // The 60 Hz live Follow read. readPos, the live span and the history
     // copy all come from ONE lock, so the copy is centred on exactly the playhead the
     // UI draws (the old 20 Hz snapshot copy was up to 50 ms behind, which both
     // misaligned the trace and let it leave the copy after one frame).
@@ -971,7 +971,7 @@ ss::FollowWindowInfo SpectralStretchAudioProcessor::getFollowWindow (std::vector
         engine.copyHistoryAt (fw.start, copy, monoOut);   // const pure read, zero-fills edges
     }
 
-    // (task 50) The wet ring is plain atomics, so this lock-free live copy runs after
+    // The wet ring is plain atomics, so this lock-free live copy runs after
     // the engine lock is released and never delays the audio thread. It is centred on
     // the SAME readPos, so B moves with A at 60 Hz instead of blinking with the 20 Hz
     // snapshot. Positions ahead of the playhead are NaN (the wet does not exist there
@@ -988,7 +988,7 @@ bool SpectralStretchAudioProcessor::isFreeRunning() const noexcept
 
 bool SpectralStretchAudioProcessor::requestSeekToSample (int64_t sample)
 {
-    // (task 40) FREE RUN only. The engine lock excludes the audio thread for the reset;
+    // FREE RUN only. The engine lock excludes the audio thread for the reset;
     // the wet gate starts at 0 and the normal free-run target ramps it back over
     // kTransportFadeSeconds, so the locate does not click.
     if (! isFreeRunning())
@@ -1003,7 +1003,7 @@ bool SpectralStretchAudioProcessor::requestSeekToSample (int64_t sample)
 //==============================================================================
 juce::AudioProcessorEditor* SpectralStretchAudioProcessor::createEditor()
 {
-    // The real, fresh editor (task 18). No ComponentPeer is needed here:
+    // The real, fresh editor. No ComponentPeer is needed here:
     // the headless GUI tests and vst3smoke create/size/paint it directly.
     return new SpectralStretchEditor (*this);
 }

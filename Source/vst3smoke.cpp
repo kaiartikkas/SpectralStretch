@@ -1,5 +1,5 @@
 /*
-  vst3smoke — host-side VST3 smoke test (task 20) + real-editor phase (task 18).
+  vst3smoke — host-side VST3 smoke test and real-editor phase.
 
   Loads the freshly built SpectralStretch.vst3 in-process the way a DAW host
   does (VST3PluginFormat -> createInstanceFromDescription), prepares it,
@@ -213,7 +213,7 @@ int main (int argc, char** argv)
                    "editor paints non-blank at 1280x720 (headless)");
         }
 
-        // (task 05b) parameter contract: the old floor/loudness gates are gone, the new
+        // parameter contract: the old floor/loudness gates are gone, the new
         // cutoff/balance pair is present with the documented defaults, and 16384/32768 are
         // selectable FFT sizes (Auto stays at index 4 so old saved states keep their meaning).
         auto findParam = [&] (const juce::String& id) -> juce::RangedAudioParameter*
@@ -233,7 +233,7 @@ int main (int argc, char** argv)
                "cutoff present, default 0 (off / exact no-op)");
         check (bal != nullptr && std::fabs (bal->get() - 0.5f) < 1.0e-6f,
                "balance present, default 0.5");
-        // (task 05) spectral comb contract: Sweep 0 % default (off / exact no-op), Notches 1..16
+        // spectral comb contract: Sweep 0 % default (off / exact no-op), Notches 1..16
         // default 2, Rate 0..10 Hz default 0 (static; inert while Sweep is 0).
         auto* cmpSweep   = dynamic_cast<juce::AudioParameterFloat*> (findParam ("combSweep"));
         auto* cmpNotches = dynamic_cast<juce::AudioParameterInt*> (findParam ("combNotches"));

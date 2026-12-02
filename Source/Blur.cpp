@@ -1,12 +1,12 @@
 // Blur.cpp
 // ----------------------------------------------------------------------------
-// SpectralStretch engine: (task 52) blur as visible ghost diffusion.
+// SpectralStretch engine: blur as visible ghost diffusion.
 //
-// The old task-07/17 pass-2a amplitude cross-blur is replaced by a real cloud of tracked
+// the earlier pass-2a amplitude cross-blur is replaced by a real cloud of tracked
 // ghost partials: frequencies/weights from a Gaussian kernel, power-preserving amplitudes,
 // deterministic decorrelated phases, master-channel stereo coherence. Split out of
 // Partials.cpp so the per-hop pipeline stays readable; the step order is unchanged (step 6a,
-// after the envelope lock and before the task-03 clones).
+// after the envelope lock and before the clones).
 // ----------------------------------------------------------------------------
 
 #include "SpectralEngine.h"
@@ -17,12 +17,12 @@
 namespace ss
 {
 
-// Step 6a (task 52): blur-diffusion ghost cloud.
+// Step 6a: blur-diffusion ghost cloud.
 //
-// Replaces the old task-07/17 pass-2a amplitude cross-blur (Shaping.cpp) with real synthesis:
+// Replaces the earlier pass-2a amplitude cross-blur (Shaping.cpp) with real synthesis:
 // each measured partial spawns a deterministic cloud of up to K = blurWidth ghosts, so the
 // spectrograph shows the smear as neighbouring lines and the sound is a diffusion, not a
-// re-weighting of the existing peaks. It runs AFTER the envelope lock (like the task-03
+// re-weighting of the existing peaks. It runs AFTER the envelope lock (like the
 // clones) for two reasons: the lock/gate/comp keep seeing the measured lines, and the cloud
 // is then made of tracked bank slots (births, fades, release, takeSpectrumView).
 //
@@ -64,7 +64,7 @@ int SpectralEngine::appendBlurGhosts (int np, const Params& p, bool master)
     const float fMax = static_cast<float> (kHi) * binHz;
     const int cap = std::min (bankSize, static_cast<int> (mergePeaks.size()));
     const int room = std::max (0, cap - np);
-    // (task 52) The master always publishes a plan, even an empty one: the other channel must
+    // The master always publishes a plan, even an empty one: the other channel must
     // never adopt a stale plan from an earlier hop when this hop cannot spawn ghosts.
     if (master) { nBlurSrc = 0; nBlurGhost = 0; }
     if (room <= 0) return np;   // measured partials already fill the bank: no ghost slot
@@ -75,7 +75,7 @@ int SpectralEngine::appendBlurGhosts (int np, const Params& p, bool master)
     // The per-slot kernel depends only on K and the tension, so evaluate it once per hop.
     // Slot order is +1,-1,+2,-2,... (a prefix is always symmetric); an odd K appends +m.
     float ratioUp[kBlurMaxGhosts], ratioDn[kBlurMaxGhosts], wUp[kBlurMaxGhosts], wDn[kBlurMaxGhosts];
-    // (task 52) Tension is directional in BOTH dimensions, like the task-17 kernel: it tilts
+    // Tension is directional in BOTH dimensions, like the kernel: it tilts
     // the weights towards the chosen side AND widens that side's frequency step (while
     // squeezing the other), so a rich spectrum's energy genuinely lands further up/down
     // instead of only re-weighting a symmetric cloud. T = 0 keeps the symmetric cloud exactly.
@@ -100,7 +100,7 @@ int SpectralEngine::appendBlurGhosts (int np, const Params& p, bool master)
         ratioSingle = std::exp2 (static_cast<float> (m) * stepUp);
     }
 
-    // (task 52) Complex main-FFT value at an arbitrary frequency, by linear interpolation of
+    // Complex main-FFT value at an arbitrary frequency, by linear interpolation of
     // the two neighbouring bins. The window's common phase cancels in the R/L ratio, so this
     // gives the input's true stereo image at the ghost's own frequency.
     auto specAt = [&] (float f, float& sr, float& si)
@@ -284,7 +284,7 @@ int SpectralEngine::appendBlurGhosts (int np, const Params& p, bool master)
         for (int s = 0; s < c; ++s)
         {
             const BlurGhost& g = blurGhost[static_cast<size_t> (first + s)];
-            // (task 52) Decorrelated absolute phase (deterministic, shared L/R) so the cloud
+            // Decorrelated absolute phase (deterministic, shared L/R) so the cloud
             // adds power, not a coherent copy (the coherent input-phase rule measured +2.5 dB
             // on the dense amen). The stereo image is imposed separately by the ghost image
             // lock, using the input's own image at f_g.
@@ -410,7 +410,7 @@ int SpectralEngine::appendBlurGhosts (int np, const Params& p, bool master)
 
 
 
-// (task 52) Ghost-only stereo image lock at unit speed.
+// Ghost-only stereo image lock at unit speed.
 //
 // The blur ghosts carry decorrelated absolute phases (power-safe), so their relative L/R
 // phase must be imposed explicitly. Each ghost's q is the INPUT's own image at its frequency

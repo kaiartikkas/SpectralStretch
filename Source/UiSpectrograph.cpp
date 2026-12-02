@@ -5,11 +5,11 @@
 
 #include <cmath>
 
-// (task 36) Control/host half of UiSpectrograph: constructor and child controls,
+// Control/host half of UiSpectrograph: constructor and child controls,
 // resized layout, the 60 Hz display tick, the display-only nudge buttons/labels,
 // the 60 Hz paint and the read-only test getters. The trail data lives in
 // UiSpectroTrail.cpp and the per-column trace drawing in UiSpectroTrailDraw.cpp;
-// the class, its component IDs and the task-38 renderer are unchanged.
+// the class, its component IDs and the renderer are unchanged.
 
 using namespace ui_spectro;
 
@@ -88,7 +88,7 @@ UiSpectrograph::UiSpectrograph (SpectralStretchAudioProcessor& p)
     addAndMakeVisible (speedLabel);
     updateSpeedLabel();
 
-    // (task 39) No per-component timer: the editor's 60 Hz tick calls onDisplayTick()
+    // No per-component timer: the editor's 60 Hz tick calls onDisplayTick
     // and repaints this view; the tap drain and column advance are 60 Hz too.
 }
 
@@ -123,12 +123,12 @@ void UiSpectrograph::resized()
 
 void UiSpectrograph::onDisplayTick()
 {
-    // (task 39) Called by the editor's 60 Hz timer every tick. The spectrograph
+    // Called by the editor's 60 Hz timer every tick. The spectrograph
     // advances its fixed content-time column grid by 1/60 s; the engine's hop-rate
     // partial tap supplies the data, so the 10x trace is not a duplicated 20 Hz stamp.
     advanceTrail (1.0 / 60.0);
 
-    // (task 48) A display change re-renders the stored history with a fixed
+    // A display change re-renders the stored history with a fixed
     // per-tick budget so no message-thread call blocks: the rightmost (newest)
     // columns get the new state first and the rest keep the old image.
     if (trailDirty)
@@ -174,7 +174,7 @@ void UiSpectrograph::advanceTrail (double dtSeconds)
         }
         else
         {
-            // (task 44) A seek KEEPS the trace: the user chose a time jump to read as a
+            // A seek KEEPS the trace: the user chose a time jump to read as a
             // break in the history, never as a wipe. The epoch bump only stops the reader
             // replaying pre-seek ring frames (collectPartialFrames moved the cursor to the
             // post-seek write); re-anchor the column grid on the first post-seek frame so
@@ -184,7 +184,7 @@ void UiSpectrograph::advanceTrail (double dtSeconds)
     }
     appendRecentFrames (frameScratch, seekResyncPending);
 
-    // (task 49) Refresh the playhead's content rate at the full 60 Hz from the cheap
+    // Refresh the playhead's content rate at the full 60 Hz from the cheap
     // metadata read (readPos / effSpeed only). The old code used lastView.effSpeed, which is
     // refreshed every third tick (20 Hz); that stale estimate made the uniform column grid
     // jitter (the small forward "kinks") and flipped direction a tick or two late at the
@@ -204,7 +204,7 @@ void UiSpectrograph::advanceTrail (double dtSeconds)
         return;
     }
 
-    // (task 44) After a seek, wait at most one tick for a post-seek hop-rate frame and
+    // After a seek, wait at most one tick for a post-seek hop-rate frame and
     // then restart the uniform column grid at its content time. Until it arrives, the
     // stored history is simply frozen for this tick: no columns and, above all, no wipe.
     if (seekResyncPending)
@@ -223,8 +223,8 @@ void UiSpectrograph::advanceTrail (double dtSeconds)
     const int steps = pendingColumns (dtSeconds);
     if (steps > 0)
     {
-        // (task 39/42/49) Each column sits on a UNIFORM content-time grid, one nominal
-        // step apart. (task 42) The step must not be `span / steps`: the engine publishes
+        // Each column sits on a UNIFORM content-time grid, one nominal
+        // step apart. The step must not be `span / steps`: the engine publishes
         // in host-block batches, so between two blocks the newest drained frame has not
         // moved and span == 0, which made a whole run of columns share one content time
         // (flat tread) and the next block jump vertically. Instead advance each column by
@@ -232,7 +232,7 @@ void UiSpectrograph::advanceTrail (double dtSeconds)
         // column (a clamped/stalled playhead legitimately repeats, it is never extrapolated).
         const double contentNow = haveNewestFrame ? newestFrameTime : lastContentTime;
         double stepContent = contentStepSeconds();
-        // (task 49) On a direction flip, distribute the ACTUAL available content span over
+        // On a direction flip, distribute the ACTUAL available content span over
         // this tick's columns instead of stepping the nominal amount: the columns fill the
         // span from the previous grid time to the newest frame (catching up to the last
         // forward data first if the grid was behind), so the turn is continuous with no
@@ -289,7 +289,7 @@ double UiSpectrograph::getScrollSpeed() const noexcept
     return kSpeedFactors[juce::jlimit (0, kSpeedModeCount - 1, speedMode)];
 }
 
-// (task 42/49) One pixel column is this much content time: the playhead's real advance
+// One pixel column is this much content time: the playhead's real advance
 // (content seconds per wall second) divided by the nominal 20 * scrollSpeed columns/s.
 // The step is SIGNED: negative in reverse, so the stored content times decrease. Only a
 // genuinely stopped playhead returns 0 (and freezes the grid: no invented motion).
@@ -307,7 +307,7 @@ void UiSpectrograph::nudgeTilt (float delta)
     updateTiltLabel();
     // Re-render the STORED history with the new display gain. This never
     // touches spectralTilt or any audio parameter, and it never refills the
-    // trail from the current frame. (task 48) The re-render is requested here and
+    // trail from the current frame. The re-render is requested here and
     // time-sliced by the display tick; the label and the markers update at once.
     requestRerender();
     repaint();
@@ -329,14 +329,14 @@ void UiSpectrograph::nudgeSpeed (int delta)
     speedMode = next;
     columnCarry = 0.0;   // the new mode starts from a whole column
     updateSpeedLabel();
-    // (task 39) The image column grid is fixed in content time, so a speed change
+    // The image column grid is fixed in content time, so a speed change
     // does NOT remap or invalidate the stored history. Only the wall rate changes.
     repaint();
 }
 
 void UiSpectrograph::syncTraceInterpolation()
 {
-    // (task 45) The connector is always cubic (Catmull-Rom through the neighbouring
+    // The connector is always cubic (Catmull-Rom through the neighbouring
     // points). The `interpolationMode` APVTS entry is now the per-partial Pitch Glide and
     // must not touch the display, so this no longer reads any parameter and never
     // re-renders. Kept as a named invariant for the tests and the call sites.
@@ -348,8 +348,8 @@ void UiSpectrograph::paint (juce::Graphics& g)
     plotBounds = calculatePlotBounds();
     ensureTrail();
 
-    // (task 41) After a live height resize, run one crisp data-backed re-render once
-    // the drag has settled. (task 48) On screen that pass is time-sliced on the 60 Hz
+    // After a live height resize, run one crisp data-backed re-render once
+    // the drag has settled. On screen that pass is time-sliced on the 60 Hz
     // ticks; the headless path re-renders immediately and exactly.
     if (resizeDirty
         && (getPeer() == nullptr
@@ -397,7 +397,7 @@ void UiSpectrograph::paint (juce::Graphics& g)
     }
 
     syncTraceInterpolation();
-    // (task 48) The synchronous exact path is the headless/test one; on screen the
+    // The synchronous exact path is the headless/test one; on screen the
     // pending pass is driven by onDisplayTick() within its fixed budget, so paint
     // never stalls (it shows the old image for the columns not redone yet).
     if (trailDirty && ! usesSlicedRerender())
@@ -407,7 +407,7 @@ void UiSpectrograph::paint (juce::Graphics& g)
     if (plot.getWidth() <= 1 || plot.getHeight() <= 1)
         return;
 
-    // (task 28, item 1) 1:1 vertically, nearest horizontally: crisp history.
+    // 1:1 vertically, nearest horizontally: crisp history.
     g.setImageResamplingQuality (juce::Graphics::lowResamplingQuality);
     g.drawImage (trail, plot.getX(), plot.getY(), plot.getWidth(), plot.getHeight(),
                  0, 0, trailW, trailH);
@@ -466,7 +466,7 @@ int UiSpectrograph::getLastPartialCount (int channel) const
     return (int) lastRow[(size_t) channel].size();
 }
 
-// (task 42) Stored display columns, 0 = newest (see the header).
+// Stored display columns, 0 = newest (see the header).
 int UiSpectrograph::getHistoryLineCount (int back) const
 {
     const int i = (int) history.size() - 1 - back;

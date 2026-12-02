@@ -2,16 +2,16 @@
 
 #include <juce_core/juce_core.h>
 
-// UiControlSpec — display metadata for the editor's controls (task 20, task 21,
-// task 31).
+// UiControlSpec — display metadata for the editor's controls (,,
+//).
 //
 // Header-only and deliberately independent of the engine: the four-hero
 // fixed-zone hierarchy, the group-relative display names, the meaningful arc
 // floor (`arcFrom`) and Seed's `noArc` are UI presentation only. Parameter
 // IDs, ranges, defaults and behaviour live in PluginProcessor.cpp and are
-// unchanged. Task 21's labels rely on the visible group header for context
+// unchanged. The labels rely on the visible group header for context
 // (BLUR shows Amount/Width/Tension, not Blur Amount/...), at every window size.
-// Task 31 reduces the hierarchy to three tiers (hero / large / small): the old
+// reduces the hierarchy to three tiers (hero / large / small): the old
 // medium controls were promoted to large, so there is no medium tier any more.
 namespace UiControlSpec
 {
@@ -19,7 +19,7 @@ namespace UiControlSpec
 
     inline juce::String shortName (const juce::String& id)
     {
-        // (task 21 refinement) Group-relative display names: the visible group
+        // Group-relative display names: the visible group
         // header already carries the context, so the control does not repeat
         // it (BLUR shows Amount/Width/Tension, not Blur Amount/...). Tooltips
         // keep the full names. MOTION/OUTPUT read naturally as-is.
@@ -67,7 +67,7 @@ namespace UiControlSpec
     }
     inline Tier tierFor (const juce::String& id)
     {
-        // (task 31) Three tiers only: four heroes, then the large effects (the
+        // Three tiers only: four heroes, then the large effects (the
         // former medium main controls now live here too), then the white
         // small/niche tier.
         if (id == "speed" || id == "refractor" || id == "cutoff" || id == "blurAmount")

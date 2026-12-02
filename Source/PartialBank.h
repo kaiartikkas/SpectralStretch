@@ -138,7 +138,7 @@ struct PartialBank
 };
 
 // ============================================================================
-// Residual ring: the measured residual frames (task 05a) are overlap-added (>=4x,
+// Residual ring: the measured residual frames are overlap-added (>=4x,
 // Hann) into this buffer; renderSample pops one sample at a time.
 // ============================================================================
 struct NoiseLayer

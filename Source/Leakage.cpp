@@ -1,7 +1,7 @@
 // Leakage.cpp
 // ----------------------------------------------------------------------------
 // SpectralStretch engine: step-4 pass 1b, the JOINT (leakage-corrected) re-estimation of the
-// measured partials (task 13), plus the exact long-window Hann kernel it needs.
+// measured partials, plus the exact long-window Hann kernel it needs.
 //
 // Step 4's three-bin log-parabolic estimator treats every peak as an ISOLATED windowed
 // sinusoid, but a close neighbour's Hann lobe reaches into those three bins. This step
@@ -20,7 +20,7 @@ namespace ss
 
 namespace
 {
-    // (task 13) One peak's complex contribution at a bin d bins away:
+    // One peak's complex contribution at a bin d bins away:
     //   (A/2)·e^{i phi}·e^{-i pi nu}·W^(nu-m),  W^ = W/(N/2)
     // with pre = (A/2)·e^{i phi}·e^{-i pi nu}. Returns false when the lobe is exactly zero
     // there (|d| >= 4 bins, where the periodic-Hann transform vanishes).
@@ -41,7 +41,7 @@ namespace
     }
 } // namespace
 
-// (task 13) Exact discrete periodic-Hann transform W(d), normalised by W(0) = n/2, tabulated
+// Exact discrete periodic-Hann transform W(d), normalised by W(0) = n/2, tabulated
 // for |d| in [0, 4) at 1/32-bin resolution, using the same analytic form as the residual's
 // kernel (prepareNoise). The step-4 pass-1b leakage correction subtracts each partial's
 // complex lobe from a neighbour's measurement bins, so it needs the complex kernel (phase
@@ -70,7 +70,7 @@ void SpectralEngine::buildLongKernel()
     }
 }
 
-// Step 4 pass 1b (task 13): joint (leakage-corrected) re-estimation of the measured peaks.
+// Step 4 pass 1b: joint (leakage-corrected) re-estimation of the measured peaks.
 //
 // Step 4's three-bin log-parabolic estimator treats every peak as an ISOLATED windowed
 // sinusoid. A neighbouring partial's Hann lobe, however, reaches into the peak's three bins
@@ -96,7 +96,7 @@ void SpectralEngine::buildLongKernel()
 // terms; only the positive lobe is kept from the peak's OWN contribution, because the
 // re-estimation models the positive lobe alone.
 //
-// (task 13 run 3) SPARSITY. The exact kernel is zero for |d| >= 4 bins, and a peak's three
+// SPARSITY. The exact kernel is zero for |d| >= 4 bins, and a peak's three
 // measurement bins lie within 1.5 bins of its own frequency, so a neighbour more than 5.5 bins
 // away cannot reach any of them. Only the "active" peaks - those with a neighbour within 5.5
 // bins, plus the low ones that receive the folded images (bins 0..3) - are modelled and
@@ -105,7 +105,7 @@ void SpectralEngine::buildLongKernel()
 // bins: the correction is bit-identical, but a well-separated tonal signal (a single tone, a
 // band-limited square, the bass rows) skips the whole two-pass sweep.
 //
-// (task 13 run 3) SECOND STEP. One Jacobi step leaves a second-order residual that still costs
+// SECOND STEP. One Jacobi step leaves a second-order residual that still costs
 // ~2 dB on a close chord. A second step is taken only where that residual is a real line bias:
 // the frame must be sparse (at most kLeakageMaxActive active peaks), the peak must sit in a
 // *resolvable* cluster (a run of consecutive gaps < 5.5 bins with at most kLeakageMaxCluster
@@ -162,7 +162,7 @@ void SpectralEngine::leakageCorrect (int np)
         pk2Ci[sj] = pkCi[sj];
     }
 
-    // (task 13 run 3) A dense field (more than kLeakageMaxActive active partials) takes the
+    // A dense field (more than kLeakageMaxActive active partials) takes the
     // first step only: there the second step re-fits noise, not a resolved few-line model.
     const int iters = (na > kLeakageMaxActive) ? 1 : kLeakageIters;
 
@@ -261,7 +261,7 @@ void SpectralEngine::leakageCorrect (int np)
             float* ownRe = &pkOwnRe[3 * sj];
             float* ownIm = &pkOwnIm[3 * sj];
             ownRe[0] = ownIm[0] = ownRe[1] = ownIm[1] = ownRe[2] = ownIm[2] = 0.0f;
-            // (task 14 run 2) Interior peaks (x >= 4, window entirely inside [0, M]) take the
+            // Interior peaks (x >= 4, window entirely inside [0, M]) take the
             // 8-wide kernel path: the 7 lobe distances x-m are contiguous, so the interpolation
             // indices/weights are gathered and the same per-lane arithmetic as hannLobe runs in
             // SIMD. Adding each lobe with a maskstore keeps the per-bin accumulation order

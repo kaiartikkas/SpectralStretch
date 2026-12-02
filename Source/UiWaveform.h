@@ -7,13 +7,13 @@
 
 class SpectralStretchAudioProcessor;
 
-// (task 24, item 3; task 43) The Follow window is adaptive: at least 10 ms and
+// The Follow window is adaptive: at least 10 ms and
 // at least two 60 Hz frames of the playhead's live motion, capped at 150 ms.
 // kWaveformFollowMinSeconds / ...MaxSeconds live in UiHistory.h with the sizing
 // helper; the old fixed 10 ms constant is gone.
 
 // UiWaveform — whole-buffer input history + playhead + A/B wet overlay +
-// adaptive Follow (task 22, reworked by task 24, live window task 43).
+// adaptive Follow (by, live window).
 //
 // Modes:
 //   * whole buffer (default): the used input history (up to the engine's 30 s
@@ -25,11 +25,11 @@ class SpectralStretchAudioProcessor;
 //     is at least two display frames of playhead motion, so consecutive frames
 //     overlap; the footer shows the real span (e.g. `FOLLOW 33 ms`).
 //
-// Drawing (task 24, extended by tasks 27/40): an ANTIALIASED ENVELOPE, not 1-px
+// Drawing: an ANTIALIASED ENVELOPE, not 1-px
 // sticks. The envelope is sampled at every column boundary (sub-column
 // interpolation between the decimated buckets / high-resolution samples), then
-// filled as a Path built from trapezoiids between consecutive boundaries, so
-// the top and bottom edges are continuous curves. (task 40) The full-buffer view
+// filled as a Path built from trapezoids between consecutive boundaries, so
+// the top and bottom edges are continuous curves. The full-buffer view
 // is FILL ONLY (the old 2-px outline made a 4+ px ribbon that hid the data); the
 // Follow view keeps a thin 1-px core for a sub-pixel ribbon. Two source colours
 // blend with one fixed mode, Difference:
@@ -37,17 +37,17 @@ class SpectralStretchAudioProcessor;
 //   wet B          0xff38b8ff (blue)
 //   overlap A+B    overlapColour() = per-channel |A - B| (derived, not a third
 //                  hard-coded mix)
-//   playhead       WHITE, always (task 35)
+// playhead WHITE, always 
 // The waveform is MONO (the processor pushes the mono mix of L/R).
 //
 // Data comes from SpectralStretchAudioProcessor::getWaveformSnapshot() (the
 // lock-free UI history ring) plus a small read-only copy of the engine's real
-// 30 s history around the playhead (task 27, bug 1). (task 43) That copy is now
+// 30 s history around the playhead. That copy is now
 // taken live at 60 Hz under the same engine lock as readPos, with the window
 // span sized from the live playhead motion, so Follow never flashes and the
 // drawn trace is centred on the playhead it shows.
 //
-// (task 35/40; task 43) Frame rate: the editor drives one 60 Hz display tick. The
+// Frame rate: the editor drives one 60 Hz display tick. The
 // heavy snapshot copy + envelope-data rebuild stays on the 20 Hz DATA tick
 // (`sampleData()`); `onDisplayTick()` reads the playhead metadata and the live
 // Follow history copy in one lock and remaps the columns at 60 Hz, so Follow and
@@ -56,7 +56,7 @@ class SpectralStretchAudioProcessor;
 // the processor's cheap `getUiDataRevision()` changed, so the GUI tests still see
 // the current state.
 //
-// (task 40) Non-follow cursor: hovering draws a dim ghost line; a left click seeks
+// Non-follow cursor: hovering draws a dim ghost line; a left click seeks
 // to that input position when FREE RUN is on (audible locate, wet fade-in), and
 // otherwise shows a transient footer warning that seeking is only available in
 // FREE RUN.
@@ -69,16 +69,16 @@ public:
     void paint (juce::Graphics&) override;
     void resized() override;
 
-    // (task 35) The 20 Hz data tick the editor's 60 Hz display timer calls:
+    // The 20 Hz data tick the editor's 60 Hz display timer calls:
     // pull the processor snapshot and rebuild the cached envelope columns.
     void sampleData();
 
-    // (task 40) The 60 Hz display tick: read only the cheap playhead metadata and
+    // The 60 Hz display tick: read only the cheap playhead metadata and
     // remap/re-scroll the columns from the cached snapshot, so Follow and the
     // full-buffer view move on every frame (the expensive snapshot stays at 20 Hz).
     void onDisplayTick();
 
-    // (task 40) Non-follow playhead cursor: hover shows a ghost line; a left click
+    // Non-follow playhead cursor: hover shows a ghost line; a left click
     // seeks audibly (FREE RUN only, otherwise a transient warning is shown). Exposed
     // separately so the headless GUI contract can drive them without a MouseEvent.
     void mouseMove (const juce::MouseEvent&) override;
@@ -103,16 +103,16 @@ public:
     juce::Rectangle<int> getWarmingLabelBounds() const noexcept { return warmingLabelBounds; }
     float getWarmingLabelAlpha() const noexcept { return warmingAlpha; }
 
-    // (task 24, item 4) Playhead position inside the 30 s buffer + readout.
+    // Playhead position inside the 30 s buffer + readout.
     double getPlayheadSeconds() const noexcept  { return playheadSeconds; }
     double getCapacitySeconds() const noexcept  { return capacitySeconds; }
     juce::String getTimeReadoutText() const     { return timeText; }
     juce::String getModeText() const            { return modeText; }
 
-    // (task 35) Always white — the contrast state is gone.
+    // Always white — the contrast state is gone.
     juce::Colour getPlayheadColour() const noexcept;
 
-    // (task 35) Objective cache gates: how many times the envelope columns were
+    // Objective cache gates: how many times the envelope columns were
     // rebuilt, and how many 20 Hz data samples this view has taken.
     long long getEnvelopeComputeCount() const noexcept { return envelopeComputes; }
     long long getDataSampleCount() const noexcept      { return dataSamples; }
@@ -161,14 +161,14 @@ private:
     juce::Label legendA, legendB, legendMix;
 
     ss::WaveSnapshot snap;
-    // (task 40) 60 Hz playhead metadata (no arrays); computeColumns() uses these.
-    // (task 43) liveFollowMono is the one-lock 60 Hz history copy centred on the
+    // 60 Hz playhead metadata (no arrays); computeColumns uses these.
+    // liveFollowMono is the one-lock 60 Hz history copy centred on the
     // SAME readPos, reused every tick (no per-tick output allocation).
     double playReadPos = 0.0;
     int64_t playWriteCount = 0;
     double playEffSpeed = 1.0;
     std::vector<float> liveFollowMono;
-    // (task 50) Live 60 Hz WET window copy (lock-free wet-ring read, same range as
+    // Live 60 Hz WET window copy (lock-free wet-ring read, same range as
     // liveFollowMono). Positions ahead of the playhead are NaN -> absent.
     std::vector<float> liveFollowWet;
     int64_t liveFollowStart = 0;
@@ -185,7 +185,7 @@ private:
     double capacitySeconds = 0.0;
     juce::String timeText, modeText;
 
-    // (task 35) Cache bookkeeping. A headless paint (no ComponentPeer) may do
+    // Cache bookkeeping. A headless paint (no ComponentPeer) may do
     // the revision-gated refresh so the GUI tests see current data; a real
     // on-screen editor trusts the 20 Hz data tick instead.
     uint64_t lastDataRevision = ~0ull;
@@ -197,7 +197,7 @@ private:
     juce::Rectangle<int> warmingLabelBounds;
     float warmingAlpha = 0.35f;
 
-    // (task 40) Non-follow cursor / seek / warning state, and the current column
+    // Non-follow cursor / seek / warning state, and the current column
     // mapping used to turn a click x into an absolute input sample.
     int hoverX = -1;
     juce::String seekWarning;

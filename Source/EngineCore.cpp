@@ -12,7 +12,7 @@
 
 namespace ss
 {
-    // (task 39) Globally monotonic so a mid-playback FFT/prepare change (which builds a
+    // Globally monotonic so a mid-playback FFT/prepare change (which builds a
     // scratch engine and swaps it in) always looks like a new epoch to the UI, even though
     // the new engine object's local counter starts fresh.
     static std::atomic<uint64_t> gPartialEpoch { 0 };
@@ -37,7 +37,7 @@ void SpectralEngine::allocate (int fftSize)
     N = 1 << order;
     M = N / 2;
 
-    // (task 46) The divisor is a member set by prepare(); the default 32 is the pre-task-46
+    // The divisor is a member set by prepare; the default 32 is the original
     // constant, so the default hop (and latency) is bit-identical.
     hop = std::max (16, N / std::max (1, hopDivisor));
     latency = M + hop;
@@ -46,7 +46,7 @@ void SpectralEngine::allocate (int fftSize)
     binHz = static_cast<float> (fs / N);
     lagMax = std::ceil (maxZoneSeconds * fs);
 
-    // (task 39) Hop-rate partial tap: a compact heap ring of live partials at ~250 Hz.
+    // Hop-rate partial tap: a compact heap ring of live partials at ~250 Hz.
     // It only exposes state the analysis already computed; no DSP path reads it.
     partialFrames = std::make_unique<PartialFrame[]> (kPartialFrameCapacity);
     partialFrameWrite = 0;
@@ -75,7 +75,7 @@ void SpectralEngine::allocate (int fftSize)
 
     kLo = std::max (1, static_cast<int> (std::ceil (5.0f / binHz)));
     kHi = std::min (M - 2, static_cast<int> (std::floor (0.49 * fs / static_cast<double> (binHz))));
-    kFrameLo = std::max (1, static_cast<int> (std::ceil (20.0f / binHz)));   // (task 33) legacy reference
+    kFrameLo = std::max (1, static_cast<int> (std::ceil (20.0f / binHz)));   // legacy reference
 
     const float gateAmp = 3.0e-5f; // ~ -90 dBFS sinusoid
     const float gateMag = gateAmp * static_cast<float> (N) * 0.25f;
@@ -89,7 +89,7 @@ void SpectralEngine::allocate (int fftSize)
         selTilt[static_cast<size_t> (k)] = std::clamp (std::pow (f / 1000.0f, 0.30f), 0.5f, 3.0f);
     }
 
-    // (task 56) Octave band map for the bank-cap distribution: band b covers the contiguous
+    // Octave band map for the bank-cap distribution: band b covers the contiguous
     // bins [lo, 2*lo-1] (one octave), from the scan's low cut up to kHi.
     quotaBandOf.assign (static_cast<size_t> (M + 2), 0);
     {
@@ -119,21 +119,21 @@ void SpectralEngine::allocate (int fftSize)
     pkSlot.assign (maxPk, -1);
     pkBorn.assign (maxPk, 0);
     pkBand.assign (maxPk, -1);
-    pkGhost.assign (maxPk, 0);        // (task 03) 0 = measured partial, 1 = clone
-    pkGhostQr.assign (maxPk, 1.0f);   // (task 52) blur ghost stereo image q (R = L * q)
+    pkGhost.assign (maxPk, 0);        // 0 = measured partial, 1 = clone
+    pkGhostQr.assign (maxPk, 1.0f);   // blur ghost stereo image q (R = L * q)
     pkGhostQi.assign (maxPk, 0.0f);
     pkGhostQOk.assign (maxPk, 0);
-    pkLow.assign (maxPk, 0);          // (task 33) 1 = sub-cut low-band line
-    // (task 56/57) bank-cap distribution scratch: one keep flag per detected peak, one quota
+    pkLow.assign (maxPk, 0);          // 1 = sub-cut low-band line
+    // bank-cap distribution scratch: one keep flag per detected peak, one quota
     // per octave band, one dropped-power / kept-power accumulator per band.
     pkKeep.assign (maxPk, 0);
     quotaQuota.assign (static_cast<size_t> (kQuotaBands), 0);
     foldDrop.assign (static_cast<size_t> (kQuotaBands), 0.0f);
     foldKeep.assign (static_cast<size_t> (kQuotaBands), 0.0f);
     foldActive = false;
-    cloneSrc.assign (maxPk, 0);       // (task 03) slot-budget candidate scratch
-    mergePeaks.assign (maxPk, MergePeak {});   // (task 03) ascending merge buffer
-    // (task 52) blur plan: one source entry / count per measured peak, one ghost entry and
+    cloneSrc.assign (maxPk, 0);       // slot-budget candidate scratch
+    mergePeaks.assign (maxPk, MergePeak {});   // ascending merge buffer
+    // blur plan: one source entry / count per measured peak, one ghost entry and
     // one emitted MergePeak per ghost (never more than the bank), plus a stable order scratch.
     blurSrc.assign (kMaxPartials, BlurSrc {});
     blurGhost.assign (kMaxPartials, BlurGhost {});
@@ -142,11 +142,11 @@ void SpectralEngine::allocate (int fftSize)
     blurOrder.assign (kMaxPartials, 0);
     nBlurSrc = 0;
     nBlurGhost = 0;
-    // (task 05a) residual model: measured pre-gate amplitudes
+    // residual model: measured pre-gate amplitudes
     pkAmpMeas.assign (maxPk, 0.0f);
-    // (task 05b) spectral-gate target gain per peak (step 5 -> step 8)
+    // spectral-gate target gain per peak (step 5 -> step 8)
     pkGateTarget.assign (maxPk, 1.0f);
-    // (task 14 run 2) updateRotors trig batches
+    // updateRotors trig batches
     rotEff.assign (maxPk, 0.0f);
     rotAng.assign (maxPk, 0.0f);
     rotHop.assign (maxPk, 0.0f);
@@ -157,8 +157,8 @@ void SpectralEngine::allocate (int fftSize)
     rotDr.assign (maxPk, 0.0f);
     rotDi.assign (maxPk, 0.0f);
     rotE.assign (maxPk, 0.0f);
-    rotLock.assign (maxPk, 1.0f);   // (task 51) quantization lock scale (1 = untouched)
-    // (task 13) step-4 pass-1b leakage-correction scratch
+    rotLock.assign (maxPk, 1.0f);   // quantization lock scale (1 = untouched)
+    // step-4 pass-1b leakage-correction scratch
     pkModRe.assign (static_cast<size_t> (M + 2), 0.0f);
     pkModIm.assign (static_cast<size_t> (M + 2), 0.0f);
     pkOwnRe.assign (3 * maxPk, 0.0f);
@@ -173,11 +173,10 @@ void SpectralEngine::allocate (int fftSize)
     pkBuild2.assign (maxPk, 0);
     pkTightFlag.assign (maxPk, 0);
 
-    buildCalibration();      // step-4 sub-bin tables (task 07) — N-dependent, one-shot; task 10:
-                             // 30 warm-bracketed bisection steps, ~20 ms at N = 32768 (was
-                             // ~32 ms at 50 steps; see Shaping.cpp and architecture.md §7)
-    buildLongKernel();       // (task 13) step-4 pass-1b leakage-correction kernel (long window)
-    prepareLowBand();        // (task 33) optional sub-cut long-window analyser (small N / Auto)
+    buildCalibration();      // step-4 sub-bin tables: N-dependent, one-shot;
+                             // 30 warm-bracketed bisection steps, ~20 ms at N = 32768
+    buildLongKernel();       // step-4 pass-1b leakage-correction kernel (long window)
+    prepareLowBand();        // optional sub-cut long-window analyser (small N / Auto)
 
     prepareShortAnalysis();
     prepareNoise();
@@ -189,11 +188,11 @@ void SpectralEngine::allocate (int fftSize)
         ch->buf.assign (static_cast<size_t> (bufSize), 0.0f);
         ch->bank.init (kMaxPartials);
         ch->trkFreq.assign (kMaxPartials, 0.0f);
-        ch->renderFreq.assign (kMaxPartials, 0.0f);   // (task 23) rendered Hz view field
-        ch->frameFreq.assign (kMaxPartials, 0.0f);     // (task 58) frame-hold endpoints
+        ch->renderFreq.assign (kMaxPartials, 0.0f);   // rendered Hz view field
+        ch->frameFreq.assign (kMaxPartials, 0.0f);     // frame-hold endpoints
         ch->frameFreqPrev.assign (kMaxPartials, 0.0f);
         ch->prevEffC.assign (kMaxPartials, 0.0f);
-        ch->prevEffC2.assign (kMaxPartials, 0.0f);   // (task 45) cubic glide history
+        ch->prevEffC2.assign (kMaxPartials, 0.0f);   // cubic glide history
         ch->glideAng.assign (static_cast<size_t> (kMaxPartials * kPitchGlideSegments), 0.0f);
         ch->glideRr.assign (static_cast<size_t> (kMaxPartials * kPitchGlideSegments), 1.0f);
         ch->glideRi.assign (static_cast<size_t> (kMaxPartials * kPitchGlideSegments), 0.0f);
@@ -201,18 +200,18 @@ void SpectralEngine::allocate (int fftSize)
         ch->glideCount = 0;
         ch->alive.assign (kMaxPartials, 0);
         ch->matched.assign (kMaxPartials, 0);
-        ch->slotGhost.assign (kMaxPartials, 0);   // (task 52) display metadata
-        ch->ghostQr.assign (kMaxPartials, 1.0f);  // (task 52) blur ghost stereo image
+        ch->slotGhost.assign (kMaxPartials, 0);   // display metadata
+        ch->ghostQr.assign (kMaxPartials, 1.0f);  // blur ghost stereo image
         ch->ghostQi.assign (kMaxPartials, 0.0f);
         ch->ghostQOk.assign (kMaxPartials, 0);
-        ch->birthGen.assign (kMaxPartials, 0u);   // (task 38) UI identity only
+        ch->birthGen.assign (kMaxPartials, 0u);   // UI identity only
         ch->order.assign (kMaxPartials, 0);
         ch->newOrder.assign (kMaxPartials, 0);
         ch->bandRms.assign (bandLoBin.size() + 8, 0.0f);
         ch->envSlow.assign (static_cast<size_t> (nEnv + 1), 0.0f);
-        ch->envBelow.assign (static_cast<size_t> (nEnv + 1), 0);         // (task 13)
-        ch->gateGain.assign (kMaxPartials, 1.0f);   // (task 05b) open (no gate)
-        // (task 16) step-8 staging of the channel's step-1..7 peak list (M peaks max)
+        ch->envBelow.assign (static_cast<size_t> (nEnv + 1), 0);
+        ch->gateGain.assign (kMaxPartials, 1.0f);   // open (no gate)
+        // step-8 staging of the channel's step-1..7 peak list (M peaks max)
         ch->npPeaks = 0;
         ch->stFreq.assign (maxPk, 0.0f);
         ch->stAmp.assign (maxPk, 0.0f);
@@ -224,7 +223,7 @@ void SpectralEngine::allocate (int fftSize)
         ch->stSlot.assign (maxPk, -1);
         ch->stBorn.assign (maxPk, 0);
         ch->stGhost.assign (maxPk, 0);
-        ch->stLow.assign (maxPk, 0);   // (task 33)
+        ch->stLow.assign (maxPk, 0);
         ch->imgCr.assign (kMaxPartials, 1.0f);
         ch->imgCi.assign (kMaxPartials, 0.0f);
         ch->imgOk.assign (kMaxPartials, 0);
@@ -232,7 +231,7 @@ void SpectralEngine::allocate (int fftSize)
         // Phase-decorrelation stream: seeded from the engine seed AND the channel index so it is
         // deterministic per seed (same seed -> same jitter) yet independent per channel (L != R).
         ch->phaseRng = static_cast<uint32_t> (seed) * 2654435761u + 0x9E3779B9u * static_cast<uint32_t> (c + 1) + 1u;
-        // (task 03) Clone spread: the per-slot detune is mirrored per channel, so a mono input's
+        // Clone spread: the per-slot detune is mirrored per channel, so a mono input's
         // L and R clones detune in opposite directions (identical at cloneSpread 0).
         ch->cloneSign = (c == 0) ? 1.0f : -1.0f;
     }
@@ -241,11 +240,11 @@ void SpectralEngine::allocate (int fftSize)
 void SpectralEngine::prepare (double sampleRate, int numChannels, int fftSize, double maxZone,
                               int newHopDivisor)
 {
-    pending.reset();   // (task 10) a full re-prepare discards any uncommitted FFT-size change
+    pending.reset();   // a full re-prepare discards any uncommitted FFT-size change
     fs = sampleRate > 0.0 ? sampleRate : 48000.0;
     nCh = std::max (1, std::min (kMaxChannels, numChannels));
     maxZoneSeconds = maxZone > 0.0 ? maxZone : 30.0;
-    hopDivisor = newHopDivisor > 0 ? newHopDivisor : kHopDivisor;   // (task 46)
+    hopDivisor = newHopDivisor > 0 ? newHopDivisor : kHopDivisor;
     detune.assign (kMaxPartials, 0.0f);
     setSeed (seed, true);
     if (fftSize <= 0) fftSize = autoFFTSize (fs);   // 0 (or negative) == "Auto"
@@ -255,7 +254,7 @@ void SpectralEngine::prepare (double sampleRate, int numChannels, int fftSize, d
     resetSynth();
 }
 
-// (task 10, P1-3b) Mid-playback FFT-size change, split so the audio thread never waits for
+// Mid-playback FFT-size change, split so the audio thread never waits for
 // the expensive part. buildFftChange() constructs the complete new N-dependent state in a
 // scratch engine on the calling (message) thread while audio keeps rendering the old state;
 // commitFftChange() swaps it in under the plugin's brief audio lock. reprepare() is the
@@ -289,7 +288,7 @@ void SpectralEngine::buildFftChange (int fftSize, int newBankSize, float newResi
     next->seed = newSeed;
     next->bankSize = newBankSize;
     next->residual = newResidual;
-    next->hopDivisor = newHopDivisor > 0 ? newHopDivisor : kHopDivisor;   // (task 46)
+    next->hopDivisor = newHopDivisor > 0 ? newHopDivisor : kHopDivisor;
     next->prepare (fs, nCh, fftSize, maxZoneSeconds, next->hopDivisor);
     pending = std::move (next);
 }
@@ -335,7 +334,7 @@ int SpectralEngine::autoFFTSize (double sampleRate)
     const double target = kWindowSeconds * fsr;   // keep the analysis window ~constant in time
     int order = 8;                                // 256
     // Auto keeps the 42.6 ms window, so it caps at 8192; 16384/32768 remain selectable
-    // explicitly (task 05b: the reference's maximum stable size is 32768).
+    // explicitly (the reference's maximum stable size is 32768).
     while (order < 13 && (1 << order) < target) ++order;   // cap at 8192
     return 1 << order;
 }
@@ -348,29 +347,29 @@ void SpectralEngine::resetSynth()
         ch.bank.clear();
         std::fill (ch.alive.begin(), ch.alive.end(), static_cast<uint8_t> (0));
         std::fill (ch.matched.begin(), ch.matched.end(), static_cast<uint8_t> (0));
-        std::fill (ch.slotGhost.begin(), ch.slotGhost.end(), static_cast<uint8_t> (0));   // (task 52)
-        std::fill (ch.ghostQOk.begin(), ch.ghostQOk.end(), static_cast<uint8_t> (0));     // (task 52)
-        // (task 38) A reset ends every displayed trace: bumping the per-slot birth
+        std::fill (ch.slotGhost.begin(), ch.slotGhost.end(), static_cast<uint8_t> (0));
+        std::fill (ch.ghostQOk.begin(), ch.ghostQOk.end(), static_cast<uint8_t> (0));
+        // A reset ends every displayed trace: bumping the per-slot birth
         // generation makes the UI treat any later partial as a new identity.
         for (auto& g : ch.birthGen) ++g;
         std::fill (ch.prevEffC.begin(), ch.prevEffC.end(), 0.0f);
-        std::fill (ch.prevEffC2.begin(), ch.prevEffC2.end(), 0.0f);   // (task 45)
-        std::fill (ch.glideRr.begin(), ch.glideRr.end(), 1.0f);       // (task 45)
+        std::fill (ch.prevEffC2.begin(), ch.prevEffC2.end(), 0.0f);
+        std::fill (ch.glideRr.begin(), ch.glideRr.end(), 1.0f);
         std::fill (ch.glideRi.begin(), ch.glideRi.end(), 0.0f);
         std::fill (ch.glideAng.begin(), ch.glideAng.end(), 0.0f);
         ch.glideCount = 0;
         std::fill (ch.trkFreq.begin(), ch.trkFreq.end(), 0.0f);
-        std::fill (ch.renderFreq.begin(), ch.renderFreq.end(), 0.0f);   // (task 23)
-        std::fill (ch.frameFreq.begin(), ch.frameFreq.end(), 0.0f);      // (task 58)
+        std::fill (ch.renderFreq.begin(), ch.renderFreq.end(), 0.0f);
+        std::fill (ch.frameFreq.begin(), ch.frameFreq.end(), 0.0f);
         std::fill (ch.frameFreqPrev.begin(), ch.frameFreqPrev.end(), 0.0f);
-        ch.lockPSmooth = 1.0f;   // (task 23) re-seed the smoothed pitch-lock factor
+        ch.lockPSmooth = 1.0f;   // re-seed the smoothed pitch-lock factor
         ch.lockPInit = false;
         std::fill (ch.bandRms.begin(), ch.bandRms.end(), 0.0f);
         std::fill (ch.envSlow.begin(), ch.envSlow.end(), 0.0f);
-        std::fill (ch.envBelow.begin(), ch.envBelow.end(), 0);           // (task 13)
-        std::fill (ch.gateGain.begin(), ch.gateGain.end(), 1.0f);   // (task 05b)
-        std::fill (ch.imgOk.begin(), ch.imgOk.end(), static_cast<uint8_t> (0));   // (task 16)
-        // (task 33) the sub-cut tracker restarts with the synthesis state
+        std::fill (ch.envBelow.begin(), ch.envBelow.end(), 0);
+        std::fill (ch.gateGain.begin(), ch.gateGain.end(), 1.0f);
+        std::fill (ch.imgOk.begin(), ch.imgOk.end(), static_cast<uint8_t> (0));
+        // the sub-cut tracker restarts with the synthesis state
         ch.lowValid = false;
         ch.lowTick = 0;
         ch.lowStable = 0;
@@ -384,19 +383,19 @@ void SpectralEngine::resetSynth()
         ch.compInit = false;
         ch.loopCount = roundUp8 (bankSize);
     }
-    foldActive = false;   // (task 57) no fold until the next hop's step 3 drops a peak
+    foldActive = false;   // no fold until the next hop's step 3 drops a peak
     readPos = static_cast<double> (writeCount - 1 - latency);
     effSpeed = 1.0;
     hopCounter = hop;   // analyse immediately
-    combPhase = 0.0f;   // (task 05) comb sweep restarts with the synthesis state
-    // (task 58) The first hop after a reset (and after a seek, which calls resetSynth) is a
+    combPhase = 0.0f;   // comb sweep restarts with the synthesis state
+    // The first hop after a reset (and after a seek, which calls resetSynth) is a
     // tick: clear the global frame clock and force the next hold hop to run the full pipeline.
     holdHopCount = 0;
     holdActive = false;
     holdFramesValid = false;
 }
 
-// (task 40) Audible locate within the retained input history. resetSynth() clears the
+// Audible locate within the retained input history. resetSynth clears the
 // rotors and re-syncs the playhead to the latency edge; we then override that position
 // with the requested sample (clamped to the same legal window). The tap epoch is bumped
 // so the spectrograph drops traces from the old position instead of bridging it.
@@ -427,7 +426,7 @@ void SpectralEngine::setSeed (int newSeed, bool force)
 }
 
 // ------------------------------------------------------------------ audio
-// (task 58) Inter-frame pitch. The tick wrote frameFreq (this frame's rendered target) and
+// Inter-frame pitch. The tick wrote frameFreq (this frame's rendered target) and
 // frameFreqPrev (the previous tick's target). Between ticks the model is frozen; only the
 // rotor frequency follows the Pitch Glide mode:
 //   Hold / Step : f = frameFreq                 (a zero-order hold -> a staircase)
@@ -475,7 +474,7 @@ void SpectralEngine::renderSample (const Params& p, float* wetOut)
 
         // sines: analysis centred on the playhead position at the END of this hop
         double center = readPos + static_cast<double> (hop - 1) * effSpeed;
-        // (task 11) Reverse playback: use the SAME analysis frames as forward playback.
+        // Reverse playback: use the SAME analysis frames as forward playback.
         // The forward frame grid is anchored to the input's sample 0 (frames at content
         // k*hop + hop - 1); the backward traversal's hop grid is anchored to the end of the
         // history instead, so its centres land on a different phase (off by n mod hop) and
@@ -507,7 +506,7 @@ void SpectralEngine::renderSample (const Params& p, float* wetOut)
         double nCenter = readPos + static_cast<double> (2 * hop) * effSpeed;
         nCenter = std::min (nCenter, static_cast<double> (latest - sM - 2));
 
-        // (task 05 / 29) Spectral comb pattern motion: advance the shared phase ONCE per hop
+        // Spectral comb pattern motion: advance the shared phase ONCE per hop
         // (before the per-channel analysis), so L and R use the same notch pattern and the
         // result is deterministic. This is the notch-pattern phase now, not a rotor rotation.
         if (p.combSweep > 0.0f && p.combRate > 0.0f)
@@ -516,17 +515,17 @@ void SpectralEngine::renderSample (const Params& p, float* wetOut)
             combPhase = std::fmod (combPhase, kTwoPi);
         }
 
-        // (task 16) Default speed and unit-speed-like hops keep the original per-channel
+        // Default speed and unit-speed-like hops keep the original per-channel
         // order (steps 1-7 -> 8 -> 9), so the default render is bit-identical and costs the
         // same. Only a non-unit speed (and no deliberate channel divergence) takes the
         // two-pass order below: both channels' analyses first (each peak list staged in its
         // Channel, shared scratch), then the common-frequency coupling (step 7b), then each
         // rotor update (step 8) and finally the relative-phase image lock (step 8b).
         //
-        // (task 58) The frame hold gates the WHOLE update: every T output seconds is a tick
+        // The frame hold gates the WHOLE update: every T output seconds is a tick
         // that runs this block unchanged; the hops in between skip it and only re-install the
         // interpolated pitch (applyHeldPitch below). timeQuant == 0 always ticks, so the
-        // default path is exactly the pre-task-58 code.
+        // default path is exactly the original code.
         const bool holdOn = p.timeQuant > 0.0f;
         const float holdSecs = holdOn ? std::clamp (p.timeQuant, 0.001f, 10.0f) : 0.0f;
         const int holdPeriodHops = holdOn
@@ -580,7 +579,7 @@ void SpectralEngine::renderSample (const Params& p, float* wetOut)
                     updateRotors (ch, ch.npPeaks, p);
                     updateNoise (ch, ch.npPeaks, center, nCenter, p);
                 }
-                // (task 52) The measured partials are phase-locked at unit speed, so their image
+                // The measured partials are phase-locked at unit speed, so their image
                 // is already right; the free-running blur ghosts need the explicit ghost image lock.
                 if (nCh == 2 && p.blurAmount > 0.0f)
                     lockBlurGhostImage (*chan[0], *chan[1]);
@@ -606,7 +605,7 @@ void SpectralEngine::renderSample (const Params& p, float* wetOut)
                 holdFramesValid = true;   // this tick's targets are the new "current" frame
         }
 
-        // (task 58) Between ticks the model is frozen; only the rendered pitch moves. This
+        // Between ticks the model is frozen; only the rendered pitch moves. This
         // runs on the tick hop too, so the inter-frame ramp starts exactly at the previous
         // frame's target (a continuous one-frame-delayed glide) instead of jumping to the
         // fresh measurement for one hop.
@@ -614,24 +613,24 @@ void SpectralEngine::renderSample (const Params& p, float* wetOut)
             for (int c = 0; c < nCh; ++c)
                 applyHeldPitch (*chan[static_cast<size_t> (c)], p, interp, !tick);
 
-        // (task 39) Publish the live partials at ~250 Hz for the spectrograph. This is a
+        // Publish the live partials at ~250 Hz for the spectrograph. This is a
         // read-only tap of the state just computed (or held); no audio value is touched.
         if ((partialFrameHop++ % static_cast<uint64_t> (std::max (1, partialFrameStride))) == 0)
             publishPartialFrame (center);
 
         hopCounter = 0;
-        // (task 58) Advance the frame clock by one output hop (holdPeriodHops is recomputed
+        // Advance the frame clock by one output hop (holdPeriodHops is recomputed
         // from the current timeQuant every hop).
         if (holdOn)
             ++holdHopCount;
     }
     ++hopCounter;
 
-    // (task 45) Glide / Smooth: the rotor increment changes at the sub-block boundaries of
+    // Glide / Smooth: the rotor increment changes at the sub-block boundaries of
     // the hop, while the rotor state itself stays continuous (only the increment changes).
     // `hopCounter - 1` is the sample index inside the hop; updateRotors installed segment 0
     // in bank.rr/ri, so segment k (k >= 1) is installed just before sample index k*hop/S.
-    // step/hold never touch this path (the default hold render is bit-identical). (task 58)
+    // step/hold never touch this path (the default hold render is bit-identical). 
     // A frame-held hop uses a single interpolated increment, so the per-hop sub-block glide
     // is bypassed while the hold is on.
     const bool glideOn = p.pitchGlide == PitchGlide::linear || p.pitchGlide == PitchGlide::cubic;
@@ -689,7 +688,7 @@ void SpectralEngine::advancePlayhead (double speed) noexcept
     effSpeed = readPos - before;
 }
 
-// (task 39) Hop-rate UI tap. Called at the end of a hop from renderSample(), on the audio
+// Hop-rate UI tap. Called at the end of a hop from renderSample, on the audio
 // thread (which holds the plugin's engine lock). Writes only the read-only ring; no DSP
 // member is modified.
 void SpectralEngine::publishPartialFrame (double center) noexcept
@@ -721,7 +720,7 @@ void SpectralEngine::publishPartialFrame (double center) noexcept
     ++partialFrameWrite;
 }
 
-// (task 39) Reader half of the tap. The caller holds the engine lock, so the audio thread
+// Reader half of the tap. The caller holds the engine lock, so the audio thread
 // is not writing while this copies. Only the caller's cursor is advanced.
 void SpectralEngine::drainPartialFrames (uint64_t& cursor,
                                          std::vector<PartialLineView>& out) const
@@ -742,7 +741,7 @@ void SpectralEngine::drainPartialFrames (uint64_t& cursor,
     for (uint64_t i = cursor; i < w; ++i)
     {
         const PartialFrame& f = partialFrames[i % cap];
-        // (task 44) Always publish the frame's TIME, even when the analysis found no
+        // Always publish the frame's TIME, even when the analysis found no
         // partials (a seek into silence). The UI keeps a recent-frame window and, after a
         // seek, needs a post-seek frame time to re-anchor its column grid; a zero-amplitude
         // marker carries the time and is ignored by the line builders (amp/hz == 0).
@@ -825,8 +824,8 @@ void SpectralEngine::loadFrameN (const Channel& ch, double center, int n, const 
 }
 
 // ---------------------------------------------------------- read-only UI
-// A pure read of existing state for the editor's spectrograph (task 17,
-// spec §3): the live partials of the sine bank (freq/amp — the same state
+// A pure read of existing state for the editor's spectrograph: the live
+// partials of the sine bank (freq/amp — the same state
 // renderSample() renders) and the smoothed noise-floor shape between them.
 // No writes, no non-const calls, no engine-state allocation (only the
 // returned copy allocates). Null channels (engine not prepared yet) yield
@@ -857,11 +856,11 @@ SpectrumView SpectralEngine::takeSpectrumView() const noexcept
                 continue;
             PartialInfo pi;
             pi.freq = ch->trkFreq[static_cast<size_t> (s)];
-            pi.renderFreq = ch->renderFreq[static_cast<size_t> (s)];   // (task 23) rendered fEff
+            pi.renderFreq = ch->renderFreq[static_cast<size_t> (s)];   // rendered fEff
             pi.amp = ch->bank.amp[static_cast<size_t> (s)];
-            pi.slot = s;                                               // (task 38) stable bank slot
-            pi.birth = ch->birthGen[static_cast<size_t> (s)];          // (task 38) birth generation
-            pi.ghost = ch->slotGhost[static_cast<size_t> (s)];          // (task 52) display metadata
+            pi.slot = s;                                               // stable bank slot
+            pi.birth = ch->birthGen[static_cast<size_t> (s)];          // birth generation
+            pi.ghost = ch->slotGhost[static_cast<size_t> (s)];          // display metadata
             cv.partials.push_back (pi);
         }
 
@@ -885,7 +884,7 @@ SpectrumView SpectralEngine::takeSpectrumView() const noexcept
 }
 
 // ---------------------------------------------------------- read-only UI
-// Playhead / buffer extension (task 18, spec §4): the analysis playhead
+// Playhead / buffer extension: the analysis playhead
 // position (readPos / writeCount / effSpeed), the lookback horizon
 // (lagMax), and the last H samples of the input history per channel —
 // the raw audio in the buffer, copied with the existing const copyRange
@@ -921,7 +920,7 @@ void SpectralEngine::extendWithPlayhead (SpectrumView& v, int historyLength) con
 }
 
 // ---------------------------------------------------------- read-only UI
-// (task 27) Follow-window input copy: the same const copyRange read as
+// Follow-window input copy: the same const copyRange read as
 // extendWithPlayhead, but anchored at an arbitrary absolute input position
 // instead of the newest sample. `monoOut` is the 0.5*(L+R) mix the waveform
 // draws (mono engines just take channel 0). Pure read: no engine state is

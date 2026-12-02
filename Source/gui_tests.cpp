@@ -1,6 +1,5 @@
 /*
-  gui_tests — headless GUI contract for the fresh SpectralStretch editor
-  (task 18, extended by tasks 19, 20, 21, 22 and 24).
+  gui_tests — headless GUI contract for the fresh SpectralStretch editor.
 
   No ComponentPeer, no X display: the editor is created directly from the
   processor, sized, laid out and painted into Images. Hard gates:
@@ -19,59 +18,59 @@
     8. pluck choice names 'Plucked 1/h' / 'Bloom linear'
     9. arcs: `arcFrom` table, inverted Sine Limiter, Seed `noArc`; hero
        style white disc / black marker / magenta arc / no ring
-    9b. groups (task 21, relaxed task 54): nine visible cards with exact
+    9b. groups: nine visible cards with exact
        headers (MOTION/TONAL/TEXTURE/CLONE/COMB/BLUR/SPECTRAL/ENGINE/OUTPUT),
        every control in exactly one group, the four heroes in their groups,
        no card/control overlap or clipping, and the four columns keep their
        relative order/membership at 800x450, 1120x640, 1600x900, 900x900 and
        1600x600
    10. geometry (spectrograph >=14 % width above the minimum and >=12.5 % at
-       800x450 (task 59/R26), >=90 % height, right; waveform >=20 % height and
+       800x450, >=90 % height, right; waveform >=20 % height and
        >=14 % at the minimum; knobs square, >=48 px at every size; text >=9.5 px;
        no overlap / zero-size / out-of-bounds visible child). The dial zone is a
        single bounded, scroll-free region whose size follows the window/content
-       (task 54: no fixed 658x305, no exact baseline positions, no maximum
+       (no fixed 658x305, no exact baseline positions, no maximum
        spacing), two paints at one size are identical, and a resize pass is
        measured and cheap.
    11. no zoom control/component in the waveform area
    12. ASCII-only visible Label/Button/Combo text
    13. snapshots at 800x450 / 1120x640 / 1600x900 (non-blank; advisory PNGs)
        plus a 1120x640 A+B overlay snapshot (its three colours are gated)
-   14. task 24 display gates (items 1-12): FFT-change A/B/envelope survival,
+   14. display gates: FFT-change A/B/envelope survival,
        the far-clamp wet dropout, sub-column envelope continuity + painted
        edge match, the live adaptive Follow window, the clamped buffer readout
        vs the drawn playhead, the contrast playhead, lag-0 A/B alignment (and
        a deliberate +250 ms mis-tag), the four opaque colours, trail history
        across resizes + the width cap, the continuous partial line / pitch
        ramp, the mono image, renderFreq's octave, and the vibrato trace
-   15. task 30 host transport follow: a mock AudioPlayHead gates the
+   15. host transport follow: a mock AudioPlayHead gates the
        freeRunning default (false), start/locate snap to latest, the pause
        fade to silence, restart, freeRunning=true ignoring the events, and
        the null-playhead free-run
-    16. task 34 help mode: the header helpMode toggle (not an APVTS parameter,
+    16. help mode: the header helpMode toggle (not an APVTS parameter,
        default off, no APVTS change), the highlight property on every bound
        control, a nearby dialog with the exact mapped musician text for
        Speed/Pitch/Cutoff/Mix/Seed (inside the editor, beside and never over
        the control, checked for every parameter at 800x450), dismissal on
        mouse exit / click elsewhere / mode off, and normal-mode restoration
        (no highlight/dialog, standard tooltips back)
-    17. task 35 frame rate + white playhead: one 60 Hz editor display timer (no
+    17. frame rate + white playhead: one 60 Hz editor display timer (no
        per-component timers), measured 55-65 Hz display / ~20 Hz engine data /
        ~40 columns/s at 2x over a real second, the waveform envelope cache
        counter unchanged on a no-change repaint, an < 16 ms (60 fps) editor paint
        budget, unchanged 0.25x/2x/10x spectrograph spans, and a white playhead
        over a bright fill at 800x450 / 1120x640 / 1600x900
-    18. task 42 spectrograph trace interpolation: the 60 Hz -> 1 kHz + 1 Hz vibrato
+    18. spectrograph trace interpolation: the 60 Hz -> 1 kHz + 1 Hz vibrato
         at 0.25x / 2x / 10x with a large (4096-sample) host block has no flat treads
         (no 3+ identical per-column drawn rows), no vertical cliff (max dy <= 4 x p90)
         and tracks the analytic frequency within 1 px.
-    19. task 44 instant seek: through the real processor + editor at N = 8192 and
+    19. instant seek: through the real processor + editor at N = 8192 and
         32768, requestSeekToSample() plus the next display tick stay under 5 ms (16 ms
         frame), the 916-column spectrograph history survives a seek (old stored columns
         and their content times unchanged), and the newest columns contain the NEW
         position's data (the pre-seek position is silent, the target is a tone; a second
         seek into the silent region still re-anchors the grid).
-    20. task 48 AXIS/TILT re-render: the full history is recoloured in colour buckets
+    20. AXIS/TILT re-render: the full history is recoloured in colour buckets
         (measured total/ms-per-column at 1120x640 and 1600x900, 16 and 64 lines/column),
         on-screen the pass is sliced over the 60 Hz ticks (a burst of AXIS changes
         coalesces into one pending pass; worst slice <= 6 ms and worst editor paint
@@ -206,7 +205,7 @@ namespace
         return count;
     }
 
-    // (task 50 follow-up) Pixel-level 8-connectivity of the RENDERED trail. A column is
+    // Pixel-level 8-connectivity of the RENDERED trail. A column is
     // "dotted" when it has a visible lit pixel but no visible lit pixel in column x+1
     // within +/-1 row. "Visible" is >= 60 % of that column's brightest pixel (the old
     // 0.45-alpha connector was ~46 % next to a 0 dB white core and read as no line), so
@@ -283,7 +282,7 @@ namespace
         return dotted;
     }
 
-    // (task 30) Minimal mock transport for the processor's getPlayHead() path.
+    // Minimal mock transport for the processor's getPlayHead path.
     class MockPlayHead : public juce::AudioPlayHead
     {
     public:
@@ -311,7 +310,7 @@ int main (int argc, char* argv[])
     juce::ScopedJuceInitialiser_GUI gui;
     const double guiTestStartMs = juce::Time::getMillisecondCounterHiRes();
 
-    // (task 47) The README images are written only on explicit request, never on
+    // The README images are written only on explicit request, never on
     // a normal ctest run.
     bool writeDocs = false;
     for (int i = 1; i < argc; ++i)
@@ -492,7 +491,7 @@ int main (int argc, char* argv[])
     restoreDefaults();
 
     //======================================================================
-    // 4b. Unit-bearing value text (task 19). These read the parameters'
+    // 4b. Unit-bearing value text. These read the parameters'
     //     own getCurrentValueAsText(), i.e. the same string the UI shows.
     auto setValue = [&] (const char* id, float value)
     {
@@ -532,7 +531,7 @@ int main (int argc, char* argv[])
     setValue ("sineLimiterThreshold", 0.0f);
 
     checkText ("release", "0.00 s");
-    setValue ("release", 0.5f);                // (task 53) 0.5^2 * 10 s
+    setValue ("release", 0.5f);                // 0.5^2 * 10 s
     checkText ("release", "2.50 s");
     setValue ("release", 1.0f);                // 1.0^2 * 10 s = the maximum
     checkText ("release", "10.00 s");
@@ -589,8 +588,8 @@ int main (int argc, char* argv[])
                + " interactive controls have a one-line ASCII tooltip");
 
     //======================================================================
-    // 4d. Importance hierarchy (task 20; fixed zone task 21; three tiers task
-    //     31). Four heroes; the tier diameters are 96/62/48 px at EVERY size
+    // 4d. Importance hierarchy (fixed zone; three tiers). Four heroes; the
+    //     tier diameters are 96/62/48 px at EVERY size
     //     (small = hero / 2 exactly), so resizing never grows the dials. The
     //     former medium controls (Phase Decorr, Tilt, Balance, Limiter, Mix,
     //     Gain, Clone Amount) were promoted to large; there is no medium tier.
@@ -640,7 +639,7 @@ int main (int argc, char* argv[])
                "hierarchy at " + where + ": deltas are obvious (hero >= large+20, "
                    "large >= small+8)");
 
-        // Task 31: exactly three distinct dial sizes across every knob, and no
+        //: exactly three distinct dial sizes across every knob, and no
         // control still carries the retired medium tier.
         std::vector<int> sizes;
         bool noMedium = true;
@@ -693,7 +692,7 @@ int main (int argc, char* argv[])
            "hierarchy: small = hero / 2 exactly (48 = 96 / 2)");
 
     //======================================================================
-    // 4e. Arc properties and knob style (task 20).
+    // 4e. Arc properties and knob style.
     struct ArcSpec { const char* id; float from; };
     const ArcSpec arcSpecs[] = {
         { "speed", 0.5f }, { "pitch", 0.5f }, { "formantSemis", 0.5f },
@@ -849,35 +848,35 @@ int main (int argc, char* argv[])
     }
 
     //======================================================================
-    // 4g. task 59: the Pitch Grid is a 0..100 % rotary dial, not a choice.
+    // 4g.: the Pitch Grid is a 0..100 % rotary dial, not a choice.
     {
         auto* slider = dynamic_cast<juce::Slider*> (findControl ("pitchQuant"));
         auto* param = dynamic_cast<juce::AudioParameterFloat*> (
             proc.apvts.getParameter ("pitchQuant"));
         check (slider != nullptr && isRotary (*slider),
-               "task59: 'pitchQuant' is a rotary Slider (dial)");
+               "'pitchQuant' is a rotary Slider (dial)");
         check (param != nullptr && dynamic_cast<juce::AudioParameterChoice*> (
                    proc.apvts.getParameter ("pitchQuant")) == nullptr,
-               "task59: 'pitchQuant' is a float parameter (the old choice is gone)");
+               "'pitchQuant' is a float parameter (the old choice is gone)");
         if (param != nullptr)
         {
             auto* ranged = static_cast<juce::RangedAudioParameter*> (param);
             check (std::abs (param->range.start) < 1.0e-6f
                        && std::abs (param->range.end - 100.0f) < 1.0e-6f
                        && std::abs (param->range.interval - 0.1f) < 1.0e-6f,
-                   "task59: the dial range is 0..100 % step 0.1");
+                   "the dial range is 0..100 % step 0.1");
             check (std::abs (ranged->getDefaultValue()) < 1.0e-6f,
-                   "task59: the dial defaults to 0 %");
+                   "the dial defaults to 0 %");
             check (param->getCurrentValueAsText() == "0 %",
-                   "task59: the dial reads '0 %' at its default");
+                   "the dial reads '0 %' at its default");
             param->setValueNotifyingHost (param->convertTo0to1 (35.0f));
             pump();
             check (param->getCurrentValueAsText() == "35 %",
-                   "task59: the dial reads '35 %'");
+                   "the dial reads '35 %'");
             param->setValueNotifyingHost (param->convertTo0to1 (100.0f));
             pump();
             check (param->getCurrentValueAsText() == "100 %",
-                   "task59: the dial reads '100 %'");
+                   "the dial reads '100 %'");
             for (auto* p : proc.getParameters())
                 if (auto* rp = dynamic_cast<juce::RangedAudioParameter*> (p))
                     rp->setValueNotifyingHost (rp->getDefaultValue());
@@ -886,29 +885,29 @@ int main (int argc, char* argv[])
         if (slider != nullptr)
         {
             check (std::abs (slider->getValue()) < 1.0e-6,
-                   "task59: the dial slider sits at 0 after restoring defaults");
+                   "the dial slider sits at 0 after restoring defaults");
             const auto tip = slider->getTooltip();
             check (tip.containsIgnoreCase ("pixelat") && tip.contains ("0 %")
                        && tip.contains ("coarser") && tip.contains ("octaves"),
-                   "task59: the dial tooltip explains the pixelation");
+                   "the dial tooltip explains the pixelation");
             auto* card = findById (all, "group_motion");
             check (card != nullptr && card->isParentOf (slider),
-                   "task59: the dial lives inside the MOTION card");
+                   "the dial lives inside the MOTION card");
             check (slider->getWidth() >= 48 && slider->getHeight() >= 48,
-                   "task59: the dial is at least 48 px");
+                   "the dial is at least 48 px");
             if (card != nullptr)
                 check (card->getLocalBounds().contains (slider->getBounds()),
-                       "task59: the dial stays inside its card's bounds");
+                       "the dial stays inside its card's bounds");
         }
         const auto help = UiHelpText::forParameter ("pitchQuant");
         check (help.containsIgnoreCase ("Pixelates") && help.contains ("0 = off")
                    && help.contains ("100 % = octaves"),
-               "task59: the technical help text describes the exponential pixelation");
-        check (isAscii (help), "task59: the help text is ASCII");
+               "the technical help text describes the exponential pixelation");
+        check (isAscii (help), "the help text is ASCII");
     }
 
     //======================================================================
-    // 4h. Group cards (task 21): nine visible headers, every control in
+    // 4h. Group cards: nine visible headers, every control in
     //     exactly one group, the four heroes in their groups, and no card /
     //     control overlap or clipping at every contract size.
     struct GroupSpec
@@ -1100,7 +1099,7 @@ int main (int argc, char* argv[])
         check (noCardOverlap, "group geometry at " + where + ": no two group cards overlap");
     };
 
-    // (task 54) The four logical card columns, in their current relative
+    // The four logical card columns, in their current relative
     // order. The relaxed layout may recompute widths/positions on resize, but
     // a group must stay in its column, columns stay left-to-right, and the
     // groups inside a column stay top-to-bottom in this order.
@@ -1230,7 +1229,7 @@ int main (int argc, char* argv[])
         std::printf ("%s\n", line.toRawUTF8());
     };
 
-    // (task 54) Every contract size, including tall-narrow and wide-short.
+    // Every contract size, including tall-narrow and wide-short.
     const std::pair<int, int> layoutSizes[] = { { 800, 450 }, { 1120, 640 },
                                                 { 1600, 900 }, { 900, 900 },
                                                 { 1600, 600 } };
@@ -1268,8 +1267,8 @@ int main (int argc, char* argv[])
         {
             // The approved 800x450 baseline: waveform 22 % tall, spectrograph
             // 15 % wide. Above the minimum the displays absorb all extra space.
-            // (task 51, task 59/R26) At the minimum the dial zone grows with its cards (task 54's
-            // relaxed layout). The waveform keeps its 64 px floor; task 59's dial gives MOTION a
+            // (R26) At the minimum the dial zone grows with its cards (the
+            // relaxed layout). The waveform keeps its 64 px floor; the dial gives MOTION a
             // third control column, so the room comes from the spectrograph minimum instead
             // (120 -> 104 px, 13 % at 800x450; every larger window keeps >= 14%).
             check (waveHpct >= 14.0f && waveHpct <= 23.0f,
@@ -1368,7 +1367,7 @@ int main (int argc, char* argv[])
     }
     check (boundsOk, "geometry: no zero-size or out-of-bounds visible child");
 
-    // Same structural contract at every responsive size (task 54). The zone
+    // Same structural contract at every responsive size. The zone
     // may reflow; controls stay in bounds, circular and non-overlapping.
     bool otherSizesOk = true;
     for (const auto size : { std::pair<int, int> { 800, 450 },
@@ -1423,7 +1422,7 @@ int main (int argc, char* argv[])
            "hierarchy: standard tier sizes - hero 96 / small 48 at 1600x900");
 
     //======================================================================
-    // 5b. (task 54) Responsive dial zone. It is ONE bounded, scroll-free
+    // 5b. Responsive dial zone. It is ONE bounded, scroll-free
     //     region: no fixed 658x305 size, no exact baseline card/dial positions
     //     and no maximum-spacing cap. The zone may take the space the window
     //     gives it while the displays keep sensible minima.
@@ -1531,7 +1530,7 @@ int main (int argc, char* argv[])
     check (asciiOk, "ASCII: all " + juce::String (textCount) + " visible texts are ASCII-only");
 
     //======================================================================
-    // 8. Spectrograph + waveform with real history (task 22). gui_tests does
+    // 8. Spectrograph + waveform with real history. gui_tests does
     //    not run audio by itself, so drive prepareToPlay() + processBlock()
     //    with a deterministic sine to fill the engine input history and the
     //    UI-side wet ring, then paint before asserting.
@@ -1540,7 +1539,7 @@ int main (int argc, char* argv[])
     auto* wave = dynamic_cast<UiWaveform*> (findControl ("waveform"));
     auto* spec = dynamic_cast<UiSpectrograph*> (findControl ("spectrograph"));
     check (wave != nullptr && spec != nullptr,
-           "task22: waveform/spectrograph expose their display state");
+           "waveform/spectrograph expose their display state");
     if (wave == nullptr || spec == nullptr)
     {
         std::printf ("gui_tests: FAIL\n");
@@ -1764,10 +1763,10 @@ int main (int argc, char* argv[])
     restoreDefaults();
 
     //======================================================================
-    // 9. Task 24 — waveform quality/behaviour (items 1-7) + spectrograph
+    // 9. — waveform quality/behaviour (items 1-7) + spectrograph
     //    history/resolution/mono/pitch (items 8-12). Every gate below is
     //    data- or pixel-level; items 1/6 also ran with the fix reverted (see
-    //    architecture.md task-24 notes) to show the gate is not vacuous.
+    // architecture.md notes) to show the gate is not vacuous.
     editor->setSize (1120, 640);
 
     auto* wetBtn = dynamic_cast<juce::Button*> (findControl ("showWet"));
@@ -1959,19 +1958,19 @@ int main (int argc, char* argv[])
         double textPos = -1.0, textCap = -1.0;
         std::sscanf (readout.toRawUTF8(), "t %lf s / %lf s", &textPos, &textCap);
         check (std::abs (textCap - 30.0) < 0.05 && std::abs (textCap - capSeconds) < 0.005,
-               "task24/4: capacity reads the 30 s horizon ('" + readout + "')");
+               "capacity reads the 30 s horizon ('" + readout + "')");
         check (textPos >= 0.0 && textPos <= capSeconds + 1.0e-9
                    && std::abs (textPos - posSeconds) < 0.005,
-               "task24/4: playhead position is inside [0, capacity] ('" + readout + "')");
+               "playhead position is inside [0, capacity] ('" + readout + "')");
 
         const double frac = (double) (wave->getPlayheadX() - plot.getX())
                           / (double) juce::jmax (1, plot.getWidth() - 1);
         const double msPerPx = 1000.0 * capSeconds / (double) juce::jmax (1, plot.getWidth() - 1);
         check (std::abs (frac * capSeconds - textPos) * 1000.0 <= 1.5 * msPerPx,
-               "task24/4: readout matches the drawn playhead x ("
+               "readout matches the drawn playhead x ("
                    + juce::String (std::abs (frac * capSeconds - textPos) * 1000.0, 1)
                    + " ms apart; 1 px = " + juce::String (msPerPx, 1) + " ms)");
-        std::printf ("info : task24/4 readout '%s' playheadX %d/%d, %.1f ms/px\n",
+        std::printf ("info : /4 readout '%s' playheadX %d/%d, %.1f ms/px\n",
                      readout.toRawUTF8(), wave->getPlayheadX() - plot.getX(),
                      plot.getWidth(), msPerPx);
     }
@@ -1989,9 +1988,9 @@ int main (int argc, char* argv[])
         float corr = 0.0f;
         const int lag = normalisedLag (dry, wetEnv, 8, corr);
         check (std::abs (lag) <= 1 && corr > 0.90f,
-               "task24/6: speed 1 A/B envelopes align at lag " + juce::String (lag)
+               "speed 1 A/B envelopes align at lag " + juce::String (lag)
                    + " px (correlation " + juce::String (corr, 3) + ")");
-        std::printf ("info : task24/6 alignment lag %d px, corr %.3f\n", lag, corr);
+        std::printf ("info : /6 alignment lag %d px, corr %.3f\n", lag, corr);
     }
 
     //----------------------------------------------------------------------
@@ -2019,16 +2018,16 @@ int main (int argc, char* argv[])
         paintToImage (*wave);
         float dry1 = 0.0f, wet1 = 0.0f;
         tailPeaks (dry1, wet1);
-        std::printf ("info : task24/1 envelope dry %.3f -> %.3f, wet %.3f -> %.3f (fft %d)\n",
+        std::printf ("info : /1 envelope dry %.3f -> %.3f, wet %.3f -> %.3f (fft %d)\n",
                      dry0, dry1, wet0, wet1, proc.getAppliedFFTSize());
         juce::String wetDetail;
         const bool wetOk = wetReachesHead (wetDetail);
         check (headColumns (false, 24) >= 22 && wetOk,
-               "task24/1: after an 8192 FFT change both A (" + juce::String (headColumns (false, 24))
+               "after an 8192 FFT change both A (" + juce::String (headColumns (false, 24))
                    + "/24) and B reach the newest columns (" + wetDetail + ")");
         check (std::abs (dry1 - dry0) <= 0.15f * dry0 + 0.01f
                    && std::abs (wet1 - wet0) <= 0.20f * wet0 + 0.01f,
-               "task24/1: the static tone envelope is unchanged across the change (dry "
+               "the static tone envelope is unchanged across the change (dry "
                    + juce::String (dry0, 3) + " -> " + juce::String (dry1, 3) + ", wet "
                    + juce::String (wet0, 3) + " -> " + juce::String (wet1, 3) + ")");
 
@@ -2039,7 +2038,7 @@ int main (int argc, char* argv[])
         tailPeaks (dry2, wet2);
         check (std::abs (dry2 - dry0) <= 0.15f * dry0 + 0.01f
                    && std::abs (wet2 - wet0) <= 0.20f * wet0 + 0.01f,
-               "task24/1: the envelope is still unchanged after the latency-shrinking "
+               "the envelope is still unchanged after the latency-shrinking "
                "change (dry " + juce::String (dry2, 3) + ", wet " + juce::String (wet2, 3) + ")");
 
         std::vector<float> dry, wetEnv;
@@ -2049,7 +2048,7 @@ int main (int argc, char* argv[])
         float corr = 0.0f;
         const int lag = normalisedLag (dry, wetEnv, 8, corr);
         check (std::abs (lag) <= 1 && corr > 0.90f,
-               "task24/6: A/B still align after the latency-shrinking FFT change (lag "
+               "A/B still align after the latency-shrinking FFT change (lag "
                    + juce::String (lag) + " px, correlation " + juce::String (corr, 3) + ")");
     }
 
@@ -2068,14 +2067,14 @@ int main (int argc, char* argv[])
         juce::String wetDetail;
         const bool wetOk = wetReachesHead (wetDetail);
         check (wetOk,
-               "task24/1: after a far-clamp reset the wet (B) still reaches the newest "
+               "after a far-clamp reset the wet (B) still reaches the newest "
                "columns (" + wetDetail + ")");
         check (nonBackgroundPixels (paintToImage (*wave)) > 200,
-               "task24/1: the waveform is not blank after the FFT changes");
+               "the waveform is not blank after the FFT changes");
     }
 
     //----------------------------------------------------------------------
-    // Item 5 (task 35): the playhead is ALWAYS white — on a bright filled trace
+    // Item 5: the playhead is ALWAYS white — on a bright filled trace
     // and on a quiet trace. The old black-on-bright contrast decision is gone.
     setFollow (false);
     proc.prepareToPlay (kTestSampleRate, kTestBlock);
@@ -2089,7 +2088,7 @@ int main (int argc, char* argv[])
                                         juce::jlimit (0, img.getHeight() - 1, plot.getCentreY()));
         check (wave->getPlayheadColour() == juce::Colours::white
                    && cp.getRed() >= 200 && cp.getGreen() >= 200 && cp.getBlue() >= 200,
-               "task24/5+35: across a bright filled trace the playhead is WHITE (pixel "
+               "+35: across a bright filled trace the playhead is WHITE (pixel "
                    + juce::String (cp.toDisplayString (false)) + ")");
     }
     proc.prepareToPlay (kTestSampleRate, kTestBlock);
@@ -2103,7 +2102,7 @@ int main (int argc, char* argv[])
                                         juce::jlimit (0, img.getHeight() - 1, plot.getCentreY()));
         check (wave->getPlayheadColour() == juce::Colours::white
                    && cp.getRed() >= 200 && cp.getGreen() >= 200 && cp.getBlue() >= 200,
-               "task24/5+35: on the dark panel/quiet trace the playhead is WHITE (pixel "
+               "+35: on the dark panel/quiet trace the playhead is WHITE (pixel "
                    + juce::String (cp.toDisplayString (false)) + ")");
     }
 
@@ -2119,9 +2118,9 @@ int main (int argc, char* argv[])
                                         .overlaidWith (wetCol.withAlpha (0.80f));
         check (maxChannelDifference (mix, dryCol) > 20
                    && maxChannelDifference (mix, wetCol) > 20,
-               "task24/7: the overlap colour is a third colour, distinct from A and B");
+               "the overlap colour is a third colour, distinct from A and B");
         check (maxChannelDifference (mix, legacy) > 20,
-               "task24/7: the overlap colour is the defined mix, not the old translucent "
+               "the overlap colour is the defined mix, not the old translucent "
                "A-over-B composite");
 
         auto* legendA = dynamic_cast<juce::Label*> (findById (all, "legendA"));
@@ -2133,7 +2132,7 @@ int main (int argc, char* argv[])
                    && legendA->findColour (juce::Label::textColourId) == dryCol
                    && legendB->findColour (juce::Label::textColourId) == wetCol
                    && legendM->findColour (juce::Label::textColourId) == mix,
-               "task24/7: the legend shows A / B / overlap with their own colours");
+               "the legend shows A / B / overlap with their own colours");
 
         setWet (true);
         setValue ("mix", 20.0f);                          // B inside A: A + mix
@@ -2153,7 +2152,7 @@ int main (int argc, char* argv[])
                     bestCol = x;
                     break;
                 }
-            check (bestCol >= 0, "task24/7: a column has both A and B overlapping");
+            check (bestCol >= 0, "a column has both A and B overlapping");
             if (bestCol >= 0)
             {
                 int nA = 0, nB = 0, nM = 0, nLegacy = 0, nOther = 0;
@@ -2171,14 +2170,14 @@ int main (int argc, char* argv[])
                     if (! isA && ! isB && ! isM && ! isL)
                         ++nOther;
                 }
-                std::printf ("info : task24/7 mix=20 col %d: A %d, B %d, mix %d, legacy %d, other %d px\n",
+                std::printf ("info : /7 mix=20 col %d: A %d, B %d, mix %d, legacy %d, other %d px\n",
                              bestCol, nA, nB, nM, nLegacy, nOther);
                 check (nM >= 8 && nA >= 8 && nB == 0,
-                       "task24/7: a mix=20 column is dry + one exact overlap colour (A "
+                       "a mix=20 column is dry + one exact overlap colour (A "
                            + juce::String (nA) + " px, mix " + juce::String (nM)
                            + " px, pure B " + juce::String (nB) + " px)");
                 check (nLegacy == 0,
-                       "task24/7: no pixel is the old translucent A-over-B composite ("
+                       "no pixel is the old translucent A-over-B composite ("
                            + juce::String (nLegacy) + " px)");
             }
         }
@@ -2210,15 +2209,15 @@ int main (int argc, char* argv[])
                     nB += maxChannelDifference (p, wetCol) <= 2 ? 1 : 0;
                     nM += maxChannelDifference (p, mix) <= 2 ? 1 : 0;
                 }
-                std::printf ("info : task24/7 gain=9 col %d: A %d, B %d, mix %d px\n",
+                std::printf ("info : /7 gain=9 col %d: A %d, B %d, mix %d px\n",
                              bestCol, nA, nB, nM);
                 check (nM >= 8 && nB >= 8,
-                       "task24/7: a louder wet column is wet + one exact overlap colour (B "
+                       "a louder wet column is wet + one exact overlap colour (B "
                            + juce::String (nB) + " px, mix " + juce::String (nM) + " px)");
             }
             else
             {
-                check (false, "task24/7: a louder wet column overlaps the dry trace");
+                check (false, "a louder wet column overlaps the dry trace");
             }
         }
         setValue ("mix", 100.0f);
@@ -2227,7 +2226,7 @@ int main (int argc, char* argv[])
 
     //----------------------------------------------------------------------
     // Item 2 (+3): the envelope is a continuous antialiased curve, not 1-px
-    // sticks; the Follow window is the live adaptive span (task 43).
+    // sticks; the Follow window is the live adaptive span.
     setWet (false);
     setFollow (true);
     proc.prepareToPlay (kTestSampleRate, kTestBlock);
@@ -2257,7 +2256,7 @@ int main (int argc, char* argv[])
             }
         }
         check (valid > w / 2 && maxJump <= 3.0f,
-               "task24/2: the drawn top edge is continuous (max step "
+               "the drawn top edge is continuous (max step "
                    + juce::String (maxJump, 2) + " px/column over " + juce::String (valid)
                    + " columns)");
         // (R18) The regression this guards was a 13-column staircase of 1-px sticks, not a
@@ -2265,10 +2264,10 @@ int main (int argc, char* argv[])
         // float on one platform (measured: longest run 3 on the CI Linux runners, 2 locally),
         // which is still continuous interpolation. 3 keeps the gate 4x below the old bug.
         check (maxRun <= 3,
-               "task24/2: the edge is sub-column interpolated, not a staircase "
+               "the edge is sub-column interpolated, not a staircase "
                "(longest run of an identical value is " + juce::String (maxRun)
                    + " columns, allowed 3; the old 1-px sticks repeated for 13)");
-        std::printf ("info : task24/2 top edge max step %.2f px/column, longest identical "
+        std::printf ("info : /2 top edge max step %.2f px/column, longest identical "
                      "run %d cols\n", maxJump, maxRun);
 
         // Pixel-level: the painted top edge follows the model edge.
@@ -2296,26 +2295,26 @@ int main (int argc, char* argv[])
                 ++matched;
         }
         check (checked > w / 2 && matched == checked,
-               "task24/2: every painted column's top edge matches the model envelope ("
+               "every painted column's top edge matches the model envelope ("
                    + juce::String (matched) + "/" + juce::String (checked) + " columns)");
 
-        // Item 3 (task 43): the live adaptive span (>= 2 display frames of playhead
+        // Item 3: the live adaptive span (>= 2 display frames of playhead
         // motion, 10-150 ms), playhead centred, and the real value in the footer.
         const int expectFollow = ss::waveformFollowWindowSamples (
             kTestSampleRate, proc.getPlaybackInfo().effSpeed);
         check (wave->getFollowWindowSamples() == expectFollow,
-               "task24/3: the Follow window is the live adaptive span = "
+               "the Follow window is the live adaptive span = "
                    + juce::String (expectFollow) + " samples ("
                    + juce::String (wave->getFollowWindowSamples()) + ")");
         const juce::String expectMode = "FOLLOW "
             + juce::String (juce::roundToInt (1000.0 * (double) expectFollow / kTestSampleRate))
             + " ms";
         check (wave->getModeText() == expectMode,
-               "task24/3: the mode label shows the real span '" + expectMode
+               "the mode label shows the real span '" + expectMode
                    + "' (actual '" + wave->getModeText() + "')");
         const int centre = plot.getX() + plot.getWidth() / 2;
         check (std::abs (wave->getPlayheadX() - centre) <= 1,
-               "task24/3: the playhead stays centred within 1 px ("
+               "the playhead stays centred within 1 px ("
                    + juce::String (wave->getPlayheadX()) + " vs " + juce::String (centre) + ")");
     }
     setFollow (false);
@@ -2334,10 +2333,10 @@ int main (int argc, char* argv[])
         const double samplesPerPx = (double) juce::jmax<int64_t> (1, wave->getUsedSamples())
                                   / (double) juce::jmax (1, wave->getPlotBounds().getWidth());
         const int expectLag = juce::roundToInt (0.25 * kTestSampleRate / juce::jmax (1.0, samplesPerPx));
-        std::printf ("info : task24/6 injected +250 ms: best lag %d px (expected ~%d, corr %.3f)\n",
+        std::printf ("info : /6 injected +250 ms: best lag %d px (expected ~%d, corr %.3f)\n",
                      lag, expectLag, corr);
         check (std::abs (lag) >= juce::jmax (3, expectLag - 3),
-               "task24/6: a deliberate +250 ms wet mis-tag moves the correlation peak to "
+               "a deliberate +250 ms wet mis-tag moves the correlation peak to "
                + juce::String (lag) + " px (expected ~" + juce::String (expectLag)
                + "): the alignment gate is not vacuous");
         proc.setWetTagOffsetForTest (0);
@@ -2381,9 +2380,9 @@ int main (int argc, char* argv[])
             for (const auto& p : view.channels[0].partials) maxL = juce::jmax (maxL, p.amp);
         if (view.channels.size() > 1)
             for (const auto& p : view.channels[1].partials) maxR = juce::jmax (maxR, p.amp);
-        std::printf ("info : task24/10 hard-right partial energy L %.4f, R %.4f\n", maxL, maxR);
+        std::printf ("info : /10 hard-right partial energy L %.4f, R %.4f\n", maxL, maxR);
         check (maxR > 0.01f && maxL < 0.01f,
-               "task24/10: the hard-right source only excites the R channel (L "
+               "the hard-right source only excites the R channel (L "
                    + juce::String (maxL, 4) + ", R " + juce::String (maxR, 4) + ")");
     }
     paintToImage (*spec);
@@ -2393,10 +2392,10 @@ int main (int argc, char* argv[])
         int row = -1, h = 0;
         const bool lit = latestTrailTick (row, h);
         const int expectRow = spec->rowForHz (440.0);
-        std::printf ("info : task24/10 newest trail column row %d (440 Hz row %d, trail h %d)\n",
+        std::printf ("info : /10 newest trail column row %d (440 Hz row %d, trail h %d)\n",
                      row, expectRow, h);
         check (lit && std::abs (row - expectRow) <= 3,
-               "task24/10: a hard-right-only partial still lights the spectrograph (row "
+               "a hard-right-only partial still lights the spectrograph (row "
                    + juce::String (row) + " vs " + juce::String (expectRow) + ")");
     }
 
@@ -2427,12 +2426,12 @@ int main (int argc, char* argv[])
         proc.prepareToPlay (kTestSampleRate, kTestBlock);
         processSine (440.0, 1.5, amp, 0);            // centre (L == R)
         const float peakCentre = dryPeak();
-        std::printf ("info : task24/7 mono waveform: R %.3f, L %.3f, centre %.3f (amp %.2f)\n",
+        std::printf ("info : /7 mono waveform: R %.3f, L %.3f, centre %.3f (amp %.2f)\n",
                      (double) peakRight, (double) peakLeft, (double) peakCentre, (double) amp);
         check (std::abs (peakRight - peakLeft) <= 0.02f
                    && std::abs (peakRight - 0.5f * amp) <= 0.03f
                    && std::abs (peakCentre - amp) <= 0.05f,
-               "task24/7: the waveform is the mono mix (hard L " + juce::String (peakLeft, 3)
+               "the waveform is the mono mix (hard L " + juce::String (peakLeft, 3)
                    + " == hard R " + juce::String (peakRight, 3) + " = half the centre peak "
                    + juce::String (peakCentre, 3) + ")");
     }
@@ -2468,7 +2467,7 @@ int main (int argc, char* argv[])
         float hz0 = 0.0f, measured0 = 0.0f;
         const bool ok0 = strongest (row0, hz0, measured0);
         check (ok0 && hz0 > 400.0f && hz0 < 480.0f,
-               "task24/11: at 0 st the display draws the 440 Hz partial (" + juce::String (hz0, 1)
+               "at 0 st the display draws the 440 Hz partial (" + juce::String (hz0, 1)
                    + " Hz, row " + juce::String (row0) + ")");
 
         setValue ("pitch", 12.0f);
@@ -2481,17 +2480,17 @@ int main (int argc, char* argv[])
         (void) rowTick;
 
         const int octaveRows = spec->rowForHz (880.0) - spec->rowForHz (440.0);
-        std::printf ("info : task24/11 440 Hz row %d -> +12 st row %d (drawn Hz %.1f, "
+        std::printf ("info : /11 440 Hz row %d -> +12 st row %d (drawn Hz %.1f, "
                      "measured %.1f, octave = %d rows)\n",
                      row0, row1, (double) hz1, (double) measured1, octaveRows);
         check (ok1 && hz1 > 800.0f && hz1 < 960.0f && std::abs (row1 - (row0 + octaveRows)) <= 2,
-               "task24/11: +12 st moves the displayed 440 Hz partial up one octave ("
+               "+12 st moves the displayed 440 Hz partial up one octave ("
                    + juce::String (row1 - row0) + " rows, expected " + juce::String (octaveRows) + ")");
         check (ok1 && std::abs (row1 - spec->rowForHz ((double) hz1)) <= 1,
-               "task24/11: the drawn row matches renderFreq (row " + juce::String (row1)
+               "the drawn row matches renderFreq (row " + juce::String (row1)
                    + " vs " + juce::String (spec->rowForHz ((double) hz1)) + ")");
         check (ok1 && std::abs (row1 - spec->rowForHz ((double) measured1)) > 40,
-               "task24/11: the display follows renderFreq, not the measured input frequency "
+               "the display follows renderFreq, not the measured input frequency "
                "(offset " + juce::String (std::abs (row1 - spec->rowForHz ((double) measured1)))
                    + " rows)");
         setValue ("pitch", 0.0f);
@@ -2557,16 +2556,16 @@ int main (int argc, char* argv[])
         }
         float lo = 1.0e9f, hi = -1.0e9f;
         for (float r : rowSeq) { lo = juce::jmin (lo, r); hi = juce::jmax (hi, r); }
-        std::printf ("info : task24/12 vibrato: %d ticks, corr %.3f at lag %d steps, "
+        std::printf ("info : /12 vibrato: %d ticks, corr %.3f at lag %d steps, "
                      "row swing %.0f px\n",
                      (int) rowSeq.size(), bestCorr, bestLagSteps, (double) (hi - lo));
 
         check ((int) rowSeq.size() >= steps - 4 && bestCorr > 0.85f && std::abs (bestLagSteps) <= 2,
-               "task24/12: the trace row follows the pitch vibrato (correlation "
+               "the trace row follows the pitch vibrato (correlation "
                    + juce::String (bestCorr, 3) + " at lag " + juce::String (bestLagSteps)
                    + " ticks over a full LFO period)");
         check (hi - lo >= 10.0f,
-               "task24/12: the vibrato produces a visible row swing ("
+               "the vibrato produces a visible row swing ("
                    + juce::String (hi - lo, 0) + " rows peak-to-peak)");
         setValue ("pitch", 0.0f);
     }
@@ -2609,7 +2608,7 @@ int main (int argc, char* argv[])
                 ++gaps;
         }
         check (lit && bottom > top && gaps == 0,
-               "task24/9: a constant partial is a continuous line (rows "
+               "a constant partial is a continuous line (rows "
                    + juce::String (top) + ".." + juce::String (bottom) + ", "
                    + juce::String (gaps) + " empty rows inside)");
 
@@ -2639,10 +2638,10 @@ int main (int argc, char* argv[])
             if (tops[i] > tops[i - 1] + 1) monotone = false;   // y decreases as pitch rises
             if (tops[i] > bots[i - 1] + 1) touching = false;   // the line must stay connected
         }
-        std::printf ("info : task24/9 ramp rows %d..%d\n",
+        std::printf ("info : /9 ramp rows %d..%d\n",
                      tops.empty() ? -1 : tops.front(), tops.empty() ? -1 : tops.back());
         check (noGap && monotone && touching,
-               "task24/9: a slow pitch ramp is a monotone, gap-free trace (every tick lit, "
+               "a slow pitch ramp is a monotone, gap-free trace (every tick lit, "
                "adjacent bands touch, y moves monotonically)");
         setValue ("pitch", 0.0f);
     }
@@ -2659,7 +2658,7 @@ int main (int argc, char* argv[])
         const int w0 = spec->getTrailWidth();
         const int plotW0 = spec->getPlotBounds().getWidth();
         check (w0 == juce::jmin (UiSpectrograph::kTrailMax, plotW0),
-               "task24/8: the trail is one column per tick and as wide as the plot ("
+               "the trail is one column per tick and as wide as the plot ("
                    + juce::String (w0) + " px)");
 
         // A known pattern well inside the history (full-height green column).
@@ -2684,30 +2683,30 @@ int main (int argc, char* argv[])
         const int dx1 = w1 - w0;
         const bool kept1 = trailMarkerOk (markerX + dx1);
         check (w1 > w0 && kept1,
-               "task24/8: widening the window keeps the old columns right-aligned (marker "
+               "widening the window keeps the old columns right-aligned (marker "
                    + juce::String (markerX) + " -> " + juce::String (markerX + dx1)
                    + " px, trail " + juce::String (w0) + " -> " + juce::String (w1) + ")");
 
         editor->setSize (1120, 640);
         const bool kept2 = trailMarkerOk (markerX);
         check (spec->getTrailWidth() == w0 && kept2,
-               "task24/8: narrowing back keeps the same columns at the same offsets");
-        // (task 28) The span is trailW columns at 20 ticks/s, each tick pushing
+               "narrowing back keeps the same columns at the same offsets");
+        // The span is trailW columns at 20 ticks/s, each tick pushing
         // `scrollSpeed` columns (default 2x), so it grows with the width too.
         check (secs1 > secs0
                    && std::abs (secs1 - (double) w1 / (20.0 * (double) spec->getScrollSpeed())) < 1.0e-9,
-               "task24/8: the visible history span grows with the strip width ("
+               "the visible history span grows with the strip width ("
                    + juce::String (secs0, 1) + " s -> " + juce::String (secs1, 1) + " s)");
 
         editor->setSize (4096, 1200);
         check (spec->getTrailWidth() == UiSpectrograph::kTrailMax,
-               "task24/8: the trail is capped at " + juce::String (UiSpectrograph::kTrailMax)
+               "the trail is capped at " + juce::String (UiSpectrograph::kTrailMax)
                    + " px / " + juce::String ((double) UiSpectrograph::kTrailMax
                                                   / (20.0 * (double) spec->getScrollSpeed()), 1)
                    + " s of history at " + juce::String (spec->getScrollSpeed())
                    + "x (actual " + juce::String (spec->getTrailWidth()) + " px)");
         check (spec->getTrailHeight() >= spec->getPlotBounds().getHeight(),
-               "task24/9: the trail height is never below the plot height ("
+               "the trail height is never below the plot height ("
                    + juce::String (spec->getTrailHeight()) + " >= "
                    + juce::String (spec->getPlotBounds().getHeight()) + ")");
 
@@ -2718,7 +2717,7 @@ int main (int argc, char* argv[])
     }
 
     //======================================================================
-    // 9b. Task 28 — the reported spectrograph display bugs. Display only:
+    // 9b. The reported spectrograph display bugs. Display only:
     //     every gate below is data/pixel level and none writes an audio
     //     parameter (checked explicitly).
     restoreDefaults();
@@ -2735,7 +2734,7 @@ int main (int argc, char* argv[])
                && speedUpBtn != nullptr && speedDownBtn != nullptr
                && findControl ("displayAxis") != nullptr
                && findControl ("displaySpeed") != nullptr,
-           "task39: the spectrograph has axis-blend and scroll-speed controls "
+           "the spectrograph has axis-blend and scroll-speed controls "
            "(displayAxis* / displaySpeed*)");
 
     auto setTiltTo = [&] (float v)
@@ -2758,7 +2757,7 @@ int main (int argc, char* argv[])
     };
     auto setSpeedTo = [&] (int mode)
     {
-        // (task 38) `mode` is the display MODE (0 = 0.25x, 1 = 2x, 2 = 10x).
+        // `mode` is the display MODE (0 = 0.25x, 1 = 2x, 2 = 10x).
         for (int guard = 0; guard < 16; ++guard)
         {
             if (spec->getSpeedMode() < mode && speedUpBtn != nullptr) speedUpBtn->onClick();
@@ -2856,12 +2855,12 @@ int main (int argc, char* argv[])
         const bool kept = onlyMarkerAt (mx + (w1 - w0), my, 1);
         editor->setSize (1120, 640);
         const bool back = onlyMarkerAt (mx, my, 1);
-        std::printf ("info : task28/1 resize marker %d -> %d px (trail %d -> %d -> %d), "
+        std::printf ("info : /1 resize marker %d -> %d px (trail %d -> %d -> %d), "
                      "no 1-px halo: %s / %s\n",
                      mx, mx + (w1 - w0), w0, w1, spec->getTrailWidth(),
                      kept ? "yes" : "NO", back ? "yes" : "NO");
         check (kept && back,
-               "task28/1: a single-pixel marker survives a widen/narrow round-trip at the "
+               "a single-pixel marker survives a widen/narrow round-trip at the "
                "same offset with no neighbouring halo (crisp nearest copy)");
 
         auto litCountCols = [&] (int width)
@@ -2921,7 +2920,7 @@ int main (int argc, char* argv[])
         };
         check (lit0 && lit1 && gaps1 == 0 && rowIsBase (probeX, top1 - 1) && rowIsBase (probeX, bottom1 + 1)
                    && litCols1 == litCols0 && hBig > hBase,
-               "task28/1: a height resize re-renders the stored history at the new row scale "
+               "a height resize re-renders the stored history at the new row scale "
                "(contiguous band, base rows outside, " + juce::String (litCols1)
                    + " columns kept, no bilinear halo)");
 
@@ -2930,13 +2929,13 @@ int main (int argc, char* argv[])
     }
 
     //----------------------------------------------------------------------
-    // Item 2 (task 38): scroll modes are exactly 0.25x / 2x / 10x, default 2x,
+    // Item 2: scroll modes are exactly 0.25x / 2x / 10x, default 2x,
     // and never write an audio parameter. 0.25x shows 8x the 2x time span and
     // 10x shows 1/5 of it.
     {
         restoreDefaults();
         check (spec->getSpeedMode() == 1 && std::abs (spec->getScrollSpeed() - 2.0) < 1.0e-9,
-               "task38/3: scroll speed defaults to 2x (mode "
+               "scroll speed defaults to 2x (mode "
                    + juce::String (spec->getSpeedMode()) + ", "
                    + juce::String (spec->getScrollSpeed()) + "x)");
 
@@ -2958,25 +2957,25 @@ int main (int argc, char* argv[])
         setSpeedTo (1);
         const auto audioAfter = audioParamSignature();
 
-        std::printf ("info : task38/3 scrolls 0.25x %.2f s, 2x %.2f s, 10x %.2f s; "
+        std::printf ("info : /3 scrolls 0.25x %.2f s, 2x %.2f s, 10x %.2f s; "
                      "modes %d..%d, clamps %d/%d\n",
                      secsQ, secs2, secs10, modeQ, mode10, clampedLow, clamped);
         check (UiSpectrograph::kSpeedModeCount == 3
                    && modeQ == 0 && std::abs (speedQ - 0.25) < 1.0e-9
                    && mode10 == 2 && std::abs (speed10 - 10.0) < 1.0e-9,
-               "task38/3: the mode set is exactly 0.25x / 2x / 10x");
+               "the mode set is exactly 0.25x / 2x / 10x");
         check (clamped == 2 && clampedLow == 0,
-               "task38/3: the speed control clamps to the three modes ("
+               "the speed control clamps to the three modes ("
                    + juce::String (clampedLow) + ".." + juce::String (clamped) + ")");
         check (std::abs (secsQ - 8.0 * secs2) < 1.0e-9
                    && std::abs (secs10 - secs2 / 5.0) < 1.0e-9,
-               "task38/3: 0.25x shows 8x the 2x time span and 10x shows 1/5 of it");
+               "0.25x shows 8x the 2x time span and 10x shows 1/5 of it");
         check (sameSignature (audioBefore, audioAfter),
-               "task38/3: changing the scroll speed does NOT write any audio parameter");
+               "changing the scroll speed does NOT write any audio parameter");
     }
 
     //----------------------------------------------------------------------
-    // Item 2b (task 38): the fractional columns/second accumulator. At a 20 Hz
+    // Item 2b: the fractional columns/second accumulator. At a 20 Hz
     // data tick 0.25x pushes one column every four ticks; 2x pushes two per
     // tick and 10x ten per tick.
     {
@@ -2994,13 +2993,13 @@ int main (int argc, char* argv[])
         const int two5 = pushTicks (1, 5);
         const int ten3 = pushTicks (2, 3);
         const double carryQ = spec->getColumnCarry();
-        std::printf ("info : task38/3b columns pushed: 0.25x 4t=%d 8t=%d, 2x 5t=%d, "
+        std::printf ("info : /3b columns pushed: 0.25x 4t=%d 8t=%d, 2x 5t=%d, "
                      "10x 3t=%d (carry %.2f)\n", q4, q8, two5, ten3, carryQ);
         check (q4 == 1 && q8 == 2 && two5 == 10 && ten3 == 30,
-               "task38/3b: the fractional accumulator pushes 1 column per four 0.25x "
+               "the fractional accumulator pushes 1 column per four 0.25x "
                "ticks, 2 per 2x tick and 10 per 10x tick");
         check (std::abs (carryQ) < 1.0e-9,
-               "task38/3b: the column accumulator drains exactly (carry "
+               "the column accumulator drains exactly (carry "
                    + juce::String (carryQ, 6) + ")");
         setSpeedTo (1);
     }
@@ -3027,7 +3026,7 @@ int main (int argc, char* argv[])
         juce::Colour contentCol0;
         newestBrightest (contentRow0, contentCol0);
         check (markers0[0] >= 0 && markers0[1] >= 0 && markers0[2] >= 0,
-               "task28/3: the 100 Hz / 1 kHz / 10 kHz markers are visible at bias 0");
+               "the 100 Hz / 1 kHz / 10 kHz markers are visible at bias 0");
 
         setTiltTo (12.0f);
         paintToImage (*spec);
@@ -3038,11 +3037,11 @@ int main (int argc, char* argv[])
         newestBrightest (contentRowT, contentColT);
         const int tiltColourDelta = maxChannelDifference (contentCol0, contentColT);
         check (markersT[0] == markers0[0] && markersT[1] == markers0[1] && markersT[2] == markers0[2],
-               "task28/3: +12 dB/oct tilt keeps every frequency marker fixed ("
+               "+12 dB/oct tilt keeps every frequency marker fixed ("
                    + juce::String (markers0[0]) + "/" + juce::String (markers0[1]) + "/"
                    + juce::String (markers0[2]) + " px)");
         check (contentRowT == contentRow0 && tiltColourDelta > 10,
-               "task28/3: +12 dB/oct tilt changes the brightness at the SAME row (row "
+               "+12 dB/oct tilt changes the brightness at the SAME row (row "
                    + juce::String (contentRow0) + ", colour delta "
                    + juce::String (tiltColourDelta) + ")");
 
@@ -3055,7 +3054,7 @@ int main (int argc, char* argv[])
         newestBrightest (contentRowM, contentColM);
         check (markersM[0] == markers0[0] && markersM[1] == markers0[1] && markersM[2] == markers0[2]
                    && contentRowM == contentRow0,
-               "task28/3: -12 dB/oct tilt also leaves the markers and the content row fixed");
+               "-12 dB/oct tilt also leaves the markers and the content row fixed");
         setTiltTo (0.0f);
 
         const auto audioBefore = audioParamSignature();
@@ -3068,22 +3067,22 @@ int main (int argc, char* argv[])
         juce::Colour contentColL;
         newestBrightest (contentRowL, contentColL);
         const auto audioAfter = audioParamSignature();
-        std::printf ("info : task39 axis: log markers %d/%d/%d -> linear %d/%d/%d, "
+        std::printf ("info : axis: log markers %d/%d/%d -> linear %d/%d/%d, "
                      "content row %d -> %d\n",
                      markers0[0], markers0[1], markers0[2],
                      markersL[0], markersL[1], markersL[2], contentRow0, contentRowL);
         check (std::abs (spec->getAxisBlend() - 1.0f) < 1.0e-6f,
-               "task39: the axis buttons reach the linear endpoint");
+               "the axis buttons reach the linear endpoint");
         check (markersL[1] > log1k + 4 && contentRowL > contentRow0 + 4,
-               "task39: the linear axis moves 1 kHz and the content DOWN from the log rows ("
+               "the linear axis moves 1 kHz and the content DOWN from the log rows ("
                    + juce::String (contentRow0) + " -> " + juce::String (contentRowL) + ")");
         check (markersL[0] != markers0[0] && markersL[1] != markers0[1]
                    && markersL[2] != markers0[2] && markersL[2] >= 0,
-               "task39: every marker follows the log->linear blend (100 Hz / 1 kHz / 10 kHz)");
+               "every marker follows the log->linear blend (100 Hz / 1 kHz / 10 kHz)");
         check (maxChannelDifference (contentColL, baseColour) > 10,
-               "task39: the linear-axis content is still rendered (not blanked)");
+               "the linear-axis content is still rendered (not blanked)");
         check (sameSignature (audioBefore, audioAfter),
-               "task39: the axis blend does NOT write any audio parameter");
+               "the axis blend does NOT write any audio parameter");
         setAxisTo (0.0f);
     }
 
@@ -3101,10 +3100,10 @@ int main (int argc, char* argv[])
         setAxisTo (0.0f);
         const int low = litRowsForTone (100.0);
         const int high = litRowsForTone (4000.0);
-        std::printf ("info : task28/4 0 dB band thickness: 100 Hz %d rows, 4 kHz %d rows\n",
+        std::printf ("info : /4 0 dB band thickness: 100 Hz %d rows, 4 kHz %d rows\n",
                      low, high);
         check (low >= high + 4 && high >= 2 && high <= 6 && low <= 2 * 8 + 2,
-               "task28/4: a 100 Hz partial is measurably fatter (" + juce::String (low)
+               "a 100 Hz partial is measurably fatter (" + juce::String (low)
                    + " rows) than a 4 kHz partial (" + juce::String (high)
                    + " rows), and the high line stays thin");
     }
@@ -3166,10 +3165,10 @@ int main (int argc, char* argv[])
             prevBottom = bottom;
             havePrev = true;
         }
-        std::printf ("info : task28/5 vibrato: %d lit columns, %d empty columns, "
+        std::printf ("info : /5 vibrato: %d lit columns, %d empty columns, "
                      "%d separated tick pairs\n", lit, empty, separated);
         check (empty == 0 && separated == 0 && lit > ticks / 2,
-               "task28/5: a slow vibrato is a continuous trace (0 empty columns, 0 vertical "
+               "a slow vibrato is a continuous trace (0 empty columns, 0 vertical "
                "gaps across " + juce::String (lit) + " lit columns)");
 
         // A vibrato steep enough that consecutive tick rows are more than the
@@ -3196,7 +3195,7 @@ int main (int argc, char* argv[])
             prevTop = top; prevBottom = bottom; havePrev = true;
         }
         check (separatedFast == 0,
-               "task28/5: even a fast vibrato's consecutive tick bands touch ("
+               "even a fast vibrato's consecutive tick bands touch ("
                    + juce::String (separatedFast) + " gaps in 48 columns)");
         setValue ("pitch", 0.0f);
     }
@@ -3241,23 +3240,23 @@ int main (int argc, char* argv[])
         int top = 0, bottom = 0;
         const int floorRows = newestColumnRows (top, bottom);
 
-        std::printf ("info : task28/6 level map: 0 dB %d,%d,%d (brightness %.3f), "
+        std::printf ("info : /6 level map: 0 dB %d,%d,%d (brightness %.3f), "
                      "-45 dB %d,%d,%d (%.3f), floor rows %d\n",
                      loudCol.getRed(), loudCol.getGreen(), loudCol.getBlue(), loud,
                      midCol.getRed(), midCol.getGreen(), midCol.getBlue(), mid, floorRows);
         check (loud >= 0.90f && loudCol.getRed() > 220 && loudCol.getGreen() > 220
                    && loudCol.getBlue() > 220,
-               "task28/6: a 0 dB partial renders near-white (RGB "
+               "a 0 dB partial renders near-white (RGB "
                    + juce::String (loudCol.getRed()) + "," + juce::String (loudCol.getGreen())
                    + "," + juce::String (loudCol.getBlue()) + ")");
         check (midCol.getRed() > 150 && midCol.getBlue() > 100 && midCol.getGreen() < 60,
-               "task28/6: a -45 dB partial renders magenta (RGB "
+               "a -45 dB partial renders magenta (RGB "
                    + juce::String (midCol.getRed()) + "," + juce::String (midCol.getGreen())
                    + "," + juce::String (midCol.getBlue()) + ")");
         check (floorRows == 0,
-               "task28/6: the -90 dB floor renders black (0 lit rows in silence)");
+               "the -90 dB floor renders black (0 lit rows in silence)");
         check (monotone,
-               "task28/6: the colour map is monotone in level (brightness "
+               "the colour map is monotone in level (brightness "
                    + juce::String (brightness[0], 2) + " -> " + juce::String (brightness[1], 2)
                    + " -> " + juce::String (brightness[2], 2) + " -> "
                    + juce::String (brightness[3], 2) + ")");
@@ -3314,7 +3313,7 @@ int main (int argc, char* argv[])
             }
         }
         check (litBefore >= (9 * W) / 10 && maxRow - minRow >= 6,
-               "task28/3c: the test pattern is a real multi-column ridge ("
+               "the test pattern is a real multi-column ridge ("
                    + juce::String (litBefore) + "/" + juce::String (W)
                    + " lit columns, rows " + juce::String (minRow) + ".."
                    + juce::String (maxRow) + ")");
@@ -3337,7 +3336,7 @@ int main (int argc, char* argv[])
                 if (now < 0 || std::abs (now - (before[(size_t) x] + delta)) > tol)
                     ++bad;
             }
-            check (bad == 0, "task28/3c: " + what + " preserves every old column's row ("
+            check (bad == 0, what + " preserves every old column's row ("
                                  + juce::String (bad) + " mismatches over "
                                  + juce::String (W) + " columns)");
             return bad;
@@ -3351,15 +3350,15 @@ int main (int argc, char* argv[])
         const auto colourAfter = spec->getTrailImage().getPixelAt (W / 2, juce::jmax (0, before[(size_t) (W / 2)]));
         const int preservedLit = litCount();
         check (preservedLit >= litBefore,
-               "task28/3c: the tilt change keeps the whole history lit ("
+               "the tilt change keeps the whole history lit ("
                    + juce::String (preservedLit) + " >= " + juce::String (litBefore) + " columns)");
         check (maxChannelDifference (colourBefore, colourAfter) > 8,
-               "task28/3c: the old columns are RECOLOURED by the tilt, not blanked or refilled "
+               "the old columns are RECOLOURED by the tilt, not blanked or refilled "
                "(colour delta " + juce::String (maxChannelDifference (colourBefore, colourAfter)) + ")");
 
         setTiltTo (0.0f);
         paintToImage (*spec);
-        std::printf ("info : task39 history %d columns at h %d: switching the axis to linear\n",
+        std::printf ("info : history %d columns at h %d: switching the axis to linear\n",
                      W, spec->getTrailHeight());
         setAxisTo (1.0f);
         paintToImage (*spec);
@@ -3369,10 +3368,10 @@ int main (int argc, char* argv[])
                 && columnCentreRow (x) != before[(size_t) x])
                 ++axisChanged;
         check (axisChanged >= W / 2,
-               "task39: the linear axis re-maps the stored history ("
+               "the linear axis re-maps the stored history ("
                    + juce::String (axisChanged) + "/" + juce::String (W) + " columns moved)");
         check (litCount() >= litBefore,
-               "task39: the axis change keeps the whole history lit ("
+               "the axis change keeps the whole history lit ("
                    + juce::String (litCount()) + " >= " + juce::String (litBefore) + " columns)");
 
         setAxisTo (0.0f);
@@ -3381,7 +3380,7 @@ int main (int argc, char* argv[])
         paintToImage (*spec);
         compareRows (0, 0, "a 2x -> 0.25x scroll-speed change");
         check (litCount() >= litBefore,
-               "task28/3c: the scroll-speed change keeps the whole history lit ("
+               "the scroll-speed change keeps the whole history lit ("
                    + juce::String (litCount()) + " >= " + juce::String (litBefore) + " columns)");
         setSpeedTo (1);
         setValue ("pitch", 0.0f);
@@ -3391,9 +3390,9 @@ int main (int argc, char* argv[])
     }
 
     //======================================================================
-    // 9c. Task 32 — spectrograph trace continuity (Harmor-style traces).
+    // 9c. — spectrograph trace continuity (Harmor-style traces).
     //     Display only: a fast swept vibrato must be one connected thin trace
-    //     that follows renderFreq, the trace is always cubic (task 45: the old
+    // that follows renderFreq, the trace is always cubic (: the old
     //     interpolation choice is the audio Pitch Glide now), and nothing here
     //     writes an audio parameter.
     restoreDefaults();
@@ -3437,7 +3436,7 @@ int main (int argc, char* argv[])
     };
 
     //----------------------------------------------------------------------
-    // Item 3d (task 39): at 10x the columns are interpolated from the hop-rate
+    // Item 3d: at 10x the columns are interpolated from the hop-rate
     // tap, not ten copies of one 20 Hz snapshot. The old renderer produced runs of
     // exactly 10 identical columns per 20 Hz tick; the new one must not.
     {
@@ -3506,11 +3505,11 @@ int main (int argc, char* argv[])
             maxRun = juce::jmax (maxRun, run);
             prev = r;
         }
-        std::printf ("info : task39 10x columns: %d sampled, %d distinct rows, max identical run %d\n",
+        std::printf ("info : 10x columns: %d sampled, %d distinct rows, max identical run %d\n",
                      (int) rows.size(), (int) std::count_if (rows.begin(), rows.end(),
                          [] (int r) { return r >= 0; }), maxRun);
         check (maxRun < 10,
-               "task39: at 10x the hop-rate columns are distinct (max identical run "
+               "at 10x the hop-rate columns are distinct (max identical run "
                    + juce::String (maxRun) + " < 10; the old duplicate stamp was exactly 10)");
 
         setSpeedTo (2);
@@ -3524,10 +3523,10 @@ int main (int argc, char* argv[])
         const double wall025 = spec->getTrailSeconds();
         check (std::abs (content10 - content2) < 1.0e-9
                    && std::abs (content10 - content025) < 1.0e-9,
-               "task39: the content-time span is constant across 0.25x / 2x / 10x ("
+               "the content-time span is constant across 0.25x / 2x / 10x ("
                    + juce::String (content10, 2) + " s)");
         check (wall10 < wall2 && wall2 < wall025,
-               "task39: the wall-clock span shrinks as the scroll speed rises ("
+               "the wall-clock span shrinks as the scroll speed rises ("
                    + juce::String (wall10, 2) + " < " + juce::String (wall2, 2)
                    + " < " + juce::String (wall025, 2) + " s)");
 
@@ -3645,7 +3644,7 @@ int main (int argc, char* argv[])
             const float p90 = pct (0.9);
             const float maxDy = dys.empty() ? 0.0f : dys.back();
 
-            std::printf ("info : task42 %.2fx block %d: %d columns (%d/%d advancing), "
+            std::printf ("info : %.2fx block %d: %d columns (%d/%d advancing), "
                          "max identical row run %d, dy p50 %.2f p90 %.2f max %.2f, "
                          "analytic row err %.2f px\n",
                          factors[mi], kHostBlock, (int) rows.size(), advancing,
@@ -3653,28 +3652,28 @@ int main (int argc, char* argv[])
                          pct (0.5), p90, maxDy, maxErr);
             check ((int) rows.size() >= 40
                        && advancing >= (int) rows.size() - 3,
-                   "task42: the " + juce::String (factors[mi])
+                   "the " + juce::String (factors[mi])
                        + "x trace is drawn while the content advances ("
                        + juce::String (advancing) + "/"
                        + juce::String (juce::jmax (0, (int) rows.size() - 1))
                        + " column steps advance)");
             check (maxRun < 3,
-                   "task42: no flat treads at " + juce::String (factors[mi])
+                   "no flat treads at " + juce::String (factors[mi])
                        + "x (longest run of identical drawn rows is " + juce::String (maxRun)
                        + " < 3)");
             check (p90 > 0.0f && maxDy <= 4.0f * p90,
-                   "task42: no vertical cliff at " + juce::String (factors[mi])
+                   "no vertical cliff at " + juce::String (factors[mi])
                        + "x (max dy " + juce::String (maxDy, 2) + " <= 4 x p90 "
                        + juce::String (p90, 2) + " px)");
             check (maxErr <= 1.0f,
-                   "task42: the drawn row tracks the analytic 60 Hz -> 4 kHz + 1 Hz vibrato at "
+                   "the drawn row tracks the analytic 60 Hz -> 4 kHz + 1 Hz vibrato at "
                        + juce::String (factors[mi]) + "x (max row error "
                        + juce::String (maxErr, 2) + " px)");
         }
     }
     restoreDefaults();
 
-    // ---- (task 55) close-pair display: two traces, not one beating line -------------------
+    // ---- close-pair display: two traces, not one beating line -------------------
     //  The user reported a single spectrograph line whose height spiked at the difference
     //  frequency for 120 + 140 Hz. After the long-window close-pair resolver the engine has
     //  two steady partials, so the stored columns must show two distinct rows (one near each
@@ -3685,7 +3684,7 @@ int main (int argc, char* argv[])
         restoreDefaults();
         setAxisTo (0.0f);                       // log axis (as the user sees it)
         setTiltTo (0.0f);
-        // Keep the display speed the previous block left (the state task 49+ expects);
+        // Keep the display speed the previous block left (the engine state the next block expects);
         // the content-time grid, not the scroll rate, is what the trace gate checks.
         editor->setSize (800, 450);
         const int kBlock = 512;
@@ -3747,10 +3746,10 @@ int main (int argc, char* argv[])
             }
             prev120 = r120; prev140 = r140;
         }
-        std::printf ("info : task55 spectrograph: %d/%d columns two rows, %d mid-band spikes, "
+        std::printf ("info : spectrograph: %d/%d columns two rows, %d mid-band spikes, "
                      "max row jump %.2f px\n", twoRow, checked, midSpikes, maxJump);
         check (checked >= 20 && twoRow == checked && midSpikes == 0 && maxJump <= 3.0f,
-               "task55: 120+140 draws two distinct, steady spectrograph rows ("
+               "120+140 draws two distinct, steady spectrograph rows ("
                    + juce::String (twoRow) + "/" + juce::String (checked)
                    + " two-row columns, max jump " + juce::String (maxJump, 2) + " px)");
     }
@@ -3759,7 +3758,7 @@ int main (int argc, char* argv[])
     // ---- 49: reverse playback keeps the SAME smooth content-time grid. -------------------
     //  The user reported the sine trace going steppy (flat treads + vertical jumps) at -100 %
     //  and recovering after a while. Reverse frames arrive in DESCENDING content time, so the
-    //  ascending-column pipeline stalled. Run the task-47/49 vibrato (60 Hz <-> 4 kHz, 1 Hz)
+    // ascending-column pipeline stalled. Run the vibrato (60 Hz <-> 4 kHz, 1 Hz)
     //  at a true 60 Hz tick for ~1.2 s forward, flip to -100 % for ~1.2 s, and gate both
     //  halves on the stored per-column float drawn row. LOG axis, 10x scroll, as the user
     //  sees it. The forward run is 1.4 s and the first 0.2 s (engine warm-up) is excluded
@@ -3933,33 +3932,33 @@ int main (int argc, char* argv[])
             transRun = juce::jmax (transRun, run);
         }
 
-        std::printf ("info : task49 forward %d cols (%d/%d advancing), tread %d, "
+        std::printf ("info : forward %d cols (%d/%d advancing), tread %d, "
                      "dy p50 %.2f p90 %.2f max %.2f, row err %.2f px\n",
                      fs.cols, fs.advancing, fs.steps, fs.maxRun, fs.p50, fs.p90, fs.maxDy,
                      fs.maxErr);
-        std::printf ("info : task49 reverse %d cols (%d/%d advancing), tread %d, "
+        std::printf ("info : reverse %d cols (%d/%d advancing), tread %d, "
                      "dy p50 %.2f p90 %.2f max %.2f, row err %.2f px\n",
                      rs.cols, rs.advancing, rs.steps, rs.maxRun, rs.p50, rs.p90, rs.maxDy,
                      rs.maxErr);
-        std::printf ("info : task49 forward jitter step p50 %.5f max %.5f ratio %.2f, holds %d\n",
+        std::printf ("info : forward jitter step p50 %.5f max %.5f ratio %.2f, holds %d\n",
                      stepMedian, stepMax, stepRatio, fwdHolds);
 
         check (fs.cols >= 180 && rs.cols >= 200,
-               "task49: both halves are stored with enough columns (forward steady "
+               "both halves are stored with enough columns (forward steady "
                    + juce::String (fs.cols) + ", reverse " + juce::String (rs.cols) + ")");
         check (fs.advancing == fs.steps && rs.advancing == rs.steps,
-               "task49: every column step advances in content time in both directions (forward "
+               "every column step advances in content time in both directions (forward "
                    + juce::String (fs.advancing) + "/" + juce::String (fs.steps) + ", reverse "
                    + juce::String (rs.advancing) + "/" + juce::String (rs.steps) + ")");
         check (fs.maxRun < 3 && rs.maxRun < 3,
-               "task49: no 3+ identical drawn rows in either direction (forward tread "
+               "no 3+ identical drawn rows in either direction (forward tread "
                    + juce::String (fs.maxRun) + ", reverse tread " + juce::String (rs.maxRun) + ")");
         check (fs.maxErr <= 1.0f && rs.maxErr <= 1.0f,
-               "task49: the drawn row tracks the analytic vibrato within 1 px in both "
+               "the drawn row tracks the analytic vibrato within 1 px in both "
                "directions (forward " + juce::String (fs.maxErr, 2) + ", reverse "
                    + juce::String (rs.maxErr, 2) + " px)");
         check (fwdHolds == 0 && stepRatio <= 1.5f,
-               "task49: the forward content-time grid is uniform (max/median step "
+               "the forward content-time grid is uniform (max/median step "
                    + juce::String (stepRatio, 2) + " <= 1.5, no holds)");
 
         // The same identity must carry across the speed change: the columns either side of
@@ -3975,7 +3974,7 @@ int main (int argc, char* argv[])
             gapNext = std::abs (cols[(size_t) split + 1].t - cols[(size_t) split].t);
         }
         check (identityOk && gapPrev < 0.06 && gapNext < 0.06 && transRun < 3,
-               "task49: the speed change is a continuous turn with no tread/gap (keys "
+               "the speed change is a continuous turn with no tread/gap (keys "
                    + juce::String (identityOk ? "match" : "differ") + ", step "
                    + juce::String (gapPrev, 4) + " s / " + juce::String (gapNext, 4)
                    + " s, tread " + juce::String (transRun) + ")");
@@ -4137,7 +4136,7 @@ int main (int argc, char* argv[])
         return r;
     };
 
-    // (task 38) The same stress runs at all three speed modes. 0.25x needs four
+    // The same stress runs at all three speed modes. 0.25x needs four
     // times the ticks to push the same number of columns.
     const int kStressModes[3] = { 0, 1, 2 };
     const int kStressTicksFor[3] = { 80, 40, 40 };
@@ -4161,25 +4160,25 @@ int main (int argc, char* argv[])
         const int empty = countEmptyColumns (nSweepCols);
         int tracked = 0;
         for (float hz : stress.hz) tracked += hz > 0.0f ? 1 : 0;
-        std::printf ("info : task38/1 stress %.2fx: %d/%d ticks tracked, %d empty columns "
+        std::printf ("info : /1 stress %.2fx: %d/%d ticks tracked, %d empty columns "
                      "of %d, row corr %.3f, max row err %.1f px\n",
                      speed, tracked, ticks, empty, nSweepCols, corr, maxErr);
         check (tracked == ticks,
-               "task38/1: the engine tracks every tick of the 20 Hz -> 20 kHz sweep at "
+               "the engine tracks every tick of the 20 Hz -> 20 kHz sweep at "
                    + juce::String (speed) + "x (" + juce::String (tracked) + "/"
                    + juce::String (ticks) + ")");
         check (empty == 0,
-               "task38/1: the 20 Hz -> 20 kHz vibrato sweep is gap-free at "
+               "the 20 Hz -> 20 kHz vibrato sweep is gap-free at "
                    + juce::String (speed) + "x (" + juce::String (empty)
                    + " empty columns of " + juce::String (nSweepCols) + ")");
         check (used >= ticks - 3 && corr >= 0.95f && maxErr <= 3.0f,
-               "task38/1: the drawn row follows renderFreq at " + juce::String (speed)
+               "the drawn row follows renderFreq at " + juce::String (speed)
                    + "x (correlation " + juce::String (corr, 3) + ", max row error "
                    + juce::String (maxErr, 1) + " px over " + juce::String (used) + " ticks)");
     }
     setSpeedTo (1);
 
-    // ---- task 58: the Hold trace reads the engine's real interpolated renderFreq ----------
+    // ----: the Hold trace reads the engine's real interpolated renderFreq ----------
     // A steady 440 Hz tone is pitch-modulated so the RENDERED pitch sweeps 60 Hz <-> 4 kHz at
     // 1 Hz while Hold = 0.5 s. With Pitch Glide = Step the drawn row is flat within each frame
     // and jumps at the frame boundaries (a staircase); with Glide = Linear it ramps across the
@@ -4323,9 +4322,9 @@ int main (int argc, char* argv[])
             std::snprintf (d, sizeof d,
                            "(%s %s: %d ticks, drawn-vs-engine lag %.2f ticks, mean %.2f px, p95 %.1f px, max %.1f px, corr %.3f, row span %.0f px)",
                            (si == 0 ? "1x" : "0.5x"), modeName, used, bestLagF, bestMean, p95, bestMax, corr, span);
-            std::printf ("info : task58 UI match %s\n", d);
+            std::printf ("info : UI match %s\n", d);
             check (used >= 80 && bestLag <= 12 && corr >= 0.98 && bestMean <= 2.0 && p95 <= 4.0,
-                   std::string ("task58: the ") + (si == 0 ? "1x" : "0.5x") + " " + modeName
+                   std::string ("the ") + (si == 0 ? "1x" : "0.5x") + " " + modeName
                    + " drawn row equals the engine's renderFreq at every tap line " + d);
 
             // (2) Per-column slope/step pattern of the DRAWN row: a staircase is mostly flat
@@ -4347,14 +4346,14 @@ int main (int argc, char* argv[])
                            "max step %.0f px, mean moving step %.1f px, span %.0f px)",
                            (si == 0 ? "1x" : "0.5x"), modeName, 100.0 * flatFrac, moves,
                            maxD, meanMove, span);
-            std::printf ("info : task58 UI shape %s\n", d);
+            std::printf ("info : UI shape %s\n", d);
             if (modeIdx == 0)   // Step: a staircase -> mostly flat, a few large frame jumps
                 check (flatFrac > 0.6 && maxD > 0.35 * span && span > 8.0,
-                       std::string ("task58: the ") + (si == 0 ? "1x" : "0.5x")
+                       std::string ("the ") + (si == 0 ? "1x" : "0.5x")
                        + " Step drawn row is flat per frame (a staircase) " + d);
             else                // Linear: a zigzag -> moves nearly every column, no big jump
                 check (flatFrac < 0.4 && maxD < 0.45 * span && span > 8.0,
-                       std::string ("task58: the ") + (si == 0 ? "1x" : "0.5x")
+                       std::string ("the ") + (si == 0 ? "1x" : "0.5x")
                        + " Linear drawn row ramps between the frame values (a zigzag) " + d);
         }
     }
@@ -4405,13 +4404,13 @@ int main (int argc, char* argv[])
         const int pushed = (int) std::lround ((double) ticks * 2.0);
         const int nCols = juce::jmin (spec->getTrailWidth(), pushed);
         const int empty = countEmptyColumns (nCols);
-        std::printf ("info : task39/refractor: identity %s, %d empty columns of %d\n",
+        std::printf ("info : /refractor: identity %s, %d empty columns of %d\n",
                      stableIdentity ? "stable" : "CHANGED", empty, nCols);
         check (stableIdentity,
-               "task39/refractor: the engine keeps one partial identity through "
+               "refractor: the engine keeps one partial identity through "
                "sine + vibrato + refractor");
         check (empty == 0,
-               "task39/refractor: sine + vibrato + refractor is one gap-free trace ("
+               "refractor: sine + vibrato + refractor is one gap-free trace ("
                    + juce::String (empty) + " empty columns of " + juce::String (nCols) + ")");
 
         setValue ("refractor", 0.0f);
@@ -4454,7 +4453,7 @@ int main (int argc, char* argv[])
         auto* choice = dynamic_cast<juce::AudioParameterChoice*> (
             proc.apvts.getParameter ("interpolationMode"));
         check (combo != nullptr && choice != nullptr,
-               "task45: 'interpolationMode' is a choice parameter with a ComboBox");
+               "'interpolationMode' is a choice parameter with a ComboBox");
         if (combo != nullptr && choice != nullptr)
         {
             check (combo->getNumItems() == 4
@@ -4462,19 +4461,19 @@ int main (int argc, char* argv[])
                        && combo->getItemText (1) == "Hold (mid)"
                        && combo->getItemText (2) == "Glide"
                        && combo->getItemText (3) == "Smooth",
-                   "task45: Pitch Glide offers Step / Hold / Glide / Smooth in that order");
+                   "Pitch Glide offers Step / Hold / Glide / Smooth in that order");
             restoreDefaults();
             pump();
             check (combo->getSelectedItemIndex() == 1,
-                   "task45: Pitch Glide defaults to Hold (hop midpoint), today's partial motion");
+                   "Pitch Glide defaults to Hold (hop midpoint), today's partial motion");
             const auto help = UiHelpText::forParameter ("interpolationMode");
             check (help.contains ("Step (per hop)") && help.contains ("Hold (hop midpoint)")
                        && help.contains ("Glide (linear)") && help.contains ("Smooth (cubic)")
                        && help.contains ("own measurement")
                        && help.contains ("average of the two bracketing")
                        && help.contains ("linear ramp") && help.contains ("cubic"),
-                   "task45: the help text describes the four modes technically");
-            check (isAscii (help), "task45: the Pitch Glide help text is ASCII-only");
+                   "the help text describes the four modes technically");
+            check (isAscii (help), "the Pitch Glide help text is ASCII-only");
         }
     }
 
@@ -4511,7 +4510,7 @@ int main (int argc, char* argv[])
                                             imageDifference (stepGlide, stepSmooth, nVibCols));
     const int diffStepSmooth = juce::jmax (imageDifference (imgStep, imgSmooth, nVibCols),
                                            imageDifference (stepStep, stepSmooth, nVibCols));
-    std::printf ("info : task45 trace: sine vibrato separated columns step %d / hold %d / "
+    std::printf ("info : trace: sine vibrato separated columns step %d / hold %d / "
                  "glide %d / smooth %d; two-point step %d / hold %d / glide %d / smooth %d; "
                  "pixel diffs S-H %d, H-G %d, G-M %d, S-M %d\n",
                  separatedStep, separatedHold, separatedGlide, separatedSmooth,
@@ -4520,10 +4519,10 @@ int main (int argc, char* argv[])
     check (separatedStep == 0 && separatedHold == 0 && separatedGlide == 0 && separatedSmooth == 0
                && stepSeparatedStep == 0 && stepSeparatedHold == 0
                && stepSeparatedGlide == 0 && stepSeparatedSmooth == 0,
-           "task45: the always-cubic trace stays connected through the fast vibrato and a "
+           "the always-cubic trace stays connected through the fast vibrato and a "
            "one-octave jump (0 separated columns in every Pitch Glide setting)");
     check (diffStepHold == 0 && diffHoldGlide == 0 && diffGlideSmooth == 0 && diffStepSmooth == 0,
-           "task45: the Pitch Glide choice does NOT change the spectrograph trace ("
+           "the Pitch Glide choice does NOT change the spectrograph trace ("
                + juce::String (diffStepSmooth) + " differing pixels)");
 
     {
@@ -4535,14 +4534,14 @@ int main (int argc, char* argv[])
         paintToImage (*spec);
         const auto audioAfter = audioParamSignature();
         check (spec->getTraceInterpolation() == 1,
-               "task45: the trail is always cubic regardless of the Pitch Glide choice ("
+               "the trail is always cubic regardless of the Pitch Glide choice ("
                    + juce::String (spec->getTraceInterpolation()) + ")");
         check (sameSignature (audioBefore, audioAfter),
-               "task45: drawing / advancing the trail does NOT write any audio parameter");
+               "drawing / advancing the trail does NOT write any audio parameter");
         setInterpTo (1);
         paintToImage (*spec);
         check (spec->getTraceInterpolation() == 1,
-               "task45: switching Pitch Glide still leaves the cubic trace unchanged ("
+               "switching Pitch Glide still leaves the cubic trace unchanged ("
                    + juce::String (spec->getTraceInterpolation()) + ")");
     }
 
@@ -4554,26 +4553,26 @@ int main (int argc, char* argv[])
             proc.apvts.getParameter ("hopSize"));
         auto* group = findById (all, "group_engine");
         check (combo != nullptr && choice != nullptr && group != nullptr,
-               "task46: 'hopSize' is a choice parameter with a ComboBox in ENGINE");
+               "'hopSize' is a choice parameter with a ComboBox in ENGINE");
         if (combo != nullptr && choice != nullptr && group != nullptr)
         {
             check (combo->getNumItems() == 3
                        && combo->getItemText (0) == "Fine"
                        && combo->getItemText (1) == "Normal"
                        && combo->getItemText (2) == "Coarse",
-                   "task46: Hop Size offers Fine / Normal / Coarse in that order");
+                   "Hop Size offers Fine / Normal / Coarse in that order");
             bool ascii = true;
             for (int i = 0; i < combo->getNumItems(); ++i)
                 ascii = ascii && isAscii (combo->getItemText (i));
-            check (ascii, "task46: the Hop Size items are ASCII-only");
+            check (ascii, "the Hop Size items are ASCII-only");
             check (group->isParentOf (combo)
                        && group->getLocalBounds().contains (combo->getBounds()),
-                   "task46: the Hop combo stays inside the ENGINE group card");
+                   "the Hop combo stays inside the ENGINE group card");
 
             restoreDefaults();
             pump();
             check (combo->getSelectedItemIndex() == 1,
-                   "task46: Hop Size defaults to Normal (N/32), today's hop");
+                   "Hop Size defaults to Normal (N/32), today's hop");
 
             proc.prepareToPlay (kTestSampleRate, kTestBlock);
             const int fftSize = proc.getAppliedFFTSize();
@@ -4581,7 +4580,7 @@ int main (int argc, char* argv[])
             check (proc.getAppliedHopIndex() == 1
                        && proc.getEngineHop() == expectedHop (32)
                        && proc.getEngineLatencySamples() == fftSize / 2 + expectedHop (32),
-                   "task46: engine starts at N/32 (hop " + juce::String (proc.getEngineHop())
+                   "engine starts at N/32 (hop " + juce::String (proc.getEngineHop())
                        + ", latency " + juce::String (proc.getEngineLatencySamples()) + ")");
 
             auto applyHop = [&] (int index)
@@ -4602,7 +4601,7 @@ int main (int argc, char* argv[])
             check (proc.getAppliedHopIndex() == 0
                        && proc.getEngineHop() == fineHop
                        && proc.getEngineLatencySamples() == fftSize / 2 + fineHop,
-                   "task46: Fine rebuilds the engine at N/64 (hop " + juce::String (proc.getEngineHop())
+                   "Fine rebuilds the engine at N/64 (hop " + juce::String (proc.getEngineHop())
                        + ", latency " + juce::String (proc.getEngineLatencySamples()) + ")");
 
             applyHop (2);
@@ -4610,13 +4609,13 @@ int main (int argc, char* argv[])
             check (proc.getAppliedHopIndex() == 2
                        && proc.getEngineHop() == coarseHop
                        && proc.getEngineLatencySamples() == fftSize / 2 + coarseHop,
-                   "task46: Coarse rebuilds the engine at N/16 (hop " + juce::String (proc.getEngineHop())
+                   "Coarse rebuilds the engine at N/16 (hop " + juce::String (proc.getEngineHop())
                        + ", latency " + juce::String (proc.getEngineLatencySamples()) + ")");
 
             restoreDefaults();
             applyHop (1);   // the default is restored through the same timer path
             check (proc.getAppliedHopIndex() == 1 && proc.getEngineHop() == expectedHop (32),
-                   "task46: returning to Normal rebuilds the engine at N/32");
+                   "returning to Normal rebuilds the engine at N/32");
         }
     }
 
@@ -4638,18 +4637,18 @@ int main (int argc, char* argv[])
 
         int top = -1, bottom = -1, runs = 0, core = 0, lit = 0;
         profileTone (1000.0, 0.5f, top, bottom, runs, core, lit);
-        std::printf ("info : task32/3 1 kHz tone: rows %d..%d (%d lit), %d core rows, %d run(s)\n",
+        std::printf ("info : /3 1 kHz tone: rows %d..%d (%d lit), %d core rows, %d run(s)\n",
                      top, bottom, lit, core, runs);
         check (lit > 0 && runs == 1 && core <= 2 && lit <= 6,
-               "task32/3: a static 1 kHz tone is a thin line (1-2 px core, "
+               "a static 1 kHz tone is a thin line (1-2 px core, "
                    + juce::String (core) + " core rows, " + juce::String (lit)
                    + " lit rows total)");
 
         profileTone (100.0, 0.6f, top, bottom, runs, core, lit);
-        std::printf ("info : task32/3 100 Hz tone: rows %d..%d (%d lit), %d core rows, %d run(s)\n",
+        std::printf ("info : /3 100 Hz tone: rows %d..%d (%d lit), %d core rows, %d run(s)\n",
                      top, bottom, lit, core, runs);
         check (lit > 0 && runs == 1 && core <= 2 && lit >= 6 && lit <= 20,
-               "task32/3: a 100 Hz tone keeps a 1-2 px core (" + juce::String (core)
+               "a 100 Hz tone keeps a 1-2 px core (" + juce::String (core)
                    + " core rows) inside a soft glow (" + juce::String (lit)
                    + " lit rows), not a solid fat block");
 
@@ -4658,20 +4657,20 @@ int main (int argc, char* argv[])
         const int centreRow = topL >= 0 ? (topL + bottomL) / 2 : -1;
         const int expectRow = spec->rowForHz (40.0);
         const int floorRow = spec->rowForHz (5.0);
-        std::printf ("info : task32/3 40 Hz tone: centre row %d (expected %d), rows %d..%d, "
+        std::printf ("info : /3 40 Hz tone: centre row %d (expected %d), rows %d..%d, "
                      "5 Hz floor row %d of %d\n",
                      centreRow, expectRow, topL, bottomL, floorRow, spec->getTrailHeight() - 1);
         check (litL > 0 && std::abs (centreRow - expectRow) <= 2,
-               "task32/3: a 40 Hz tone is drawn at its renderFreq row ("
+               "a 40 Hz tone is drawn at its renderFreq row ("
                    + juce::String (centreRow) + " vs " + juce::String (expectRow) + ")");
         check (floorRow == spec->getTrailHeight() - 1,
-               "task33: the log axis reaches the 5 Hz display floor (5 Hz -> row "
+               "the log axis reaches the 5 Hz display floor (5 Hz -> row "
                    + juce::String (floorRow) + " of "
                    + juce::String (spec->getTrailHeight() - 1) + ")");
     }
 
     //======================================================================
-    // 9d. Task 38 — sub-pixel trace fidelity, identity-based birth/death, and
+    // 9d. — sub-pixel trace fidelity, identity-based birth/death, and
     //     the read-only partial identity the UI consumes. Display only.
     {
         restoreDefaults();
@@ -4732,12 +4731,12 @@ int main (int argc, char* argv[])
             maxErrStatic = juce::jmax (maxErrStatic, std::abs (c - yStatic));
             ++nC;
         }
-        std::printf ("info : task38/2 static 1 kHz: y %.2f, centroid %.2f..%.2f, "
+        std::printf ("info : /2 static 1 kHz: y %.2f, centroid %.2f..%.2f, "
                      "max err %.2f px over %d columns\n",
                      (double) yStatic, (double) minC, (double) maxC,
                      (double) maxErrStatic, nC);
         check (nC >= nStatic - 2 && maxC - minC <= 0.20f && maxErrStatic <= 0.35f,
-               "task38/2: a static 1 kHz tone is a flat sub-pixel line (centroid spread "
+               "a static 1 kHz tone is a flat sub-pixel line (centroid spread "
                    + juce::String (maxC - minC, 2) + " px, max row error "
                    + juce::String (maxErrStatic, 2) + " px)");
 
@@ -4777,18 +4776,18 @@ int main (int argc, char* argv[])
             ++nSlowC;
         }
         const double meanErrSlow = nSlowC > 0 ? sumErrSlow / (double) nSlowC : 1.0e9;
-        std::printf ("info : task38/2 slow sine: mean err %.2f px, max %.2f px, "
+        std::printf ("info : /2 slow sine: mean err %.2f px, max %.2f px, "
                      "%d/%d columns move > 0.05 px\n",
                      meanErrSlow, (double) maxErrSlow, moved, nSlowC);
         // (CI, R23) Cross-platform float rounding: the trace rasteriser maps the row as an
         // unrounded float and strokes an antialiased path, so the sub-pixel centroid moves a
         // few hundredths of a pixel between toolchains. CI measured mean 0.49 / max 0.84 px
         // (local 0.44 / 0.75); the old 0.45 mean was within 0.01 px locally. The mean bound is
-        // 0.55 and the max is the task-42 1 px bound: still sub-pixel, and the staircase
+        // 0.55 and the max is the px bound: still sub-pixel, and the staircase
         // regression this gate replaced was 1 full px / 13 columns. Structural gates unchanged.
         check (nSlowC >= nSlow - 2 && meanErrSlow <= 0.55 && maxErrSlow <= 1.00f
                    && moved >= (nSlowC * 3) / 5,
-               "task38/2: a slow sine is a smooth sub-pixel curve (mean row error "
+               "a slow sine is a smooth sub-pixel curve (mean row error "
                    + juce::String (meanErrSlow, 2) + " px, max "
                    + juce::String (maxErrSlow, 2) + " px, " + juce::String (moved) + "/"
                    + juce::String (nSlowC) + " columns move)");
@@ -4841,11 +4840,11 @@ int main (int argc, char* argv[])
                 worstRun = juce::jmax (worstRun, run);
                 worstSpan = juce::jmax (worstSpan, span);
             }
-            std::printf ("info : task38/2 birth/death interp %d: worst lit run %d rows, "
+            std::printf ("info : /2 birth/death interp %d: worst lit run %d rows, "
                          "span %d rows (two simultaneous lines are legitimate)\n",
                          interp, worstRun, worstSpan);
             check (worstRun <= 26,
-                   "task38/2: a birth/death (new identity 3 octaves away) draws no vertical "
+                   "a birth/death (new identity 3 octaves away) draws no vertical "
                    "bar (interp " + juce::String (interp) + ", worst run "
                        + juce::String (worstRun) + " rows)");
         }
@@ -4872,7 +4871,7 @@ int main (int argc, char* argv[])
                 worstSpan = juce::jmax (worstSpan, span);
             }
             check (worstRun <= 26 && worstSpan <= 40,
-                   "task38/2: a death + re-birth after a gap is not bridged (worst run "
+                   "a death + re-birth after a gap is not bridged (worst run "
                        + juce::String (worstRun) + " rows)");
         }
 
@@ -4889,7 +4888,7 @@ int main (int argc, char* argv[])
             paintToImage (*spec);
             const int nSame = juce::jmin (spec->getTrailWidth(), 32);
             check (countSeparatedColumns (nSame) == 0,
-                   "task38/2: the same identity stays connected across a frequency move ("
+                   "the same identity stays connected across a frequency move ("
                        + juce::String (countSeparatedColumns (nSame)) + " separated columns)");
         }
 
@@ -4915,7 +4914,7 @@ int main (int argc, char* argv[])
             int slot2 = -1; juce::uint32 birth2 = 0;
             const bool id2 = strongestIdentity (slot2, birth2);
             check (id1 && id2 && slot1 == slot2 && birth1 == birth2,
-                   "task38/2: a continuing partial keeps its (slot, birth) identity ("
+                   "a continuing partial keeps its (slot, birth) identity ("
                        + juce::String (slot1) + "/" + juce::String ((int) birth1) + " -> "
                        + juce::String (slot2) + "/" + juce::String ((int) birth2) + ")");
 
@@ -4924,7 +4923,7 @@ int main (int argc, char* argv[])
             int slot3 = -1; juce::uint32 birth3 = 0;
             const bool id3 = strongestIdentity (slot3, birth3);
             check (id3 && slot3 == slot1 && birth3 > birth1,
-                   "task38/2: a reused bank slot gets a new birth generation ("
+                   "a reused bank slot gets a new birth generation ("
                        + juce::String (slot1) + "/" + juce::String ((int) birth1) + " -> "
                        + juce::String (slot3) + "/" + juce::String ((int) birth3) + ")");
         }
@@ -4936,7 +4935,7 @@ int main (int argc, char* argv[])
     }
 
     //======================================================================
-    // 9e. Task 33 — the spectrograph's 5 Hz floor and a steady 10 Hz trace.
+    // 9e. — the spectrograph's 5 Hz floor and a steady 10 Hz trace.
     //     (Display only: the engine's dedicated sub-cut path supplies the
     //     partial; the axis must no longer clamp it to a 20 Hz edge.)
     {
@@ -4953,11 +4952,11 @@ int main (int argc, char* argv[])
                                                  : spec->getPlotBounds().getHeight();
         const int row5 = spec->rowForHz (5.0);
         const int row10 = spec->rowForHz (10.0);
-        std::printf ("info : task33 axis: 5 Hz row %d (bottom %d), 10 Hz row %d, height %d\n",
+        std::printf ("info : axis: 5 Hz row %d (bottom %d), 10 Hz row %d, height %d\n",
                      row5, h - 1, row10, h);
-        check (row5 == h - 1, "task33/display: the log axis floor is 5 Hz (row "
+        check (row5 == h - 1, "display: the log axis floor is 5 Hz (row "
                                   + juce::String (row5) + " of " + juce::String (h - 1) + ")");
-        check (row10 < h - 1 - 8, "task33/display: 10 Hz sits above the floor, not clamped (row "
+        check (row10 < h - 1 - 8, "display: 10 Hz sits above the floor, not clamped (row "
                                       + juce::String (row10) + " of " + juce::String (h - 1) + ")");
 
         processSine (10.0, 2.0, 0.5f, 0);   // long enough for the sub-cut path to settle
@@ -4980,18 +4979,18 @@ int main (int argc, char* argv[])
             }
             if (got) ++cols;
         }
-        std::printf ("info : task33 10 Hz trace drawn in %d/12 columns, rows %d..%d (10 Hz row %d)\n",
+        std::printf ("info : 10 Hz trace drawn in %d/12 columns, rows %d..%d (10 Hz row %d)\n",
                      cols, maxR >= 0 ? minR : -1, maxR, row10);
-        check (cols >= 10, "task33/display: a tracked 10 Hz tone is a steady trace (drawn in "
+        check (cols >= 10, "display: a tracked 10 Hz tone is a steady trace (drawn in "
                                + juce::String (cols) + "/12 columns)");
         check (cols >= 10 && maxR - minR <= 3,
-               "task33/display: the 10 Hz trace is flat (row span "
+               "display: the 10 Hz trace is flat (row span "
                    + juce::String (maxR - minR) + " rows)");
         restoreDefaults();
     }
 
     //======================================================================
-    // 10. Task 27 — the three reported waveform bugs, each with a strict
+    // 10. — the three reported waveform bugs, each with a strict
     //     data/pixel gate.
     //       (1) Follow lost the input A when the playhead was mid-history;
     //       (2) traces were a 1-px hairline on dense material;
@@ -5068,24 +5067,24 @@ int main (int argc, char* argv[])
         const float expectA = expectedRamp (midSnap.readPos);
 
         check (midSeconds > 5.0 && midSeconds < 29.0,
-               "task27/1: at speed 0.5 with a full 30 s history the playhead is mid-history ("
+               "at speed 0.5 with a full 30 s history the playhead is mid-history ("
                    + juce::String (midSeconds, 2) + " s of 30)");
         check ((int) midSnap.followMono.size() == ss::kWaveformFollowCopySamples
                    && (double) midSnap.followStart <= midSnap.readPos
                    && midSnap.readPos < (double) (midSnap.followStart
                                                   + (int64_t) midSnap.followMono.size()),
-               "task27/1: the processor copies the engine history around readPos ("
+               "the processor copies the engine history around readPos ("
                    + juce::String ((int) midSnap.followMono.size()) + " samples from "
                    + juce::String ((double) midSnap.followStart, 0) + ")");
         check (aMid > (9 * w) / 10 && bMid > w / 3,
-               "task27/1: Follow at mid-history shows A (" + juce::String (aMid) + "/"
+               "Follow at mid-history shows A (" + juce::String (aMid) + "/"
                    + juce::String (w) + " columns) AND B (" + juce::String (bMid) + "/"
                    + juce::String (w) + ")");
-        std::printf ("info : task27/1 mid-history playhead %.2f s, A %d/%d, B %d/%d, "
+        std::printf ("info : /1 mid-history playhead %.2f s, A %d/%d, B %d/%d, "
                      "A peak %.3f (ramp at readPos %.3f)\n",
                      midSeconds, aMid, w, bMid, w, (double) aPeak, (double) expectA);
         check (std::abs (aPeak - expectA) <= 0.03f + 0.06f * expectA,
-               "task27/1: A is the engine input AT readPos (peak " + juce::String (aPeak, 3)
+               "A is the engine input AT readPos (peak " + juce::String (aPeak, 3)
                    + " vs the ramp value " + juce::String (expectA, 3) + ")");
 
         // No regression at the 30 s end: speed 1 keeps the playhead at the head
@@ -5108,14 +5107,14 @@ int main (int argc, char* argv[])
                 aPeakEnd = juce::jmax (aPeakEnd, juce::jmax (std::abs (lo), std::abs (hi)));
         }
         const float expectEnd = expectedRamp (endSnap.readPos);
-        std::printf ("info : task27/1 end-of-history A %d/%d, B %d/%d, A peak %.3f (ramp %.3f)\n",
+        std::printf ("info : /1 end-of-history A %d/%d, B %d/%d, A peak %.3f (ramp %.3f)\n",
                      aEnd, w, bEnd, w, (double) aPeakEnd, (double) expectEnd);
         check (aEnd > (9 * w) / 10 && bEnd > w / 3,
-               "task27/1: at the 30 s end Follow still shows A (" + juce::String (aEnd) + "/"
+               "at the 30 s end Follow still shows A (" + juce::String (aEnd) + "/"
                    + juce::String (w) + ") and B (" + juce::String (bEnd) + "/"
                    + juce::String (w) + ")");
         check (std::abs (aPeakEnd - expectEnd) <= 0.03f + 0.06f * expectEnd,
-               "task27/1: at the 30 s end A still matches the input at readPos ("
+               "at the 30 s end A still matches the input at readPos ("
                    + juce::String (aPeakEnd, 3) + " vs " + juce::String (expectEnd, 3) + ")");
     }
 
@@ -5172,15 +5171,15 @@ int main (int argc, char* argv[])
         auto plot = measureTrace (painted, minThickness, columns, minColumn);
         const float areaFrac = (float) painted
                              / (float) juce::jmax (1, plot.getWidth() * plot.getHeight());
-        std::printf ("info : task27/2 dense Follow: %.1f %% of the plot painted, "
+        std::printf ("info : /2 dense Follow: %.1f %% of the plot painted, "
                      "minimum column thickness %d px (column %d) over %d columns\n",
                      100.0 * (double) areaFrac, minThickness, minColumn, columns);
         check (columns > (3 * plot.getWidth()) / 4 && areaFrac > 0.05f,
-               "task27/2: a dense Follow signal paints a visible filled band ("
+               "a dense Follow signal paints a visible filled band ("
                    + juce::String (100.0 * (double) areaFrac, 1) + " % of the plot, "
                    + juce::String (columns) + " columns)");
         check (minThickness >= 2,
-               "task27/2: every dense trace column is at least 2 px thick (minimum "
+               "every dense trace column is at least 2 px thick (minimum "
                    + juce::String (minThickness) + " px)");
 
         // (b) A low 50 Hz source: the 10 ms window is half a cycle, so the
@@ -5191,16 +5190,16 @@ int main (int argc, char* argv[])
         processSine (50.0, 0.40, 0.80, 0);
         paintToImage (*wave);
         plot = measureTrace (painted, minThickness, columns, minColumn);
-        std::printf ("info : task27/2 low-freq Follow: minimum column thickness %d px "
+        std::printf ("info : /2 low-freq Follow: minimum column thickness %d px "
                      "(column %d) over %d columns\n", minThickness, minColumn, columns);
         check (columns > (3 * plot.getWidth()) / 4 && minThickness >= 2,
-               "task27/2: even a nearly flat low-frequency Follow trace is at least "
+               "even a nearly flat low-frequency Follow trace is at least "
                "2 px thick (minimum " + juce::String (minThickness) + " px, "
                    + juce::String (columns) + " columns)");
     }
 
     //----------------------------------------------------------------------
-    // (task 43) Live 60 Hz Follow window: 90 display frames at 1x / 2x / 10x.
+    // Live 60 Hz Follow window: 90 display frames at 1x / 2x / 10x.
     // A must be present in EVERY column of EVERY frame (the old 20 Hz copy left
     // the live window after one frame -> flash), the playhead must map to
     // readPos and stay centred, and the span must exceed the per-frame advance.
@@ -5258,7 +5257,7 @@ int main (int argc, char* argv[])
                 if (missing > 0)
                     ++missingFrames;
 
-                // (task 50) The wet is generated only up to the playhead, so the drawn
+                // The wet is generated only up to the playhead, so the drawn
                 // right half of the centred window has no wet yet by construction. B must
                 // be present in EVERY column that precedes the playhead in EVERY frame
                 // (the old 20 Hz snapshot copy lost even that half as the window moved).
@@ -5299,7 +5298,7 @@ int main (int argc, char* argv[])
                 + juce::String (juce::roundToInt (1000.0 * (double) expectedSpan
                                                  / kTestSampleRate))
                 + " ms";
-            std::printf ("info : task43/50 %s: A missing frames %d/90, B missing frames "
+            std::printf ("info : /50 %s: A missing frames %d/90, B missing frames "
                          "%d/90 (wet region), B absent frames %d/90, playhead-centre %d px, "
                          "sample error %d, span %d vs advance %.1f (min margin %.1f), "
                          "footer '%s'\n",
@@ -5309,34 +5308,34 @@ int main (int argc, char* argv[])
                          wave->getModeText().toRawUTF8());
 
             check (missingFrames == 0,
-                   juce::String ("task43: ") + names[si]
+                   juce::String ("") + names[si]
                        + " Follow shows A in every column of every frame (missing in "
                        + juce::String (missingFrames) + "/90 frames)");
             check (missingBFrames == 0 && bAbsentFrames == 0,
-                   juce::String ("task50: ") + names[si]
+                   juce::String ("") + names[si]
                        + " Follow shows live B every frame (missing in "
                        + juce::String (missingBFrames) + "/90 wet-region frames, absent in "
                        + juce::String (bAbsentFrames) + "/90 frames)");
             check (worstAlignPx <= 1,
-                   juce::String ("task43: ") + names[si]
+                   juce::String ("") + names[si]
                        + " playhead stays centred within 1 px (worst "
                        + juce::String (worstAlignPx) + " px)");
             check (worstSampleErr <= 1,
-                   juce::String ("task43: ") + names[si]
+                   juce::String ("") + names[si]
                        + " playhead maps to readPos within 1 sample (worst "
                        + juce::String (worstSampleErr) + ")");
             check (worstMargin > 0.0,
-                   juce::String ("task43: ") + names[si]
+                   juce::String ("") + names[si]
                        + " window spans more than one frame of playhead motion ("
                        + juce::String (wave->getFollowWindowSamples())
                        + " vs advance " + juce::String (worstAdvance, 1) + ")");
             check (wave->getFollowWindowSamples() == expectedSpan,
-                   juce::String ("task43: ") + names[si]
+                   juce::String ("") + names[si]
                        + " getFollowWindowSamples() reports the live span ("
                        + juce::String (wave->getFollowWindowSamples())
                        + " vs " + juce::String (expectedSpan) + ")");
             check (wave->getModeText() == expectedMode,
-                   juce::String ("task43: ") + names[si]
+                   juce::String ("") + names[si]
                        + " footer shows the real span '" + expectedMode
                        + "' (actual '" + wave->getModeText() + "')");
         }
@@ -5345,7 +5344,7 @@ int main (int argc, char* argv[])
     }
 
     //----------------------------------------------------------------------
-    // (task 50) Spectrograph latency: silence, then a 1 kHz burst at a known tick.
+    // Spectrograph latency: silence, then a 1 kHz burst at a known tick.
     // The newest column that first carries the burst must sit within 50 ms of the
     // waveform's readPos time. Runs at 1x / 2x / 10x playback on the default 2x
     // display, then reports the three DISPLAY scroll speeds too. The old pipeline
@@ -5413,10 +5412,10 @@ int main (int argc, char* argv[])
             int litTick = -1;
             double offset = 0.0;
             const bool lit = measureBurst (playback[i], 1, litTick, offset);
-            std::printf ("info : task50 latency %s (2x display): head lit after %d ticks, "
+            std::printf ("info : latency %s (2x display): head lit after %d ticks, "
                          "offset %+.1f ms\n", names[i], litTick, offset);
             check (lit && std::abs (offset) <= 50.0,
-                   juce::String ("task50: the ") + names[i]
+                   juce::String ("the ") + names[i]
                        + " spectrograph head lights within 50 ms of readPos after a "
                          "silence (offset " + juce::String (offset, 1) + " ms)");
         }
@@ -5429,23 +5428,23 @@ int main (int argc, char* argv[])
             int litTick = -1;
             double offset = 0.0;
             const bool lit = measureBurst (100.0f, displayModes[i], litTick, offset);
-            std::printf ("info : task50 latency display %s: head lit after %d ticks, "
+            std::printf ("info : latency display %s: head lit after %d ticks, "
                          "offset %+.1f ms\n", displayNames[i], litTick, offset);
             if (displayModes[i] != 0)
                 check (lit && std::abs (offset) <= 50.0,
-                       juce::String ("task50: the ") + displayNames[i]
+                       juce::String ("the ") + displayNames[i]
                            + " display head lights within 50 ms of readPos (offset "
                            + juce::String (offset, 1) + " ms)");
             else
                 check (lit && std::abs (offset) <= 250.0,
-                       "task50: the 0.25x display head lights within one 200 ms column "
+                       "the 0.25x display head lights within one 200 ms column "
                        "step (offset " + juce::String (offset, 1) + " ms; R15)");
         }
         restoreDefaults();
     }
 
     //----------------------------------------------------------------------
-    // (task 40) Non-follow playhead cursor + audible seek + FREE RUN warning, and
+    // Non-follow playhead cursor + audible seek + FREE RUN warning, and
     // the 60 Hz playhead remap (onDisplayTick, no new snapshot).
     {
         restoreDefaults();
@@ -5464,47 +5463,47 @@ int main (int argc, char* argv[])
         wave->onDisplayTick();
         const double t1 = wave->getPlayheadSeconds();
         check (t1 > t0 + 0.03,
-               "task40: onDisplayTick moves the playhead at 60 Hz without a new snapshot ("
+               "onDisplayTick moves the playhead at 60 Hz without a new snapshot ("
                    + juce::String (t0, 3) + " -> " + juce::String (t1, 3) + " s)");
 
         const auto plot = wave->getPlotBounds();
         const int clickX = plot.getX() + plot.getWidth() / 3;
         wave->hoverAt (clickX);
         check (wave->getHoverX() == clickX,
-               "task40: hovering the non-follow waveform shows the ghost playhead");
+               "hovering the non-follow waveform shows the ghost playhead");
 
         const int64_t mapped = wave->getSampleAtX (clickX);
         const auto before = proc.getPlaybackInfo();
         wave->clickAt (clickX);
         check (wave->isSeekWarningVisible()
                    && wave->getSeekWarningText().containsIgnoreCase ("FREE RUN"),
-               "task40: a click with FREE RUN off warns that seeking needs FREE RUN");
+               "a click with FREE RUN off warns that seeking needs FREE RUN");
         const auto afterOff = proc.getPlaybackInfo();
         check (std::abs (afterOff.readPos - before.readPos) < 1.0,
-               "task40: FREE RUN off does not move the playhead");
+               "FREE RUN off does not move the playhead");
 
         setValue ("freeRunning", 1.0f);
         wave->clickAt (clickX);
         check (! wave->isSeekWarningVisible() && wave->getSeekWarningText().isEmpty(),
-               "task40: FREE RUN on clears the warning");
+               "FREE RUN on clears the warning");
         const auto afterOn = proc.getPlaybackInfo();
         check (std::abs (afterOn.readPos - (double) mapped)
                    <= 64.0 + 0.01 * std::abs ((double) mapped),
-               "task40: a FREE RUN click seeks to the clicked input position ("
+               "a FREE RUN click seeks to the clicked input position ("
                    + juce::String (afterOn.readPos, 1) + " vs "
                    + juce::String ((double) mapped, 1) + ")");
 
         setFollow (true);
         wave->hoverAt (clickX);
         check (wave->getHoverX() == -1,
-               "task40: Follow mode does not show the non-follow ghost cursor");
+               "Follow mode does not show the non-follow ghost cursor");
         setFollow (false);
         setValue ("freeRunning", 0.0f);
         restoreDefaults();
     }
 
     //----------------------------------------------------------------------
-    // (task 54) The relaxed layout is stable and cheap. Two paints at the same
+    // The relaxed layout is stable and cheap. Two paints at the same
     // size keep every component bound identical (paint never reflows), and a
     // resize pass (which recomputes the card packing) stays under a few ms.
     {
@@ -5528,7 +5527,7 @@ int main (int argc, char* argv[])
                 ++index;
             }
         check (stable && index == boundsBefore.size(),
-               "task54: two paints at the same size keep every layout bound identical");
+               "two paints at the same size keep every layout bound identical");
 
         const std::pair<int, int> resizeSizes[] = { { 1120, 640 }, { 1600, 600 },
                                                     { 900, 900 }, { 800, 450 } };
@@ -5544,21 +5543,21 @@ int main (int argc, char* argv[])
             maxMs = juce::jmax (maxMs, ms);
         }
         const double avgMs = totalMs / (double) kResizes;
-        std::printf ("info : task54 resize average %.3f ms / worst %.3f ms over %d resizes\n",
+        std::printf ("info : resize average %.3f ms / worst %.3f ms over %d resizes\n",
                      avgMs, maxMs, kResizes);
 
         auto* zoneAfter = findById (all, "dial_zone");
         auto* motionAfter = findById (all, "group_motion");
         check (zoneAfter != nullptr && motionAfter != nullptr
                    && zoneAfter->getLocalBounds().contains (motionAfter->getBounds()),
-               "task54: the layout stays valid after the resize pass");
+               "the layout stays valid after the resize pass");
 
         const bool isCi = std::getenv ("CI") != nullptr;
         if (isCi)
-            std::printf ("info : task54 resize budget advisory on CI (configured layout is gated)\n");
+            std::printf ("info : resize budget advisory on CI (configured layout is gated)\n");
         else
             check (avgMs < 5.0 && maxMs < 25.0,
-                   "task54: the layout recompute is cheap (avg " + juce::String (avgMs, 3)
+                   "the layout recompute is cheap (avg " + juce::String (avgMs, 3)
                        + " ms, worst " + juce::String (maxMs, 3) + " ms per resize)");
 
         editor->setSize (1120, 640);
@@ -5655,15 +5654,15 @@ int main (int argc, char* argv[])
             if (res > 1.0e-4)
                 bounded = false;
         }
-        std::printf ("info : task27/3 scroll: max L1 residual after the best integer shift %.3e, "
+        std::printf ("info : /3 scroll: max L1 residual after the best integer shift %.3e, "
                      "max raw L1 %.3e, %d one-column moves in %d frames\n",
                      maxResidual, maxRaw, moves, kFrames);
         check (monotone && moves >= 2,
-               "task27/3: the full-buffer window only ever advances (monotone, "
+               "the full-buffer window only ever advances (monotone, "
                    + juce::String (moves) + " one-column moves in " + juce::String (kFrames)
                    + " frames)");
         check (bounded && maxResidual <= 1.0e-4,
-               "task27/3: between moves the trace is identical, and a move is a pure "
+               "between moves the trace is identical, and a move is a pure "
                "one-column translation (max residual L1 "
                    + juce::String (maxResidual, 8) + ")");
     }
@@ -5677,9 +5676,9 @@ int main (int argc, char* argv[])
     restoreDefaults();
 
     //----------------------------------------------------------------------
-    // (task 50) Trace connectivity + a real 10 s run at 10x.
+    // Trace connectivity + a real 10 s run at 10x.
     // A dotted trace is not an empty column: every column can have a lit core and
-    // still be separated from its neighbours (the task-48 1-px column image drops
+    // still be separated from its neighbours (the -px column image drops
     // a connector half). The metric is HORIZONTAL: a lit column is isolated when
     // neither neighbour's lit interval overlaps it (or touches within 1 px). A
     // continuous trace has 0 isolated columns. The 10 s run catches the slow grid
@@ -5706,7 +5705,7 @@ int main (int argc, char* argv[])
             }
             return isolated;
         };
-        // (task 50 follow-up) PIXEL-LEVEL 8-connectivity on the RENDERED trail. The
+        // PIXEL-LEVEL 8-connectivity on the RENDERED trail. The
         // stored-interval metric above is vacuous for a dropped connector: two columns'
         // bands can overlap while the drawn line between them is missing. For every
         // column that has a visible lit pixel, require a visible lit pixel in column x+1
@@ -5830,11 +5829,11 @@ int main (int argc, char* argv[])
         // (a) short steady 0 dB tone at 2x: horizontal connectivity.
         {
             const TraceStats s = runTrace (false, 1, 120);
-            std::printf ("info : task50 connectivity 0 dB 2x: %d lit columns, %d isolated, "
+            std::printf ("info : connectivity 0 dB 2x: %d lit columns, %d isolated, "
                          "%d pixel-dotted of %d, max run %d\n",
                          s.lit, s.isolated, s.dotted, s.traceColumns, s.maxRun);
             check (s.lit > 60 && s.isolated == 0 && s.dotted == 0,
-                   "task50: the 0 dB 2x trace is connected ("
+                   "the 0 dB 2x trace is connected ("
                        + juce::String (s.isolated) + " isolated / "
                        + juce::String (s.dotted) + " pixel-dotted of "
                        + juce::String (s.traceColumns) + " trace columns)");
@@ -5843,12 +5842,12 @@ int main (int argc, char* argv[])
         for (int mode = 1; mode <= 2; ++mode)
         {
             const TraceStats s = runTrace (true, mode, 120);
-            std::printf ("info : task50 connectivity vibrato %s: %d lit columns, %d isolated, "
+            std::printf ("info : connectivity vibrato %s: %d lit columns, %d isolated, "
                          "%d pixel-dotted of %d, max run %d\n",
                          mode == 1 ? "2x" : "10x", s.lit, s.isolated, s.dotted,
                          s.traceColumns, s.maxRun);
             check (s.lit > 60 && s.isolated == 0 && s.dotted == 0,
-                   juce::String ("task50: the vibrato ") + (mode == 1 ? "2x" : "10x")
+                   juce::String ("the vibrato ") + (mode == 1 ? "2x" : "10x")
                        + " trace is pixel-connected (" + juce::String (s.isolated)
                        + " isolated / " + juce::String (s.dotted) + " pixel-dotted of "
                        + juce::String (s.traceColumns) + " trace columns)");
@@ -5857,7 +5856,7 @@ int main (int argc, char* argv[])
         // second difference (no kinks) and the head within 50 ms of readPos (no drift).
         {
             const TraceStats tone = runTrace (false, 2, 600);
-            std::printf ("info : task50 10 s 0 dB 2x/10x tone: %d lit, %d isolated, "
+            std::printf ("info : 10 s 0 dB 2x/10x tone: %d lit, %d isolated, "
                          "%d pixel-dotted of %d, d2 p90 %.3f max %.3f, row error %.2f px, "
                          "max run %d, head lag %.1f ms (worst recent %.1f), %d/%d advancing\n",
                          tone.lit, tone.isolated, tone.dotted, tone.traceColumns,
@@ -5865,24 +5864,24 @@ int main (int argc, char* argv[])
                          tone.maxRun, tone.headLagMs, tone.worstLagMs,
                          tone.advancing, tone.steps);
             check (tone.lit > 300 && tone.isolated == 0 && tone.dotted == 0,
-                   "task50: the 10 s 10x tone trace is pixel-connected ("
+                   "the 10 s 10x tone trace is pixel-connected ("
                        + juce::String (tone.isolated) + " isolated / "
                        + juce::String (tone.dotted) + " pixel-dotted of "
                        + juce::String (tone.traceColumns) + " trace columns)");
             check (tone.d2max <= 0.5f,
-                   "task50: the 10 s 10x tone has no kinks (second difference max "
+                   "the 10 s 10x tone has no kinks (second difference max "
                        + juce::String (tone.d2max, 3) + " <= 0.5 px, p90 "
                        + juce::String (tone.d2p90, 3) + ")");
             check (tone.maxErr <= 1.0f,
-                   "task50: the 10 s 10x tone stays on its row (max error "
+                   "the 10 s 10x tone stays on its row (max error "
                        + juce::String (tone.maxErr, 2) + " px)");
             check (tone.headLagMs <= 50.0 && tone.worstLagMs <= 50.0,
-                   "task50: the 10 s 10x tone head stays within 50 ms of readPos (head "
+                   "the 10 s 10x tone head stays within 50 ms of readPos (head "
                        + juce::String (tone.headLagMs, 1) + " ms, worst "
                        + juce::String (tone.worstLagMs, 1) + " ms)");
 
             const TraceStats vib = runTrace (true, 2, 600);
-            std::printf ("info : task50 10 s vibrato 10x: %d lit, %d isolated, "
+            std::printf ("info : 10 s vibrato 10x: %d lit, %d isolated, "
                          "%d pixel-dotted of %d, d2 p90 %.3f max %.3f, row error %.2f px, "
                          "max run %d, head lag %.1f ms (worst recent %.1f), %d/%d advancing\n",
                          vib.lit, vib.isolated, vib.dotted, vib.traceColumns,
@@ -5890,28 +5889,28 @@ int main (int argc, char* argv[])
                          vib.maxRun, vib.headLagMs, vib.worstLagMs,
                          vib.advancing, vib.steps);
             check (vib.lit > 300 && vib.isolated == 0 && vib.dotted == 0,
-                   "task50: the 10 s 10x vibrato trace is pixel-connected ("
+                   "the 10 s 10x vibrato trace is pixel-connected ("
                        + juce::String (vib.isolated) + " isolated / "
                        + juce::String (vib.dotted) + " pixel-dotted of "
                        + juce::String (vib.traceColumns) + " trace columns)");
             check (vib.maxErr <= 1.5f,
-                   "task50: the 10 s 10x vibrato tracks its analytic row (max error "
+                   "the 10 s 10x vibrato tracks its analytic row (max error "
                        + juce::String (vib.maxErr, 2) + " px)");
             check (vib.maxRun < 3,
-                   "task50: the 10 s 10x vibrato has no flat treads (max identical row run "
+                   "the 10 s 10x vibrato has no flat treads (max identical row run "
                        + juce::String (vib.maxRun) + " < 3)");
             check (vib.headLagMs <= 50.0 && vib.worstLagMs <= 50.0,
-                   "task50: the 10 s 10x vibrato head stays within 50 ms of readPos (head "
+                   "the 10 s 10x vibrato head stays within 50 ms of readPos (head "
                        + juce::String (vib.headLagMs, 1) + " ms, worst "
                        + juce::String (vib.worstLagMs, 1) + " ms)");
             check (vib.advancing >= vib.steps - 4,
-                   "task50: the 10 s 10x vibrato columns keep advancing ("
+                   "the 10 s 10x vibrato columns keep advancing ("
                        + juce::String (vib.advancing) + "/" + juce::String (vib.steps) + ")");
         }
         restoreDefaults();
     }
 
-    // (task 47) Representative snapshots: feed the real engine the user's amen break
+    // Representative snapshots: feed the real engine the user's amen break
     // at a true 1/60 s (800 samples at 48 kHz) per 60 Hz display tick, so every
     // spectrograph column is one real content step instead of a held/repeated 11 ms
     // block. The trail is cleared first and the same history survives the resize loop.
@@ -5934,7 +5933,7 @@ int main (int argc, char* argv[])
         }
     }
     check (amenBuffer.getNumSamples() > 0,
-           "task47: the amen break tests/data/prog-amen-8a.wav loads for the snapshots");
+           "the amen break tests/data/prog-amen-8a.wav loads for the snapshots");
 
     int64_t amenPos = 0;
     juce::AudioBuffer<float> amenBlock (2, kFeedSamples);
@@ -5954,7 +5953,7 @@ int main (int argc, char* argv[])
         proc.processBlock (amenBlock, amenMidi);
     };
 
-    // (task 47) The other snapshot sections still need a quick history filler.
+    // The other snapshot sections still need a quick history filler.
     // It now uses the same true 60 Hz feeder and starts from an empty trail.
     auto refillSpectrograph = [&] (int ticks)
     {
@@ -5969,7 +5968,7 @@ int main (int argc, char* argv[])
         spec->repaintTrail();
     };
 
-    // (task 47) A headless paint refreshes the value readouts even when the editor
+    // A headless paint refreshes the value readouts even when the editor
     // timer never ticked: set the old reverse-playback speed, restore the default,
     // then paint and read the label.
     setValue ("speed", -400.0f);
@@ -5982,7 +5981,7 @@ int main (int argc, char* argv[])
         const auto shown = ui != nullptr ? ui->getValueReadout ("speed") : juce::String();
         check (shown == "100 %" && speedSlider != nullptr
                    && std::abs (speedSlider->getValue() - 100.0) < 0.01,
-               "task47: a headless paint refreshes the speed readout to '" + shown
+               "a headless paint refreshes the speed readout to '" + shown
                    + "' matching the 100 % knob");
     }
 
@@ -5991,7 +5990,7 @@ int main (int argc, char* argv[])
     editor->setSize (1600, 900);
     paintToImage (*spec);                       // allocate the trail at this size
     restoreDefaults();
-    setSpeedTo (2);                             // (task 47 follow-up) README snapshots at 10x
+    setSpeedTo (2);                             // README snapshots at 10x
     auto* editorUi = dynamic_cast<SpectralStretchEditor*> (editor.get());
     proc.prepareToPlay (kTestSampleRate, kTestBlock);
     if (editorUi != nullptr)
@@ -6001,7 +6000,7 @@ int main (int argc, char* argv[])
     spec->setBulkFeed (true);                   // scroll without per-step rasterisation
     wave->sampleData();
 
-    // (task 47 performance) A normal run only needs enough content to fill the widest
+    // A normal run only needs enough content to fill the widest
     // 10x trail with margin; the README/docs run keeps the full 30 s history.
     const int feedTicks = (writeDocs ? 30 : 6) * 60;
     for (int i = 0; i < feedTicks; ++i)
@@ -6015,11 +6014,11 @@ int main (int argc, char* argv[])
     spec->setBulkFeed (false);
     spec->repaintTrail();                       // one final history rasterisation
     wave->sampleData();
-    std::printf ("info : task47 amen feed %.2f s (%d ticks, %s history)\n",
+    std::printf ("info : amen feed %.2f s (%d ticks, %s history)\n",
                  (juce::Time::getMillisecondCounterHiRes() - snapshotStartMs) / 1000.0,
                  feedTicks, writeDocs ? "30 s full" : "6 s advisory");
 
-    // (task 47) The same task-42 tick-rate contract through this feeder: the newest
+    // The same tick-rate contract through this feeder: the newest
     // history columns advance in content time (no repeated columns while audio moves).
     {
         std::vector<double> times;
@@ -6031,10 +6030,10 @@ int main (int argc, char* argv[])
         for (size_t i = 1; i < times.size(); ++i)
             if (times[i] > times[i - 1] + 1.0e-9)
                 ++advancing;
-        std::printf ("info : task47 amen feed: %d/%d column steps advance\n",
+        std::printf ("info : amen feed: %d/%d column steps advance\n",
                      advancing, juce::jmax (0, (int) times.size() - 1));
         check ((int) times.size() >= 40 && advancing >= (int) times.size() - 4,
-               "task47: the amen snapshot feeder advances the columns at 1/60 s ("
+               "the amen snapshot feeder advances the columns at 1/60 s ("
                    + juce::String (advancing) + "/"
                    + juce::String (juce::jmax (0, (int) times.size() - 1))
                    + " column steps advance)");
@@ -6079,7 +6078,7 @@ int main (int argc, char* argv[])
                "render: " + juce::String (size.w) + "x" + juce::String (size.h)
                    + " paints non-blank (" + juce::String (painted) + " sampled pixels)");
 
-        // (task 47) The spectrograph is actually filled from the engine with the
+        // The spectrograph is actually filled from the engine with the
         // amen partials, the waveform fill is non-empty, and the value readout is
         // correct in the painted frame at both README sizes.
         const auto& trail = spec->getTrailImage();
@@ -6095,30 +6094,30 @@ int main (int argc, char* argv[])
             dryColumns += wave->columnHasA (x) ? 1 : 0;
         const auto speedText = editorUi != nullptr
                              ? editorUi->getValueReadout ("speed") : juce::String();
-        std::printf ("info : task47 snapshot %dx%d: spectrograph %d lit px, waveform A %d/%d "
+        std::printf ("info : snapshot %dx%d: spectrograph %d lit px, waveform A %d/%d "
                      "cols, speed '%s'\n",
                      size.w, size.h, litPixels, dryColumns, plotWidth,
                      speedText.toRawUTF8());
         check (litPixels > 300,
-               "task47: the " + juce::String (size.w) + "x" + juce::String (size.h)
+               "the " + juce::String (size.w) + "x" + juce::String (size.h)
                    + " spectrograph is filled with the amen partials ("
                    + juce::String (litPixels) + " lit trail pixels)");
         check (dryColumns > plotWidth / 2,
-               "task47: the " + juce::String (size.w) + "x" + juce::String (size.h)
+               "the " + juce::String (size.w) + "x" + juce::String (size.h)
                    + " waveform fill is non-empty (" + juce::String (dryColumns)
                    + "/" + juce::String (plotWidth) + " columns with A)");
         check (speedText == "100 %",
-               "task47: the " + juce::String (size.w) + "x" + juce::String (size.h)
+               "the " + juce::String (size.w) + "x" + juce::String (size.h)
                    + " speed readout is '100 %' (actual '" + speedText + "')");
 
         // The history survives the resize loop: the newest stored column keeps its
         // content time (no refill, no reset) at every size.
         check (spec->getHistorySize() > 0
                    && std::abs (spec->getHistoryTime (0) - newestHistoryTime) < 1.0e-9,
-               "task47: the " + juce::String (size.w) + "x" + juce::String (size.h)
+               "the " + juce::String (size.w) + "x" + juce::String (size.h)
                    + " snapshot keeps the amen history across the resize");
 
-        // (task 35) The playhead is white over a bright fill at every size.
+        // The playhead is white over a bright fill at every size.
         {
             const auto plot = wave->getPlotBounds();
             const int phx = juce::jlimit (0, img.getWidth() - 1,
@@ -6130,7 +6129,7 @@ int main (int argc, char* argv[])
             const bool hotFill = fill.getRed() > 90 && fill.getBlue() > 50;
             check (cursor.getRed() >= 200 && cursor.getGreen() >= 200 && cursor.getBlue() >= 200
                        && hotFill,
-                   "task35: " + juce::String (size.w) + "x" + juce::String (size.h)
+                   juce::String (size.w) + "x" + juce::String (size.h)
                        + " shows a WHITE playhead over a bright fill (cursor "
                        + cursor.toDisplayString (false) + ", fill "
                        + fill.toDisplayString (false) + ")");
@@ -6140,23 +6139,23 @@ int main (int argc, char* argv[])
                                 + juce::String (size.h) + ".png";
         savePng (dir.getChildFile (name), img);
 
-        // (task 47) The README images are an explicit opt-in only, never a normal run.
+        // The README images are an explicit opt-in only, never a normal run.
         if (writeDocs && ((size.w == 1120 && size.h == 640)
                           || (size.w == 800 && size.h == 450)))
             savePng (docsDir.getChildFile ("screenshot-" + juce::String (size.w) + "x"
                                            + juce::String (size.h) + ".png"), img);
     }
 
-    // (task 47 follow-up) The README loop ran at 10x; restore the 2x default before
+    // The README loop ran at 10x; restore the 2x default before
     // any later gate so nothing sees a changed display state.
     setSpeedTo (1);
     check (spec->getSpeedMode() == 1 && std::abs (spec->getScrollSpeed() - 2.0) < 1.0e-9,
-           "task47: the 2x display default is restored after the 10x README snapshots");
-    std::printf ("info : task47 snapshot-section wall time %.2f s (%s amen history)\n",
+           "the 2x display default is restored after the 10x README snapshots");
+    std::printf ("info : snapshot-section wall time %.2f s (%s amen history)\n",
                  (juce::Time::getMillisecondCounterHiRes() - snapshotStartMs) / 1000.0,
                  writeDocs ? "30 s full" : "6 s advisory");
 
-    // ---- (task 56) the spectrograph keeps its high-band lines at the large FFT sizes --------
+    // ---- the spectrograph keeps its high-band lines at the large FFT sizes --------
     // The user's report after 0.2: raising the FFT size on the amen break cut the top of the
     // spectrograph image. The engine's bank cap used to keep only the globally strongest
     // partials, so on a dense break the top octaves of the drawn trace emptied out (the
@@ -6221,7 +6220,7 @@ int main (int argc, char* argv[])
                 if (y < row10k) ++rows10k[k];
             }
 
-            std::printf ("info : task56 N=%-5d lines > 2k %ld (%.1f %% of %ld) > 10k %ld | "
+            std::printf ("info : N=%-5d lines > 2k %ld (%.1f %% of %ld) > 10k %ld | "
                          "lit rows above 2k %d, 5k %d, 10k %d | max lines/column %d\n",
                          fftValue[k], lines2k[k],
                          100.0 * (double) lines2k[k] / (double) juce::jmax<long> (linesAll[k], 1),
@@ -6234,23 +6233,23 @@ int main (int argc, char* argv[])
         for (int k = 1; k < 3; ++k)
         {
             check (rows2k[k] * 100 >= rows2k[0] * 90,
-                   "task56: the drawn high band at N=" + juce::String (fftValue[k])
+                   "the drawn high band at N=" + juce::String (fftValue[k])
                        + " keeps " + juce::String (rows2k[k]) + " lit rows above 2 kHz vs "
                        + juce::String (rows2k[0]) + " at 2048");
             check (rows10k[k] * 100 >= rows10k[0] * 80,
-                   "task56: the drawn top octave at N=" + juce::String (fftValue[k])
+                   "the drawn top octave at N=" + juce::String (fftValue[k])
                        + " keeps " + juce::String (rows10k[k]) + " lit rows above 10 kHz vs "
                        + juce::String (rows10k[0]) + " at 2048 ("
                        + juce::String (lines10k[k]) + " stored lines > 10 kHz)");
             check (maxLines[k] <= 2 * 512,
-                   "task56: N=" + juce::String (fftValue[k]) + " never draws more than the two"
+                   "N=" + juce::String (fftValue[k]) + " never draws more than the two"
                        " channels' banks per column (" + juce::String (maxLines[k]) + ")");
         }
         restoreDefaults();
         setSpeedTo (1);
     }
 
-    // Extra snapshots (task 28): a continuous vibrato trace, a 0 dB (white)
+    // Extra snapshots: a continuous vibrato trace, a 0 dB (white)
     // tone, and a non-zero frequency bias. The scroll-speed control is visible
     // in the strip header of every snapshot.
     {
@@ -6273,7 +6272,7 @@ int main (int argc, char* argv[])
         setSpeedTo (1);
         const int fillTicks = spec->getTrailWidth() / 2 + 2;
 
-        // (a) (task 47 follow-up) The user's oscillating vibrato: a 1 Hz sine in
+        // (a) The user's oscillating vibrato: a 1 Hz sine in
         // frequency between 60 Hz and 4 kHz, phase-continuous per sample, fed at
         // 10x from a cleared trail with the actual block time as the column dt.
         restoreDefaults();
@@ -6366,20 +6365,20 @@ int main (int argc, char* argv[])
                 if (times[i] > times[i - 1] + 1.0e-9)
                     ++advancing;
             const int steps = juce::jmax (0, (int) times.size() - 1);
-            std::printf ("info : task47 vibrato: lit rows %d..%d vs 100 Hz row %d / 1 kHz row %d, "
+            std::printf ("info : vibrato: lit rows %d..%d vs 100 Hz row %d / 1 kHz row %d, "
                          "%d reversals, %d/%d column steps advance\n",
                          top, bottom, row100, row1k, reversals, advancing, steps);
             check (top >= 0 && row1k >= 0 && top < row1k,
-                   "task47: the vibrato oscillation reaches ABOVE the 1 kHz marker (top lit row "
+                   "the vibrato oscillation reaches ABOVE the 1 kHz marker (top lit row "
                        + juce::String (top) + " < marker " + juce::String (row1k) + ")");
             check (bottom >= 0 && row100 >= 0 && bottom > row100,
-                   "task47: the vibrato oscillation reaches BELOW the 100 Hz marker (bottom lit "
+                   "the vibrato oscillation reaches BELOW the 100 Hz marker (bottom lit "
                        "row " + juce::String (bottom) + " > marker " + juce::String (row100) + ")");
             check (reversals >= 4,
-                   "task47: the vibrato row reverses direction at least 4 times ("
+                   "the vibrato row reverses direction at least 4 times ("
                        + juce::String (reversals) + ")");
             check ((int) times.size() >= 60 && advancing >= steps - 4,
-                   "task47: the vibrato columns advance without repeats ("
+                   "the vibrato columns advance without repeats ("
                        + juce::String (advancing) + "/" + juce::String (steps)
                        + " column steps advance)");
             const auto img = renderToImage (*editor, 1120, 640);
@@ -6387,7 +6386,7 @@ int main (int argc, char* argv[])
         }
         setSpeedTo (1);
 
-        // (b) (task 50) A 0 dB (full-scale) 1 kHz tone fed at the TRUE 60 Hz tick rate.
+        // (b) A 0 dB (full-scale) 1 kHz tone fed at the TRUE 60 Hz tick rate.
         // The old fixture fed one long block and then called advanceTrail() without any
         // audio, so the content grid correctly held and the strip could come out empty.
         restoreDefaults();
@@ -6447,7 +6446,7 @@ int main (int argc, char* argv[])
             writeSnapshot ("editor_1120x640_0db.png", img);
         }
 
-        // (b2) (task 50 follow-up) The REPORTED dotted case, as a user snapshot: a 0 dB
+        // (b2) The REPORTED dotted case, as a user snapshot: a 0 dB
         // 60 Hz <-> 4 kHz 1 Hz vibrato at 2x, fed at the true 60 Hz tick rate so the
         // whole strip is one real sloped trace. Gated pixel-level so the bright-core /
         // dim-connector regression cannot come back.
@@ -6490,7 +6489,7 @@ int main (int argc, char* argv[])
             const int dotted = countPixelDottedColumns (spec->getTrailImage(), baseColour,
                                                         0, spec->getTrailWidth(),
                                                         &traceColumns, &rawDotted);
-            std::printf ("info : task50 trace_2x snapshot: %d pixel-dotted of %d trace "
+            std::printf ("info : trace_2x snapshot: %d pixel-dotted of %d trace "
                          "columns (raw-lit dotted %d)\n", dotted, traceColumns, rawDotted);
             check (traceColumns > 300 && dotted == 0,
                    "snapshot: the 0 dB 2x vibrato trace is pixel-connected ("
@@ -6499,7 +6498,7 @@ int main (int argc, char* argv[])
             const auto img = renderToImage (*editor, 1120, 640);
             writeSnapshot ("editor_1120x640_trace_2x.png", img);
         }
-        // (task 52) Blur as visible diffusion: a 1 kHz tone at Blur 100 % / Width 4 shows
+        // Blur as visible diffusion: a 1 kHz tone at Blur 100 % / Width 4 shows
         // the centre line plus four neighbouring ghost lines. The snapshot is advisory (the
         // numeric gates are in run_tests), but the lit rows are checked so a regression that
         // hides the cloud (e.g. ghosts not reaching takeSpectrumView) still fails here.
@@ -6545,7 +6544,7 @@ int main (int argc, char* argv[])
                     lit = maxChannelDifference (trail.getPixelAt (x, y), baseColour) > 2;
                 if (lit) ++litRows;
             }
-            std::printf ("info : task52 blur snapshot: %d lit rows around the 1 kHz cloud\n", litRows);
+            std::printf ("info : blur snapshot: %d lit rows around the 1 kHz cloud\n", litRows);
             check (litRows >= 4,
                    "snapshot: the Blur cloud is visible around 1 kHz (" + juce::String (litRows)
                        + " lit rows; the 1 kHz source + ghosts)");
@@ -6578,7 +6577,7 @@ int main (int argc, char* argv[])
         restoreDefaults();
     }
 
-    // Extra snapshots (task 32): the 20 Hz -> 20 kHz stress trace, a static
+    // Extra snapshots: the 20 Hz -> 20 kHz stress trace, a static
     // tone and a low-frequency tone at every required window size. Each strip
     // must be a thin connected trace (the stress one is gated gap-free).
     {
@@ -6623,7 +6622,7 @@ int main (int argc, char* argv[])
             }
             paintToImage (*spec);
             // Skip the first 40 columns: the sweep starts at 20 Hz, which the
-            // 42.6 ms analysis window cannot resolve yet (task 33 owns the low
+            // 42.6 ms analysis window cannot resolve yet (owns the low
             // end), so the engine produces no partial there.
             int empty = 0;
             const int x0 = juce::jmax (0, spec->getTrailWidth()
@@ -6643,7 +6642,7 @@ int main (int argc, char* argv[])
                                + "_stress.png",
                            renderToImage (*editor, size.w, size.h));
 
-            // (task 38) The same stress at the other two scroll modes.
+            // The same stress at the other two scroll modes.
             auto snapStressAt = [&] (int mode, int st)
             {
                 setSpeedTo (mode);
@@ -6699,7 +6698,7 @@ int main (int argc, char* argv[])
                                + "_low.png",
                            renderToImage (*editor, size.w, size.h));
 
-            // (task 38) A dense start/stop pattern (the amen-break shape: groups
+            // A dense start/stop pattern (the amen-break shape: groups
             // of partials born and dying) must show honest gaps, never vertical
             // bars. Synthetic identities make the birth/death explicit.
             {
@@ -6744,7 +6743,7 @@ int main (int argc, char* argv[])
         paintToImage (*spec);
     }
 
-    // Extra snapshot (task 24): A+B overlay with the mixed third colour and a
+    // Extra snapshot: A+B overlay with the mixed third colour and a
     // tilted spectrograph, so the overlay is visible in a PNG as well as gated.
     {
         editor->setSize (1120, 640);
@@ -6819,7 +6818,7 @@ int main (int argc, char* argv[])
         if (followWritten)
             std::printf ("info : snapshot %s\n", followFile.getFullPathName().toRawUTF8());
 
-        // (task 27) Third extra snapshot: Follow with the playhead MID-HISTORY
+        // Third extra snapshot: Follow with the playhead MID-HISTORY
         // (speed 0.5 after a full 30 s of input, ~15-20 s of 30), the exact
         // user scenario where the input A used to disappear: A comes from the
         // engine history copy and B from its playhead tags, so BOTH are shown.
@@ -6881,7 +6880,7 @@ int main (int argc, char* argv[])
     }
 
     //======================================================================
-    // 11. Task 30 — host transport follow. A mock AudioPlayHead (installed with
+    // 11. — host transport follow. A mock AudioPlayHead (installed with
     //     AudioProcessor::setPlayHead()) drives start/locate/pause. freeRunning
     //     defaults to false; true keeps today's free-run; a null playhead (and
     //     any host without position info) also keeps today's free-run.
@@ -6889,18 +6888,18 @@ int main (int argc, char* argv[])
         auto* freeRunParam = dynamic_cast<juce::AudioParameterBool*> (
             proc.apvts.getParameter ("freeRunning"));
         check (freeRunParam != nullptr && ! freeRunParam->get(),
-               "task30: 'freeRunning' is a bool parameter, default false");
+               "'freeRunning' is a bool parameter, default false");
         if (auto* toggle = dynamic_cast<juce::ToggleButton*> (findControl ("freeRunning")))
         {
 
             check (toggle->getButtonText() == "FREE RUN",
-                   "task30: OUTPUT has the FREE RUN toggle");
+                   "OUTPUT has the FREE RUN toggle");
             check (toggle->getTooltip().containsIgnoreCase ("host transport"),
-                   "task30: FREE RUN tooltip mentions the host transport");
+                   "FREE RUN tooltip mentions the host transport");
         }
         else
         {
-            check (false, "task30: 'freeRunning' control is a ToggleButton");
+            check (false, "'freeRunning' control is a ToggleButton");
         }
 
         restoreDefaults();
@@ -6964,12 +6963,12 @@ int main (int argc, char* argv[])
         setValue ("speed", 50.0f);
         const double nullPeak = render ((int) (1.0 * kTestSampleRate / kTestBlock), false);
         const int64_t nullLag = latest() - readPos();
-        std::printf ("info : task30 null-playhead lag %lld samples, last peak %.4f\n",
+        std::printf ("info : null-playhead lag %lld samples, last peak %.4f\n",
                      (long long) nullLag, nullPeak);
         check (nullPeak > 0.05,
-               "task30: no playhead -> wet present (no fade)");
+               "no playhead -> wet present (no fade)");
         check (nullLag > 10000,
-               "task30: no playhead -> playhead free-runs (lag "
+               "no playhead -> playhead free-runs (lag "
                    + juce::String ((int) nullLag) + " samples)");
 
         //------------------------------------------------------------------
@@ -6982,39 +6981,39 @@ int main (int argc, char* argv[])
         proc.prepareToPlay (kTestSampleRate, kTestBlock);
         const double prePlayPeak = render (30, false);   // stopped default context
         check (prePlayPeak > 0.05,
-               "task30: a transport that never played does not fade (free-run)");
+               "a transport that never played does not fade (free-run)");
 
         mock.isPlaying = true;
         mock.timeInSamples += kTestBlock;
         render (1, true);
         const int64_t startDrift = std::abs ((long long) (readPos() - latest()));
-        std::printf ("info : task30 start drift %lld samples (write %lld, lat %d)\n",
+        std::printf ("info : start drift %lld samples (write %lld, lat %d)\n",
                      (long long) startDrift, (long long) snap().writeCount,
                      proc.getEngineLatencySamples());
         check (startDrift <= 1,
-               "task30: start snaps readPos to writeCount-1-latency (drift "
+               "start snaps readPos to writeCount-1-latency (drift "
                    + juce::String ((int) startDrift) + ")");
         const double restartPeak = render (40, true);    // ~0.43 s of playback
         check (restartPeak > 0.05,
-               "task30: wet is restored after the start fade-in");
+               "wet is restored after the start fade-in");
         check (std::abs ((long long) (snap().readPos
                                       - (double) (snap().writeCount - 1
                                                   - proc.getEngineLatencySamples()))) <= 1.0,
-               "task30: the UI wet history playhead is realigned after the snap");
+               "the UI wet history playhead is realigned after the snap");
 
         mock.isPlaying = false;                          // pause/stop
         const double pausedPeak = render (15, false);    // ~160 ms
-        std::printf ("info : task30 paused last-block peak %.8f\n", pausedPeak);
+        std::printf ("info : paused last-block peak %.8f\n", pausedPeak);
         check (pausedPeak < 1.0e-5,
-               "task30: pause fades the wet to silence within ~150 ms");
+               "pause fades the wet to silence within ~150 ms");
 
         // The dry path must be untouched: at Mix 50 % a paused transport leaves
         // exactly the latency-aligned dry input (a unit sine -> 0.5 peak).
         setValue ("mix", 50.0f);
         const double dryOnlyPeak = render (15, false);
-        std::printf ("info : task30 paused dry-only peak %.4f (Mix 50 %%)\n", dryOnlyPeak);
+        std::printf ("info : paused dry-only peak %.4f (Mix 50 %%)\n", dryOnlyPeak);
         check (dryOnlyPeak > 0.45 && dryOnlyPeak < 0.55,
-               "task30: pause fades only the wet path (dry stays at the 50 % mix)");
+               "pause fades only the wet path (dry stays at the 50 % mix)");
         setValue ("mix", 100.0f);
 
         //------------------------------------------------------------------
@@ -7029,12 +7028,12 @@ int main (int argc, char* argv[])
         mock.timeInSamples += (int64_t) (5.0 * kTestSampleRate);   // forward locate
         render (1, true);
         const int64_t lagAfterLocate = latest() - readPos();
-        std::printf ("info : task30 locate lag %lld -> %lld samples\n",
+        std::printf ("info : locate lag %lld -> %lld samples\n",
                      (long long) lagBeforeLocate, (long long) lagAfterLocate);
         check (lagBeforeLocate > 5000,
-               "task30: the 50 % playhead lagged before the locate");
+               "the 50 % playhead lagged before the locate");
         check (lagAfterLocate <= (int64_t) kTestBlock,
-               "task30: locate snaps the playhead to the latest input (lag "
+               "locate snaps the playhead to the latest input (lag "
                    + juce::String ((int) lagAfterLocate) + ")");
 
         //------------------------------------------------------------------
@@ -7043,17 +7042,17 @@ int main (int argc, char* argv[])
         mock.isPlaying = false;                          // pause must be ignored
         const double freePeak = render (15, false);
         check (freePeak > 0.05,
-               "task30: freeRunning ignores pause (wet stays up)");
+               "freeRunning ignores pause (wet stays up)");
 
         const int64_t beforeIgnored = readPos();         // ~0.5x advance expected
         mock.isPlaying = true;
         mock.timeInSamples += (int64_t) (10.0 * kTestSampleRate);
         render (1, true);
         const int64_t ignoredAdvance = readPos() - beforeIgnored;
-        std::printf ("info : task30 free-running advance after locate %lld samples\n",
+        std::printf ("info : free-running advance after locate %lld samples\n",
                      (long long) ignoredAdvance);
         check (ignoredAdvance > kTestBlock / 4 && ignoredAdvance < 3 * kTestBlock / 4,
-               "task30: freeRunning ignores locate (playhead keeps its 0.5x advance)");
+               "freeRunning ignores locate (playhead keeps its 0.5x advance)");
 
         // Back to the host-free default state for the rest of the harness.
         setValue ("freeRunning", 0.0f);
@@ -7064,34 +7063,34 @@ int main (int argc, char* argv[])
     }
 
     //======================================================================
-    // 12. Task 34 — GUI help mode. A header HELP toggle (not an APVTS
+    // 12. — GUI help mode. A header HELP toggle (not an APVTS
     //     parameter) highlights every bound control and shows a nearby,
     //     musician-friendly dialog on hover. Normal mode is unchanged.
     {
         auto* sse = dynamic_cast<SpectralStretchEditor*> (editor.get());
-        check (sse != nullptr, "task34: editor is the fresh SpectralStretchEditor");
+        check (sse != nullptr, "editor is the fresh SpectralStretchEditor");
 
         auto* helpButton = dynamic_cast<juce::ToggleButton*> (findById (all, "helpMode"));
         check (helpButton != nullptr && helpButton->isVisible(),
-               "task34: 'helpMode' header button exists and is visible");
+               "'helpMode' header button exists and is visible");
         check (proc.apvts.getParameter ("helpMode") == nullptr,
-               "task34: help mode is NOT an APVTS/audio parameter");
+               "help mode is NOT an APVTS/audio parameter");
 
         if (sse != nullptr && helpButton != nullptr)
         {
             check (! helpButton->getToggleState() && ! sse->isHelpMode(),
-                   "task34: help mode defaults off");
+                   "help mode defaults off");
             check (helpButton->getTooltip() == "Show parameter help on hover",
-                   "task34: help button tooltip is 'Show parameter help on hover'");
+                   "help button tooltip is 'Show parameter help on hover'");
 
             auto* dialog = dynamic_cast<UiHelpPanel*> (findById (all, "helpDialog"));
             auto* overlay = findById (all, "helpOverlay");
             check (dialog != nullptr && overlay != nullptr,
-                   "task34: help dialog and highlight overlay exist");
+                   "help dialog and highlight overlay exist");
             check (dialog != nullptr && ! dialog->isVisible(),
-                   "task34: the nearby dialog starts hidden");
+                   "the nearby dialog starts hidden");
             check (overlay != nullptr && ! overlay->isVisible(),
-                   "task34: the highlight overlay starts hidden");
+                   "the highlight overlay starts hidden");
 
             // Snapshot the APVTS text so the toggle/hover can be proven audio-neutral.
             // (Comparing the displayed text avoids a float-equality gate here; an
@@ -7105,7 +7104,7 @@ int main (int argc, char* argv[])
             helpButton->setToggleState (true, juce::dontSendNotification);
             helpButton->onClick();
             check (sse->isHelpMode() && helpButton->getToggleState() == true,
-                   "task34: toggling the header button turns help mode on");
+                   "toggling the header button turns help mode on");
 
             bool apvtsSame = true;
             size_t index = 0;
@@ -7117,7 +7116,7 @@ int main (int argc, char* argv[])
                         apvtsSame = false;
                     ++index;
                 }
-            check (apvtsSame, "task34: turning help mode on changes no APVTS value");
+            check (apvtsSame, "turning help mode on changes no APVTS value");
 
             // Every parameter control reports the highlight property.
             int highlighted = 0;
@@ -7131,22 +7130,22 @@ int main (int argc, char* argv[])
                     ++highlighted;
                 else
                 {
-                    check (false, "task34: control '" + ranged->getParameterID()
+                    check (false, "control '" + ranged->getParameterID()
                                       + "' is not highlighted in help mode");
                     highlightsOk = false;
                 }
             }
             check (highlightsOk && highlighted == paramCount,
-                   "task34: all " + juce::String (highlighted)
+                   "all " + juce::String (highlighted)
                        + " bound controls are highlighted in help mode");
             check (sse->isHelpHighlightActive() && overlay->isVisible()
                        && overlay->getBounds() == editor->getLocalBounds(),
-                   "task34: the highlight overlay is active and covers the editor");
+                   "the highlight overlay is active and covers the editor");
 
             auto* speedControl = findControl ("speed");
             auto* speedTip = dynamic_cast<juce::SettableTooltipClient*> (speedControl);
             check (speedTip != nullptr && speedTip->getTooltip().isEmpty(),
-                   "task34: standard tooltips are suppressed while help mode is on");
+                   "standard tooltips are suppressed while help mode is on");
 
             auto makeMove = [&] (juce::Component& target)
             {
@@ -7176,7 +7175,7 @@ int main (int argc, char* argv[])
                 auto* control = findControl (id);
                 if (control == nullptr)
                 {
-                    check (false, juce::String ("task34: representative control '") + id
+                    check (false, juce::String ("representative control '") + id
                                       + "' is missing");
                     hoverOk = false;
                     continue;
@@ -7184,23 +7183,23 @@ int main (int argc, char* argv[])
 
                 sse->mouseMove (makeMove (*control));
                 check (dialog->isVisible(),
-                       juce::String ("task34: hovering '") + id + "' shows the help dialog");
+                       juce::String ("hovering '") + id + "' shows the help dialog");
                 check (dialog->getParameterID() == id,
-                       juce::String ("task34: the dialog belongs to '") + id + "' (got '"
+                       juce::String ("the dialog belongs to '") + id + "' (got '"
                            + dialog->getParameterID() + "')");
                 check (dialog->getHelpText() == UiHelpText::forParameter (id)
                            && dialog->getDisplayedText() == UiHelpText::forParameter (id),
-                       juce::String ("task34: the dialog text for '") + id
+                       juce::String ("the dialog text for '") + id
                            + "' matches the help-text map");
 
                 const auto dialogBounds = dialog->getBounds();   // parent is the editor
                 const auto controlBounds = editor->getLocalArea (control,
                                                                  control->getLocalBounds());
                 check (editor->getLocalBounds().contains (dialogBounds),
-                       juce::String ("task34: the '") + id
+                       juce::String ("the '") + id
                            + "' dialog is fully inside the editor");
                 check (! dialogBounds.intersects (controlBounds),
-                       juce::String ("task34: the '") + id
+                       juce::String ("the '") + id
                            + "' dialog does not cover its control");
 
                 const int dx = juce::jmax (controlBounds.getX() - dialogBounds.getRight(),
@@ -7208,13 +7207,13 @@ int main (int argc, char* argv[])
                 const int dy = juce::jmax (controlBounds.getY() - dialogBounds.getBottom(),
                                            dialogBounds.getY() - controlBounds.getBottom(), 0);
                 check (juce::jmin (dx, dy) <= 12,
-                       juce::String ("task34: the '") + id
+                       juce::String ("the '") + id
                            + "' dialog sits next to its control (gap "
                            + juce::String (juce::jmin (dx, dy)) + " px)");
                 if (! dialog->isVisible() || dialog->getHelpText().isEmpty())
                     hoverOk = false;
             }
-            check (hoverOk, "task34: all representative controls show mapped help text");
+            check (hoverOk, "all representative controls show mapped help text");
 
             // Every APVTS parameter has a musician help text, and at 800x450 its
             // dialog always fits the editor without covering the control.
@@ -7228,7 +7227,7 @@ int main (int argc, char* argv[])
                 const auto id = ranged->getParameterID();
                 if (UiHelpText::forParameter (id).isEmpty())
                 {
-                    check (false, "task34: no help text mapped for '" + id + "'");
+                    check (false, "no help text mapped for '" + id + "'");
                     mapOk = false;
                 }
                 auto* control = findControl (id);
@@ -7242,38 +7241,38 @@ int main (int argc, char* argv[])
                     || ! editor->getLocalBounds().contains (dialogBounds)
                     || dialogBounds.intersects (controlBounds))
                 {
-                    check (false, "task34: the dialog for '" + id
+                    check (false, "the dialog for '" + id
                                       + "' is hidden, outside the editor or over its control");
                     placementOk = false;
                 }
             }
-            check (mapOk, "task34: every APVTS parameter has a musician help text");
+            check (mapOk, "every APVTS parameter has a musician help text");
             check (placementOk,
-                   "task34: at 800x450 every dialog fits the editor and avoids its control");
+                   "at 800x450 every dialog fits the editor and avoids its control");
 
             // Mouse exit hides the dialog.
             sse->mouseExit (makeEvent (*editor, { -5.0f, -5.0f }));
-            check (! dialog->isVisible(), "task34: leaving the control hides the dialog");
+            check (! dialog->isVisible(), "leaving the control hides the dialog");
 
             // Clicking elsewhere (the dialog is open again) hides it.
             sse->mouseMove (makeMove (*findControl ("speed")));
-            check (dialog->isVisible(), "task34: the dialog is back before the click test");
+            check (dialog->isVisible(), "the dialog is back before the click test");
             sse->mouseDown (makeEvent (*editor, { 4.0f, 4.0f }));
-            check (! dialog->isVisible(), "task34: clicking elsewhere hides the dialog");
+            check (! dialog->isVisible(), "clicking elsewhere hides the dialog");
 
             // Turning the mode off restores normal mode.
             helpButton->setToggleState (false, juce::dontSendNotification);
             helpButton->onClick();
             check (! sse->isHelpMode() && ! sse->isHelpHighlightActive()
                        && ! dialog->isVisible(),
-                   "task34: turning help mode off removes the highlight and dialog");
+                   "turning help mode off removes the highlight and dialog");
             check (! sse->isControlHelpHighlighted ("speed")
                        && ! sse->isControlHelpHighlighted ("cutoff"),
-                   "task34: normal mode reports no highlighted controls");
+                   "normal mode reports no highlighted controls");
             check (speedTip != nullptr
                        && speedTip->getTooltip()
                               == SpectralStretchAudioProcessor::getParameterTooltip ("speed"),
-                   "task34: the standard tooltip is restored when help mode is off");
+                   "the standard tooltip is restored when help mode is off");
 
             apvtsSame = true;
             index = 0;
@@ -7285,7 +7284,7 @@ int main (int argc, char* argv[])
                         apvtsSame = false;
                     ++index;
                 }
-            check (apvtsSame, "task34: leaving help mode changes no APVTS value");
+            check (apvtsSame, "leaving help mode changes no APVTS value");
 
             // Snapshots: help mode on with Speed hovered, at 800x450 and 1120x640.
             juce::File helpDir (GUI_SNAPSHOT_DIR);
@@ -7298,7 +7297,7 @@ int main (int argc, char* argv[])
                 auto stream = file.createOutputStream();
                 juce::PNGImageFormat png;
                 const bool written = stream != nullptr && png.writeImageToStream (img, *stream);
-                check (written, "task34: wrote help-mode snapshot " + file.getFullPathName());
+                check (written, "wrote help-mode snapshot " + file.getFullPathName());
                 if (written)
                     std::printf ("info : snapshot %s\n", file.getFullPathName().toRawUTF8());
                 return nonBackgroundPixels (img);
@@ -7313,13 +7312,13 @@ int main (int argc, char* argv[])
                 auto* speed = findControl ("speed");
                 sse->mouseMove (makeMove (*speed));
                 check (dialog->isVisible(),
-                       "task34: help snapshot at " + juce::String (size.w) + "x"
+                       "help snapshot at " + juce::String (size.w) + "x"
                            + juce::String (size.h) + " has the dialog open");
                 const int painted = writeHelpSnapshot ("editor_" + juce::String (size.w)
                                                        + "x" + juce::String (size.h)
                                                        + "_help.png");
                 check (painted > 100,
-                       "task34: help snapshot at " + juce::String (size.w) + "x"
+                       "help snapshot at " + juce::String (size.w) + "x"
                            + juce::String (size.h) + " is non-blank");
             }
 
@@ -7332,7 +7331,7 @@ int main (int argc, char* argv[])
     }
 
     //======================================================================
-    // 17. Task 35 — steady 60 Hz display tick, 20 Hz engine data, a cached
+    // 17. — steady 60 Hz display tick, 20 Hz engine data, a cached
     //     waveform envelope (no rebuild on an unchanged repaint), a feasible
     //     paint budget, and unchanged spectrograph time spans / scroll rates.
     {
@@ -7350,12 +7349,12 @@ int main (int argc, char* argv[])
         const int intervalMs = editorImpl != nullptr ? editorImpl->getDisplayTimerIntervalMs() : 0;
         check (editorImpl != nullptr
                    && editorImpl->getDisplayTickHz() == 60 && intervalMs >= 15 && intervalMs <= 17,
-               "task35: one editor display timer at 60 Hz (" + juce::String (intervalMs)
+               "one editor display timer at 60 Hz (" + juce::String (intervalMs)
                    + " ms, " + juce::String (editorImpl != nullptr ? editorImpl->getDisplayTickHz() : 0)
                    + " Hz)");
         check (dynamic_cast<juce::Timer*> (wave) == nullptr
                    && dynamic_cast<juce::Timer*> (spec) == nullptr,
-               "task35: the waveform and spectrograph have no per-component timers");
+               "the waveform and spectrograph have no per-component timers");
 
         // ---- envelope cache: unchanged snapshot => no recompute -------------
         proc.prepareToPlay (kTestSampleRate, kTestBlock);
@@ -7368,13 +7367,13 @@ int main (int argc, char* argv[])
         processTone (220.0, 0.10, 0.40);      // the audio/data revision changes
         paintToImage (*wave);
         const long long computes2 = wave->getEnvelopeComputeCount();
-        std::printf ("info : task35 envelope computes: after change %lld, unchanged repaints %lld, "
+        std::printf ("info : envelope computes: after change %lld, unchanged repaints %lld, "
                      "after new data %lld\n", computes0, computes1, computes2);
         check (computes1 == computes0,
-               "task35: paint() does NOT recompute the envelope on an unchanged snapshot ("
+               "paint() does NOT recompute the envelope on an unchanged snapshot ("
                    + juce::String (computes0) + " -> " + juce::String (computes1) + ")");
         check (computes2 > computes1,
-               "task35: a changed snapshot does rebuild the cached envelope ("
+               "a changed snapshot does rebuild the cached envelope ("
                    + juce::String (computes1) + " -> " + juce::String (computes2) + ")");
 
         // ---- paint budget: 60 fps is feasible --------------------------------
@@ -7385,7 +7384,7 @@ int main (int argc, char* argv[])
             paintToImage (*editor);
         const double avgPaintMs = (juce::Time::getMillisecondCounterHiRes() - budgetStart)
                                   / (double) kBudgetFrames;
-        std::printf ("info : task35 paint budget: %.2f ms/frame over %d editor frames\n",
+        std::printf ("info : paint budget: %.2f ms/frame over %d editor frames\n",
                      avgPaintMs, kBudgetFrames);
         // 60 fps = 16.67 ms/frame; the headless CI Windows VM paints ~11 ms
         // (still > 60 fps) while the local Linux box is ~3.7 ms. Gate on the
@@ -7394,13 +7393,13 @@ int main (int argc, char* argv[])
         if (! isCi)
         {
             check (avgPaintMs < 16.0,
-                   "task35: editor paint averages < 16 ms (60 fps budget) ("
+                   "editor paint averages < 16 ms (60 fps budget) ("
                        + juce::String (avgPaintMs, 2)
                        + " ms/frame over " + juce::String (kBudgetFrames) + " frames)");
         }
         else
         {
-            std::printf ("info : task35 paint budget advisory on CI (configured 60 Hz schedule is gated)\n");
+            std::printf ("info : paint budget advisory on CI (configured 60 Hz schedule is gated)\n");
         }
 
         // ---- spectrograph spans are columns/second, not columns/tick --------
@@ -7414,10 +7413,10 @@ int main (int argc, char* argv[])
         const bool spansOk = std::abs (secsQ - cols / (20.0 * 0.25)) < 1.0e-9
                           && std::abs (secs2 - cols / (20.0 * 2.0)) < 1.0e-9
                           && std::abs (secs10 - cols / (20.0 * 10.0)) < 1.0e-9;
-        std::printf ("info : task35 spans: 0.25x %.2f s / 2x %.2f s / 10x %.2f s for %d columns\n",
+        std::printf ("info : spans: 0.25x %.2f s / 2x %.2f s / 10x %.2f s for %d columns\n",
                      secsQ, secs2, secs10, spec->getTrailWidth());
         check (spansOk,
-               "task35: the spectrograph time spans stay trailW / (20 * speed) "
+               "the spectrograph time spans stay trailW / (20 * speed) "
                "(0.25x/2x/10x unchanged)");
         setSpeedTo (1);
 
@@ -7446,25 +7445,25 @@ int main (int argc, char* argv[])
         const double dataHz    = (double) (data1 - data0) / rateElapsed;
         const double sampleHz  = (double) (samples1 - samples0) / rateElapsed;
         const double columnsPerSec = (double) (pushed1 - pushed0) / rateElapsed;
-        std::printf ("info : task35 measured %.1f Hz display, %.1f Hz data, %.1f Hz waveform "
+        std::printf ("info : measured %.1f Hz display, %.1f Hz data, %.1f Hz waveform "
                      "copies, %.1f columns/s (default 2x -> 40 expected) over %.2f s\n",
                      displayHz, dataHz, sampleHz, columnsPerSec, rateElapsed);
         if (! isCi)
         {
             check (displayHz >= 55.0 && displayHz <= 65.0,
-                   "task35: the measured display tick is 55-65 Hz (" + juce::String (displayHz, 1)
+                   "the measured display tick is 55-65 Hz (" + juce::String (displayHz, 1)
                        + " Hz)");
             check (dataHz >= 18.0 && dataHz <= 22.0 && sampleHz >= 18.0 && sampleHz <= 22.0,
-                   "task35: engine data sampling stays at ~20 Hz (" + juce::String (dataHz, 1)
+                   "engine data sampling stays at ~20 Hz (" + juce::String (dataHz, 1)
                        + " Hz data ticks, " + juce::String (sampleHz, 1)
                        + " Hz waveform copies, not 60)");
             check (columnsPerSec >= 34.0 && columnsPerSec <= 46.0,
-                   "task35: the default 2x scroll pushes ~40 columns/s, not 120 ("
+                   "the default 2x scroll pushes ~40 columns/s, not 120 ("
                        + juce::String (columnsPerSec, 1) + ")");
         }
         else
         {
-            std::printf ("info : task35 wall-clock rates advisory on CI "
+            std::printf ("info : wall-clock rates advisory on CI "
                          "(configured 60 Hz/20 Hz schedule + deterministic spans are gated)\n");
         }
 
@@ -7473,7 +7472,7 @@ int main (int argc, char* argv[])
     }
 
     //======================================================================
-    // (task 44) FREE RUN waveform seek is instant and keeps the spectrograph trail.
+    // FREE RUN waveform seek is instant and keeps the spectrograph trail.
     // Reproduced through the real processor + editor at N = 8192 and 32768 with a
     // 1600x900 window (916 stored columns). The pre-seek position (31 s) is silent and
     // the seek target (5 s) sits inside the 110 Hz tone, so the newest data can be
@@ -7577,7 +7576,7 @@ int main (int argc, char* argv[])
             const double firstUiMs = seekMs + specTickMs + waveTickMs;
             const double worstUiMs = worstSpecMs + worstWaveMs;
 
-            std::printf ("info : task44 fft %s (trail %d): seek %.3f ms | next tick spec %.2f + wave %.2f"
+            std::printf ("info : fft %s (trail %d): seek %.3f ms | next tick spec %.2f + wave %.2f"
                          " = %.2f ms | paint %.2f ms | 2 s worst spec %.2f + wave %.2f = %.2f ms,"
                          " mean spec %.2f ms | history %d -> %d, probe %.3f -> %.3f s, newest"
                          " %.3f s / %d lines (before newest %d lines)\n",
@@ -7586,26 +7585,26 @@ int main (int argc, char* argv[])
                          lenBefore, lenAfter, probeTimeBefore, probeTimeAfter, newestTime, newestLines,
                          newestLinesBefore);
 
-            check (seekOk, juce::String ("task44: FREE RUN seek succeeds at N=") + fftNames[k]);
+            check (seekOk, juce::String ("FREE RUN seek succeeds at N=") + fftNames[k]);
             check (firstUiMs < 5.0,
-                   juce::String ("task44: seek + next display tick < 5 ms at N=") + fftNames[k]
+                   juce::String ("seek + next display tick < 5 ms at N=") + fftNames[k]
                        + " (" + juce::String (seekMs, 3) + " + "
                        + juce::String (specTickMs + waveTickMs, 2) + " = "
                        + juce::String (firstUiMs, 2) + " ms; 16 ms frame budget)");
             check (worstUiMs < 5.0,
-                   juce::String ("task44: no post-seek tick exceeds 5 ms at N=") + fftNames[k]
+                   juce::String ("no post-seek tick exceeds 5 ms at N=") + fftNames[k]
                        + " (worst " + juce::String (worstUiMs, 2) + " ms over 2 s)");
             check (lenAfter >= lenBefore,
-                   juce::String ("task44: the spectrograph history is not wiped at N=") + fftNames[k]
+                   juce::String ("the spectrograph history is not wiped at N=") + fftNames[k]
                        + " (" + juce::String (lenBefore) + " -> " + juce::String (lenAfter)
                        + " columns)");
             check (probeBackAfter < lenAfter
                        && std::abs (probeTimeAfter - probeTimeBefore) < 1.0e-9,
-                   juce::String ("task44: old stored columns survive the seek at N=") + fftNames[k]
+                   juce::String ("old stored columns survive the seek at N=") + fftNames[k]
                        + " (probe " + juce::String (probeTimeBefore, 3) + " -> "
                        + juce::String (probeTimeAfter, 3) + " s)");
             check (newestLines > 0 && newestTime > 6.0 && newestTime < 8.0,
-                   juce::String ("task44: the newest columns hold the new position's data at N=")
+                   juce::String ("the newest columns hold the new position's data at N=")
                        + fftNames[k] + " (newest " + juce::String (newestTime, 3) + " s, "
                        + juce::String (newestLines) + " lines; before seek "
                        + juce::String (newestLinesBefore) + " lines at the silent old position)");
@@ -7621,15 +7620,15 @@ int main (int argc, char* argv[])
             }
             const double silentNewest = spec->getHistoryTime (0);
             const int silentLines = spec->getHistoryLineCount (0);
-            std::printf ("info : task44 fft %s silent seek: history %d, newest %.3f s / %d lines\n",
+            std::printf ("info : fft %s silent seek: history %d, newest %.3f s / %d lines\n",
                          fftNames[k], spec->getHistorySize(), silentNewest, silentLines);
-            // (task 50) The empty post-seek tap frames now advance the column grid (the
+            // The empty post-seek tap frames now advance the column grid (the
             // time marker is real content time), so after the ~1 s of ticks the newest
             // column sits at ~21 s, not frozen at the seek point. The gate still proves
             // the re-anchor: it is the 20 s target, not the pre-seek ~7 s/31 s position.
             check (silentSeekOk && spec->getHistorySize() >= lenAfter
                        && silentLines == 0 && silentNewest > 20.0 && silentNewest < 21.6,
-                   juce::String ("task44: a seek into silence still re-anchors and keeps the history at N=")
+                   juce::String ("a seek into silence still re-anchors and keeps the history at N=")
                        + fftNames[k] + " (newest " + juce::String (silentNewest, 3) + " s, "
                        + juce::String (silentLines) + " lines, history "
                        + juce::String (spec->getHistorySize()) + " columns)");
@@ -7639,7 +7638,7 @@ int main (int argc, char* argv[])
     }
 
     //======================================================================
-    // 20. Task 48 — AXIS / TILT re-render without a freeze. The stored history is
+    // 20. — AXIS / TILT re-render without a freeze. The stored history is
     //     recoloured in colour-bucket batches (core 16 / glow 6 / connector 8
     //     levels), and on screen the pass is time-sliced over the 60 Hz ticks:
     //     the newest columns update first, the rest keep the old image, and a
@@ -7657,7 +7656,7 @@ int main (int argc, char* argv[])
         auto* speedDown = dynamic_cast<juce::Button*> (findControl ("displaySpeedDown"));
         check (axisUp != nullptr && axisDown != nullptr && dispTiltUp != nullptr
                    && dispTiltDown != nullptr && speedUp != nullptr && speedDown != nullptr,
-               "task48: the axis/tilt/speed display controls are available");
+               "the axis/tilt/speed display controls are available");
 
         auto setAxis = [&] (float v)
         {
@@ -7734,15 +7733,15 @@ int main (int argc, char* argv[])
             }
             const int cols = spec->getTrailWidth();
             const double perColumn = best / (double) juce::jmax (1, cols);
-            std::printf ("info : task48 %s rerender: %d columns x %d lines, %.2f ms total, "
+            std::printf ("info : %s rerender: %d columns x %d lines, %.2f ms total, "
                          "%.4f ms/column\n",
                          label.toRawUTF8(), cols, lineCount, best, perColumn);
             check (! spec->hasPendingRerender() && countLit() > 0,
-                   "task48 " + label + ": the headless synchronous re-render finishes ("
+                   label + ": the headless synchronous re-render finishes ("
                        + juce::String (cols) + " columns, " + juce::String (best, 2) + " ms)");
             if (! isCi)
                 check (perColumn < 0.5,
-                       "task48 " + label + ": the batched renderer is below 0.5 ms/column ("
+                       label + ": the batched renderer is below 0.5 ms/column ("
                            + juce::String (perColumn, 4) + " ms/column)");
         };
 
@@ -7793,7 +7792,7 @@ int main (int argc, char* argv[])
             }
             ++passCount;
             check (ticks < 500,
-                   "task48: the sliced re-render finishes (" + what + ", " + juce::String (ticks)
+                   "the sliced re-render finishes (" + what + ", " + juce::String (ticks)
                        + " display ticks)");
             return ticks;
         };
@@ -7805,14 +7804,14 @@ int main (int argc, char* argv[])
             nudge (axisUp);
         const int coalescedPending = spec->getPendingRerenderColumns();
         check (spec->hasPendingRerender() && coalescedPending == spec->getHistorySize(),
-               "task48: four AXIS changes coalesce into one full pending re-render ("
+               "four AXIS changes coalesce into one full pending re-render ("
                    + juce::String (coalescedPending) + "/" + juce::String (spec->getHistorySize())
                    + " columns)");
         paintToImage (*spec);   // the markers/label update now; the trail stays pending
         const int markerAfter = spec->getMarkerRow (1);
         check (axisLabel != nullptr && axisLabel->getText() == "LINEAR"
                    && markerAfter != markerBefore && spec->getPendingRerenderColumns() > 0,
-               "task48: the AXIS label/marker update on the event while the trail is pending ("
+               "the AXIS label/marker update on the event while the trail is pending ("
                    + (axisLabel != nullptr ? axisLabel->getText() : juce::String ("<none>"))
                    + ", marker row " + juce::String (markerBefore) + " -> "
                    + juce::String (markerAfter) + ", "
@@ -7820,11 +7819,11 @@ int main (int argc, char* argv[])
         const int axisTicks = drive ("AXIS 0 -> LINEAR");
 
         check (spec->getHistorySize() == historyBefore && historyBefore >= 900,
-               "task48: the re-render keeps the whole history ("
+               "the re-render keeps the whole history ("
                    + juce::String (historyBefore) + " -> " + juce::String (spec->getHistorySize())
                    + " columns)");
 
-        // (task 28 contract) The finished sliced image equals an exact synchronous
+        // The finished sliced image equals an exact synchronous
         // re-render of the same stored data.
         auto copyTrail = [&] ()
         {
@@ -7833,7 +7832,7 @@ int main (int argc, char* argv[])
             g.drawImageAt (spec->getTrailImage(), 0, 0);
             return img;
         };
-        // (task 48 CI) Whole-image pixel comparison. `fromX` lets the live-tail check skip the
+        // Whole-image pixel comparison. `fromX` lets the live-tail check skip the
         // image's OLDEST edge columns (see the live check below); it is a coverage rule for the
         // incremental rasteriser, not a pixel tolerance - everything from `fromX` on must be
         // exactly equal. minX/maxX identify where any remaining difference is (printed on fail).
@@ -7865,7 +7864,7 @@ int main (int argc, char* argv[])
         spec->repaintTrail();
         const auto slicedDiff = compareImages (sliced, spec->getTrailImage());
         check (slicedDiff.pixels == 0 && slicedDiff.worst == 0,
-               "task48: the final sliced history is pixel-identical to an exact re-render ("
+               "the final sliced history is pixel-identical to an exact re-render ("
                    + juce::String (slicedDiff.pixels) + " pixels differ, max delta "
                    + juce::String (slicedDiff.worst) + ")");
 
@@ -7882,30 +7881,30 @@ int main (int argc, char* argv[])
         for (int i = 0; i < 4; ++i) { nudge (dispTiltUp);   drive ("TILT step up"); }
 
         const double passWallMs = (double) axisTicks / 60.0 * 1000.0;
-        std::printf ("info : task48 on-screen path: %d passes, %d ticks, worst slice %.2f ms, "
+        std::printf ("info : on-screen path: %d passes, %d ticks, worst slice %.2f ms, "
                      "worst paint %.2f ms, worst nudge/call %.2f ms; AXIS pass %d ticks (~%.0f ms)\n",
                      passCount, totalTicks, worstSlice, worstPaint, worstNudge, axisTicks,
                      passWallMs);
         if (! isCi)
         {
             check (worstSlice <= 6.0,
-                   "task48: no sliced display tick exceeds 6 ms (worst "
+                   "no sliced display tick exceeds 6 ms (worst "
                        + juce::String (worstSlice, 2) + " ms, budget "
                        + juce::String (UiSpectrograph::kRerenderBudgetMs, 1) + " ms)");
             check (worstPaint < 8.0,
-                   "task48: the editor paint stays under 8 ms during AXIS/TILT changes (worst "
+                   "the editor paint stays under 8 ms during AXIS/TILT changes (worst "
                        + juce::String (worstPaint, 2) + " ms over " + juce::String (totalTicks)
                        + " frames)");
             check (worstNudge < 8.0,
-                   "task48: no AXIS/TILT control call blocks (worst "
+                   "no AXIS/TILT control call blocks (worst "
                        + juce::String (worstNudge, 3) + " ms)");
             check (axisTicks <= 45,
-                   "task48: a full AXIS pass finishes within ~0.75 s at 60 Hz ("
+                   "a full AXIS pass finishes within ~0.75 s at 60 Hz ("
                        + juce::String (axisTicks) + " ticks, ~"
                        + juce::String (passWallMs, 0) + " ms)");
         }
         else
-            std::printf ("info : task48 wall-clock frame budgets advisory on CI "
+            std::printf ("info : wall-clock frame budgets advisory on CI "
                          "(slice budget %g ms is hard by construction)\n",
                          UiSpectrograph::kRerenderBudgetMs);
 
@@ -7932,7 +7931,7 @@ int main (int argc, char* argv[])
         const int liveLength = spec->getHistorySize();
         const juce::Image live = copyTrail();
         spec->repaintTrail();
-        // (task 48 CI) The live tail is drawn incrementally: each push redraws only the newest
+        // The live tail is drawn incrementally: each push redraws only the newest
         // `steps + 3` columns, so a column keeps the pixels from the last time it was inside
         // that window, when it still had a visible left neighbour. When it reaches the image's
         // left edge, the exact re-render draws it with prev = null, which changes the left
@@ -7947,7 +7946,7 @@ int main (int argc, char* argv[])
         const auto liveDiff = compareImages (live, spec->getTrailImage(), kLiveEdgeColumns);
         check (liveDiff.pixels == 0 && liveDiff.worst == 0 && liveLit > 0
                    && spec->getHistorySize() == liveLength,
-               "task48: the full re-render matches the settled live tail pixel for pixel "
+               "the full re-render matches the settled live tail pixel for pixel "
                "(the " + juce::String (kLiveEdgeColumns) + " oldest live-edge columns excluded; "
                    + juce::String (liveDiff.pixels) + " pixels differ from x=2, max delta "
                    + juce::String (liveDiff.worst)
@@ -7957,7 +7956,7 @@ int main (int argc, char* argv[])
         spec->repaintTrail();
         const auto exactDiff = compareImages (exact, spec->getTrailImage());
         check (exactDiff.pixels == 0 && exactDiff.worst == 0,
-               "task48: two exact re-renders of the same history are pixel-identical ("
+               "two exact re-renders of the same history are pixel-identical ("
                    + juce::String (exactDiff.pixels) + " pixels differ, max delta "
                    + juce::String (exactDiff.worst) + ")");
 

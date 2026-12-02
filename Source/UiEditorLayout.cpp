@@ -16,20 +16,20 @@ namespace
     constexpr int kToggleHeight = 22;
     constexpr int kComboMax     = 24;
 
-    // (task 54) The dial zone is no longer a fixed pixel rectangle derived from
+    // The dial zone is no longer a fixed pixel rectangle derived from
     // the 800x450 baseline. It takes the space the window gives it: its width
     // follows the content (the four card columns) and the height fills the
     // region below the waveform. The waveform and spectrograph keep sensible
     // minima so both displays stay usable at the minimum window size.
     constexpr int kHeaderH      = 24;
-    constexpr int kSpecMinW     = 104;   // spectrograph minimum at 800x450 (13 %; task 59/R26)
+    constexpr int kSpecMinW     = 104;   // spectrograph minimum at 800x450 (13 %; /R26)
     constexpr int kWaveMinH     = 90;    // 20 % of 450
-    // (task 54, restored by task 59) The waveform keeps its 64 px absolute minimum at 800x450;
-    // the task-59 dial made the MOTION card wider instead, so the extra room comes from the
+    // (restored by) The waveform keeps its 64 px absolute minimum at 800x450;
+    // the dial made the MOTION card wider instead, so the extra room comes from the
     // spectrograph minimum (R26), not from the waveform.
     constexpr int kWaveAbsMinH  = 64;
 
-    // (task 21 refinement, task 31 three tiers, task 54) Standard tier
+    // Standard tier
     // diameters 96 / 62 / 48 (small = hero / 2 exactly). They are the minimum
     // visual size, not a fixed-zone constraint: all three are >= 48 px and the
     // dials never shrink below the small tier.
@@ -47,7 +47,7 @@ namespace
         // Font::getStringWidth is deprecated in JUCE 8 in favour of the text
         // layout classes. Replacing it with GlyphArrangement would change this
         // display-only fit metric (and therefore the compact card cells), and
-        // this cleanup task must not change the layout, so keep the simple
+        // this cleanup pass must not change the layout, so keep the simple
         // metric. The deprecation is scoped to this one call on every compiler
         // that warns about it (GCC/Clang -Wdeprecated-declarations, MSVC
         // C4996), like the -Wfloat-equal guards.
@@ -66,7 +66,7 @@ namespace
 #endif
     }
 
-    // (task 21) The nine visible functional groups, in column order:
+    // The nine visible functional groups, in column order:
     // columns 0..3 are packed left -> right. Each inner vector is one control
     // column inside the card; each cell in it is stacked vertically.
     struct GroupDef
@@ -76,18 +76,18 @@ namespace
         std::vector<std::vector<const char*>> columns;
     };
 
-    // (task 31, relaxed by task 54) The four logical card columns keep their
+    // The four logical card columns keep their
     // current grouping and relative order. Their physical width now follows the
     // available dial-zone width; the cards stay content-sized and are stacked
     // vertically inside each column.
     const std::array<GroupDef, 9> kGroupDefs {{
-        // (task 51, task 59) Speed and Pitch keep a column each; the Pitch Grid dial (task 59)
-        // and Hold share the third column. This keeps the card 142 px tall (the task-51 combo
+        // Speed and Pitch keep a column each; the Pitch Grid dial 
+        // and Hold share the third column. This keeps the card 142 px tall (the combo
         // layout was shorter, but the dial is a real 48 px knob): the card is wider, and R26
         // gives the spectrograph 104 px at the absolute 800x450 minimum instead of 120.
         { "group_motion", "MOTION",
           { { "speed" }, { "pitch" }, { "pitchQuant", "timeQuant" } } },
-        // (task 46) Hop joins the Bank/FFT combo column.
+        // Hop joins the Bank/FFT combo column.
         { "group_engine", "ENGINE",
           { { "bankSize", "fftSize", "hopSize" }, { "interpolationMode", "seed" } } },
         { "group_comb", "COMB",
@@ -122,7 +122,7 @@ namespace
 
 int SpectralStretchEditor::knobSizeFor (Tier tier) const
 {
-    // (task 54) Standard tier diameters, independent of the window size. They
+    // Standard tier diameters, independent of the window size. They
     // are the minimum sizes (small = 48 px, >= the hard 48 px floor).
     switch (tier)
     {
@@ -170,7 +170,7 @@ void SpectralStretchEditor::buildLayout()
                 cells.push_back (buildControl (id, *card));
             group.columns.push_back (std::move (cells));
         }
-        // (task 59) Keep the ordered cell list so resized() can reflow MOTION between its
+        // Keep the ordered cell list so resized can reflow MOTION between its
         // 2-column (normal) and 3-column (800x450 minimum) arrangements without rebuilding
         // any component or attachment.
         for (const auto& column : group.columns)
@@ -392,7 +392,7 @@ void SpectralStretchEditor::layoutGroup (Group& group, juce::Rectangle<int> card
 //==============================================================================
 void SpectralStretchEditor::prepareCellMetrics()
 {
-    // (task 54) Standard cell metrics at every window size: compact text and
+    // Standard cell metrics at every window size: compact text and
     // the three dial tiers. The zone may grow, but the cell text stays at the
     // same readable minimum (>= 9.5 px).
     knobScale = 0.0f;
@@ -405,7 +405,7 @@ void SpectralStretchEditor::prepareCellMetrics()
         }
 }
 
-// (task 59) MOTION carries four cells (Speed, Pitch, Grid, Hold). The normal 2-column
+// MOTION carries four cells (Speed, Pitch, Grid, Hold). The normal 2-column
 // packing (Speed/Grid | Pitch/Hold: 158 x 190 px) fits everywhere except the 800x450
 // minimum, where the tallest card column would exceed the zone by 27 px. There the same
 // cells reflow into 3 columns (Speed | Pitch | Grid+Hold: 206 x 142 px), trading 48 px of
@@ -451,7 +451,7 @@ void SpectralStretchEditor::reflowMotionColumns (int maxZoneH)
 
 void SpectralStretchEditor::resized()
 {
-    // (task 54) The dial zone takes the space the window gives it. Its width
+    // The dial zone takes the space the window gives it. Its width
     // follows the four card columns' natural content width (so adding controls
     // widens it instead of clipping); any remaining width goes to the
     // spectrograph. Its height fills the region left below the waveform; the
@@ -463,7 +463,7 @@ void SpectralStretchEditor::resized()
     const int H = getHeight();
     const int leftX = kPad;
 
-    // (task 59) Reflow MOTION before anything measures the cards: 2 columns normally,
+    // Reflow MOTION before anything measures the cards: 2 columns normally,
     // 3 only when the 2-column stack cannot fit the tallest zone the window allows.
     const int maxZoneH = H - 2 * kPad - kHeaderH - kGap - kWaveAbsMinH;
     reflowMotionColumns (maxZoneH);
@@ -501,16 +501,16 @@ void SpectralStretchEditor::resized()
     const int preferredWaveH = juce::jmax (kWaveMinH,
                                            juce::roundToInt (0.22f * (float) H));
     const int preferredZoneH = H - 2 * kPad - kHeaderH - kGap - preferredWaveH;
-    // (task 51) When the cards themselves set the zone height, leave one kGap for the
+    // When the cards themselves set the zone height, leave one kGap for the
     // inter-card spacing, otherwise the cards touch and the layout's ordering breaks. The
-    // waveform then shrinks towards kWaveAbsMinH (task 54 allows that: the cards need the
+    // waveform then shrinks towards kWaveAbsMinH (allows that: the cards need the
     // space), and only at the minimum window size.
     const int zoneH = juce::jlimit (1, juce::jmax (1, maxZoneH),
                                     juce::jmax (preferredZoneH, contentH + kGap));
     const int waveH = juce::jmax (1, H - 2 * kPad - kHeaderH - kGap - zoneH);
 
     // Header: product name + live engine status above the displays.
-    // (task 34) The compact HELP toggle sits at the right end of the header;
+    // The compact HELP toggle sits at the right end of the header;
     // the status readout keeps the remaining width and stays right-aligned.
     auto header = juce::Rectangle<int> (leftX, kPad, zoneW, kHeaderH);
     titleLabel.setBounds (header.removeFromLeft (juce::jmin (320, header.getWidth() / 2)));
@@ -530,7 +530,7 @@ void SpectralStretchEditor::resized()
     spectrograph.setBounds (specX, kPad, juce::jmax (1, W - kPad - specX),
                             juce::jmax (1, H - 2 * kPad));
 
-    // (task 34) The help overlay covers the editor (it paints in editor
+    // The help overlay covers the editor (it paints in editor
     // coordinates); a resize dismisses any open nearby dialog.
     helpOverlay.setBounds (getLocalBounds());
     if (helpMode)
@@ -539,7 +539,7 @@ void SpectralStretchEditor::resized()
     if (groups.empty())
         return;
 
-    // (task 54) The card packing is recomputed on every resize from the zone's
+    // The card packing is recomputed on every resize from the zone's
     // current bounds; it is a handful of rectangles per group (cheap, and the
     // paint path stays lock-free).
     layoutDialZone();
@@ -553,7 +553,7 @@ void SpectralStretchEditor::layoutDialZone()
         return;
 
     // Lay the cards out in dial-zone-local coordinates; the zone may be any
-    // size the window gives it (task 54).
+    // size the window gives it.
     const juce::Rectangle<int> area = dialZone.getLocalBounds();
 
     // Four grouped columns of cards. Natural widths come from the card
@@ -652,7 +652,7 @@ void SpectralStretchEditor::layoutDialZone()
         }
     }
 
-    // (task 34) The cell/control bounds moved: refresh the highlight rings.
+    // The cell/control bounds moved: refresh the highlight rings.
     if (helpMode)
         refreshHelpHighlights();
 }

@@ -7,8 +7,8 @@ tones.
 > layout may still change. The earlier `v7.0.0-prealpha` builds remain on the releases page;
 > treat every build from this tree as a preview, not a stable release.
 
-**[Releases page](https://github.com/kaiartikkas/SpectralStretch/releases)** - pre-alpha
-builds for Linux, Windows and macOS, when they have been tagged.
+**[Releases page](https://github.com/kaiartikkas/SpectralStretch/releases)** - beta and
+earlier pre-alpha builds for Linux, Windows and macOS, when they have been tagged.
 
 ![The SpectralStretch editor at its default 1120 x 640 size](docs/screenshot-1120x640.png)
 
@@ -38,8 +38,9 @@ It ships as a VST3 plugin and as a standalone application for Linux, Windows and
 
 ## Download and install
 
-**[Releases page](https://github.com/kaiartikkas/SpectralStretch/releases)** - pre-alpha
-builds, when tagged: the Linux tarball, the Windows zip/installer and the macOS package.
+**[Releases page](https://github.com/kaiartikkas/SpectralStretch/releases)** - beta and
+earlier pre-alpha builds, when tagged: the Linux tarball, the Windows zip/installer and the
+macOS package.
 
 > This fork is currently a **beta (v0.2)** for user testing, published on the releases page
 > as a **GitHub pre-release**, so it is a preview, not a stable release. To build the current tree yourself, use the
@@ -103,8 +104,8 @@ Three things worth knowing before you touch anything:
   are joined into **continuously connected traces** only for the **same partial**: a birth
   starts a new line and a death ends it, so a partial starting or stopping (an amen break at
   2 % speed) is an honest gap, never a vertical bar. The connection is always a smooth
-  Catmull-Rom curve (it no longer follows an audio setting; the old **Interp** control is now
-  the partial **Pitch Glide**). The frequency axis starts at
+  Catmull-Rom curve, independent of the audio **Pitch Glide** setting. The frequency axis
+  starts at
   **5 Hz** (was 20 Hz), so sub-20 Hz content is visible; a steady 10 Hz tone is a steady line
   just above the floor, not an intermittent block at the bottom edge. The engine tracks such
   a tone with a dedicated longer analysis window, so it is a real partial even at Auto.
@@ -159,9 +160,9 @@ The editor is laid out as nine cards, and the dials come in exactly three sizes:
 (96 px), **large** (62 px) and **small** (48 px). Four controls are deliberately large
 white discs - **Speed**, **Refractor**, **Cutoff** and **Blur Amount** - because they are
 the ones you reach for most; the main effect and mix controls are **large**; the niche
-controls are **small**. The size never changes: the dial zone keeps the same fixed pixel
-size at every window size, and the extra room goes to the waveform and the spectrograph.
-The ranges below are what the knobs show on screen.
+controls are **small**. The dial sizes never change: the cards reflow to use the space the
+window gives them, the extra room goes to the waveform and the spectrograph, and no knob
+shrinks below 48 px. The ranges below are what the knobs show on screen.
 
 ### MOTION
 
@@ -194,9 +195,8 @@ after loading an old preset.
 input. A short Release plus Pluck 60 % turns a held note into a plucked one. Long Release
 times (5-10 s) deliberately overlap new notes, so transients smear into a wash.
 
-> Release was extended in 0.3: the same knob now reaches 10 s and is skewed, so its seconds
-> read `release² × 10 s` (0.5 = 2.5 s). Presets saved before 0.3 that use Release will
-> therefore ring longer than they used to.
+> Release reaches 10 s and is skewed, so its seconds read `release² × 10 s` (0.5 = 2.5 s).
+> Presets saved with an older release mapping will therefore ring longer than they used to.
 
 ### TEXTURE
 
@@ -280,8 +280,8 @@ next to it, written for playing rather than for reading the manual (Speed explai
 it; the usual tooltips return when the mode is off.
 
 The editor resizes; at the minimum size (800 x 450) it keeps the same cards, dials and
-control order. At larger sizes the dial zone stays exactly the same size and the extra room
-goes to the displays:
+control order. At larger sizes the cards reflow to use the extra room while the dials keep
+their sizes, and the displays grow:
 
 ![The same editor at its minimum 800 x 450 size](docs/screenshot-800x450.png)
 
@@ -327,8 +327,7 @@ resynthesiser**:
   the committed golden floors in `tests/reconstruction-baseline.txt`; a change may raise a
   floor, never lower one. Structural invariants (channel swap, gain linearity, seed
   independence, true mono) and diagnostics (per-band SNR, AM envelope, gap/echo, IMD) run
-  alongside. The current suite is **220 PASS / 0 FAIL** in `engine_tests` plus
-  **709 `ok`** lines in `gui_tests` (3/3 `ctest`).
+  alongside. The engine battery and the GUI contract both pass (`ctest` 3/3).
 - **The fast path.** AVX2/FMA on x86-64, with a scalar fallback. It is built at `-O3` with
   `-ffp-contract=off` and **without** fast-math, so the optimised build reproduces the
   unoptimised one bit for bit and the golden floors stay meaningful.
@@ -340,8 +339,8 @@ are documented in [architecture.md](architecture.md).
 
 ## Links
 
-- [Releases page (pre-alpha builds)](https://github.com/kaiartikkas/SpectralStretch/releases)
-  - the public build is still v1; this v7 fork is an internal pre-alpha
+- [Releases page (beta and earlier pre-alpha builds)](https://github.com/kaiartikkas/SpectralStretch/releases)
+  - the public build is still v1; this tree is the v0.2 beta preview
 - [GitHub repository](https://github.com/kaiartikkas/SpectralStretch)
 - [DEVELOPING.md](DEVELOPING.md) - build, test and hack on the engine (Linux walkthrough,
   options, troubleshooting)

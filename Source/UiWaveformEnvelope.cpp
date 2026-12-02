@@ -5,7 +5,7 @@
 #include <algorithm>
 #include <cmath>
 
-// UiWaveformEnvelope — the data half of UiWaveform (task 24): sub-column
+// UiWaveformEnvelope — the data half of UiWaveform: sub-column
 // envelope sampling (decimated buckets for the whole buffer, the live
 // 60 Hz history copy for the adaptive Follow window), the per-column
 // dry/wet/overlap split, and the antialiased envelope Paths. Kept in its own
@@ -13,8 +13,8 @@
 
 namespace
 {
-    // (task 27/40) Legibility: the body is filled solid and every band is at
-    // least kMinBandPixels tall. Task 40 removed the 2-px outline: it doubled a
+    // Legibility: the body is filled solid and every band is at
+    // least kMinBandPixels tall. The old 2-px outline is gone: it doubled a
     // dense trace to 4+ px and made the full-buffer waveform unreadable. The
     // A / B / Difference overlap regions keep their defined colours.
     constexpr float kMinBandPixels = 2.0f;
@@ -119,12 +119,12 @@ UiWaveform::Envelope UiWaveform::envelopeAt (double pos, bool wet) const
     // Follow uses the high-resolution ring: interpolate between samples.
     if (followPlayhead)
     {
-        // (task 27, bug 1) A comes from the engine's REAL 30 s history around
-        // the playhead. (task 43) That copy is now refreshed at 60 Hz in the
+        // A comes from the engine's REAL 30 s history around
+        // the playhead. That copy is now refreshed at 60 Hz in the
         // SAME lock as readPos (liveFollowMono), so it always covers the live
         // window and is aligned with the drawn playhead. The 20 Hz snapshot copy
         // remains a fallback for a headless paint before any tick.
-        // (task 50) The wet (B) gets the same live treatment from the lock-free
+        // The wet (B) gets the same live treatment from the lock-free
         // wet ring (liveFollowWet). B is only generated up to the playhead, so
         // the ring copy marks not-yet-rendered positions as NaN and they read
         // as absent, never as silence.
@@ -246,7 +246,7 @@ void UiWaveform::bandToPixels (const Envelope& env, float& top, float& bottom) c
     const float midY = (float) plotBounds.getCentreY();
     top = midY - clampSample (env.hi) * halfH;
     bottom = midY - clampSample (env.lo) * halfH;
-    // (task 27/40) Minimum band height: a flat/quiet band used to be a 1-px
+    // Minimum band height: a flat/quiet band used to be a 1-px
     // hairline; give every band at least 2 px so the filled trace is always at
     // least two rows thick.
     if (bottom - top < kMinBandPixels)
@@ -299,7 +299,7 @@ void UiWaveform::computeColumns()
     }
     else if (usedSamples > 0)
     {
-        // (task 27, bug 3) Full-buffer scrolling used to map [written - used,
+        // Full-buffer scrolling used to map [written - used,
         // written) continuously, so every 20 Hz frame moved the whole trace by
         // a fraction of a pixel and the bucket-interpolation weights flipped —
         // the visible "spasm". Quantise the window to a whole-column grid
@@ -307,7 +307,7 @@ void UiWaveform::computeColumns()
         // samples, the head advances in steps of one column, so consecutive
         // frames are the SAME picture until a column boundary is crossed and
         // then translate by exactly one column. Monotone, no sub-pixel wobble.
-        // The span is kept a few buckets short of the decimated ring (task 22's
+        // The span is kept a few buckets short of the decimated ring (the
         // 4096 buckets): the head may sit up to one column behind `written`, and
         // without the margin the oldest columns would fall out of the ring
         // between moves (a tiny, but measurable, left-edge flicker).
@@ -393,12 +393,12 @@ void UiWaveform::computeColumns()
         botY[(size_t) px] = bot;
     }
 
-    // ---- playhead x (same fraction as the readout). (task 35) The cursor is
+    // ---- playhead x (same fraction as the readout). The cursor is
     // always white, so there is no contrast decision here any more.
     const double f = span > 0.0 ? juce::jlimit (0.0, 1.0, (playReadPos - start) / span) : 0.0;
     playheadX = plotBounds.getX() + juce::roundToInt (f * (double) juce::jmax (1, w - 1));
 
-    // (task 40) Keep the readout on the 60 Hz playhead too (the buffer-relative clamp
+    // Keep the readout on the 60 Hz playhead too (the buffer-relative clamp
     // is the same one refresh() uses at 20 Hz).
     const double fs = snap.sampleRate > 0.0 ? snap.sampleRate : 48000.0;
     if (capacitySamples > 0)
@@ -418,7 +418,7 @@ void UiWaveform::drawEnvelopes (juce::Graphics& g) const
     if (w <= 0)
         return;
 
-    // (task 27/40) Filled solid body only. Every band is at least 2 px tall, so
+    // Filled solid body only. Every band is at least 2 px tall, so
     // the old 2-px outline is gone (it doubled the trace to 4+ px and made the
     // full-buffer waveform unreadable). Dry-only / wet-only / Difference overlap
     // keep their defined colours.
@@ -460,7 +460,7 @@ void UiWaveform::drawEnvelopes (juce::Graphics& g) const
         addRegion (pathMix, r0.mix, r1.mix, x0, x1);
     }
 
-    // (task 27/40; task 43 adaptive span) Fill only in the full-buffer view: the
+    // (40; adaptive span) Fill only in the full-buffer view: the
     // 2-px minimum band is already legible, and the old 2-px outline doubled every
     // trace to 4+ px. In Follow the window can make a sub-pixel diagonal ribbon,
     // so a THIN 1-px core keeps it visible without the old 4-px block.

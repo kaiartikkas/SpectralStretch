@@ -3,7 +3,7 @@
 #include <juce_gui_basics/juce_gui_basics.h>
 #include "UiLookAndFeel.h"
 
-// UiGroupCard — the visible container of one functional group (task 21).
+// UiGroupCard — the visible container of one functional group.
 //
 // A dark panel with a 1 px border, a header strip carrying the group name and
 // the group's controls as direct children. The component ID is the group ID

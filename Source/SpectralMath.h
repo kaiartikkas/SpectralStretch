@@ -22,7 +22,7 @@ namespace ss
 constexpr float kPi    = 3.14159265358979323846f;
 constexpr float kTwoPi = 6.28318530717958647692f;
 
-// (task 25) Double-precision pi for the exact Hann/leakage kernels. M_PI is not part of
+// Double-precision pi for the exact Hann/leakage kernels. M_PI is not part of
 // standard C++ and MSVC only exposes it with _USE_MATH_DEFINES; this constant has the
 // identical value (0x400921FB54442D18) so the kernels and every render are unchanged.
 // The engine and the test tool use it instead of M_PI.
@@ -79,7 +79,7 @@ inline float fastAtan2 (float y, float x) noexcept
 }
 
 #if defined(__AVX2__)
-// (task 14 run 2) 8-wide fastSinCos / fastAtan2. Each lane executes EXACTLY the scalar
+// 8-wide fastSinCos / fastAtan2. Each lane executes EXACTLY the scalar
 // operation sequence (same IEEE mul/add/div rounding, no FMA, the branch signs become
 // lane masks), so the output is bit-identical to the scalar helpers. Used by updateRotors,
 // which calls them once per peak per hop.
@@ -194,13 +194,13 @@ inline float fastLog (float x) noexcept
     return ln + static_cast<float> (e) * 0.69314718f;
 }
 
-// Sine Limiter knee (task 01; the range is capped at -96 dB in task 01b). Linear up to
+// Sine Limiter knee (the range is capped at -96 dB in). Linear up to
 // `threshold`, then a hard-knee roll-off that is bounded by a FLOOR at 0.1 * threshold
 // (20 dB below the knee). The value is continuous at the knee (out = threshold there) and
 // strictly monotone down to the floor as x -> inf. Bounding the output by the floor is what
 // makes the deepest setting able to drive a full-scale partial to <= 10^(threshold_dB - 20 dB):
 // at the deepest setting (threshold = 10^(-96/20), i.e. -96 dBFS) that is
-// <= 10^(-116/20) = -116 dBFS. The makeup gain in refinePeaks (task 01b) then restores the
+// <= 10^(-116/20) = -116 dBFS. The makeup gain in refinePeaks then restores the
 // overall level, so the limiter is heard as a spectral distortion, not a volume drop.
 // (The old soft knee asymptoted at 2*threshold and never reached it, capping the reduction
 // short of any deep target.)
@@ -249,7 +249,7 @@ public:
             for (int b = 0; b < bits; ++b)
                 if (i & (1 << b)) r |= 1 << (bits - 1 - b);
             rev[static_cast<size_t> (i)] = r;
-            // (task 14 run 3) destination-major bit reversal: zr[n] = in[2*rev[n]], so the
+            // destination-major bit reversal: zr[n] = in[2*rev[n]], so the
             // contiguous destination can be written by an 8-wide gather from `in`. rev is an
             // involution (rev[rev[n]] == n), hence this is exactly the old scatter loop.
             revIn2[static_cast<size_t> (i)] = 2 * r;
@@ -457,7 +457,7 @@ private:
             }
             else if (size == 2)
             {
-                // (task 14 run 3) Last three stages: the scalar tail used to be the hot spot.
+                // Last three stages: the scalar tail used to be the hot spot.
                 // Eight butterflies at a time across the independent i index. The loads/shuffles
                 // only move data; per lane the arithmetic is the exact scalar sequence (same
                 // operands, no FMA), so the transform stays bit-identical.

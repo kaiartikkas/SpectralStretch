@@ -4,7 +4,7 @@
 // (Split out of the former single-header engine; behaviour unchanged.)
 //
 //   refinePeaks()         step 4: refine freq/amp/phase, sine limiter, spectral tilt
-//                          (pass 1b: calls Leakage.cpp's leakageCorrect, task 13)
+// (pass 1b: calls Leakage.cpp's leakageCorrect)
 //   applySpectralGate()   step 5: spectral gate target (SpectralSuite law) + energy comp
 //   envelopeLock()        step 6: short-window band-energy lock (attack boost / echo cut)
 //
@@ -19,7 +19,7 @@
 namespace ss
 {
 
-// ---- step 4: sub-bin calibration (task 07) ---------------------------------
+// ---- step 4: sub-bin calibration ---------------------------------
 // A pure tone at sub-bin offset delta (relative to its peak bin k) of the engine's
 // periodic Hann window (w[i] = 0.5(1 - cos(2 pi i / N))) reads |W(delta+1)|, |W(delta)|,
 // |W(delta-1)| in bins k-1, k, k+1, where
@@ -36,7 +36,7 @@ namespace ss
 // so the map is identical in the power and amplitude domains; the engine's fastLog and
 // fastSinCos differ from std::log/std::sin by < 1e-7, far below the table's resolution.)
 //
-// (task 10, P1-3a) Cost. This one-shot table is the only millisecond-scale event in the
+// Cost. This one-shot table is the only millisecond-scale event in the
 // plugin (prepare()/reprepare()) and it is why a mid-playback FFT-size change used to stall
 // the audio thread for 67-69 ms. It used to be 50 bisection steps/point over the full
 // [-0.5, 0.5] bracket with libm trig: measured 32 ms at N = 32768, -O3, 4096 points, i.e.
@@ -93,7 +93,7 @@ void SpectralEngine::buildCalibration()
     // pb(delta): the exact refinePeaks() formula applied to an isolated tone
     auto pbOf = [nD] (double delta) -> double
     {
-        // (task 14 run 3) The three hannWinMag() calls used S at delta-2..delta+2 nine
+        // The three hannWinMag calls used S at delta-2..delta+2 nine
         // times; evaluate each S once and share it. hannS is pure, so the values (and the
         // re/im operand order below) are unchanged - the table stays bit-identical.
         const HannS sm2 = hannS (delta - 2.0, nD);
@@ -137,7 +137,7 @@ void SpectralEngine::buildCalibration()
 
 // Step 4, pass 1 for ONE measured peak: sub-bin frequency, calibration-corrected amplitude and
 // the phase at the centre of the (symmetric) window. Shared by refinePeaks (kept peaks) and by
-// step 3's per-octave selection (the dropped peaks' power is measured with it, task 57).
+// step 3's per-octave selection (the dropped peaks' power is measured with it).
 void SpectralEngine::refineMeasuredPeak (const float* P, const float* R, const float* I, int k, float mag,
                                          float& freq, float& ampRaw, float& cr, float& ci) const noexcept
 {
@@ -147,7 +147,7 @@ void SpectralEngine::refineMeasuredPeak (const float* P, const float* R, const f
     const float den = l0 - 2.0f * l1 + l2;
 
     // Sub-bin position and peak-amplitude correction via the calibration table
-    // (buildCalibration, task 07): the 3-bin log-parabolic fit below is a monotone
+    // buildCalibration: the 3-bin log-parabolic fit below is a monotone
     // but biased function of the true offset delta; the table inverts it exactly.
     // Flat profiles (den >= -1e-6, e.g. a noise floor) fall back to the bin centre
     // with no correction, as before.
@@ -176,26 +176,23 @@ void SpectralEngine::refineMeasuredPeak (const float* P, const float* R, const f
 // amplitude envelope (formant), then apply the Sine Limiter and Spectral Tilt (v5 shaping).
 // The unshaped, UNWARPED measured amplitude is stored as pkAmpRaw for the envelope lock's
 // energy error, so the lock (like tilt/limiter) does not fight the formant.
-// (task 52) Blur is no longer a pass here: it is the ghost-diffusion spawner in Partials.cpp.
+// Blur is no longer a pass here: it is the ghost-diffusion spawner in Partials.cpp.
 void SpectralEngine::refinePeaks (const float* P, const float* R, const float* I, int np, const Params& p, float& ePart)
 {
     ePart = 0.0f;
-    // (task 37) A TRUE PER-PARTIAL CEILING with ONE GLOBAL makeup (the task-01b form, but on
-    // top of the task-29 depth blend). Task 15's per-third-octave makeup restored each band's
-    // shape energy, which made a band holding a single partial an exact identity (the partial
-    // was barely limited) and printed third-octave steps into the spectrograph. Task 37 removes
-    // the partition: the limiter now caps EVERY partial to the same ceiling, so at a deep
-    // setting all partials converge to one amplitude (a flat spectrum, no band structure), and
-    // one global gain `clamp(sqrt(ePre/ePost), 1, kMakeupMax)` restores the TOTAL partial
-    // energy ("compress + makeup", the task-01b contract). A signal with a single partial is
-    // the identity of any energy-preserving global makeup: the stage still caps it, the makeup
-    // then restores that one partial's energy. That is the documented task-01b behaviour (a
-    // loudness/spectral-distortion tool, not a per-partial loudness reducer).
+    // A TRUE PER-PARTIAL CEILING with ONE GLOBAL makeup: the limiter caps every partial
+    // to the same ceiling, so at a deep setting all partials converge to one amplitude (a
+    // flat spectrum, no band structure), and one global gain
+    // `clamp(sqrt(ePre/ePost), 1, kMakeupMax)` restores the TOTAL partial energy
+    // ("compress + makeup"). A signal with a single partial is the identity of any
+    // energy-preserving global makeup: the stage still caps it, the makeup then restores
+    // that one partial's energy. This is a loudness/spectral-distortion tool, not a
+    // per-partial loudness reducer.
     // The limiter is off (threshold >= 1 or <= 0) in every default render: the pass and the
     // makeup are then skipped entirely, which keeps limiter-off bit-identical and free.
     const float limT = p.sineLimiterThreshold;
     const bool limiterOn = (limT > 0.0f && limT < 1.0f);
-    // (task 29) The fixed knee saturates once the content is far above it: every limited
+    // The fixed knee saturates once the content is far above it: every limited
     // partial lands in [0.1*t, t] and -24/-46/-96 dB would give almost the same result. The dB
     // setting therefore also sets a depth d in [0,1] (0 at 0 dB, 1 at -96 dB) and blends the
     // limited amplitude geometrically toward the measured one,
@@ -219,11 +216,11 @@ void SpectralEngine::refinePeaks (const float* P, const float* R, const float* I
                             pkFreq[sj], pkAmpRaw[sj], pkCr[sj], pkCi[sj]);
     }
 
-    // ---- pass 1b: joint (leakage-corrected) re-estimation (task 13) ------------------------
+    // ---- pass 1b: joint (leakage-corrected) re-estimation ------------------------
     // A neighbour's Hann lobe biases the isolated-peak estimate (see leakageCorrect).
     leakageCorrect (np);
 
-    // ---- (task 57) fold the bank cap's dropped power into the kept peaks -------------------
+    // ---- fold the bank cap's dropped power into the kept peaks -------------------
     // The step-3 per-octave selection dropped some peaks; their measured power is summed per
     // band (foldDrop) and is now spread uniformly over the kept peaks of the same band. Runs
     // AFTER the measurement (pass 1/1b) so the folded value is an ordinary measured amplitude,
@@ -232,7 +229,7 @@ void SpectralEngine::refinePeaks (const float* P, const float* R, const float* I
     applyBankFold (np);
 
     // ---- pass 2: formant envelope warp, tilt, limiter, energy -----------------------------
-    // (task 02b) Formant = AMPLITUDE-envelope warp, never a frequency shift: each partial
+    // Formant = AMPLITUDE-envelope warp, never a frequency shift: each partial
     // keeps its measured frequency (the note/pitch is unchanged) but takes its amplitude
     // from the envelope sampled at f_j / r, r = 2^(formantSemis/12). The envelope is the
     // piecewise-linear interpolation of the ascending (pkFreq, pkAmpRaw) measured peak list
@@ -252,7 +249,7 @@ void SpectralEngine::refinePeaks (const float* P, const float* R, const float* I
 #endif
     const float r = warp ? std::exp2 (p.formantSemis * (1.0f / 12.0f)) : 1.0f;
 
-    // (task 12) The formant warp must be ENERGY-NEUTRAL (change the balance, not the
+    // The formant warp must be ENERGY-NEUTRAL (change the balance, not the
     // loudness): normalize the warped partial amplitudes to the unwarped total energy.
     // At residual 0 the step-5 comp normalizes the sines to the source frame anyway, but at
     // residual 1 the comp is a no-op by design (the layer supplies the gap) - without this
@@ -291,7 +288,7 @@ void SpectralEngine::refinePeaks (const float* P, const float* R, const float* I
         for (int j = 0; j < np; ++j) pkAmp[static_cast<size_t> (j)] *= warpGain;
     }
 
-    // (task 52) Pass 2a (the old amplitude cross-blur) is gone: Blur is now a ghost-diffusion
+    // Pass 2a (the old amplitude cross-blur) is gone: Blur is now a ghost-diffusion
     // spawner after the envelope lock (Partials.cpp appendBlurGhosts, step 6a), so that the
     // spectrograph shows the cloud as real partials. Everything below is the unchanged
     // formant -> tilt -> limiter path; blurAmount no longer touches refinePeaks.
@@ -303,17 +300,17 @@ void SpectralEngine::refinePeaks (const float* P, const float* R, const float* I
         float A = baseAmp[static_cast<size_t> (j)];
 
         // Spectral tilt (artistic balance shift) is applied first, then the Sine Limiter
-        // caps the resulting (post-tilt) level. (task 01 reorder: the limiter now limits
-        // the final level, and the step-5 compensation references the post-tilt, pre-limiter
-        // energy below - so it exempts the limiter's reduction WITHOUT changing how the
-        // tilt normalises, which stays bit-identical to the old limiter-then-tilt order
-        // whenever the limiter is off, as in every default and tilt render.)
+        // caps the resulting (post-tilt) level. The limiter therefore limits the final
+        // level, and the step-5 compensation references the post-tilt, pre-limiter energy
+        // below, so it exempts the limiter's reduction without changing how the tilt
+        // normalises. The limiter is off in every default and tilt render, so that path is
+        // bit-identical to tilt alone.
         // The == 0.0f test is intentional: spectralTilt is a host-supplied APVTS value
         // where exactly 0.0 means "tilt off / no-op" - not a float-math result.
-        // (task 10) This stays std::pow on purpose: the tilt path is never evaluated at the
+        // This stays std::pow on purpose: the tilt path is never evaluated at the
         // default, and |tilt·log2(f/1 kHz)| spans up to ~29, i.e. far outside
         // fastExpSmall's |arg| <= 0.7 domain (it would need a range reduction for an
-        // unmotivated audio change in a non-default path). See architecture.md §9.
+        // unmotivated audio change in a non-default path).
 #if defined(__GNUC__)
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wfloat-equal"
@@ -328,7 +325,7 @@ void SpectralEngine::refinePeaks (const float* P, const float* R, const float* I
         // the ePart accumulation below).
         const float A_preLimit = A;
 
-        // Sine Limiter (level cap, after the tilt, before the step-5 compensation). (task 37)
+        // Sine Limiter (level cap, after the tilt, before the step-5 compensation).
         // The depth blend `A_pre * (A_lim/A_pre)^d` interpolates between the measured amplitude
         // (d = 0) and the raw knee output (d = 1); the single global makeup below then restores
         // the total partial energy without re-tilting any band. limiter off -> A_lim ==
@@ -342,20 +339,20 @@ void SpectralEngine::refinePeaks (const float* P, const float* R, const float* I
 
         // The compensation reference energy is the POST-TILT, PRE-LIMITER partial energy
         // (A_preLimit), not the shaped A above. This keeps the step-5 compensation
-        // from re-boosting the limiter's intentional reduction (task 01) while
+        // from re-boosting the limiter's intentional reduction while
         // leaving the tilt's normalisation exactly as before: with the limiter off,
         // A_preLimit == the old shaped A, so every default and tilt render is bit-identical
         // to before, and only the limiter's own reduction is now exempt from the re-boost.
-        // (task 05b) The spectral gate is also exempt: it multiplies the amplitude target in
+        // The spectral gate is also exempt: it multiplies the amplitude target in
         // step 8 and never touches ePart, so the compensation cannot undo the gated reduction.
         ePart += 0.5f * A_preLimit * A_preLimit;
 
-        // (task 37) total post-limiter energy for the single global makeup
+        // total post-limiter energy for the single global makeup
         if (limiterOn)
             limPost += 0.5f * A * A;
     }
 
-    // (task 37 / 01b) ONE global makeup: the limiter caps every partial to the same ceiling,
+    // ONE global makeup: the limiter caps every partial to the same ceiling,
     // and this single scalar restores the TOTAL pre-limiter partial energy
     // (`clamp(sqrt(ePre/ePost), 1, kMakeupMax)`). It cannot reintroduce band structure, because
     // every partial gets the same factor. A single partial is the identity (its own energy is
@@ -419,7 +416,7 @@ void SpectralEngine::applySpectralGate (Channel& ch, const float* P, int np, flo
     }
 
     float eFrame = 0.0f;
-    // (task 33) The frame-energy reference keeps the legacy 20 Hz lower bound, so lowering
+    // The frame-energy reference keeps the legacy 20 Hz lower bound, so lowering
     // the peak scan's low cut does not change the compensation of a signal without sub-cut
     // content (the golden rows stay bit-identical). Only when a genuinely sub-cut partial was
     // tracked (the lowered scan or the dedicated low path) does the reference widen down to
@@ -465,7 +462,7 @@ void SpectralEngine::envelopeLock (Channel& ch, double center, int np, const Par
     std::fill (swi.begin(), swi.end(), 0.0f);
     for (int j = 0; j < np; ++j)
     {
-        // (task 33) A sub-cut low-band line has no coarse envelope band (the lock's bands
+        // A sub-cut low-band line has no coarse envelope band (the lock's bands
         // start at 250 Hz), and its short-window image is not a usable band measurement:
         // skip its swr stamp so it cannot perturb a real band's gain. The rotor renders it at
         // its measured amplitude with the envelope gain 1 (pkBand == -1).
@@ -481,7 +478,7 @@ void SpectralEngine::envelopeLock (Channel& ch, double center, int np, const Par
         const float a = 0.25f * static_cast<float> (sN) * pkAmpRaw[static_cast<size_t> (j)] * ch.comp;   // (A/2) * sum(w), unshaped amps + output comp
         const float cr = pkCr[static_cast<size_t> (j)], ci = pkCi[static_cast<size_t> (j)];
 #if defined(__AVX2__)
-        // (task 14 run 3) The 8-bin Hann-kernel stamp runs 8-wide for interior partials.
+        // The 8-bin Hann-kernel stamp runs 8-wide for interior partials.
         // Each lane repeats hannKernelLut's exact float sequence (fabs, *32, truncate,
         // table lerp, the |d| >= 3.99 zero, the odd-bin sign flip via the sign bit) and the
         // same a*val, w*cr accumulation; the 8 destinations are distinct and partials still
@@ -534,7 +531,7 @@ void SpectralEngine::envelopeLock (Channel& ch, double center, int np, const Par
         }
     }
 
-    // (task 13) dB of a power ratio with the lock's dead band applied (0 inside the band).
+    // dB of a power ratio with the lock's dead band applied (0 inside the band).
     auto dead = [] (float v) { const float e = std::fabs (v) - kEnvDeadDb;
                                return (e <= 0.0f) ? 0.0f : std::copysign (e, v); };
 
@@ -550,7 +547,7 @@ void SpectralEngine::envelopeLock (Channel& ch, double center, int np, const Par
         const float pw = envPwet[static_cast<size_t> (b)];
         if (! (pw > 1.0e-14f)) continue;
 
-        // (task 13) Two independent tests before the model's band is attenuated.
+        // Two independent tests before the model's band is attenuated.
         // A per-hop NULL in one band of the source (two near harmonics cancelling inside the
         // 5.3 ms window) makes the source/model power ratio swing by ~10 dB, and the
         // asymmetric law (only overshoot is attenuated; an undershoot needs a detected attack)

@@ -1,11 +1,11 @@
 // ClosePair.cpp
 // ----------------------------------------------------------------------------
-// SpectralStretch engine: (task 55) long-window close-pair resolver.
+// SpectralStretch engine: long-window close-pair resolver.
 //
 // The default Auto analysis frame (2048 @ 48 kHz, 23.4 Hz/bin, Hann main lobe ~94 Hz wide)
 // cannot resolve two steady sines less than ~half a bin apart: 120 + 140 Hz becomes ONE
 // local maximum whose measured amplitude and frequency beat at the 20 Hz difference, and
-// 120 + 130 Hz a slower beat. The dedicated task-33 long window (0.17 s -> 5.86 Hz bins,
+// 120 + 130 Hz a slower beat. The dedicated long window (0.17 s -> 5.86 Hz bins,
 // shared FFT, once per kLowBandUpdateHops hops) DOES contain both lines. This module scans
 // that long spectrum around every main-frame peak and, when it finds exactly two real
 // lines where the main frame has exactly one local maximum, replaces the merged peak with

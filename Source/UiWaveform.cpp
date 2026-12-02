@@ -12,7 +12,7 @@ juce::Colour UiWaveform::wetColour()   { return juce::Colour (0xff38b8ff); }
 
 juce::Colour UiWaveform::overlapColour()
 {
-    // (task 40) The user-chosen single blend mode: Difference. The overlap is the
+    // The user-chosen single blend mode: Difference. The overlap is the
     // per-channel absolute difference of the two source colours (a derived colour,
     // not an arbitrary 50/50 mix), so the A and B layers genuinely blend.
     const auto a = inputColour();
@@ -28,7 +28,7 @@ juce::Colour UiWaveform::overlapColour()
 
 juce::Colour UiWaveform::getPlayheadColour() const noexcept
 {
-    // (task 35) Always white: the old coverage-weighted black-on-bright
+    // Always white: the old coverage-weighted black-on-bright
     // contrast decision was removed (the trace has no white fill).
     return juce::Colours::white;
 }
@@ -45,7 +45,7 @@ UiWaveform::UiWaveform (SpectralStretchAudioProcessor& p)
     followButton.onClick = [this]
     {
         followPlayhead = ! followPlayhead;
-        refresh();          // (task 35) immediate re-map; no wait for the data tick
+        refresh();          // immediate re-map; no wait for the data tick
         repaint();
     };
     addAndMakeVisible (followButton);
@@ -61,7 +61,7 @@ UiWaveform::UiWaveform (SpectralStretchAudioProcessor& p)
     };
     addAndMakeVisible (wetButton);
 
-    // (task 24) The legend is real components so the contract can read the
+    // The legend is real components so the contract can read the
     // A / B / overlap entries and their colours (the drawn overlap swatch is
     // the Difference blend, not either pure colour).
     const juce::String ids[] = { "legendA", "legendB", "legendAB" };
@@ -81,7 +81,7 @@ UiWaveform::UiWaveform (SpectralStretchAudioProcessor& p)
     legendMix.setColour (juce::Label::textColourId, overlapColour());
     updateLegend();
 
-    // (task 35) No per-component timer: the editor's 60 Hz display tick calls
+    // No per-component timer: the editor's 60 Hz display tick calls
     // sampleData() at 20 Hz and repaints this view at 60 Hz.
 }
 
@@ -117,14 +117,14 @@ void UiWaveform::resized()
 
 void UiWaveform::sampleData()
 {
-    // (task 35) The 20 Hz DATA tick (called by the editor's 60 Hz timer): one
+    // The 20 Hz DATA tick (called by the editor's 60 Hz timer): one
     // snapshot copy + envelope rebuild.
     refresh();
 }
 
 void UiWaveform::onDisplayTick()
 {
-    // (task 43) 60 Hz live Follow window: one processor lock reads readPos AND copies
+    // 60 Hz live Follow window: one processor lock reads readPos AND copies
     // the mono history centred on that same readPos, so A is present every frame and
     // the trace matches the playhead. The span follows the live playhead motion.
     if (snap.sampleRate <= 0.0 || plotBounds.getWidth() <= 0)
@@ -139,7 +139,7 @@ void UiWaveform::onDisplayTick()
     computeColumns();
 }
 
-// (task 40) Non-follow cursor / audible locate. `hoverAt` is display only; `clickAt`
+// Non-follow cursor / audible locate. `hoverAt` is display only; `clickAt`
 // seeks only in FREE RUN and otherwise shows a transient footer warning.
 void UiWaveform::mouseMove (const juce::MouseEvent& e)
 {
@@ -222,9 +222,9 @@ void UiWaveform::refresh()
 {
     snap = proc.getWaveformSnapshot();
     ++dataSamples;
-    ++envelopeComputes;   // (task 35/40) one rebuild per 20 Hz data change
+    ++envelopeComputes;   // one rebuild per 20 Hz data change
 
-    // (task 43) The live copy is refreshed here too so a headless paint (no 60 Hz
+    // The live copy is refreshed here too so a headless paint (no 60 Hz
     // tick) still renders a current frame centred on the playhead it draws.
     const ss::FollowWindowInfo fw = proc.getFollowWindow (liveFollowMono, &liveFollowWet);
     playReadPos = fw.readPos;
@@ -242,7 +242,7 @@ void UiWaveform::refresh()
     // The engine horizon is the 30 s capacity: short history => warming.
     warming = capacitySamples > 0 && usedSamples < capacitySamples;
 
-    // (task 24, item 4) Playhead position INSIDE the buffer relative to the
+    // Playhead position INSIDE the buffer relative to the
     // capacity, clamped to [0, capacity] — not a growing absolute time.
     const double fs = snap.sampleRate > 0.0 ? snap.sampleRate : 48000.0;
     capacitySeconds = (double) capacitySamples / fs;
@@ -263,7 +263,7 @@ void UiWaveform::refresh()
 
     computeColumns();
 
-    // (task 35) Remember what this cache represents: the cheap revision and the
+    // Remember what this cache represents: the cheap revision and the
     // geometry the column arrays were built for.
     lastDataRevision = proc.getUiDataRevision();
     lastComputeWidth = plotBounds.getWidth();
@@ -284,7 +284,7 @@ void UiWaveform::updateModeText()
 
 void UiWaveform::refreshIfNeededForPaint()
 {
-    // (task 35) paint() is cheap: on screen (a peer exists) it never copies or
+    // paint is cheap: on screen (a peer exists) it never copies or
     // rebuilds; the 20 Hz data tick owns that, except for a geometry change,
     // which must resize the column arrays. A headless paint (the GUI tests) has
     // no peer, so it refreshes only when the processor's cheap revision
@@ -301,7 +301,7 @@ void UiWaveform::refreshIfNeededForPaint()
             refresh();
         else if (geometryChanged || neverComputed)
         {
-            // (task 41) A resize only remaps the existing snapshot; do not copy the
+            // A resize only remaps the existing snapshot; do not copy the
             // whole history again. The 20 Hz data tick still owns the snapshot copy.
             if (! snap.inMin.empty())
             {
@@ -354,14 +354,14 @@ void UiWaveform::paint (juce::Graphics& g)
 
     drawEnvelopes (g);
 
-    // (task 40) Hover ghost: a dim vertical line under the white playhead, non-follow only.
+    // Hover ghost: a dim vertical line under the white playhead, non-follow only.
     if (! followPlayhead && hoverX >= plot.getX() && hoverX < plot.getRight())
     {
         g.setColour (UiTheme::muted.withAlpha (0.55f));
         g.drawVerticalLine (hoverX, (float) plot.getY(), (float) plot.getBottom());
     }
 
-    // (task 35) Playhead: always white, on both a quiet trace and a bright fill.
+    // Playhead: always white, on both a quiet trace and a bright fill.
     g.setColour (getPlayheadColour());
     g.drawVerticalLine (juce::jlimit (plot.getX(), plot.getRight() - 1, playheadX),
                         (float) plot.getY(), (float) plot.getBottom());

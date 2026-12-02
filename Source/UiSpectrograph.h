@@ -6,14 +6,14 @@
 
 class SpectralStretchAudioProcessor;
 
-// UiSpectrograph — the narrow right-strip colour spectrogram (task 22,
-// reworked by tasks 24 and 28).
+// UiSpectrograph — the narrow right-strip colour spectrogram (,
+// reworked and 28).
 //
 // Scrolling spectrogram: log-frequency vertical axis, time horizontal,
 // colour = partial level in dB against a fixed full-scale reference
 // (black at the -90 dB floor, magenta at mid level, white at 0 dB).
 //
-// task 28 changes:
+// changes:
 //   * the trail keeps its PER-COLUMN display data (frequency + level of every
 //     partial at that tick), so a display-parameter change re-renders the
 //     existing history instead of refilling it from the newest frame;
@@ -29,18 +29,18 @@ class SpectralStretchAudioProcessor;
 //   * successive ticks are connected with a vertical segment, so a vibrato is
 //     a continuous trace, not separated dots.
 //
-// task 32 (trace continuity, Harmor-style):
+// (trace continuity, Harmor-style):
 //   * every column is joined to its neighbours by a REAL antialiased line
 //     between the matched partial rows (nearest log-frequency, up to 4
 //     octaves), not by a 0.5-octave-gated vertical segment at one column;
 //   * the connector is always a Catmull-Rom curve through the neighbour points
-//     (task 45: the old engine-interpolation choice is now the per-partial
+// (: the old engine-interpolation choice is now the per-partial
 //     Pitch Glide and is no longer display-facing);
 //   * a partial is a thin 1-2 px full-level core plus a soft low-alpha glow
 //     that keeps the absolute-bandwidth low-end thickness, instead of a solid
 //     fat block.
 //
-// task 38 (trace fidelity + speed modes):
+// (trace fidelity + speed modes):
 //   * every partial is drawn as a float-coordinate antialiased juce::Path
 //     (sub-pixel rows, ~2 px core + soft glow), so a static tone is a flat
 //     sub-pixel line and a vibrato is a smooth curve instead of integer row
@@ -53,18 +53,18 @@ class SpectralStretchAudioProcessor;
 //     fractional columns/second accumulator (20 * speed columns/s), so
 //     0.25x pushes one column every four 20 Hz ticks and 10x ten per tick.
 //
-// task 33 (low-frequency support):
+// (low-frequency support):
 //   * the log-frequency axis floor is 5 Hz (was 20 Hz), so a tracked 10 Hz
 //     tone is a steady trace a little above the bottom instead of being
 //     clamped to a 20 Hz edge; the 100 Hz / 1 kHz / 10 kHz markers still
 //     use the same mapping. Display only: the engine's dedicated sub-cut
 //     path supplies the low partial (LowBand.cpp).
 //
-// task 35 (60 Hz display tick):
+// (60 Hz display tick):
 //   * no per-component timer; the editor's single 60 Hz timer repaints the cached
 //     trail at 60 Hz.
 //
-// task 39 (hop-rate partial traces + log/linear axis):
+// (hop-rate partial traces + log/linear axis):
 //   * the engine publishes its live partials at ~250 Hz (a read-only tap at the
 //     existing analysis hop; no DSP change). The spectrograph drains those frames
 //     every 60 Hz tick and interpolates each content-time column at its OWN time,
@@ -76,7 +76,7 @@ class SpectralStretchAudioProcessor;
 //     (`axisBlend`); content and markers share the same axisNorm() mapping, while
 //     the dB/oct gain tilt stays independent.
 //
-// task 42 (uniform content-time columns):
+// (uniform content-time columns):
 //   * the engine publishes its tap in host-block batches, so between two blocks the
 //     newest drained frame does not move. The old `span / steps` column step then gave
 //     a whole run of columns the SAME content time (flat treads joined by a jump when
@@ -85,7 +85,7 @@ class SpectralStretchAudioProcessor;
 //     that time yet the column holds (a stopped/clamped playhead legitimately repeats,
 //     it is never extrapolated). The step is independent of any audio parameter.
 //
-// task 44 (instant seek, trail kept):
+// (instant seek, trail kept):
 //   * a FREE RUN waveform seek is already instant in the engine, but the tap epoch bump
 //     used to make this component wipe the whole trace and redraw it column by column
 //     (measured up to hundreds of ms). A seek now KEEPS `history` and `recentFrames`;
@@ -93,7 +93,7 @@ class SpectralStretchAudioProcessor;
 //     grid is re-anchored on the first post-seek frame. Only a prepare / FFT change
 //     still clears the trace.
 //
-// task 48 (AXIS/TILT re-render without a freeze):
+// (AXIS/TILT re-render without a freeze):
 //   * a display change recolours the stored history in colour-bucket batches: one
 //     strokePath per level bucket and part instead of six per partial, inside a
 //     1-column local image that is blitted into place (exact live-tail identity);
@@ -110,10 +110,10 @@ class SpectralStretchAudioProcessor;
 //   `getLastDrawnRow()` the drawn mapping; `getMarkerRow()` the axis marker
 //   positions; `getDisplayTilt/AxisBlend/ScrollSpeed()` and `getSpeedMode()` the
 //   display-only controls; `getTraceInterpolation()` the connector mode (always 1 = cubic
-//   since task 45); `pushTestColumn()` / `pushIdentifiedColumn()` build synthetic
-//   histories; (task 42) `getHistorySize()`/`getHistoryTime()`/`getHistoryLineCount()`
+// since); `pushTestColumn` / `pushIdentifiedColumn` build synthetic
+// histories; `getHistorySize`/`getHistoryTime`/`getHistoryLineCount`
 //   /`getHistoryHz()`/`getHistoryAmp()` read the stored per-column data without
-//   touching the engine. (task 48) `hasPendingRerender()`/`getPendingRerenderColumns()`
+// touching the engine. `hasPendingRerender`/`getPendingRerenderColumns`
 //   report the sliced pass, `runRerenderSlice()` drives one budgeted slice, and
 //   `flushPendingRerender()`/`settleForTest()` finish it exactly; `setSlicedRerenderForTest()`
 //   makes the headless test behave like the on-screen (peer-attached) path.
@@ -128,54 +128,54 @@ public:
     void paint (juce::Graphics&) override;
     void resized() override;
 
-    // (task 39) The editor's 60 Hz display tick calls this: drain the engine's hop-rate
+    // The editor's 60 Hz display tick calls this: drain the engine's hop-rate
     // partial tap, advance the content-time column grid by 1/60 s and repaint. The
     // spectrograph itself runs at 60 Hz now (the data is timestamped, not a 20 Hz stamp).
     void onDisplayTick();
 
     // Display-only controls (never write an audio parameter).
     float getDisplayTilt() const noexcept { return displayTilt; }      // dB/oct
-    // (task 39) 0 = log axis, 1 = linear axis, in between a log/linear blend. Replaces
+    // 0 = log axis, 1 = linear axis, in between a log/linear blend. Replaces
     // the old semitone frequency offset (which moved content and markers together).
     float getAxisBlend() const noexcept { return axisBlend; }
-    // (task 38) The scroll factor in use: exactly 0.25, 2 or 10.
+    // The scroll factor in use: exactly 0.25, 2 or 10.
     double getScrollSpeed() const noexcept;
     int   getSpeedMode() const noexcept { return speedMode; }          // 0 / 1 / 2
     static constexpr int kSpeedModeCount = 3;
-    // (task 32, reworked task 45) The connector mode the trail is drawn with. Always 1
+    // The connector mode the trail is drawn with. Always 1
     // (cubic); kept as a read-only test seam so the display-independence gate can assert it.
     int   getTraceInterpolation() const noexcept { return traceInterp; }
     juce::Rectangle<int> getPlotBounds() const noexcept { return plotBounds; }
 
-    // (task 24) One trail data tick: advance the content-time column grid by `dtSeconds`
+    // One trail data tick: advance the content-time column grid by `dtSeconds`
     // (the editor passes 1/60; the headless tests keep the default 1/20). The headless
     // tests call this directly to build a time history.
     void advanceTrail (double dtSeconds = 1.0 / kDataTickHz);
 
-    // (task 32) Display-only test seam: push one synthetic trail tick from
+    // Display-only test seam: push one synthetic trail tick from
     // (Hz, linear amplitude) pairs. It builds the on-screen history exactly
     // like a real tick and never touches the engine or an audio parameter;
     // `gui_tests` uses it to gate the trace shape without engine leakage.
     void pushTestColumn (const std::vector<std::pair<float, float>>& lines);
 
-    // (task 38) Same, with an explicit per-line identity: columns with the same
+    // Same, with an explicit per-line identity: columns with the same
     // `id` are the same partial; a changed/absent id starts/ends a line. Used
     // by the birth/death gate.
     struct TestTraceLine { float hz = 0.0f; float amp = 0.0f; int id = 0; };
     void pushIdentifiedColumn (const std::vector<TestTraceLine>& lines);
 
-    // (task 38) Display-only test seam: drop the stored history and start from
+    // Display-only test seam: drop the stored history and start from
     // an empty trail (used before a new stress run; never touches the engine).
     void clearTrail();
 
-    // (task 47 performance) Display-only bulk feed: while enabled, advanceTrail()
+    // Display-only bulk feed: while enabled, advanceTrail
     // scrolls the stored columns without rasterising each intermediate step, then
     // repaintTrail() re-renders the final history once. Used only by the snapshot
     // fixture; the live 60 Hz path never enables it.
     void setBulkFeed (bool shouldBeOn) noexcept { bulkFeed = shouldBeOn; }
     void repaintTrail();
 
-    // (task 48) Display changes (AXIS / TILT, and the settled height resize) mark the
+    // Display changes (AXIS / TILT, and the settled height resize) mark the
     // stored history for a full re-render. On screen that pass is
     // time-sliced over the 60 Hz ticks with a fixed budget, newest columns first, so
     // no message-thread call stalls; the columns not yet redone keep the old image and
@@ -190,11 +190,11 @@ public:
     // Exact synchronous finish (headless paint / settle / snapshot fixture).
     void flushPendingRerender();
     void settleForTest() { flushPendingRerender(); }
-    // (task 48) Tests may behave as if a peer were attached: paint() and onDisplayTick()
+    // Tests may behave as if a peer were attached: paint and onDisplayTick
     // then take the time-sliced on-screen path instead of the synchronous headless one.
     void setSlicedRerenderForTest (bool shouldBeOn) noexcept { slicedRerenderForTest = shouldBeOn; }
 
-    // (task 24/28) Trail state for the hard gates.
+    // Trail state for the hard gates.
     static constexpr int kTrailMax = 2208;   // 57.5 % of a 3840-wide window
     static constexpr double kDataTickHz = 20.0;
     int getTrailWidth() const noexcept  { return trailW; }
@@ -210,7 +210,7 @@ public:
     {
         return (double) trailW / (kDataTickHz * getScrollSpeed());
     }
-    // (task 38) Fractional scroll accumulator and the number of columns pushed
+    // Fractional scroll accumulator and the number of columns pushed
     // so far (read-only test seams for the 0.25x / 2x / 10x gate).
     double getColumnCarry() const noexcept { return columnCarry; }
     long long getPushedColumnCount() const noexcept { return pushedColumns; }
@@ -219,7 +219,7 @@ public:
     // Log-frequency row mapping actually used to draw (trail coordinates,
     // 0 = top). Applies the display frequency bias (the markers use it too).
     int rowForHz (double hz) const;
-    // (task 38) The same mapping with sub-pixel rows (the trace's coordinate).
+    // The same mapping with sub-pixel rows (the trace's coordinate).
     float rowForHzFloat (double hz) const;
 
     // Marker rows for 100 Hz / 1 kHz / 10 kHz in PLOT coordinates (0 = top of
@@ -231,7 +231,7 @@ public:
     float getLastDrawnHz (int channel, int partial) const;
     int getLastPartialCount (int channel) const;
 
-    // (task 42) Read-only test seam: the stored display columns (0 = newest), each with
+    // Read-only test seam: the stored display columns (0 = newest), each with
     // its own content time and its strongest/tracked partial. The staircase gate reads
     // the per-column float drawn row before the rasteriser rounds it to pixels; they never
     // touch the engine or the audio path.
@@ -239,7 +239,7 @@ public:
     int getHistoryLineCount (int back) const;
     float getHistoryHz (int back, int line) const;
     float getHistoryAmp (int back, int line) const;
-    // (task 49) Engine identity of a stored line (channel, slot, birth), so the reverse gate can
+    // Engine identity of a stored line (channel, slot, birth), so the reverse gate can
     // prove the same partial connects across the speed change. Display-only.
     uint64_t getHistoryKey (int back, int line) const;
     double getHistoryTime (int back) const;
@@ -262,11 +262,11 @@ private:
     };
     struct DisplayColumn
     {
-        double time = 0.0;               // (task 42) content time of this column, seconds
+        double time = 0.0;               // content time of this column, seconds
         std::vector<DisplayLine> lines;   // sorted ascending by hz
         std::vector<IdEntry> byId;        // sorted by identity key
     };
-    // (task 39) A short recent window of the engine's hop-rate partial frames, used to
+    // A short recent window of the engine's hop-rate partial frames, used to
     // interpolate each content-time column. Only the frames bracketing the columns being
     // pushed are needed; the image itself stores the long history.
     struct RecentFrame
@@ -278,7 +278,7 @@ private:
     juce::Rectangle<int> calculatePlotBounds() const;
     void ensureTrail();
     DisplayColumn makeColumn (const ss::SpectrumView& view) const;
-    // (task 39) Interpolate the recent hop-rate frames at a content time (seconds).
+    // Interpolate the recent hop-rate frames at a content time (seconds).
     DisplayColumn makeColumnAt (double time) const;
     void buildColumnIndex (DisplayColumn& column) const;
     void appendRecentFrames (const std::vector<ss::PartialLineView>& lines,
@@ -287,7 +287,7 @@ private:
     void updateLastDrawn (const DisplayColumn& newest);
     // Draw one display column: its antialiased float-coordinate core + glow,
     // plus the interpolated connector half-segments towards the previous and
-    // the next column (task 32/38). A connector is drawn only when the same
+    // the next column. A connector is drawn only when the same
     // partial identity is present in the neighbour; a null `next` is the live
     // head (no outgoing half yet).
     void drawColumn (juce::Graphics&, int x, int width, int height,
@@ -302,14 +302,14 @@ private:
     void drawHistoryRange (juce::Graphics&, int fromX, int count, int height);
     void syncTraceInterpolation();
     void fillTrail (const ss::SpectrumView& view);
-    void scrollAndPush (int steps, double stepContent, double contentLimit);   // (task 39/42/49)
-    // (task 42/49) SIGNED content seconds represented by one pixel column at the playhead's
+    void scrollAndPush (int steps, double stepContent, double contentLimit);
+    // SIGNED content seconds represented by one pixel column at the playhead's
     // real advance (negative in reverse; 0 only when the playhead is stopped).
     double contentStepSeconds() const;
     void pushColumn (const DisplayColumn& column, int steps);   // synthetic seams
-    int  pendingColumns (double seconds);   // consume columns/s accumulator (task 38/35)
+    int  pendingColumns (double seconds);   // consume columns/s accumulator 
     void rerenderHistory();
-    // (task 48) Mark the whole stored history for an exact re-render. On screen the
+    // Mark the whole stored history for an exact re-render. On screen the
     // pass is sliced by runRerenderSlice(); calling it again restarts/coalesces to one
     // pending pass at the latest display values.
     void requestRerender();
@@ -339,11 +339,11 @@ private:
     juce::Image trail;
     int trailW = 0, trailH = 0;
     bool trailValid = false;
-    bool trailDirty = false;          // (task 48) a full re-render pass is pending/running
+    bool trailDirty = false;          // a full re-render pass is pending/running
     int  rerenderNext = -1;           // next trail column to redraw (right -> left)
-    bool slicedRerenderForTest = false;   // (task 48) simulate an on-screen peer in tests
-    bool bulkFeed = false;            // (task 47) suppress per-step drawing while bulk-feeding
-    bool resizeDirty = false;         // (task 41) height changed: crisp re-render after settle
+    bool slicedRerenderForTest = false;   // simulate an on-screen peer in tests
+    bool bulkFeed = false;            // suppress per-step drawing while bulk-feeding
+    bool resizeDirty = false;         // height changed: crisp re-render after settle
     double resizeSettleMs = 0.0;
     bool syntheticHead = false;       // head came from pushTestColumn (test seam)
     ss::SpectrumView lastView;
@@ -351,34 +351,34 @@ private:
     // One entry per displayed column, oldest first; size == trailW.
     std::deque<DisplayColumn> history;
 
-    // (task 39) Hop-rate frames around the newest column, and the content time of the
+    // Hop-rate frames around the newest column, and the content time of the
     // newest column. The column grid is fixed at 1/kDataTickHz seconds of content.
     std::deque<RecentFrame> recentFrames;
     std::vector<ss::PartialLineView> frameScratch;
     double lastColumnTime = 0.0;
     double lastContentTime = 0.0;
-    // (task 49) The content time of the frame most RECENTLY received (in reverse this is the
+    // The content time of the frame most RECENTLY received (in reverse this is the
     // smallest time, so it is not recentFrames.back()), and the SIGNED content rate used by
     // the uniform column grid (content seconds per wall second; refreshed at 60 Hz).
     double newestFrameTime = 0.0;
     bool haveNewestFrame = false;
     double contentRate = 1.0;
-    int lastRateSign = 0;              // (task 49) +1 forward / -1 reverse, for the flip resync
+    int lastRateSign = 0;              // +1 forward / -1 reverse, for the flip resync
     int lastViewPhase = 0;
-    // (task 44) A seek bumped the tap epoch but must NOT clear the stored trace. Wait for
+    // A seek bumped the tap epoch but must NOT clear the stored trace. Wait for
     // the first post-seek hop-rate frame, then restart the content-time column grid there.
     bool seekResyncPending = false;
 
-    // (task 24) What the last drawn column used (for the display gates).
+    // What the last drawn column used (for the display gates).
     std::vector<std::vector<int>> lastRow;
     std::vector<std::vector<float>> lastHz;
 
     float displayTilt = 0.0f;         // dB/oct, display gain
-    float axisBlend = 0.0f;           // (task 39) 0 log .. 1 linear
-    int   speedMode = 1;              // (task 38) 0 = 0.25x, 1 = 2x, 2 = 10x
+    float axisBlend = 0.0f;           // 0 log.. 1 linear
+    int   speedMode = 1;              // 0 = 0.25x, 1 = 2x, 2 = 10x
     double columnCarry = 0.0;         // fractional columns pending
     long long pushedColumns = 0;      // total columns pushed (test seam)
-    int   traceInterp = 1;            // (task 45) always 1 = cubic; no parameter dependence
+    int   traceInterp = 1;            // always 1 = cubic; no parameter dependence
     juce::Rectangle<int> plotBounds;
     int markerRows[3] = { -1, -1, -1 };
 

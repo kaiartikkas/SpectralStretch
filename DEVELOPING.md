@@ -5,7 +5,7 @@ sine-partial + residual time-stretcher/resynthesiser with a fresh horizontal edi
 (`Source/Ui*.{h,cpp}`). The DSP lives in `Source/`; [architecture.md](architecture.md) is
 the engine reference, and `tests/reconstruction-baseline.txt` holds the golden wet-vs-dry
 floors. Plugin identity: product `SpectralStretch`, manufacturer `Cust`, plugin code `SpS7`,
-version 7.0.0 — so it coexists with `SpectralStretch5` (`SpSt`, frozen prototype) and
+version 0.2.0 — so it coexists with `SpectralStretch5` (`SpSt`, frozen prototype) and
 `SpectralStretch6` (`SpS6`, engine-only reference).
 
 **Just want to use the plugin?** See the user guide in [README.md](README.md): what it
@@ -131,7 +131,8 @@ check (the fresh SpectralStretch editor opens).
 ctest --test-dir build --output-on-failure
 ```
 
-Expected: **3/3** — `engine_tests` **220 PASS / 0 FAIL** and `gui_tests` **709 `ok`** lines.
+Expected: **3/3** (`engine_tests`, `vst3smoke`, `gui_tests`). The run prints the exact
+PASS/`ok` counts; do not treat a count copied into a document as a contract.
 
 1. `engine_tests` — the engine battery: absolute wet-vs-dry reconstruction against
    `tests/reconstruction-baseline.txt`, per-FFT-size rows, multi-rate, structural invariants,
@@ -139,34 +140,15 @@ Expected: **3/3** — `engine_tests` **220 PASS / 0 FAIL** and `gui_tests` **709
 2. `vst3smoke` — a headless in-process VST3 host: discovers, instantiates, round-trips
    parameters, renders 1 s, checks `hasEditor() == true`, and creates/sizes/paints the real
    editor into an Image.
-3. `gui_tests` — the headless GUI contract: editor size/resizability (1120x640 default,
-   800x450 minimum), one bound control per APVTS parameter, control types (rotary dials
-   and combos), combo selection sync for every choice value (including bank 512 and FFT
-   32768), the four-hero hierarchy and tier sizes, arc floors and hero styling, the
-   horizontal geometry (tall waveform, narrow right spectrograph, square knobs, in-bounds
-   non-overlapping children), no zoom controls, ASCII-only visible text, and non-blank
-   renders at 800x450 / 1120x640 / 1600x900. Task 22 adds the live displays: the test
-   drives `prepareToPlay()`/`processBlock()` with a deterministic sine, then gates the
-   colour spectrograph and its display-only tilt (pixels change, `spectralTilt` does not),
-   the waveform's full-buffer mapping, moving playhead, faint `WARMING UP` state and the
-   mixed A/B overlay pixel. Task 24 adds twelve hard display gates: the waveform keeps A+B
-   and its envelope across a mid-playback FFT change (and after a far-clamp reset), the
-   drawn edge is a sub-column-interpolated continuous curve (max step < 3 px, no run of an
-   identical value), Follow uses the live adaptive span with the playhead centred and the
-   footer showing the real value, the readout is the clamped buffer position and matches the
-   drawn playhead fraction, the playhead is white across both a bright fill and a quiet
-   trace, the dry/wet envelopes correlate at lag 0 (and a deliberate +250 ms mis-tag moves
-   the peak), the legend and the pixels show the four defined opaque colours (dry / wet /
-   mixed overlap / playhead) with no legacy translucent composite, the waveform is the
-   mono mix (hard left == hard right == half the centre peak), the spectrograph trail
-   keeps its history across wider/narrower/capped resizes and grows with the strip width
-   (cap 2208 px = 110.4 s), a constant partial is a continuous line and a slow pitch ramp a
-   monotone gap-free trace, a hard-right-only partial still lights the mono image, `+12 st`
-   draws a 440 Hz partial one octave up at its `renderFreq` row, and a slow pitch vibrato is
-   a sine trace (row vs pitch correlation > 0.85). The PNG snapshots in
-   `build/gui-snapshots/` are advisory artefacts (`editor_800x450`, `editor_1120x640`,
-   `editor_1600x900`, plus `editor_1120x640_overlay` with the mixed A+B colour and a tilted
-   spectrograph).
+3. `gui_tests` — the headless GUI contract. It walks the component tree by component ID
+   (never display text) and gates the editor size and resizability, one bound control per
+   APVTS parameter, control types, combo selection sync, the dial tiers and hero styling,
+   arc floors, the responsive card/dial geometry, ASCII-only text, and the live displays
+   driven through `prepareToPlay()`/`processBlock()`: the waveform's A/B envelope, Follow
+   window and playhead, and the spectrograph's trail, axis, tilt, scroll speed,
+   continuity and colour map. The PNGs in `build/gui-snapshots/` are advisory artefacts;
+   only the pixel-gated facts (overlay colours, the 0 dB and -45 dB bands, the marker
+   movement) are hard gates.
 
 The battery prints `PASS` / `FAIL` / `KNOWN-ISSUE` lines; only `FAIL` fails the run.
 
@@ -184,7 +166,7 @@ cmake -S . -B build-warn -DCMAKE_BUILD_TYPE=Release -DSPECTRALSTRETCH_BUILD_TEST
 cmake --build build-warn -j 2>&1 | grep 'warning:' | grep 'SpectralStretch/Source/'
 ```
 
-Expected: **no output** (task 36 made `Source/` warning-free under that set). Two families of
+Expected: **no output** (`Source/` is warning-free under that set). Two families of
 warnings are intentional and are **not** fixed: JUCE/third-party warnings (including the
 `lto-wrapper` serial-compilation note) and the frozen `tests/SpectralEngineOLD.h` v4 CLI
 reference, which is a verbatim copy kept only for the manual WAV A/B. Do not add a blanket
@@ -253,23 +235,26 @@ host (or its plugin host process) before replacing the `.so`.
 | `Source/SpectralEngine.h` | API, `Params`, state, tuning constants |
 | `Source/EngineCore.cpp` | prepare/reset, render loop, playhead, frame loading |
 | `Source/Analysis.cpp` | short-window/noise setup, measured residual (step 9) |
-| `Source/Partials.cpp` | peak tracking, rotors, phase lock (steps 1–3, 7, 8) |
+| `Source/Partials.cpp` | peak picking, bank cap, tracking, rotors, phase lock, clones (steps 1–3, 6b, 7, 8) |
 | `Source/Leakage.cpp` | leakage-corrected peak re-estimation (step 4 pass 1b) |
-| `Source/Shaping.cpp` | limiter, gate, tilt, envelope lock, blur (steps 4–6) |
+| `Source/Shaping.cpp` | sub-bin refinement, formant warp, tilt, limiter, gate, envelope lock (steps 4–6) |
+| `Source/LowBand.cpp` | dedicated sub-cut low-band tracker (step 4c) |
+| `Source/ClosePair.cpp`, `ClosePairFit.{h,cpp}` | long-window close-pair resolver and its fit helpers (step 4d) |
+| `Source/Blur.cpp` | blur as ghost diffusion (step 6a) |
 | `Source/PluginProcessor.{h,cpp}` | JUCE processor, parameter layout, real editor factory |
 | `Source/UiControlSpec.h` | display metadata: hero tiers, labels, arc floors |
 | `Source/UiLookAndFeel.{h,cpp}` | dark flat theme, circular rotary knobs, arc floors + hero style |
 | `Source/UiEditor.{h,cpp}` | horizontal editor (header + waveform + spectrograph + bounded responsive dial zone), one HELP toggle and one bound control per APVTS parameter |
-| `Source/UiEditorLayout.cpp` | responsive dial-zone packing (task 54): content-driven zone size, four card columns, standard dial tiers 96/62/48 (all >= 48 px) |
-| `Source/UiEditorHelp.cpp` | task-34 help-mode behaviour: hover hit-testing, ring refresh, nearby dialog placement |
+| `Source/UiEditorLayout.cpp` | responsive dial-zone packing: content-driven zone size, four card columns, standard dial tiers 96/62/48 (all >= 48 px) |
+| `Source/UiEditorHelp.cpp` | help-mode behaviour: hover hit-testing, ring refresh, nearby dialog placement |
 | `Source/UiGroupCard.{h,cpp}` | one bordered functional-group card + header strip |
-| `Source/UiHelp.{h,cpp}`, `UiHelpText.h` | task-34 help overlay + dialog components and the per-parameter musician text map |
+| `Source/UiHelp.{h,cpp}`, `UiHelpText.h` | help overlay + dialog components and the per-parameter musician text map |
 | `Source/UiHistory.h` | UI-only lock-free input/wet history: decimated 30 s envelope + live adaptive Follow copy |
 | `Source/UiWaveform.{h,cpp}` | full-buffer waveform, antialiased envelope, always-white playhead, buffer-relative readout, adaptive live Follow, A/B overlay + Difference legend, WARMING UP, 60 Hz playhead remap, FREE RUN-only hover/seek |
 | `Source/UiWaveformEnvelope.cpp` | sub-column envelope sampling, dry/wet/Difference-overlap region split, filled envelope Paths (fill-only full buffer, 1 px Follow core) |
 | `Source/UiSpectrograph.{h,cpp}` | narrow right colour spectrogram strip: control/host half (layout, 60 Hz hop-rate tap tick, display-only tilt/axis/speed, cached paint) |
-| `Source/UiSpectroTrail.cpp` | spectrogram trail data: per-column history, resize-safe image, scroll accumulator, test seams, log-frequency mapping, task-48 pending/sliced AXIS/TILT re-render |
-| `Source/UiSpectroTrailDraw.cpp` | task-38 float-coordinate antialiased trace + identity connector drawing, batched per level bucket in a 1-column local image (task 48) |
+| `Source/UiSpectroTrail.cpp` | spectrogram trail data: per-column history, resize-safe image, scroll accumulator, test seams, log-frequency mapping, pending/sliced AXIS/TILT re-render |
+| `Source/UiSpectroTrailDraw.cpp` | float-coordinate antialiased trace + identity connector drawing, batched per level bucket in a 1-column local image |
 | `Source/UiSpectroTrace.h` | internal display constants + colour/mapping primitives shared by the three spectrograph TUs |
 | `Source/run_tests.cpp` | the offline oracle / WAV renderer |
 | `Source/vst3smoke.cpp` | headless VST3 host harness (real editor) |

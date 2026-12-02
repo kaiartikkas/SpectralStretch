@@ -3,7 +3,7 @@
 #include <juce_core/juce_core.h>
 
 // UiHelpText — the musician-facing help text shown by the editor's help mode
-// (task 34). One short, plain-language explanation per APVTS parameter, keyed
+//. One short, plain-language explanation per APVTS parameter, keyed
 // by the parameter ID. ASCII only (the GUI contract gates visible text), and
 // deliberately shorter and friendlier than the technical tooltips in
 // SpectralStretchAudioProcessor::getParameterTooltip(). Display metadata only:

@@ -1,6 +1,6 @@
 // LowBand.cpp
 // ----------------------------------------------------------------------------
-// SpectralStretch engine: (task 33) the dedicated sub-cut low-band tracker.
+// SpectralStretch engine: the dedicated sub-cut low-band tracker.
 //
 // The main analyser's peak scan starts at kLo = ceil(5 Hz / binHz). At the Auto FFT
 // (2048 @ 48 kHz, 23.4 Hz/bin) every partial below ~23 Hz lies inside the DC bin, and the
@@ -32,7 +32,7 @@ namespace ss
 void SpectralEngine::prepareLowBand()
 {
     lowN = 0;
-    // (task 46) Keep the sub-cut update cadence at the SAME wall-clock time across hop divisors:
+    // Keep the sub-cut update cadence at the SAME wall-clock time across hop divisors:
     // at the default 32 the cadence is the historical 16 hops (bit-identical); Fine doubles the
     // hop rate so it updates every 8 hops, Coarse halves it so it updates every 32 hops.
     lowUpdateHops = std::max (1, static_cast<int> (std::lround (
@@ -66,7 +66,7 @@ void SpectralEngine::prepareLowBand()
     lowKHi = std::clamp (static_cast<int> (std::ceil (static_cast<double> (mainCut) / lowBinHz)),
                          lowKLo + 1, lowM - 2);
     if (lowKHi - lowKLo < 1) lowN = 0;
-    // (task 55) the close-pair resolver shares this long FFT/window; build its W table.
+    // the close-pair resolver shares this long FFT/window; build its W table.
     prepareClosePairs();
 }
 
@@ -81,7 +81,7 @@ int SpectralEngine::appendLowPeak (Channel& ch, int np, float& ePart, double cen
     // peak can inherit one from a shifted slot.
     for (int j = 0; j < np; ++j) pkLow[static_cast<size_t> (j)] = 0;
 
-    // ---- 1. measure (once every lowUpdateHops hops; task 46 scales it with the hop) ------
+    // ---- 1. measure (once every lowUpdateHops hops; scaled with the hop) --------
     if ((ch.lowTick++ % std::max (1, lowUpdateHops)) == 0)
     {
         const double centerLow = center + 0.5 * static_cast<double> (N - lowN);
@@ -119,7 +119,7 @@ int SpectralEngine::appendLowPeak (Channel& ch, int np, float& ePart, double cen
                 (static_cast<double> (mainCut) + 4.0 * lowBinHz) / lowBinHz)));
             float sumP = 0.0f;
             const int fillLo = std::max (0, lowKLo - 1);
-            // (task 55) also fill the close-pair band once per update (the same FFT feeds both).
+            // also fill the close-pair band once per update (the same FFT feeds both).
             const int pairFillHi = std::min (lowM - 1, static_cast<int> (std::ceil (
                 std::min (kClosePairMaxHz, 0.49f * static_cast<float> (fs)) / lowBinHz)) + 2);
             const int fillHi = std::max (searchHi + 1, pairFillHi);
@@ -130,7 +130,7 @@ int SpectralEngine::appendLowPeak (Channel& ch, int np, float& ePart, double cen
                 if (k >= lowKLo && k <= searchHi) sumP += lowMag2[static_cast<size_t> (k)];
             }
 
-            // (task 55) two-line close pairs in the same long spectrum
+            // two-line close pairs in the same long spectrum
             if (allowClosePairs) measureClosePairs (ch, np, centerLow);
 
             int best = -1;
@@ -230,7 +230,7 @@ int SpectralEngine::appendLowPeak (Channel& ch, int np, float& ePart, double cen
     }
 
     // ---- 2. replace the main scan's near-cut partials with the accurate line -------------
-    // (task 55) Apply the close-pair split every hop (the measurement is held between long
+    // Apply the close-pair split every hop (the measurement is held between long
     // updates). This runs before the sub-cut removal/injection so both paths are independent.
     if (allowClosePairs) np = applyClosePairs (ch, np, ePart, center);
     if (!ch.lowValid) return np;

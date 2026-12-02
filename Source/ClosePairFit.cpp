@@ -1,6 +1,6 @@
 // ClosePairFit.cpp
 // ----------------------------------------------------------------------------
-// (task 55) Exact periodic-Hann response table and the two-line least-squares fit used by
+// Exact periodic-Hann response table and the two-line least-squares fit used by
 // the long-window close-pair resolver. See ClosePairFit.h / ClosePair.cpp.
 // ----------------------------------------------------------------------------
 

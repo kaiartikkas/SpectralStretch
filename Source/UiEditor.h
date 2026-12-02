@@ -10,27 +10,27 @@
 
 class SpectralStretchAudioProcessor;
 
-// SpectralStretchEditor — fresh horizontal editor (task 18, 19, 20, 21, 54).
+// SpectralStretchEditor — fresh horizontal editor (19, 20, 21, 54).
 //
-// Layout (task 54): the 800x450 editor is the minimum. The nine group cards
+// Layout: the 800x450 editor is the minimum. The nine group cards
 // live in ONE bounded, scroll-free dial zone anchored at the bottom-left. The
 // zone is no longer a fixed 658x305 px rectangle: its width follows the four
 // card columns' natural content width (extra width goes to the spectrograph,
 // which keeps its full-height strip) and its height fills the region below the
 // waveform. The waveform keeps a 22 % baseline that may shrink to a sensible
-// minimum when the cards need the space. At 800x450 the spectrograph is 15 %
-// of the editor width and the waveform 22 % of its height. The left region is a
+// minimum when the cards need the space. At 800x450 the spectrograph keeps at
+// least ~13 % of the editor width and the waveform ~14 % of its height. The left region is a
 // header (name + live engine status), the waveform, then NINE visible group
 // cards:
 //
-//   MOTION   Speed (hero), Pitch
+//   MOTION   Speed (hero), Pitch, Grid, Hold
 //   TONAL    Formant, Refractor (hero), Release, Pluck, Pluck Curve
 //   TEXTURE  Residual, Phase Decorrelation
 //   CLONE    Clone, Clone Shift, Clone Spread
 //   COMB     Comb Sweep, Comb Notches, Comb Rate
 //   BLUR     Blur (hero), Blur Width, Blur Tension
 //   SPECTRAL Cutoff (hero), Weak/Strong, Spectral Tilt, Sine Limiter
-//   ENGINE   Bank Size, FFT Size, Pitch Glide, Seed
+//   ENGINE   Bank Size, FFT Size, Hop Size, Pitch Glide, Seed
 //   OUTPUT   Enabled, Mix, Gain, Free Run
 //
 // The cards keep their four grouped columns (left -> right):
@@ -40,10 +40,10 @@ class SpectralStretchAudioProcessor;
 // parameter ID. The spectrograph and waveform carry the stable IDs
 // "spectrograph"/"waveform"; the zone has ID "dial_zone".
 //
-// Tiers (task 31): hero / large / small, standard diameters 96 / 62 / 48 px
+// Tiers: hero / large / small, standard diameters 96 / 62 / 48 px
 // (small = hero / 2 exactly). The small tier is the hard 48 px minimum. Normal
 // accents are magenta; the small tier is white; heroes are a white disc with a
-// black marker and a magenta arc starting at the meaningful floor (task 20).
+// black marker and a magenta arc starting at the meaningful floor.
 // Headless-safe: nothing here creates a ComponentPeer.
 class SpectralStretchEditor : public juce::AudioProcessorEditor,
                              private juce::Timer
@@ -55,18 +55,18 @@ public:
     void paint (juce::Graphics&) override;
     void resized() override;
 
-    // MouseListener overrides (task 34): the editor listens to its whole tree,
+    // MouseListener overrides: the editor listens to its whole tree,
     // so these fire while the pointer is over any card, label, control or
     // display. They only do work in help mode.
     void mouseMove (const juce::MouseEvent&) override;
     void mouseExit (const juce::MouseEvent&) override;
     void mouseDown (const juce::MouseEvent&) override;
 
-    // Help mode (task 34): a UI toggle only, never an APVTS parameter.
+    // Help mode: a UI toggle only, never an APVTS parameter.
     bool isHelpMode() const noexcept { return helpMode; }
     void setHelpMode (bool shouldBeOn);
 
-    // (task 35) Display tick architecture, exposed for the objective gates:
+    // Display tick architecture, exposed for the objective gates:
     // ONE editor timer at 60 Hz drives both displays. The expensive engine data
     // sampling (waveform snapshot / spectrum view) runs every third tick (20 Hz);
     // the other two ticks only repaint the cached views.
@@ -83,12 +83,12 @@ public:
     bool isHelpHighlightActive() const { return helpOverlay.isActive(); }
     bool isControlHelpHighlighted (const juce::String& parameterID) const;
 
-    // (task 47) The string actually painted in a slider parameter's value label.
+    // The string actually painted in a slider parameter's value label.
     // paint() refreshes the readouts, so this is correct even in a headless paint
     // with no display-timer tick (the snapshot/README path).
     juce::String getValueReadout (const juce::String& parameterID) const;
 
-    // (task 47 follow-up) Status + value readouts, including the engine-locking
+    // Status + value readouts, including the engine-locking
     // FFT/HOP/LATENCY line. The snapshot harness calls this after prepareToPlay and
     // before rendering; paint() stays parameter-only, so it never takes engineLock.
     void refreshReadouts();
@@ -112,13 +112,13 @@ private:
     {
         UiGroupCard* card = nullptr;          // owned by groupCards
         std::vector<CellColumn> columns;      // left -> right
-        std::vector<Cell> flatCells;          // (task 59) MOTION reflow source, in order
+        std::vector<Cell> flatCells;          // MOTION reflow source, in order
     };
 
     void buildLayout();
-    void prepareCellMetrics();          // (task 54) standard text/tier metrics
+    void prepareCellMetrics();          // standard text/tier metrics
     void reflowMotionColumns (int maxZoneH);
-    void layoutDialZone();              // (task 54) reflow from the live zone bounds
+    void layoutDialZone();              // reflow from the live zone bounds
     Cell buildControl (const juce::String& paramID, juce::Component& parent);
     void layoutCell (Cell&, juce::Rectangle<int>);
     void layoutGroup (Group&, juce::Rectangle<int> cardBounds);
@@ -136,14 +136,14 @@ private:
     int groupContentHeight (const Group&) const;
     int groupCardHeight (const Group&) const;
 
-    // (task 47) Split so paint() can refresh the parameter value labels without
+    // Split so paint can refresh the parameter value labels without
     // taking the engine lock; the header status line stays on the 20 Hz data phase.
     void updateValueReadouts();
     void updateStatusReadout();
     void updateReadouts();
     void timerCallback() override;
 
-    // Help-mode helpers (task 34).
+    // Help-mode helpers.
     juce::Rectangle<int> cellBoundsInEditor (const Cell&) const;
     const Cell* findCellAt (juce::Point<int> positionInEditor) const;
     juce::Rectangle<int> helpDialogBounds (juce::Rectangle<int> hoveredCell) const;
@@ -176,7 +176,7 @@ private:
     juce::OwnedArray<juce::ComboBox> combos;
     juce::OwnedArray<juce::ToggleButton> toggles;
 
-    // (task 47) Cache the last painted text so a 60 Hz/repaint-time refresh does
+    // Cache the last painted text so a 60 Hz/repaint-time refresh does
     // not rebuild or reset ~40 label strings.
     struct ValueBinding
     {
@@ -196,7 +196,7 @@ private:
     float knobScale = 1.0f;   // 0 = the 800x450 tier sizes, 1 = the 1120x640 sizes
     bool compactNames = false;
 
-    // (task 35) 60 Hz display tick, data sampling every third tick (20 Hz).
+    // 60 Hz display tick, data sampling every third tick (20 Hz).
     long long displayTickCount = 0;
     long long dataTickCount = 0;
     int dataPhase = 2;        // first tick samples immediately

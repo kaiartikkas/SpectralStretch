@@ -7,19 +7,19 @@
 // The per-hop pipeline (steps 1..9) is one method per step:
 //   1-3 pickPeaks()            Partials.cpp
 //   4   refinePeaks()          Shaping.cpp (sine limiter, spectral tilt live here)
-//   4c  appendLowPeak()        LowBand.cpp (task 33: dedicated sub-cut low-band line)
-//   4p  leakageCorrect()       Leakage.cpp (task 13: pass 1b, joint leakage-corrected re-estimation)
+// 4c appendLowPeak LowBand.cpp (dedicated sub-cut low-band line)
+// 4p leakageCorrect Leakage.cpp (pass 1b, joint leakage-corrected re-estimation)
 //   5   applySpectralGate()    Shaping.cpp (spectral gate target + energy compensation)
 //   6   envelopeLock()         Shaping.cpp (short-window energy lock)
-//   6a  appendBlurGhosts()     Blur.cpp (task 52: blur-diffusion ghost cloud, stereo-mastered)
-//   6b  appendClonePeaks()     Partials.cpp (task 03: clone ghost peaks, slot-budgeted)
+// 6a appendBlurGhosts Blur.cpp (blur-diffusion ghost cloud, stereo-mastered)
+// 6b appendClonePeaks Partials.cpp (clone ghost peaks, slot-budgeted)
 //   7   trackPartials()        Partials.cpp
-//   7b  coupleStereoFrequencies() Partials.cpp (task 16: common L/R frequency per matched pair)
+// 7b coupleStereoFrequencies Partials.cpp (common L/R frequency per matched pair)
 //   8   updateRotors()         Partials.cpp (phase lock, amplitude steps; release hook)
-//   8b  lockStereoImage()      Partials.cpp (task 16: measured L/R relative phase per pair)
+// 8b lockStereoImage Partials.cpp (measured L/R relative phase per pair)
 //   9   updateNoise()          Analysis.cpp
 //
-// (task 16) The pipeline runs in two passes over the channels so both channels' steps 1-9
+// The pipeline runs in two passes over the channels so both channels' steps 1-9
 // complete before either channel's step 8: the peak list of each channel is staged in the
 // Channel between the passes, and step 7b couples matched L/R partial frequencies while step
 // 8b restores their measured relative phase. At speed 1 both are skipped and the two-pass
@@ -32,7 +32,7 @@
 #include <cstdio>
 
 #if defined(_MSC_VER)
- #include <intrin.h>   // (task 25) _BitScanForward for the portable countTrailingZeros()
+ #include <intrin.h>   // _BitScanForward for the portable countTrailingZeros
 #endif
 
 namespace ss
@@ -40,7 +40,7 @@ namespace ss
 
 namespace
 {
-    // (task 25) Index of the lowest set bit of a non-zero 32-bit mask. The AVX2 peak scan
+    // Index of the lowest set bit of a non-zero 32-bit mask. The AVX2 peak scan
     // walks its 8-bin candidate mask from the bottom up so the candidate list stays in
     // ascending bin order; __builtin_ctz does not exist on MSVC. _BitScanForward returns
     // the identical index, and the scalar fallback is a plain shift loop. Callers only pass
@@ -80,20 +80,20 @@ void SpectralEngine::analyseFrame (Channel& ch, double center, const Params& p, 
     int np = pickPeaks();
     float ePart = 0.0f;
     refinePeaks (P, R, I, np, p, ePart);
-    // (task 33) carry a strong sub-cut line into the model (no-op unless the dedicated
+    // carry a strong sub-cut line into the model (no-op unless the dedicated
     // long-window path is active and a stable line was found). Runs after step 4's shaping
     // so its measured amplitude is not re-estimated from a bin the main FFT cannot resolve.
-    // (task 55) the close-pair resolver is a unit-speed feature: on the two-pass stereo-fix
+    // the close-pair resolver is a unit-speed feature: on the two-pass stereo-fix
     // path (speed != 1) an independent per-channel split would break the L/R partial pairing.
     np = appendLowPeak (ch, np, ePart, center, p, ! stage && ! closePairTestOff);
-    // (task 05a) the residual layer's model uses the measured, unshaped and pre-gate
+    // the residual layer's model uses the measured, unshaped and pre-gate
     // amplitudes; copy them before the spectral gate reduces the shaped ones. residual == 0
     // is the default and skips the copy entirely (the layer's exact-no-op path).
     if (residual > 0.0f)
         for (int j = 0; j < np; ++j) pkAmpMeas[static_cast<size_t> (j)] = pkAmpRaw[static_cast<size_t> (j)];
     applySpectralGate (ch, P, np, ePart, p);
     envelopeLock (ch, center, np, p);
-    // (task 52) step 6a: the blur-diffusion cloud, then (task 03) step 6b: the clone ghosts.
+    // step 6a: the blur-diffusion cloud, then step 6b: the clone ghosts.
     // Deliberately AFTER step 6 so the envelope lock (and the originals' amplitude targets,
     // which come from it) see only the measured partials. Blur runs first because its cloud
     // must stay inside the bank and clones take what is left; both are exact no-ops at their
@@ -108,7 +108,7 @@ void SpectralEngine::analyseFrame (Channel& ch, double center, const Params& p, 
         stagePeaks (ch, np);
 }
 
-// (task 16) Keep the step-1..7 peak list of `ch` in the channel (staged), so the other
+// Keep the step-1..7 peak list of `ch` in the channel (staged), so the other
 // channel's analysis cannot overwrite it.
 void SpectralEngine::stagePeaks (Channel& ch, int np)
 {
@@ -132,7 +132,7 @@ void SpectralEngine::stagePeaks (Channel& ch, int np)
     }
 }
 
-// (task 16) Copy a staged peak list back into the shared scratch for updateRotors (step 8,
+// Copy a staged peak list back into the shared scratch for updateRotors (step 8,
 // which is otherwise unchanged). A pure float/int copy, so at speed 1 the render is
 // bit-identical to the single-pass pipeline.
 void SpectralEngine::restorePeaks (Channel& ch)
@@ -158,7 +158,7 @@ void SpectralEngine::restorePeaks (Channel& ch)
 
 // Steps 1-3: local maxima above the built-in gate (~-90 dBFS), sidelobe rejection, keep the
 // strongest `bankSize`.
-// (task 05b) Sub-threshold peaks are NOT dropped any more: the old user floor gate removed
+// Sub-threshold peaks are NOT dropped any more: the old user floor gate removed
 // quiet peaks from the bank (so they vanished rather than faded). The built-in ~-90 dBFS gate
 // stays as the noise floor limit; everything above it is tracked and shaped by the spectral
 // gate in step 5/8.
@@ -166,11 +166,11 @@ int SpectralEngine::pickPeaks()
 {
     const float* P = m2.data();
 
-    // (task 57) Nothing is folded until this hop's step 3 drops a peak.
+    // Nothing is folded until this hop's step 3 drops a peak.
     foldActive = false;
 
     // ---- 1. local maxima above the gate
-    // (task 14 run 2) The scan is 8 bins wide with AVX2. The comparisons are the same IEEE
+    // The scan is 8 bins wide with AVX2. The comparisons are the same IEEE
     // compares as the scalar loop (strictly greater on the left neighbour, greater-or-equal on
     // the right - this is what makes the plateau centre, not both ends, a peak), so the
     // candidate set and its ascending order are BIT-IDENTICAL; only the scanning is vectorised.
@@ -247,7 +247,7 @@ int SpectralEngine::pickPeaks()
     if (np > bankSize)
         np = selectBankPeaks (np);
 
-    // (task 52) A fresh peak list means every kept peak is a MEASURED partial: clear the ghost
+    // A fresh peak list means every kept peak is a MEASURED partial: clear the ghost
     // markers left by the previous hop here, before appendLowPeak/appendClosePairs read them.
     // The ghost spawners (step 6a/6b) rewrite the markers for the peaks they emit.
     for (int j = 0; j < np; ++j) pkGhost[static_cast<size_t> (j)] = 0;
@@ -255,7 +255,7 @@ int SpectralEngine::pickPeaks()
     return np;
 }
 
-// Step 3 (task 56): the bank cap is a SPECTRAL DISTRIBUTION, not a global ranking.
+// Step 3: the bank cap is a SPECTRAL DISTRIBUTION, not a global ranking.
 //
 // A large FFT resolves far more local maxima than the bank has slots: at 48 kHz / N = 16384
 // the amen break finds ~1800 peaks per hop for 512 slots, and the global `magnitude *
@@ -271,7 +271,7 @@ int SpectralEngine::pickPeaks()
 //     resolution) get the extra slots;
 //   * within a band the strongest peaks by the existing score (magnitude * selTilt) are kept.
 //
-// (task 57) The peaks that do not fit are NOT a hidden layer. Their measured power (0.5 A^2,
+// The peaks that do not fit are NOT a hidden layer. Their measured power (0.5 A^2,
 // measured exactly like a kept peak with refineMeasuredPeak) is summed per band into
 // foldDrop[], and applyBankFold - after this hop's step-4 measurement - scales that band's
 // kept amplitudes by sqrt(1 + P_drop/P_keep). The band's spectral SHAPE is the kept peaks'
@@ -381,7 +381,7 @@ int SpectralEngine::selectBankPeaks (int np)
     return w;
 }
 
-// (task 57) Step 4b: fold the power the bank cap had to drop into the peaks it kept.
+// Step 4b: fold the power the bank cap had to drop into the peaks it kept.
 //
 // Every step before this measured the kept peaks exactly like the input (pass 1 + the joint
 // leakage correction); the per-octave selection in step 3 already put the dropped power into
@@ -463,7 +463,7 @@ int SpectralEngine::appendClonePeaks (int np, const Params& p)
     const float fMax = static_cast<float> (kHi) * binHz;
 
     // ---- candidate sources (valid shifted frequency, audible)
-    // (task 52) When the blur cloud is on, only the measured peaks may be cloned: the cloud is
+    // When the blur cloud is on, only the measured peaks may be cloned: the cloud is
     // already a synthesised copy, and copying it again would square the ghost count.
     const bool blurOn = p.blurAmount > 0.0f;
     int ncand = 0;
@@ -499,7 +499,7 @@ int SpectralEngine::appendClonePeaks (int np, const Params& p)
     int a = 0, b = 0, w = 0;
     auto emitOriginal = [&] (int j) {
         const size_t si = static_cast<size_t> (j), di = static_cast<size_t> (w++);
-        // (task 52) With the blur cloud active, carry its ghost marker through this merge;
+        // With the blur cloud active, carry its ghost marker through this merge;
         // with blur off every current peak is measured (any flag is stale from an older hop).
         const uint8_t origGhost = blurOn ? pkGhost[si] : static_cast<uint8_t> (0);
         mergePeaks[di] = MergePeak { pkFreq[si], pkAmp[si], pkCr[si], pkCi[si],
@@ -512,7 +512,7 @@ int SpectralEngine::appendClonePeaks (int np, const Params& p)
         const int bin = std::clamp (static_cast<int> (std::lround (f / binHz)), 0, M);
         // Ghost inherits the SOURCE's band: the clone follows its original's short-time
         // envelope (its own shifted band has no measured source energy of its own).
-        // (task 05b) It also inherits the source's spectral-gate target, so a gated partial's
+        // It also inherits the source's spectral-gate target, so a gated partial's
         // clone is gated with it instead of staying at full level.
         mergePeaks[di] = MergePeak { f, pkAmp[si] * amount, pkCr[si], pkCi[si],
                                      0.0f, pkGateTarget[si], bin, pkBand[si], 1, 0 };
@@ -556,11 +556,11 @@ void SpectralEngine::trackPartials (Channel& ch, int np, const Params& p)
     uint8_t* alive = ch.alive.data();
     uint8_t* matched = ch.matched.data();
 
-    // (task 03) pkGhost is only rewritten by appendBlurGhosts/appendClonePeaks when one of
+    // pkGhost is only rewritten by appendBlurGhosts/appendClonePeaks when one of
     // them is on; with both off every peak is a measured partial (the guard also keeps the
     // default path independent of any stale flags from an earlier ghost hop).
     const bool cloneOn = p.cloneAmount > 0.0f;
-    const bool blurOn  = p.blurAmount > 0.0f;   // (task 52)
+    const bool blurOn  = p.blurAmount > 0.0f;
     const bool anyGhost = cloneOn || blurOn;
     auto isGhost = [&] (int j) { return anyGhost && pkGhost[static_cast<size_t> (j)] != 0; };
 
@@ -575,7 +575,7 @@ void SpectralEngine::trackPartials (Channel& ch, int np, const Params& p)
     ch.orderCount = oc;
     for (int i = 0; i < oc; ++i) matched[ch.order[static_cast<size_t> (i)]] = 0;
 
-    // (task 03) A clone that lands exactly on an existing harmonic puts two peaks at
+    // A clone that lands exactly on an existing harmonic puts two peaks at
     // (nearly) the same frequency; their order can flip between hops. Keep the original
     // matcher untouched at the default (bit-identical no-op path) and use the
     // duplicate-tolerant walk only while a ghost feature is on.
@@ -585,7 +585,7 @@ void SpectralEngine::trackPartials (Channel& ch, int np, const Params& p)
     for (int j = 0; j < np; ++j)
     {
         const float f = pkFreq[static_cast<size_t> (j)];
-        // (task 33) The dedicated sub-cut line is matched with a tight tolerance in Hz: the
+        // The dedicated sub-cut line is matched with a tight tolerance in Hz: the
         // main tracker's 1.5-bin rule is 35 Hz at Auto, which would let a 10 Hz line steal a
         // 30 Hz partial's slot. Low peaks are only injected by the long-window tracker and are
         // stable to << 0.1 Hz, so 10 % (min 0.5 Hz) is ample.
@@ -617,7 +617,7 @@ void SpectralEngine::trackPartials (Channel& ch, int np, const Params& p)
             matched[s] = 1;
             pkSlot[static_cast<size_t> (j)] = s;
             pkBorn[static_cast<size_t> (j)] = 0;
-            // (task 03) with cloning on, do NOT skip past `best`: the other near-duplicate
+            // with cloning on, do NOT skip past `best`: the other near-duplicate
             // peak must be able to reuse the still-unmatched slot at `best`; skipping it
             // made that peak re-birth every hop (slot churn -> source-phase sidebands that
             // could cancel an un-cloned odd harmonic, e.g. -8 dB at the saw's 330 Hz).
@@ -635,7 +635,7 @@ void SpectralEngine::trackPartials (Channel& ch, int np, const Params& p)
         if (!matched[s]) { alive[s] = 0; ch.slotGhost[static_cast<size_t> (s)] = 0; }
     }
 
-    // births take free (silent) slots. (task 03) Measured partials birth FIRST, then the
+    // births take free (silent) slots. Measured partials birth FIRST, then the
     // clone ghosts, so live input partials always have priority for the remaining free slots;
     // at cloneAmount 0 this is exactly the old single pass (every peak is an original).
     int fsl = 0;
@@ -650,7 +650,7 @@ void SpectralEngine::trackPartials (Channel& ch, int np, const Params& p)
             if (fsl >= bankSize) { pkSlot[static_cast<size_t> (j)] = -2; continue; }
 
             alive[fsl] = 1;
-            ++ch.birthGen[static_cast<size_t> (fsl)];   // (task 38) new UI identity
+            ++ch.birthGen[static_cast<size_t> (fsl)];   // new UI identity
             amp[fsl] = 0.0f;
             step[fsl] = 0.0f;
             pkSlot[static_cast<size_t> (j)] = fsl;
@@ -671,7 +671,7 @@ void SpectralEngine::trackPartials (Channel& ch, int np, const Params& p)
 
     // silent / dying slots: finish the fade or clean up
     //
-    // (task 10, P1-2) Render-cost floor. A slot is DEAD iff alive == 0 && amp == 0 && step == 0
+    // Render-cost floor. A slot is DEAD iff alive == 0 && amp == 0 && step == 0
     // (both are zeroed for a cleaned slot just below, and a born slot's rotor state + ramp are
     // re-initialised from the measured phase in updateRotors), so a dead slot's contribution to
     // bank.render() is 0 * Re(z) forever and its rotor never needs to advance. The render loop
@@ -696,7 +696,7 @@ void SpectralEngine::trackPartials (Channel& ch, int np, const Params& p)
     ch.loopCount = std::min (newLoop, kMaxPartials);
 }
 
-// (task 16) Does the stereo fix apply to this hop? Not at unit speed: the step-8 phase lock is
+// Does the stereo fix apply to this hop? Not at unit speed: the step-8 phase lock is
 // already active there, the image is preserved, and the default render must stay bit-identical
 // (no staging, no coupling). Not either when a feature deliberately diverges the channels:
 // refractor's seeded per-slot detune, clone-spread ghosts, phase decorrelation. Every other
@@ -734,7 +734,7 @@ bool SpectralEngine::stereoFixApplies (const Params& p) const noexcept
     return corr > (writeCount >= 2048 ? 0.5f : 0.8f);
 }
 
-// (task 16) Normalised broadband L/R correlation over the last 4096 input samples (the
+// Normalised broadband L/R correlation over the last 4096 input samples (the
 // history is already there; ~8 Mflop/s, i.e. ~0.1 % of one core). Identical channels give
 // exactly 1.0 (the same samples), so a mono input always passes. 4096 samples (~85 ms) is
 // long enough that two different note sets (the suite's stereo-chord probe, notes 20-43 Hz
@@ -756,7 +756,7 @@ float SpectralEngine::lrCorrelation() const noexcept
     return den > 1.0e-30 ? static_cast<float> (lr / den) : 0.0f;
 }
 
-// Step 7b (task 16): stereo frequency coupling of matched L/R partials.
+// Step 7b: stereo frequency coupling of matched L/R partials.
 //
 // The partial FREQUENCIES are a property of the source, not of a channel: a small input
 // stereo image (a level difference, a sub-ms inter-channel delay) lives in the per-partial
@@ -784,7 +784,7 @@ float SpectralEngine::lrCorrelation() const noexcept
 // coupled too - the frequency is still a property of the source, not of the playing direction.
 void SpectralEngine::coupleStereoFrequencies (Channel& a, Channel& b, [[maybe_unused]] const Params& p)
 {
-    // (task 16) Called only from renderSample's two-pass branch, i.e. after stereoFixApplies()
+    // Called only from renderSample's two-pass branch, i.e. after stereoFixApplies
     // has been checked once for this hop (the correlation there is the expensive part).
     int i = 0, j = 0;
     while (i < a.npPeaks && j < b.npPeaks)
@@ -813,7 +813,7 @@ void SpectralEngine::coupleStereoFrequencies (Channel& a, Channel& b, [[maybe_un
     }
 }
 
-// Step 8b (task 16): stereo image lock - restore the measured L/R relative phase of matched
+// Step 8b: stereo image lock - restore the measured L/R relative phase of matched
 // partial pairs on the free-running rotors.
 //
 // Measured root cause (the frequency coupling alone is not enough): at any speed != 1 the
@@ -845,7 +845,7 @@ void SpectralEngine::coupleStereoFrequencies (Channel& a, Channel& b, [[maybe_un
 // image).
 void SpectralEngine::lockStereoImage (Channel& ref, Channel& dst, const Params&)
 {
-    // (task 16) Called only from renderSample's two-pass branch (stereoFixApplies() is checked
+    // Called only from renderSample's two-pass branch (stereoFixApplies is checked
     // there once per hop; the correlation is the expensive part).
     const float smear = 1.0f - std::exp (-static_cast<float> (hop)
                                         / (kImageSmearSeconds * static_cast<float> (fs)));
@@ -925,9 +925,9 @@ void SpectralEngine::updateRotors (Channel& ch, int np, const Params& p)
     auto& bank = ch.bank;
     float* amp = bank.amp.data();
     float* step = bank.step.data();
-    ch.glideCount = 0;   // (task 45) linear/cubic refill this pass list; step/hold leave it empty
+    ch.glideCount = 0;   // linear/cubic refill this pass list; step/hold leave it empty
 
-    // (task 11) Reverse playback is the time-mirror of forward playback, so the rotor is
+    // Reverse playback is the time-mirror of forward playback, so the rotor is
     // mirrored as well. Walking the playhead backwards traverses every analysis frame in
     // decreasing time, so the measured phase advances at -f while the default (+f) rotor
     // advances at +f: the error grows by ~2*2*pi*f*hop per hop, which is why the phase lock
@@ -938,15 +938,15 @@ void SpectralEngine::updateRotors (Channel& ch, int np, const Params& p)
     // has to be. Measured (section 3c): clicks now focus into their true impulse.
     const bool rev = effSpeed < 0.0;
     const float lockS = std::clamp (1.0f - static_cast<float> (std::fabs (std::fabs (effSpeed) - 1.0)) / 0.01f, 0.0f, 1.0f);
-    // (task 02b) lockP fades with the PITCH offset only. Formant is an amplitude-envelope
+    // lockP fades with the PITCH offset only. Formant is an amplitude-envelope
     // warp (step 4, Shaping.cpp) and leaves every partial frequency at its measured value,
     // so it must not release the hard phase lock (that would fight the reconstruction).
     const float lockP = std::clamp (1.0f - std::fabs (p.pitchSemis) / 0.02f, 0.0f, 1.0f);
     const float lockR = std::clamp (1.0f - p.refractor * 1800.0f, 0.0f, 1.0f);
     // The != 0.0f tests are intentional: pitchSemis/refractor are host-supplied APVTS
     // values where exactly 0.0 means "feature off / no-op" — not float-math results.
-    const bool cloneOn = p.cloneAmount > 0.0f;   // (task 03)
-    const bool blurOn  = p.blurAmount > 0.0f;     // (task 52)
+    const bool cloneOn = p.cloneAmount > 0.0f;
+    const bool blurOn  = p.blurAmount > 0.0f;
     const bool anyGhost = cloneOn || blurOn;
 #if defined(__GNUC__)
 #pragma GCC diagnostic push
@@ -954,7 +954,7 @@ void SpectralEngine::updateRotors (Channel& ch, int np, const Params& p)
 #endif
     const bool needRatio = (p.pitchSemis != 0.0f) || (p.refractor != 0.0f)
                            || (cloneOn && p.cloneSpread != 0.0f);
-    // (task 08) Pluck: host-supplied APVTS value where exactly 0.0 means "feature off".
+    // Pluck: host-supplied APVTS value where exactly 0.0 means "feature off".
     const bool pluckOn = (p.pluckAmount != 0.0f);
 #if defined(__GNUC__)
 #pragma GCC diagnostic pop
@@ -962,17 +962,17 @@ void SpectralEngine::updateRotors (Channel& ch, int np, const Params& p)
     const float invFs = static_cast<float> (1.0 / fs);
     const float invHop = 1.0f / static_cast<float> (hop);
     const float maxC = 0.49f;   // cycles/sample
-    // (task 05b) Spectral-gate gain: one-pole towards the frame's strong/weak target with a
+    // Spectral-gate gain: one-pole towards the frame's strong/weak target with a
     // fixed time constant (kGateSmearSeconds), so a crossing fades over ~the analysis window
     // instead of stepping in one hop. cutoff == 0 is the exact no-op path (no read, no write).
     const bool gateOn = p.cutoff > 0.0f;
-    // (task 45) Ramped pitch modes install sub-block increments; step/hold keep the single
+    // Ramped pitch modes install sub-block increments; step/hold keep the single
     // per-hop increment path above untouched.
     const bool glideOn = p.pitchGlide == PitchGlide::linear || p.pitchGlide == PitchGlide::cubic;
-    // (task 51/58/59) Quantization. Both controls default off, and the blocks below are then
+    // Quantization. Both controls default off, and the blocks below are then
     // skipped entirely, so the default rotor path (and its golden render) is exactly the
     // pre-feature code. The pitch grid dial maps to an integer number of divisions per
-    // octave once per hop (task 59); holdOn is the global frame hold (task 58). When holdOn
+    // octave once per hop; holdOn is the global frame hold. When holdOn
     // is set the inter-frame pitch lives in renderSample's applyHeldPitch (single per-hop
     // increment, no sub-block glide, no phase pull), so the per-hop ramp branch below is
     // bypassed.
@@ -982,7 +982,7 @@ void SpectralEngine::updateRotors (Channel& ch, int np, const Params& p)
     const float gateSmooth = gateOn
         ? 1.0f - std::exp (-static_cast<float> (hop) / (kGateSmearSeconds * static_cast<float> (fs)))
         : 0.0f;
-    // (task 05, reworked task 29) Spectral comb: a smooth, deterministic AMPLITUDE comb. Each
+    // Spectral comb: a smooth, deterministic AMPLITUDE comb. Each
     // partial's amplitude target is multiplied by
     //     gain_j = 1 - depth * 0.5 * (1 - cos(2*pi*notches*log2(fEff_j/ref) + combPhase))
     // so partials near the notch frequencies are attenuated and the rest pass at unity. It is
@@ -995,13 +995,13 @@ void SpectralEngine::updateRotors (Channel& ch, int np, const Params& p)
     const float combInvRef = 1.0f / kCombRefHz;
     constexpr float kLog2e = 1.4426950408889634f;
 
-    // (task 14 run 2) The rotor update is split into passes so the per-peak trig runs 8-wide:
+    // The rotor update is split into passes so the per-peak trig runs 8-wide:
     //   A: effective frequency, hop angle, and the unit-rotor normalisation;
     //   B: the two fastSinCos batches (rotor rotation + hop phase) and the fastAtan2 batch;
     //   C: the per-partial state / amplitude / gate update.
     // Every stored value follows the original scalar operation order and the SIMD helpers are
     // bit-identical (SpectralMath.h), so the rendered audio is unchanged.
-    // (task 23) Does this hop contain a peak the phase lock actually corrects (a tracked,
+    // Does this hop contain a peak the phase lock actually corrects (a tracked,
     // non-ghost partial)? Only then is the smoothed lock weight seeded (see the update after
     // this pass): the very first hops after reset() contain only births, whose phase is seeded
     // from the measurement anyway, so their lock weight is irrelevant and must not seed a
@@ -1017,19 +1017,19 @@ void SpectralEngine::updateRotors (Channel& ch, int np, const Params& p)
             continue;
         }
 
-        // (task 03) A ghost peak has no measured phase of its own (it is a synthesised
+        // A ghost peak has no measured phase of its own (it is a synthesised
         // copy), so its rotor free-runs at its own frequency: the phase lock is disabled
-        // below. (task 52) This applies to blur-diffusion ghosts too, hence anyGhost.
+        // below. This applies to blur-diffusion ghosts too, hence anyGhost.
         const bool ghost = anyGhost && pkGhost[sj] != 0;
 
         const float f = pkFreq[sj];
         float fEff = f;
         if (needRatio)
         {
-            // (task 02b) only pitch / refractor / clone-spread detune change the rotor
+            // only pitch / refractor / clone-spread detune change the rotor
             // frequency. Formant is an amplitude-envelope warp (step 4) and is NOT here:
             // pitch and formant are independent (pitch -12 + formant +12 does not cancel).
-            // (task 03) ghost clones add their seeded spread detune here (mirrored per
+            // ghost clones add their seeded spread detune here (mirrored per
             // channel by ch.cloneSign); originals keep the exact same operand.
             float semis = p.pitchSemis + detune[static_cast<size_t> (s)] * p.refractor * 36.0f;
             if (pkGhost[sj] == 1 && p.cloneSpread > 0.0f)
@@ -1038,7 +1038,7 @@ void SpectralEngine::updateRotors (Channel& ch, int np, const Params& p)
         }
 
         const bool born = pkBorn[sj] != 0;
-        // (task 51, dial task 59) Pitch grid: snap the rendered frequency to a grid anchored
+        // Pitch grid: snap the rendered frequency to a grid anchored
         // at A4 (440 Hz). `quantDiv` divisions per octave gives a grid offset in semitones of
         // 12 * (snapped - log2(f/440)). That offset releases the hard phase lock exactly like
         // pitchSemis does (same 0.02 st window): a locked partial would otherwise be pulled
@@ -1057,15 +1057,15 @@ void SpectralEngine::updateRotors (Channel& ch, int np, const Params& p)
 
         const float fEffC = std::clamp (fEff * invFs, 5.0f * invFs, maxC);
         if (!born && !ghost)
-            anyLockable = true;   // (task 23) this hop's lock weight is actually applied
+            anyLockable = true;   // this hop's lock weight is actually applied
         const float prev = ch.prevEffC[static_cast<size_t> (s)];
         const float prev2 = ch.prevEffC2[static_cast<size_t> (s)];
         ch.prevEffC[static_cast<size_t> (s)] = fEffC;
-        // (task 45) A born slot has no older measurement: clamp the cubic history to the
+        // A born slot has no older measurement: clamp the cubic history to the
         // new measurement, exactly like prevEffC (whose born path is fAvgC = fEffC).
         ch.prevEffC2[static_cast<size_t> (s)] = born ? fEffC : prev;
         ch.trkFreq[static_cast<size_t> (s)] = f;
-        // (task 58) Store the frame target per partial. Between ticks the rendered pitch is
+        // Store the frame target per partial. Between ticks the rendered pitch is
         // interpolated between the last two of these. Hold's staircase lands on the mid-hop
         // average (0.5*(prev tick + this tick)); Step/Glide/Smooth land on the raw rendered
         // measurement. A born slot (or the first tick after enable/reset/seek) seeds the
@@ -1079,12 +1079,12 @@ void SpectralEngine::updateRotors (Channel& ch, int np, const Params& p)
             ch.frameFreqPrev[static_cast<size_t> (s)] = seed ? targetHz : ch.frameFreq[static_cast<size_t> (s)];
             ch.frameFreq[static_cast<size_t> (s)] = targetHz;
         }
-        ch.renderFreq[static_cast<size_t> (s)] = fEff;   // (task 23) UI view: the rendered Hz
+        ch.renderFreq[static_cast<size_t> (s)] = fEff;   // UI view: the rendered Hz
 
-        // (task 45) Per-hop pitch path. `cyc` is the total phase advance over the hop in
+        // Per-hop pitch path. `cyc` is the total phase advance over the hop in
         // cycles: the phase lock predicts with frac(cyc), so for the ramped modes it must be
         // the INTEGRAL of the path (not the endpoint or the mid-point only). Hold is the
-        // pre-task-45 path verbatim (bit-identical default); step uses the raw measurement.
+        // original path verbatim (bit-identical default); step uses the raw measurement.
         float fAvgC;
         double cyc;
         if (p.pitchGlide == PitchGlide::step)
@@ -1094,9 +1094,9 @@ void SpectralEngine::updateRotors (Channel& ch, int np, const Params& p)
         }
         else if (p.pitchGlide == PitchGlide::hold || ghost || holdOn)
         {
-            // (task 52) A blur/clone ghost always takes the constant per-hop increment: its
+            // A blur/clone ghost always takes the constant per-hop increment: its
             // phase is re-anchored to the source every hop, so a ramped sub-block increment
-            // would fight that anchor. (The default hold path is unchanged.) (task 58) With a
+            // would fight that anchor. (The default hold path is unchanged.) With a
             // frame hold on, the per-hop glide is replaced by the inter-frame interpolation in
             // applyHeldPitch; this branch just keeps a plain per-hop increment.
             fAvgC = born ? fEffC : 0.5f * (prev + fEffC);
@@ -1125,7 +1125,7 @@ void SpectralEngine::updateRotors (Channel& ch, int np, const Params& p)
             }
             else
             {
-                // (task 45) C1 cubic Hermite through the last three measurements. The
+                // C1 cubic Hermite through the last three measurements. The
                 // tangents are the backward differences at the two knots (a - prev2 and
                 // b - a): both are already known, and the same knot tangent is reused by the
                 // next hop, so value AND slope stay continuous across hop boundaries.
@@ -1177,7 +1177,7 @@ void SpectralEngine::updateRotors (Channel& ch, int np, const Params& p)
         }
     }
 
-    // (task 23) Smooth the EFFECTIVE pitch-lock factor per channel over kLockSmearSeconds.
+    // Smooth the EFFECTIVE pitch-lock factor per channel over kLockSmearSeconds.
     // The hard lock window above is only |pitch| < 0.02 st wide (~1 ms at a normal LFO rate),
     // so a bipolar pitch sweep through 0 engages the lock for a single hop and applies the
     // whole accumulated phase error in that hop (delta = lockW * e / hop): a ~230 Hz one-hop
@@ -1185,7 +1185,7 @@ void SpectralEngine::updateRotors (Channel& ch, int np, const Params& p)
     // correction over ~11 hops. At the defaults (pitch 0, speed 1, refractor 0) the target is
     // exactly 1 and the one-pole stays exactly 1. The first hop that actually applies a lock
     // (a tracked partial exists) is seeded AT that hop's target, so a constant non-default
-    // pitch reproduces the pre-task-23 audio exactly; the speed/refractor terms are left
+    // pitch reproduces the original audio exactly; the speed/refractor terms are left
     // unsmoothed, so every constant speed/refractor render is bit-identical too.
     const float lockSmear = 1.0f - std::exp (-static_cast<float> (hop)
                                             / (kLockSmearSeconds * static_cast<float> (fs)));
@@ -1211,7 +1211,7 @@ void SpectralEngine::updateRotors (Channel& ch, int np, const Params& p)
             fastSinCos (rotAng[static_cast<size_t> (j)], rotSw[static_cast<size_t> (j)], rotCw[static_cast<size_t> (j)]);
             fastSinCos (rotHop[static_cast<size_t> (j)], rotSp[static_cast<size_t> (j)], rotCp[static_cast<size_t> (j)]);
         }
-        // (task 11) reverse playback conjugates the rotor rotation; negate the batched
+        // reverse playback conjugates the rotor rotation; negate the batched
         // sin values (exact sign flip) before both the predicted state and pass C use them.
         if (rev)
             for (int rj = 0; rj < np; ++rj)
@@ -1280,13 +1280,13 @@ void SpectralEngine::updateRotors (Channel& ch, int np, const Params& p)
 
         const bool ghost = anyGhost && pkGhost[sj] != 0;
         const bool born = pkBorn[sj] != 0;
-        // (task 52) Display metadata for takeSpectrumView (never read by the audio path).
+        // Display metadata for takeSpectrumView (never read by the audio path).
         ch.slotGhost[static_cast<size_t> (s)] = ghost ? pkGhost[sj] : static_cast<uint8_t> (0);
         ch.ghostQr[static_cast<size_t> (s)] = pkGhostQr[sj];
         ch.ghostQi[static_cast<size_t> (s)] = pkGhostQi[sj];
         ch.ghostQOk[static_cast<size_t> (s)] = pkGhostQOk[sj];
 
-        // (task 11) Reverse playback: the conjugated rotor sin values were applied to the
+        // Reverse playback: the conjugated rotor sin values were applied to the
         // batches in pass B, so the phase lock and the born state see the same values as the
         // scalar original. cr/ci keep the measured (forward) convention.
         const float sw = rotSw[sj], cw = rotCw[sj];
@@ -1295,7 +1295,7 @@ void SpectralEngine::updateRotors (Channel& ch, int np, const Params& p)
         const float cr = pkCr[sj];
         const float ci = pkCi[sj];
 
-        const bool seedPhase = born;   // (task 52) blur ghosts free-run like clones; the image lock fixes only R
+        const bool seedPhase = born;   // blur ghosts free-run like clones; the image lock fixes only R
         float rr, ri;
         float delta = 0.0f;
         if (seedPhase)
@@ -1309,10 +1309,10 @@ void SpectralEngine::updateRotors (Channel& ch, int np, const Params& p)
         {
             const float e = rotE[sj];
 
-            // (task 03) ghosts free-run: no phase correction (their "measured phase" is the
+            // ghosts free-run: no phase correction (their "measured phase" is the
             // source's, which advances at the wrong rate and would pull the clone off-pitch).
-            // (task 52) a blur ghost is re-anchored above, so its phase is not corrected here.
-            // (task 51) rotLock releases the lock for a grid detune / fades it across a hold;
+            // a blur ghost is re-anchored above, so its phase is not corrected here.
+            // rotLock releases the lock for a grid detune / fades it across a hold;
             // it is exactly 1.0 on the default path, so the arithmetic is unchanged there.
             delta = ghost ? 0.0f : lockW * rotLock[sj] * e * invHop;
             const float cd = 1.0f - 0.5f * delta * delta;
@@ -1322,7 +1322,7 @@ void SpectralEngine::updateRotors (Channel& ch, int np, const Params& p)
         }
         if (glideOn && ! ghost)
         {
-            // (task 45) One unit increment per sub-block. The phase-lock correction is the
+            // One unit increment per sub-block. The phase-lock correction is the
             // same constant per-sample delta as the hold path, so its total over the hop
             // (delta * hop) is unchanged; the ramp's integral went into rotHop above.
             constexpr int S = kPitchGlideSegments;
@@ -1343,7 +1343,7 @@ void SpectralEngine::updateRotors (Channel& ch, int np, const Params& p)
         bank.ri[static_cast<size_t> (s)] = ri;
 
         const int eb = pkBand[sj];
-        // (task 05b) Spectral-gate gain for this slot: one-pole towards this frame's
+        // Spectral-gate gain for this slot: one-pole towards this frame's
         // strong/weak target. A birth starts at its own target (attacks are not faded in);
         // a tracked partial's gain is smeared over kGateSmearSeconds (a gated tone leaves a
         // window-related tail instead of a one-hop step). The gate multiplies the amplitude
@@ -1356,7 +1356,7 @@ void SpectralEngine::updateRotors (Channel& ch, int np, const Params& p)
             gg = born ? gt : gg + gateSmooth * (gt - gg);
             gateG = gg;
         }
-        // (task 29) Spectral comb gain: a smooth notch pattern in log-frequency. Applied to the
+        // Spectral comb gain: a smooth notch pattern in log-frequency. Applied to the
         // amplitude TARGET only (not pkAmp/ePart), so the step-5 compensation and the envelope
         // lock keep referencing the un-combed amplitudes and cannot undo the notches; the
         // rendered bank amplitude (and takeSpectrumView) therefore shows them directly.
@@ -1380,7 +1380,7 @@ void SpectralEngine::updateRotors (Channel& ch, int np, const Params& p)
         float ampEnd = target;
         if (target < ampStart && p.release > 0.0f)
         {
-            // (task 08) Pluck shapes an existing release by the partial's RANK h = j (the peak
+            // Pluck shapes an existing release by the partial's RANK h = j (the peak
             // list is ascending in frequency). Plucked shortens the high partials' tau (they
             // die first); Bloom lengthens it (highs ring). pluckAmount == 0 keeps shape
             // exactly 1.0, so tau and the ramp are bit-identical to the pre-feature path.
@@ -1394,7 +1394,7 @@ void SpectralEngine::updateRotors (Channel& ch, int np, const Params& p)
                 else
                     pluckShape = 1.0f / (1.0f + amount * static_cast<float> (j));
             }
-            // (task 53) The control is squared so 0..1 maps to 0..10 s while the short end keeps
+            // The control is squared so 0..1 maps to 0..10 s while the short end keeps
             // resolution: 0.5 -> 2.5 s, 1.0 -> 10 s. release == 0 never enters this branch.
             const float tau = p.release * p.release * kReleaseMaxSecs
                               * static_cast<float> (fs) * pluckShape;   // samples
@@ -1403,7 +1403,7 @@ void SpectralEngine::updateRotors (Channel& ch, int np, const Params& p)
         }
         step[s] = (ampEnd - ampStart) * invHop;
 
-        // Phase decorrelation (task 04): per-hop phase jitter, drawn from THIS channel's own
+        // Phase decorrelation: per-hop phase jitter, drawn from THIS channel's own
         // seeded stream (so L and R diverge) and scaled by the depth. It is applied by rotating
         // the unit rotor state, which is phase-only: the state keeps unit magnitude, so the
         // partial amplitudes, the per-sample steps and the total energy are all unchanged.
@@ -1424,7 +1424,7 @@ void SpectralEngine::updateRotors (Channel& ch, int np, const Params& p)
             bank.zi[static_cast<size_t> (s)] = zi0 * cs + zr0 * sn;
         }
 
-        // (task 05 / 29) The spectral comb is an AMPLITUDE gain applied to `target` above; no
+        // The spectral comb is an AMPLITUDE gain applied to `target` above; no
         // per-hop rotor rotation remains (the old phase-sawtooth rotation was the ring-mod /
         // squarewave-phase artifact and shifted the partial frequency).
     }

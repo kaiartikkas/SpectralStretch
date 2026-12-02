@@ -5,26 +5,26 @@
 #include <array>
 #include <cmath>
 
-// (task 36) Trace DRAWING half of UiSpectrograph: one stored column -> the
-// task-38 antialiased float-coordinate core/glow paths plus the identity-based
+// Trace DRAWING half of UiSpectrograph: one stored column -> the
+// antialiased float-coordinate core/glow paths plus the identity-based
 // connector half-segments, and the run-of-columns redraw used by the live tail
 // and by a full re-render. Moved verbatim out of UiSpectrograph.cpp; the trail
 // data lives in UiSpectroTrail.cpp and the host/control half in UiSpectrograph.cpp.
 //
-// (task 48) A column is rasterised in COLOUR BUCKETS: every line and connector
+// A column is rasterised in COLOUR BUCKETS: every line and connector
 // first appends its sub-path to a small per-level-bucket Path, then each bucket
 // is stroked once per glow layer / core / connector side. One column therefore
 // costs a bounded number of `strokePath` calls instead of six per partial (the
 // message-thread stall on AXIS/TILT re-renders). The live tail and a later full
-// re-render call this same routine, so they stay pixel-identical (task 28).
+// re-render call this same routine, so they stay pixel-identical.
 
 using namespace ui_spectro;
 
 namespace
 {
-    // (task 48) The level map is continuous, but a 1-px column only needs a
+    // The level map is continuous, but a 1-px column only needs a
     // bounded ramp. The opaque core keeps 16 steps so a 6 dB/oct tilt visibly
-    // recolours (task-28/3c) and the level-map gates stay exact at the
+    // recolours and the level-map gates stay exact at the
     // endpoints (t = 0 black, t = 1 white); the low-alpha glow and the 0.45
     // connector use fewer buckets, where the half-bin error is invisible.
     constexpr int kCoreBins = 16;
@@ -47,7 +47,7 @@ void UiSpectrograph::drawColumn (juce::Graphics& g, int x, int width, int height
     // exact: the rasteriser always sees the same small coordinates, never an
     // x-dependent float offset (which left a handful of 1-LSB differences
     // between the live tail and a full re-render). The finished column is then
-    // blitted opaquely into its slot (task 48).
+    // blitted opaquely into its slot.
     static thread_local juce::Image columnImage;
     if (! columnImage.isValid() || columnImage.getWidth() != width
         || columnImage.getHeight() != height)
@@ -70,7 +70,7 @@ void UiSpectrograph::drawColumn (juce::Graphics& g, int x, int width, int height
 
             const float lastRowPx = (float) (height - 1);
 
-            // (task 39) The same axisNorm() mapping the markers and rowForHzFloat() use:
+            // The same axisNorm mapping the markers and rowForHzFloat use:
             // 0 = log, 1 = linear, blended in between. Path coordinates are never rounded.
             auto rowOf = [&] (double hz)
             {
@@ -87,7 +87,7 @@ void UiSpectrograph::drawColumn (juce::Graphics& g, int x, int width, int height
                 return juce::jlimit (0.0f, 1.0f, (float) ((db - kFloorDb) / (0.0 - kFloorDb)));
             };
 
-            // (task 38) Same-identity lookup in a neighbour column. A missing line is
+            // Same-identity lookup in a neighbour column. A missing line is
             // a birth/death boundary: no connector is drawn across it.
             auto findLine = [&] (const DisplayColumn* col, uint64_t key) -> const DisplayLine*
             {
@@ -116,7 +116,7 @@ void UiSpectrograph::drawColumn (juce::Graphics& g, int x, int width, int height
             constexpr int kGlowLayerCount = (int) (sizeof (kGlowLayers) / sizeof (kGlowLayers[0]));
             constexpr float kConnectorAlpha = 0.45f;   // dimmer than the point core, so
                                                        // the current partial stays brightest
-            // (task 50 follow-up) The 0.45-alpha connector next to a 0 dB white core was
+            // The 0.45-alpha connector next to a 0 dB white core was
             // ~46 % brightness, so a steep vibrato read as bright dots on a line that
             // vanished in a downscaled screenshot (the user's "white dots along the
             // sine"). The connector now follows the level: 0.45 at low levels, 0.65 at
@@ -127,9 +127,9 @@ void UiSpectrograph::drawColumn (juce::Graphics& g, int x, int width, int height
                 return kConnectorAlpha + 0.20f * juce::jlimit (0.0f, 1.0f, levelT);
             };
 
-            // (task 48) Sub-path collectors, batched per colour bucket so a column costs a
+            // Sub-path collectors, batched per colour bucket so a column costs a
             // bounded number of strokePath calls instead of six per partial. The CORE keeps
-            // the finest ramp (it is the opaque point, so the task-28/6 colour and tilt
+            // the finest ramp (it is the opaque point, so the per-level colour and tilt
             // recolour gates need it); the low-alpha glow and the dim connectors use fewer
             // buckets, where the quantisation is not visible at 1-column width.
             struct GlowPaths { juce::Path layer[kGlowLayerCount]; };
@@ -202,7 +202,7 @@ void UiSpectrograph::drawColumn (juce::Graphics& g, int x, int width, int height
                 const int cb = binFor (t, kCoreBins, coreT.data(), coreUsed.data());
                 addVertical (scratch.core[(size_t) cb], cx, y - 0.5f, y + 0.5f);
 
-                // (task 38) Connect only to the SAME partial identity: a birth starts
+                // Connect only to the SAME partial identity: a birth starts
                 // a line, a death ends it, and a reused slot never bridges the gap.
                 if (traceInterp == 2)
                     continue;

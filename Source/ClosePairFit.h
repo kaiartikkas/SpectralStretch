@@ -1,7 +1,7 @@
 #pragma once
 // ClosePairFit.h
 // ----------------------------------------------------------------------------
-// (task 55) Internal helpers for the long-window close-pair resolver: the exact periodic-Hann
+// Internal helpers for the long-window close-pair resolver: the exact periodic-Hann
 // response table and the two-line least-squares fit against the long spectrum. Kept out of
 // ClosePair.cpp so both stay small; nothing here is part of the engine's public API.
 // ----------------------------------------------------------------------------

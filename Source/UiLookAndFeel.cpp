@@ -179,7 +179,7 @@ juce::Font UiLookAndFeel::getLabelFont (juce::Label&)
 
 juce::Font UiLookAndFeel::getComboBoxFont (juce::ComboBox& box)
 {
-    // (task 21) The editor sets a per-combo font height so the narrow
+    // The editor sets a per-combo font height so the narrow
     // 800x450 cards keep the selected text readable without growing the dials.
     const float height = (float) (double) box.getProperties().getWithDefault ("fontHeight", 11.0);
     return juce::Font (juce::FontOptions (height));

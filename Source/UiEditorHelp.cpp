@@ -4,7 +4,7 @@
 
 #include <array>
 
-// Task 34 — GUI help mode. UI only: the mode, the highlight rings and the
+// — GUI help mode. UI only: the mode, the highlight rings and the
 // nearby dialog never touch the APVTS or the engine. The editor listens to its
 // whole component tree, so a hover anywhere in a cell (including its name and
 // value labels) resolves to the bound control and a click anywhere dismisses.
@@ -34,7 +34,7 @@ const SpectralStretchEditor::Cell* SpectralStretchEditor::findCellAt (juce::Poin
 
 juce::Rectangle<int> SpectralStretchEditor::helpDialogBounds (juce::Rectangle<int> hoveredCell) const
 {
-    // Small card that fits the current dial zone (task 54: no fixed zone size).
+    // Small card that fits the current dial zone (no fixed zone size).
     // It is placed on whichever side of the hovered cell fits inside the zone
     // without covering it; the zone is the control area, so the displays are
     // never covered either.

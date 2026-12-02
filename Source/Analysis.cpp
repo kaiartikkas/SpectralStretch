@@ -8,7 +8,7 @@
 //   hannKernelLut()         Hann kernel magnitude table (interpolated)
 //   shortBandPower()        short-window signal power per coarse band
 //   estimateNoiseShape()    noise-floor shape between the partials (fine bands, view)
-//   subtractSinusoid()      (task 05a) subtract one partial's complex Hann-lobe spectrum
+// subtractSinusoid subtract one partial's complex Hann-lobe spectrum
 //   updateNoise()           per-hop measured-residual synthesis (step 9 of the pipeline)
 // ----------------------------------------------------------------------------
 
@@ -100,7 +100,7 @@ void SpectralEngine::estimateNoiseShape (Channel& ch, int np)
 }
 
 // ------------------------------------------------------ measured residual
-// (task 05a) Subtract one measured sinusoid's complex Hann-lobe spectrum from (re, im), a
+// Subtract one measured sinusoid's complex Hann-lobe spectrum from (re, im), a
 // spectrum of length n. The partial is A·cos(2π f (t − centre)/fs + φ) windowed by the
 // periodic Hann of length n. Its DFT at bin k is
 //     X[k] = (A/2)·e^{iφ}·e^{−iπν}·W(ν−k)  +  (A/2)·e^{−iφ}·e^{+iπν}·W(−ν−k),   ν = f·n/fs,
@@ -167,9 +167,9 @@ void SpectralEngine::subtractSinusoid (int n, float freq, float amp, float cr, f
     }
 }
 
-// (task 05a) The MEASURED residual spectrum for one hop, written into nsRe/nsIm and blended to
+// The MEASURED residual spectrum for one hop, written into nsRe/nsIm and blended to
 // the residual control's energy share (amplitude sqrt(residual)). Split out of updateNoise by
-// task 56; task 57 made it the layer's single builder again (the only texture layer).
+//; made it the layer's single builder again (the only texture layer).
 void SpectralEngine::buildMeasuredResidual (Channel& ch, int np, double center, double nCenter,
                                             const Params& p)
 {
@@ -190,13 +190,13 @@ void SpectralEngine::buildMeasuredResidual (Channel& ch, int np, double center, 
         // The residual is "what the analysis model does not capture": the measured amplitude
         // (pkAmpMeas: pre-gate and unshaped). The step-5 comp, the envelope lock and the
         // artistic controls are NOT in the model, so they stay deltas on top of the
-        // reconstruction (and the comp can never re-boost the residual - task 05a).
+        // reconstruction (and the comp can never re-boost the residual).
         const float a = pkAmpMeas[static_cast<size_t> (j)];
         subtractSinusoid (nsN, pkFreq[static_cast<size_t> (j)], a,
                           pkCr[static_cast<size_t> (j)], pkCi[static_cast<size_t> (j)], advSamples,
                           nsRe.data(), nsIm.data());
     }
-    // ---- (task 12) the residual follows pitch / formant -------------------
+    // ---- the residual follows pitch / formant -------------------
     // The measured residual is synthesised in the ANALYSIS domain, while pitch/formant act
     // on the rotors (step 8) / the step-4 envelope warp. Left unshifted, the layer would be
     // the unshifted input's unmodelled content: with a transform it no longer superposes
@@ -262,7 +262,7 @@ void SpectralEngine::buildMeasuredResidual (Channel& ch, int np, double center, 
         }
     }
 
-    // ---- (task 12) energy match: keep the wet level at the source's ---------------------
+    // ---- energy match: keep the wet level at the source's ---------------------
     // The transformed layer must carry the same share of the source's energy as the measured
     // residual did before the transform. The step-5 split makes the sines carry
     // (1 - residual) of the gap at residual < 1; the layer carries the rest, so the layer's
@@ -278,7 +278,7 @@ void SpectralEngine::buildMeasuredResidual (Channel& ch, int np, double center, 
         for (int j = 0; j < np; ++j)
         {
             if (pkSlot[static_cast<size_t> (j)] < 0) continue;                 // not emitted
-            // (task 52) Only CLONE ghosts are extra energy (not in the input). Blur ghosts are
+            // Only CLONE ghosts are extra energy (not in the input). Blur ghosts are
             // part of the source's redistributed power, so they ARE in eModel.
             if (cloneOnN && pkGhost[static_cast<size_t> (j)] == 1) continue;
             const int eb = pkBand[static_cast<size_t> (j)];
@@ -308,7 +308,7 @@ void SpectralEngine::buildMeasuredResidual (Channel& ch, int np, double center, 
         }
     }
 
-    // ---- (task 05b) the same spectral gate on the residual / noise layer ---------------
+    // ---- the same spectral gate on the residual / noise layer ---------------
     // The reference gates EVERY bin, the noise floor included, with the same strong/weak/
     // middle law. The measured residual's bins are gated by their own magnitude, converted to
     // the engine's sinusoid-amplitude units (a Hann-windowed sine of amplitude A has
@@ -357,7 +357,7 @@ void SpectralEngine::buildMeasuredResidual (Channel& ch, int np, double center, 
     }
 }
 
-// Step 9: the residual layer (task 05a: measured/correlated residual).
+// Step 9: the residual layer (measured/correlated residual).
 //
 // The legacy layer synthesised a *random-phase* spectrum from a per-band noise-floor
 // estimate. Random phase can only add an UNcorrelated copy of the true residual, which
@@ -394,7 +394,7 @@ void SpectralEngine::updateNoise (Channel& ch, int np, double center, double nCe
     const int ringHops = nsN / hop + 2;
 
     // residual 0 is the exact-no-op path: let the frames already queued play out, then switch
-    // off. (task 57) It is the only path that can switch the layer off: nothing else writes it.
+    // off. It is the only path that can switch the layer off: nothing else writes it.
     if (residual <= 0.0f)
     {
         if (nz.live && ++nz.fadeHops >= ringHops)
@@ -421,7 +421,7 @@ void SpectralEngine::updateNoise (Channel& ch, int np, double center, double nCe
             += nsOut[static_cast<size_t> (i)] * nsWin[static_cast<size_t> (i)] * olaGain;
 }
 
-// (task 12) The measured model envelope: (pkFreq, pkAmpMeas) of every peak that the bank
+// The measured model envelope: (pkFreq, pkAmpMeas) of every peak that the bank
 // emits, i.e. the pre-gate, unshaped amplitude at the partial's own frequency. Returns the
 // number of entries (ghost slots have pkAmpMeas == 0 and are skipped).
 int SpectralEngine::buildModelEnvelope (int np) noexcept
@@ -439,7 +439,7 @@ int SpectralEngine::buildModelEnvelope (int np) noexcept
     return ne;
 }
 
-// (task 12) The envelope at f: piecewise-linear in log frequency, flat-extrapolated outside
+// The envelope at f: piecewise-linear in log frequency, flat-extrapolated outside
 // the measured range. pkFreq is ascending, so this is a pure lookup.
 float SpectralEngine::modelEnvelopeAt (float f, int ne) const noexcept
 {

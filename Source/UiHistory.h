@@ -1,6 +1,6 @@
 #pragma once
 
-// UiHistory — the UI-only waveform history (task 22).
+// UiHistory — the UI-only waveform history.
 //
 // The engine keeps the input history (30 s look-back horizon) and exposes it
 // through a read-only copy, but copying the full 30 s every UI frame is far
@@ -11,12 +11,12 @@
 //   * a HIGH-RESOLUTION recent ring of 4096 samples per signal, used by the
 //     live Follow window's wet trace (B, tagged at the playhead).
 //
-// (task 27; task 43) A third, tiny source feeds the Follow window's input (A):
+// A third, tiny source feeds the Follow window's input (A):
 // a read-only copy of the engine's REAL 30 s history around the analysis
 // playhead (`SpectralEngine::copyHistoryAt`), because the hi-res ring only
-// holds the newest samples and A vanished whenever the playhead was far behind
-// them. Task 43 takes that copy live at 60 Hz (one lock with readPos, span +
-// 25 %) so A is present every frame; the 20 Hz snapshot copy remains a
+// holds the newest samples, so A would be absent whenever the playhead is far
+// behind them. The processor takes that copy live at 60 Hz (one lock with
+// readPos, span + 25 %) so A is present every frame; the 20 Hz snapshot copy remains a
 // headless-paint fallback. The wet (B) is generated at the playhead, so its
 // tags are always around it and B keeps using the hi-res ring.
 //
@@ -42,14 +42,14 @@
 
 namespace ss
 {
-// (task 27) Samples copied from the engine's real input history around the
+// Samples copied from the engine's real input history around the
 // analysis playhead for the Follow window. 2048 covers the old fixed 10 ms
-// window (480 samples at 48 kHz, 1920 at 192 kHz) several times over; task 43
+// window (480 samples at 48 kHz, 1920 at 192 kHz) several times over; 
 // keeps the snapshot copy as a fallback and takes a live window-sized copy at
 // 60 Hz through getFollowWindow().
 constexpr int kWaveformFollowCopySamples = 2048;
 
-// (task 43) The Follow window is at least 10 ms and at least two display
+// The Follow window is at least 10 ms and at least two display
 // frames of the playhead's live motion. At 1x that is 33 ms (1600 samples at
 // 48 kHz) so consecutive frames overlap instead of jumping by more than their
 // own width. The window is capped at 150 ms (the copy margin below keeps the
@@ -78,7 +78,7 @@ inline int waveformFollowCopySamples (int windowSamples) noexcept
                                             * (1.0 + kWaveformFollowCopyMargin)));
 }
 
-// (task 40) Cheap 60 Hz playhead metadata for the waveform. No arrays are copied:
+// Cheap 60 Hz playhead metadata for the waveform. No arrays are copied:
 // the editor's 60 Hz tick uses this so the follow window and the full-buffer scroll
 // move every frame, while the expensive WaveSnapshot copy stays at 20 Hz.
 struct PlaybackInfo
@@ -88,9 +88,9 @@ struct PlaybackInfo
     double effSpeed = 1.0;
 };
 
-// (task 43; task 50) One-lock live Follow read: the playhead metadata plus the span
+// One-lock live Follow read: the playhead metadata plus the span
 // the UI should draw and the absolute history start of the caller's mono copy.
-// Task 50 adds the same live read for the WET ring (a lock-free atomic copy at
+// adds the same live read for the WET ring (a lock-free atomic copy at
 // 60 Hz), so B no longer depends on the 20 Hz snapshot.
 struct FollowWindowInfo
 {
@@ -123,7 +123,7 @@ struct WaveSnapshot
     std::vector<float> hiIn, hiWet;
     std::vector<int64_t> hiInTag, hiWetTag;
 
-    // (task 27) Engine history AROUND the analysis playhead, mono mix: the
+    // Engine history AROUND the analysis playhead, mono mix: the
     // followMono[i] sample sits at absolute input position followStart + i.
     // The hi-res rings only hold the NEWEST ~4096 samples, so at a mid-history
     // playhead (slow speed, locate, a full 30 s buffer) they have no A at all;
@@ -211,7 +211,7 @@ public:
         }
     }
 
-    // (task 50) Copies the wet ring over an absolute input range. The wet output is
+    // Copies the wet ring over an absolute input range. The wet output is
     // only generated up to the playhead, so positions not yet rendered are left as
     // quiet_NaN (the display treats them as absent, never as silence). Every value is
     // a plain atomic read: the audio thread never waits, and a torn sample only shows

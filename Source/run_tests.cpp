@@ -13,7 +13,7 @@
 //                                      3g. pitch modulation: zero-crossing clicks + renderFreq view
 //                                      3h. pitch glide modes: Step/Hold/Glide/Smooth wet frequency
 //                                      4-6. phase decorrelation / formant / harmonic cloning
-//                                      7. real-material benchmark (task 05a): tests/data/prog-amen-8a.wav,
+// 7. real-material benchmark: tests/data/prog-amen-8a.wav,
 //                                         residual 0 vs 1 at bank 512 / low bank, plus the CPU/SNR
 //                                         crossover vs higher residual-0 banks
 //                                      exit code != 0 if anything fails (KNOWN-ISSUE does not fail)
@@ -60,7 +60,7 @@ namespace ss_v4
 }
 #include "SpectralEngine.h"
 
-// (task 05a) Where the real-material benchmark WAV lives. CMake sets TEST_DATA_DIR to
+// Where the real-material benchmark WAV lives. CMake sets TEST_DATA_DIR to
 // <source>/tests/data (see CMakeLists.txt); the fallback works for a binary run from the
 // repo root (the build directory is inside it, so "../tests/data" also works in practice).
 #ifndef TEST_DATA_DIR
@@ -161,16 +161,16 @@ namespace
         int   bank = 512, fftSize = 2048;
         float residual = 0.0f, speed = 1.0f, pitch = 0.0f, formant = 0.0f, refractor = 0.0f;
         float release = 0.0f, cutoff = 0.0f, balance = 0.5f, spectralTilt = 0.0f;
-        float pluckAmount = 0.0f;                              // (task 08) 0 = off
-        int   pluckCurve = 0;                                  // (task 08) 0 = Plucked, 1 = Bloom
+        float pluckAmount = 0.0f;                              // 0 = off
+        int   pluckCurve = 0;                                  // 0 = Plucked, 1 = Bloom
         float phaseDecorrelation = 0.0f, sineLimiter = 1.0f;   // linear amplitude, 1.0 = off
-        float cloneAmount = 0.0f, cloneShift = 12.0f, cloneSpread = 0.15f;   // (task 03) 0 = off
-        float combSweep = 0.0f, combRate = 0.0f;               // (task 05) 0 = off
-        int   combNotches = 2;                                 // (task 05) 1..16
-        float blurAmount = 0.0f, blurTension = 0.0f;           // (task 07) 0 = off / symmetric
-        int   blurWidth = 2;                                   // (task 07) 1..8
+        float cloneAmount = 0.0f, cloneShift = 12.0f, cloneSpread = 0.15f;   // 0 = off
+        float combSweep = 0.0f, combRate = 0.0f;               // 0 = off
+        int   combNotches = 2;                                 // 1..16
+        float blurAmount = 0.0f, blurTension = 0.0f;           // 0 = off / symmetric
+        int   blurWidth = 2;                                   // 1..8
         ss::Interp interp = ss::Interp::cubic;                 // default = v4 behaviour
-        ss::PitchGlide glide = ss::PitchGlide::hold;           // (task 45) default = today's partial motion
+        ss::PitchGlide glide = ss::PitchGlide::hold;           // default = today's partial motion
     };
 
     // Renders `in` through an engine (v4 or v5). Returns the wet signal aligned with the input.
@@ -608,7 +608,7 @@ namespace
     }
 
     // Spectral centroid (Hz) of a signal: amplitude-weighted mean frequency over Hann-windowed
-    // frames. Informational diagnostic for the task-56 large-FFT bank-cap section.
+    // frames. Informational diagnostic for the large-FFT bank-cap section.
     double spectralCentroid (const Audio& a, double fs)
     {
         const int order = 12, N = 1 << order, M = N / 2;
@@ -638,14 +638,14 @@ namespace
     // Power-weighted spectral centroid (Hz): the standard band-balance measure. The
     // amplitude-weighted one above weights a band's power by sqrt(power-per-line), so a sparse
     // bank (one loud line per octave instead of many quiet ones) reads as a low centroid even
-    // when the octave band POWER is exact - which is what the task-57 fold guarantees. Task 57
+    // when the octave band POWER is exact - which is what the fold guarantees. 
     // therefore gates the band balance on this one (relaxation R24) and prints the amplitude
     // one for reference.
     //
     // `fromHz` excludes the sub-audio bass from the weighting. It has negligible power but a
     // huge leverage on the ratio (the centroid divides by the total power), and it is the one
-    // region whose render legitimately differs between FFT sizes (the dedicated task-33 /
-    // task-55 low path): the "top went dark" question the cap gates are about is 100 Hz up.
+    // region whose render legitimately differs between FFT sizes (the dedicated /
+    // low path): the "top went dark" question the cap gates are about is 100 Hz up.
     double spectralCentroidPower (const Audio& a, double fs, double fromHz = 0.0)
     {
         const int order = 12, N = 1 << order, M = N / 2;
@@ -722,7 +722,7 @@ namespace
     }
 
     // Power (dB, arbitrary reference) of one narrow band of a signal, windowed frames summed.
-    // Used by the task-12 residual envelope probe (a band ratio cancels the arbitrary scale).
+    // Used by the residual envelope probe (a band ratio cancels the arbitrary scale).
     double bandPowerDb (const Audio& a, double fs, double lo, double hi)
     {
         const int order = 12, N = 1 << order, M = N / 2;
@@ -747,7 +747,7 @@ namespace
         return 10.0 * std::log10 (acc + 1e-30);
     }
 
-    // ---- (task 15) octave-band spectrum + log-log tilt -----------------------------------
+    // ---- octave-band spectrum + log-log tilt -----------------------------------
     // Welch average (Hann, N = 8192, 50 % overlap) of the left channel, summed into the nine
     // IEC octave bands with nominal centres 63 Hz..16 kHz (each band is fc/sqrt(2)..fc*sqrt(2),
     // fc = 62.5*2^i, so the edges are 44.194 Hz, 88.388 Hz, ...). The tilt is the least-squares
@@ -803,7 +803,7 @@ namespace
         return out;
     }
 
-    // ---- (task 37) live-view partial snapshots -------------------------------------------
+    // ---- live-view partial snapshots -------------------------------------------
     // Every hop of a direct engine render, read with takeSpectrumView() — the exact amplitudes
     // the UI spectrograph draws. The flat-ceiling checks use this, not a separate spectrum
     // analysis, so the evidence is what the user sees.
@@ -930,7 +930,7 @@ namespace
         return out;
     }
 
-    // (task 37) The same statistics at a KNOWN set of probe frequencies: for each hop, match the
+    // The same statistics at a KNOWN set of probe frequencies: for each hop, match the
     // live-view partials to the probes (within `tol` fractional frequency) and take the loudest
     // match. Used by the synthetic multi-partial flat-ceiling check, where every probe must be
     // present at every depth (so the source's own spread is measurable for contrast).
@@ -989,7 +989,7 @@ namespace
         return out;
     }
 
-    // (task 17) Power-weighted spectral centroid (Hz), Welch average of the left channel
+    // Power-weighted spectral centroid (Hz), Welch average of the left channel
     // (Hann, N = 8192, 50 % overlap) over the requested range. The centroid of the power
     // spectrum is the intuitive "where is the energy" axis for the blur-tension check: a
     // directional smear must move it up at T +1 and down at T -1.
@@ -1071,7 +1071,7 @@ namespace
         return std::chrono::duration<double> (std::chrono::steady_clock::now() - t0).count();
     }
 
-    // (task 16) Sustained faster-than-real-time render: feed `feed` input frames per output
+    // Sustained faster-than-real-time render: feed `feed` input frames per output
     // sample, so the playhead really advances at `feed` x. The normal render loop feeds one
     // input sample per output sample, so at speed > 1 the playhead catches the write head and
     // then plays at 1x (the plugin's behaviour after ~the latency); this harness is the
@@ -1116,7 +1116,7 @@ namespace
         return a;
     }
 
-    // (task 33) Low-frequency probe: render one tone at a given FFT size, return the wet-vs-
+    // Low-frequency probe: render one tone at a given FFT size, return the wet-vs-
     // dry SNR/level and whether the ENGINE'S TRACKER actually holds a partial at `hz` at the
     // end of the render (a frequency/amplitude match in the live view). The last hop is a
     // steady-state hop, so this separates "the tracker resolves it" from "the render is
@@ -1201,7 +1201,7 @@ namespace
         if (!ok) ++g_fail;
     }
     // A check for a behaviour that is a known, documented engine limitation: reported, but does not fail the suite.
-    // (task 11 promoted the suite's only user of this — reverse symmetry on clicks — to a real
+    // (promoted the suite's only user of this — reverse symmetry on clicks — to a real
     // check; the helper stays for the next documented limitation, so it is currently unused here.)
     [[maybe_unused]] void checkKnown (bool ok, const char* what, const char* detail = "")
     {
@@ -1307,7 +1307,7 @@ int main (int argc, char** argv)
 
     // ---- 1b. FFT-size battery: absolute reconstruction at every supported size -------------
     // The rate -> N mapping is unit-tested separately (section 3); this checks the sizes
-    // themselves, including task 05b's 16384/32768. Three signals per size: a
+    // themselves, including the 16384/32768. Three signals per size: a
     // band-limited square (stability / level), the 40-harmonic saw (broadband) and the
     // stereo chord (polyphony). Same golden-baseline rule as section 1.
     std::printf ("\n== 1b. FFT-size battery: absolute wet-vs-dry at each supported size ==\n");
@@ -1385,7 +1385,7 @@ int main (int argc, char** argv)
         }
     }
 
-    // ---- 1d. low-frequency support (task 33) -----------------------------------------------
+    // ---- 1d. low-frequency support -----------------------------------------------
     // The main peak scan's low cut was 20 Hz; below that a tone was not a partial at all (at
     // Auto, 10 Hz is inside the DC bin). This section measures and gates the new behaviour:
     //   * Auto (2048 @ 48 kHz): 10 / 15 / 20 Hz are real tracked partials now (the dedicated
@@ -1395,7 +1395,7 @@ int main (int argc, char** argv)
     //     frequency in a 5..30 Hz sweep is <= 10 Hz.
     // The SNR column at large FFTs includes the pre-existing pure-tone plateau (every
     // frequency reads the same finite SNR there), so `tracked` is the tracker gate.
-    std::printf ("\n== 1d. LOW-FREQUENCY SUPPORT (task 33) ==\n");
+    std::printf ("\n== 1d. LOW-FREQUENCY SUPPORT ==\n");
     {
         auto tone = [&] (double hz, double secs, double amp)
         {
@@ -1421,7 +1421,7 @@ int main (int argc, char** argv)
                 snr, level, pr.tracked ? "yes" : "no", bs.db[0], bs.db[1], bs.db[2],
                 q == 3 ? "30 Hz non-regression" : "low-band path");
             std::snprintf (d + std::strlen (d), sizeof d - std::strlen (d), " gate >= %.1f dB", lfGate[q]);
-            const std::string nm = std::string ("task33: ") + (q == 3 ? "30 Hz unchanged" : "low tone")
+            const std::string nm = std::string (q == 3 ? "30 Hz unchanged" : "low tone")
                                  + " " + std::to_string (static_cast<int> (lfFreq[q])) + " Hz at Auto";
             check (allFinite (wet) && snr >= lfGate[q] && std::fabs (level) <= 1.0, nm.c_str(), d);
         }
@@ -1456,13 +1456,13 @@ int main (int argc, char** argv)
             std::snprintf (d, sizeof d, "(lowest tracked %.0f Hz | 10 Hz SNR %.1f, 20 Hz SNR %.1f, "
                                         "30 Hz tracked %s; 5 Hz is the display floor)",
                            lowest, snr10, snr20, track30 ? "yes" : "no");
-            const std::string nm = "task33: FFT " + std::string (n == 0 ? "Auto" : std::to_string (n).c_str())
+            const std::string nm = "FFT " + std::string (n == 0 ? "Auto" : std::to_string (n).c_str())
                                  + " resolves 10/20/30 Hz, lowest <= 10 Hz";
             check (track10 && track20 && track30 && lowest > 0.0 && lowest <= 10.0, nm.c_str(), d);
         }
     }
 
-    // ---- 1e. close partials (task 55) -----------------------------------------------------
+    // ---- 1e. close partials -----------------------------------------------------
     // Two steady sines 10-40 Hz apart sit inside one main-frame lobe at the Auto FFT
     // (2048 @ 48 kHz, 23.4 Hz/bin): the old engine tracked ONE partial whose measured
     // amplitude/frequency beat at the difference. The long-window close-pair resolver splits
@@ -1471,7 +1471,7 @@ int main (int argc, char** argv)
     // itself beats, as two sines must; the tracker must not). 120/160 additionally checks
     // that the fast pair leaves no click (broadband energy). The 8192 reference confirms the
     // main frame resolves the pair without the resolver.
-    std::printf ("\n== 1e. CLOSE PARTIALS (task 55) ==\n");
+    std::printf ("\n== 1e. CLOSE PARTIALS ==\n");
     {
         auto pairSig = [&] (double f1, double f2)
         {
@@ -1551,7 +1551,7 @@ int main (int argc, char** argv)
                 "(SNR %.2f dB [floor %.0f], level %+.2f dB; two partials %d/%d hops, f err <= "
                 "%.2f/%.2f Hz; beat at %.0f Hz %.1f dB [gate < -20]; HF ratio %.1f dB)",
                 snr, g.snrFloor, level, okHops, total, maxE1, maxE2, g.f2 - g.f1, beat, hfRatio);
-            const std::string nm = "task55: " + std::to_string (static_cast<int> (g.f1)) + "+"
+            const std::string nm = std::to_string (static_cast<int> (g.f1)) + "+"
                                  + std::to_string (static_cast<int> (g.f2)) + " Hz resolves into two partials";
             check (twoPartials && snr >= g.snrFloor && std::fabs (level) <= 1.0 && beat < -20.0
                    && (! g.click || hfRatio < -35.0),
@@ -1580,11 +1580,11 @@ int main (int argc, char** argv)
             char d[180];
             std::snprintf (d, sizeof d, "(FFT 8192 view: two partials near 120/140 on %d/%d steady hops)",
                            ok, total);
-            check (two, "task55: FFT 8192 already resolves 120+140 without the resolver", d);
+            check (two, "FFT 8192 already resolves 120+140 without the resolver", d);
         }
     }
 
-    // ---- 1f. close-pair stereo coherence (task 55) -----------------------------------------
+    // ---- 1f. close-pair stereo coherence -----------------------------------------
     // The channels are analysed independently, so a split must be a SHARED decision: one
     // channel splitting a pair the other leaves merged would briefly widen the image. The
     // engine publishes the first channel's confirmed pair and the other channel adopts the
@@ -1592,7 +1592,7 @@ int main (int argc, char** argv)
     // the side/mid envelope must stay inside the split-disabled render's envelope, with the
     // mono sum unchanged; and (b) a coherent stereo 120+140 pair: both channels report the
     // same two partial frequencies and the wet keeps the input's side/mid image.
-    std::printf ("\n== 1f. CLOSE-PAIR STEREO COHERENCE (task 55) ==\n");
+    std::printf ("\n== 1f. CLOSE-PAIR STEREO COHERENCE ==\n");
     {
         auto renderPairs = [&] (const Audio& in, bool on, Audio& wet)
         {
@@ -1627,7 +1627,7 @@ int main (int argc, char** argv)
         Audio amen;
         if (! readWav (wav, amen) || amen.l.size() < static_cast<size_t> (amen.fs * 5.0))
         {
-            check (false, "task55 stereo: sample readable", "(could not read prog-amen-8a.wav)");
+            check (false, "stereo: sample readable", "(could not read prog-amen-8a.wav)");
         }
         else
         {
@@ -1676,7 +1676,7 @@ int main (int argc, char** argv)
                 maxOn, maxOff, maxOn - maxOff, maxDelta, maxMonoDelta);
             check (std::isfinite (maxOn) && maxOn <= maxOff + 0.5 && maxDelta <= 1.0
                    && maxMonoDelta <= 0.5,
-                   "task55 stereo: the shared split does not widen the amen image", d);
+                   "stereo: the shared split does not widen the amen image", d);
         }
 
         // (b) a coherent stereo close pair: both channels must split identically.
@@ -1754,7 +1754,7 @@ int main (int argc, char** argv)
                 smIn, smWet, smWet - smIn);
             check (okL && okR && std::fabs (l1 - r1) <= 0.05f && std::fabs (l2 - r2) <= 0.05f
                    && std::fabs (smWet - smIn) <= 1.0,
-                   "task55 stereo: a coherent close pair splits identically in L and R", d);
+                   "stereo: a coherent close pair splits identically in L and R", d);
         }
     }
 
@@ -1786,7 +1786,7 @@ int main (int argc, char** argv)
         const double t = static_cast<double> (i) / fs;
         l = r = static_cast<float> (0.5 * std::sin (2 * kPi * 440.0 * t) + 0.005 * std::sin (2 * kPi * 3000.0 * t));
     });
-    // (task 15) within-band probe for the multiband Sine Limiter: three tones INSIDE one
+    // within-band probe for the multiband Sine Limiter: three tones INSIDE one
     // 1/3-octave limiter band at 0 / -6 / -12 dB (0.5 / 0.25 / 0.125 amplitude). The limiter
     // partition is anchored on the 63 Hz octave edge (44.194 Hz), so this band is
     // [891.4, 1122.5) Hz and the three tones do not cross a band edge. The tones are 100 Hz
@@ -1798,7 +1798,7 @@ int main (int argc, char** argv)
                                   + 0.25 * std::sin (2 * kPi * 1000.0 * t)
                                   + 0.125 * std::sin (2 * kPi * 1100.0 * t));
     });
-    // (task 37) flat-ceiling probe: twelve log-spaced partials (250 Hz..8.47 kHz, >= 4 FFT bins
+    // flat-ceiling probe: twelve log-spaced partials (250 Hz..8.47 kHz, >= 4 FFT bins
     // apart at N = 2048) with a ~34 dB descending source envelope. The per-partial ceiling must
     // collapse every tracked partial to ONE amplitude at -96 dB (the source's own slope and any
     // third-octave band structure must disappear from takeSpectrumView).
@@ -1811,7 +1811,7 @@ int main (int argc, char** argv)
         for (int k = 0; k < 12; ++k) v += 0.5 * std::pow (0.7, k) * std::sin (2 * kPi * flatFreq[k] * t);
         l = r = static_cast<float> (v);
     });
-    // (task 05b) middle-zone probe: at cutoff 1 gate_high = 1 and gate_low = 0.6, so the
+    // middle-zone probe: at cutoff 1 gate_high = 1 and gate_low = 0.6, so the
     // 0.8-amplitude 440 falls in the muted middle zone and the 0.4-amplitude 3 kHz is weak.
     const Audio midGate = makeSig (fs, 3.0, [&] (size_t i, float& l, float& r)
     {
@@ -1820,7 +1820,7 @@ int main (int argc, char** argv)
     });
     // partial-release probe: a 440 Hz tone decays smoothly (exponentially) from -6 dBFS to
     // -54 dBFS over 0.4..0.7 s. release 0 makes the bank follow the target within one hop;
-    // release 0.5 (task 53: tau 2.5 s) leaves a long exponential tail. No gate is involved
+    // release 0.5 (tau 2.5 s) leaves a long exponential tail. No gate is involved
     // (cutoff 0). A smooth decay keeps ONE tracked peak (a hard step excites a second peak
     // and churns slots, which would mask the release).
     const Audio stepDown = makeSig (fs, 1.2, [&] (size_t i, float& l, float& r)
@@ -1834,7 +1834,7 @@ int main (int argc, char** argv)
         }
         l = r = static_cast<float> (a * std::sin (2 * kPi * 440.0 * t));
     });
-    // (task 53) long-release probe: a 440 Hz tone at 0.5 (-6 dBFS) for 0.4 s, then a low but
+    // long-release probe: a 440 Hz tone at 0.5 (-6 dBFS) for 0.4 s, then a low but
     // still-tracked tone at 1e-4 (-80 dBFS; the pick gate is ~-90 dBFS) held for the rest of
     // the render. The measured amplitude target drops by ~74 dB and the bank then decays
     // exponentially with tau = release^2 * 10 s; the -60 dB time of the EXCESS over that
@@ -1853,7 +1853,7 @@ int main (int argc, char** argv)
         const double t = static_cast<double> (i) / fs;
         l = r = static_cast<float> (1.0e-4 * std::sin (2 * kPi * 440.0 * t));
     });
-    // (task 05b) smear probe: a 2 kHz tone steps from 0.5 (strong at cutoff 0.7) to 0.02
+    // smear probe: a 2 kHz tone steps from 0.5 (strong at cutoff 0.7) to 0.02
     // (weak) at 0.6 s. The analysis window (42.6 ms at N=2048, 683 ms at N=32768) and the
     // one-pole gate gain spread the gate crossing over many hops.
     const Audio decayGate = makeSig (fs, 2.0, [&] (size_t i, float& l, float& r)
@@ -1863,10 +1863,10 @@ int main (int argc, char** argv)
         l = r = static_cast<float> (a * std::sin (2 * kPi * 2000.0 * t));
     });
     const size_t from = static_cast<size_t> (fs * 1.5), to = static_cast<size_t> (fs * 2.9);
-    // (task 08) pluck probe: a 220 Hz harmonic stack (10 harmonics, 1/h amplitudes) decays
+    // pluck probe: a 220 Hz harmonic stack (10 harmonics, 1/h amplitudes) decays
     // smoothly to -48 dB over 0.5..0.8 s, so every partial's target falls and the per-partial
-    // release ramp is what holds the bank up. At Pluck 0 every rank shares tau = 2.5 s (task
-    // 53's release-0.5 mapping), so
+    // release ramp is what holds the bank up. At Pluck 0 every rank shares tau = 2.5 s
+    // (release 0.5), so
     // the high/low balance stays put; Plucked shortens the high ranks' tau (they die first),
     // Bloom lengthens it (they ring).
     const Audio pluckDecay = makeSig (fs, 2.0, [&] (size_t i, float& l, float& r)
@@ -1882,7 +1882,7 @@ int main (int argc, char** argv)
         for (int h = 1; h <= 10; ++h) v += std::sin (2 * kPi * 220.0 * h * t) / h;
         l = r = static_cast<float> (a * v);
     });
-    // (task 17) sparse blur probe: four partials, unequal spacing, decreasing amplitude.
+    // sparse blur probe: four partials, unequal spacing, decreasing amplitude.
     // With only 3-4 neighbours in reach, a directional smear must visibly move the power
     // centroid (and stay finite/unity-gain) - not just tilt a dense spectrum.
     const Audio blurSparse = makeSig (fs, 2.0, [&] (size_t i, float& l, float& r)
@@ -1894,7 +1894,7 @@ int main (int argc, char** argv)
                  + 0.05 * std::sin (2 * kPi * 2662.0 * t);
         l = r = static_cast<float> (v);
     });
-    // (task 29) comb probe: five equal partials placed exactly on the task-29 amplitude-comb
+    // comb probe: five equal partials placed exactly on the amplitude-comb
     // law's peaks/notch/mid-slope positions for Notches 4 (reference kCombRefHz = 311 Hz):
     //   622.0   = 311*2^(1.000) -> peak      (also a peak at Notches 1/2)
     //   959.26  = 311*2^(1.625) -> notch     (Notches 4)
@@ -1911,7 +1911,7 @@ int main (int argc, char** argv)
         for (double f : combFreq) v += 0.1 * std::sin (2 * kPi * f * t);
         l = r = static_cast<float> (v);
     });
-    // (task 29) sine-limiter loud-sine probe: the standard -1 dBFS 440 Hz sine, rendered at
+    // sine-limiter loud-sine probe: the standard -1 dBFS 440 Hz sine, rendered at
     // -24/-46/-96 dB to pin the monotone depth behaviour of the retained level reduction.
     const Audio loudSine = tests[11].a;
     char buf[160];
@@ -1933,7 +1933,7 @@ int main (int argc, char** argv)
     { Settings sc; sc.speed = 0.5f; addJob (tests[1].a, sc); }
     { Settings sl; sl.interp = ss::Interp::linear; sl.speed = 0.5f; addJob (tests[1].a, sl); }
     { Settings s100; s100.interp = ss::Interp::off; addJob (tests[1].a, s100); }
-    // (task 05b) spectral gate: law, middle zone, no-op, residual, smear, extreme settings.
+    // spectral gate: law, middle zone, no-op, residual, smear, extreme settings.
     { Settings s; s.cutoff = 0.7f; s.balance = 0.6f; addJob (two, s); }        // law A
     { Settings s; s.cutoff = 0.7f; s.balance = 0.4f; addJob (two, s); }        // law B
     addJob (midGate, Settings ());                                             // middle-zone reference
@@ -1944,21 +1944,21 @@ int main (int argc, char** argv)
     { Settings s; s.cutoff = 0.7f; s.balance = 0.6f; s.residual = 0.5f; addJob (two, s); }
     { Settings s0; s0.release = 0.0f; addJob (stepDown, s0); }                  // release reference
     { Settings s5; s5.release = 0.5f; addJob (stepDown, s5); }                  // longer exponential tail
-    // (task 53) the long tails: measured -60 dB times at release 1.0 / 0.5, plus the floor
+    // the long tails: measured -60 dB times at release 1.0 / 0.5, plus the floor
     { Settings s1; s1.release = 1.0f; addJob (longTail, s1); }
     { Settings s5l; s5l.release = 0.5f; addJob (longTail, s5l); }
     addJob (lowFloor, Settings ());                                             // tail asymptote
     { Settings s; s.sineLimiter = std::pow (10.0f, -24.0f / 20.0f); addJob (two, s); }
-    { Settings s; s.sineLimiter = std::pow (10.0f, -46.0f / 20.0f); addJob (two, s); }    // (task 29)
-    { Settings s; s.sineLimiter = std::pow (10.0f, -96.0f / 20.0f); addJob (two, s); }    // deepest (task 01b)
-    // (task 15) multiband limiter: the within-band cluster plus its limiter-off reference (the
-    // old two-tone checks pinned the GLOBAL makeup's cross-band redistribution, which task 15
-    // removes; task 29 adds -24/-46 to pin that the within-band flattening is monotone)
+    { Settings s; s.sineLimiter = std::pow (10.0f, -46.0f / 20.0f); addJob (two, s); }
+    { Settings s; s.sineLimiter = std::pow (10.0f, -96.0f / 20.0f); addJob (two, s); }    // deepest 
+    // multiband limiter: the within-band cluster plus its limiter-off reference (the
+    // old two-tone checks pinned the GLOBAL makeup's cross-band redistribution, which 
+    // removes; adds -24/-46 to pin that the within-band flattening is monotone)
     addJob (cluster, Settings ());                                                        // limiter off
     { Settings s; s.sineLimiter = std::pow (10.0f, -24.0f / 20.0f); addJob (cluster, s); }
     { Settings s; s.sineLimiter = std::pow (10.0f, -46.0f / 20.0f); addJob (cluster, s); }
     { Settings s; s.sineLimiter = std::pow (10.0f, -96.0f / 20.0f); addJob (cluster, s); }
-    // (task 29) sine limiter on the loud -1 dBFS 440 Hz sine: the retained depth reduction must
+    // sine limiter on the loud -1 dBFS 440 Hz sine: the retained depth reduction must
     // be monotone across -24/-46/-96 dB (a lone partial is otherwise an exact makeup no-op)
     { Settings s; s.sineLimiter = std::pow (10.0f, -24.0f / 20.0f); addJob (loudSine, s); }
     { Settings s; s.sineLimiter = std::pow (10.0f, -46.0f / 20.0f); addJob (loudSine, s); }
@@ -1967,14 +1967,14 @@ int main (int argc, char** argv)
     { Settings s; s.spectralTilt = -2.0f; addJob (two, s); }
     { Settings s; s.spectralTilt = 1.0f; addJob (two, s); }
     { Settings s; s.cutoff = 0.85f; s.balance = 1.0f; s.spectralTilt = 0.7f;
-      s.sineLimiter = std::pow (10.0f, -96.0f / 20.0f);   // deepest (task 01b gate)
+      s.sineLimiter = std::pow (10.0f, -96.0f / 20.0f);   // deepest 
       s.interp = ss::Interp::linear; s.residual = 0.5f; s.release = 0.5f; s.phaseDecorrelation = 0.5f;
-      s.cloneAmount = 1.0f; s.cloneShift = -24.0f; s.cloneSpread = 1.0f;   // (task 03) cloning extreme
-      s.formant = 12.0f;                                                    // (task 02b) envelope-warp extreme
-      s.combSweep = 1.0f; s.combNotches = 16; s.combRate = 10.0f;          // (task 05) comb max
-      s.blurAmount = 1.0f; s.blurWidth = 8; s.blurTension = 1.0f;           // (task 07) blur max
+      s.cloneAmount = 1.0f; s.cloneShift = -24.0f; s.cloneSpread = 1.0f;   // cloning extreme
+      s.formant = 12.0f;                                                    // envelope-warp extreme
+      s.combSweep = 1.0f; s.combNotches = 16; s.combRate = 10.0f;          // comb max
+      s.blurAmount = 1.0f; s.blurWidth = 8; s.blurTension = 1.0f;           // blur max
       for (auto& t : tests) addJob (t.a, s); }
-    // (task 05b) smooth/smeared decay at the default size and at the new 32768 maximum
+    // smooth/smeared decay at the default size and at the new 32768 maximum
     { Settings r; r.fftSize = 2048; addJob (decayGate, r); }
     { Settings g; g.fftSize = 2048; g.cutoff = 0.7f; g.balance = 0.7f; addJob (decayGate, g); }
     { Settings r; r.fftSize = 32768; addJob (decayGate, r); }
@@ -1984,24 +1984,24 @@ int main (int argc, char** argv)
     { Settings s; s.speed = 0.5f; addJob (tests[3].a, s); }    // 40-harmonic saw @ 50%
     { Settings s; s.pitch = 12.0f; addJob (tests[0].a, s); }   // 440 Hz sine -> 880 Hz
     { Settings s; s.refractor = 0.3f; addJob (tests[0].a, s); } // 440 Hz sine, seeded spread
-    // (task 05 / 29) spectral comb: static, sweeping, inert (sweep 0), and forced re-renders for
+    // spectral comb: static, sweeping, inert (sweep 0), and forced re-renders for
     // the determinism checks (consumed at the end of section 3).
     { Settings s; s.combSweep = 0.5f; s.combNotches = 2; s.combRate = 0.0f; addJob (two, s); }
     { Settings s; s.combSweep = 0.5f; s.combNotches = 2; s.combRate = 1.0f; addJob (two, s); }
     { Settings s; s.combSweep = 0.0f; s.combNotches = 7; s.combRate = 10.0f; addJob (two, s); }
     { Settings s; s.combSweep = 0.5f; s.combNotches = 2; s.combRate = 0.0f; addJob (two, s, 0, true); }
     { Settings s; s.combSweep = 0.5f; s.combNotches = 2; s.combRate = 1.0f; addJob (two, s, 0, true); }
-    // (task 29) steady 440 Hz sine through a STATIC comb (440 is a Notches-2 peak): the output
+    // steady 440 Hz sine through a STATIC comb (440 is a Notches-2 peak): the output
     // must stay a pure 440 Hz tone (no frequency shift / ring-mod sidebands).
     { Settings s; s.combSweep = 0.5f; s.combNotches = 2; s.combRate = 0.0f; addJob (tests[0].a, s); }
-    // (task 29) amplitude-comb probe: base, Notches 4 (notches at 959/1919 Hz), Notches 1
+    // amplitude-comb probe: base, Notches 4 (notches at 959/1919 Hz), Notches 1
     // (1759 Hz moves from peak to notch), and a 2 Hz moving pattern for the Rate check.
     addJob (combTones, Settings ());                                               // comb off reference
     { Settings s; s.combSweep = 0.75f; s.combNotches = 4; s.combRate = 0.0f; addJob (combTones, s); }
     { Settings s; s.combSweep = 0.75f; s.combNotches = 1; s.combRate = 0.0f; addJob (combTones, s); }
     { Settings s; s.combSweep = 0.75f; s.combNotches = 4; s.combRate = 2.0f; addJob (combTones, s); }
     { Settings s; s.combSweep = 0.75f; s.combNotches = 4; s.combRate = 0.0f; addJob (combTones, s, 0, true); }
-    // (task 07) harmonic blur: saw level/redistribution, tension asymmetry, two-tone
+    // harmonic blur: saw level/redistribution, tension asymmetry, two-tone
     // reachability at width 8, amount-0 no-op, and forced re-render for determinism.
     addJob (tests[3].a, Settings ());                                          // saw no-blur reference
     { Settings s; s.blurAmount = 0.5f; s.blurWidth = 2; addJob (tests[3].a, s); }
@@ -2010,11 +2010,11 @@ int main (int argc, char** argv)
     { Settings s; s.blurAmount = 0.5f; s.blurWidth = 2; addJob (tests[3].a, s, 0, true); }
     { Settings s; s.blurAmount = 0.5f; s.blurWidth = 8; addJob (two, s); }
     { Settings s; s.blurAmount = 0.0f; s.blurWidth = 7; s.blurTension = 1.0f; addJob (two, s); }
-    // (task 17) sparse 4-partial directional probe (no-blur + T +/-1)
+    // sparse 4-partial directional probe (no-blur + T +/-1)
     addJob (blurSparse, Settings ());
     { Settings s; s.blurAmount = 0.5f; s.blurWidth = 2; s.blurTension = 1.0f; addJob (blurSparse, s); }
     { Settings s; s.blurAmount = 0.5f; s.blurWidth = 2; s.blurTension = -1.0f; addJob (blurSparse, s); }
-    // (task 08) pluck: release 0.5 reference (pluck 0), the two curves at 50 %, a forced
+    // pluck: release 0.5 reference (pluck 0), the two curves at 50 %, a forced
     // re-render (determinism), the release-0 no-effect case, the curve-inert no-op, and the
     // release-0.5 energy battery over every standard signal (pluck 0 vs both curves).
     { Settings s; s.release = 0.5f; addJob (pluckDecay, s); }                        // pluck-0 reference
@@ -2037,7 +2037,7 @@ int main (int argc, char** argv)
     const auto res = [&] () -> RenderEntry& { return g_entries [jobs[ji++].slot]; };
     Audio& base = res ().wet;
     const double base440 = toneDb (base, 440.0, from, to), base3k = toneDb (base, 3000.0, from, to);
-    const double baseRms = rmsDb (base, from, to);   // broadband no-limiter wet RMS (task 01b)
+    const double baseRms = rmsDb (base, from, to);   // broadband no-limiter wet RMS 
     std::printf ("  reference: 440 Hz %.1f dB, 3 kHz %.1f dB, RMS %.1f dB\n", base440, base3k, baseRms);
     { // Determinism of the default path: a fresh forced render must reproduce the cached
       // default. This is a reproducibility invariant (same input/settings/seed), not a
@@ -2133,7 +2133,7 @@ int main (int argc, char** argv)
         std::snprintf (buf, sizeof buf, "(SNR/level delta: %.3f / %.3f dB)", dSnr, dLev);
         check (same100, "interpolation mode is quality-equivalent at 100% speed / 0 st", buf);
 
-        // ---- interpolation off (stepped) (task 05) -------------------------------------
+        // ---- interpolation off (stepped) -------------------------------------
         // The playhead reads whole integer samples (no blending): the granule jumps in 1-sample
         // steps. At a fractional playhead (50% speed) this must still reconstruct the tone, and
         // it must actually differ from linear (an audible mechanism, not a silent no-op).
@@ -2199,7 +2199,7 @@ int main (int argc, char** argv)
     const double dWeak04    = 4.0 * 20.0 * std::log10 (0.6);              // -17.75 dB
     const double dWeak05    = 4.0 * 20.0 * std::log10 (0.5);              // -24.08 dB
 
-    // ---- gate law (task 05b) ------------------------------------------------------------
+    // ---- gate law ------------------------------------------------------------
     { // cutoff 0.7, balance 0.6: 440 Hz strong -> -13.31 dB, 3 kHz weak -> -31.83 dB
         Audio& w = res ().wet;
         const double a = tone (w, 440.0), b = tone (w, 3000.0);
@@ -2256,9 +2256,9 @@ int main (int argc, char** argv)
         check (allFinite (w) && std::fabs ((a - aRef) - dStrong06) < 2.0 && (b - bRef) < -20.0,
                "spectral gate with residual 50%: sines and the noise layer are both gated", buf);
     }
-    { // partial release (task 05b test update: the old loudness gate is gone, so exercise the
+    { // partial release (test update: the old loudness gate is gone, so exercise the
       // release on a plain amplitude step). A 440 Hz tone steps from -6 dBFS to -54 dBFS at
-      // 0.5 s. release 0 reaches the new target within one hop; release 0.5 (task 53: tau = 2.5 s)
+      // 0.5 s. release 0 reaches the new target within one hop; release 0.5 (tau = 2.5 s)
       // leaves a long exponential tail: 60-100 ms after the step it is still near its
       // pre-step level, while release 0 has already dropped to the target.
         Audio& w0 = res ().wet;
@@ -2273,7 +2273,7 @@ int main (int argc, char** argv)
         check (allFinite (w0) && allFinite (w5) && l5 > l0 + 20.0 && l5 > pre - 6.0,
                "partial release: release 0 keeps the one-hop (old default) ramp, release 0.5 leaves an exponential tail", buf);
     }
-    { // (task 53) long release: release is a single 0..1 control mapped to seconds with a square
+    { // long release: release is a single 0..1 control mapped to seconds with a square
       // skew (release^2 * 10 s), so 1.0 is tau = 10 s and 0.5 is tau = 2.5 s. The tail's EXCESS
       // over the input's own (-80 dBFS) floor therefore reaches -60 dB at ln(1000)*tau =
       // 69.08 s / 17.27 s. The floor is MEASURED from a steady -80 dBFS tone (same analysis
@@ -2317,17 +2317,17 @@ int main (int argc, char** argv)
             "(release 1.0: -60 dB at %.2f s -> tau %.3f s [expected 69.08 s / 10.00 s]; tail floor %.1f dBFS)",
             t60a, t60a / l1000, toneDb (wF, 440.0, 24000, 43200));
         check (allFinite (w1) && t60a > 0.0 && std::fabs (t60a - 69.079) <= 0.03 * 69.079,
-               "task 53: release 1.0 is a 10 s time constant (measured -60 dB time within 3 %)", buf);
+               "release 1.0 is a 10 s time constant (measured -60 dB time within 3 %)", buf);
         std::snprintf (buf, sizeof buf,
             "(release 0.5: -60 dB at %.2f s -> tau %.3f s [expected 17.27 s / 2.50 s])",
             t60b, t60b / l1000);
         check (allFinite (w05) && t60b > 0.0 && std::fabs (t60b - 17.269) <= 0.03 * 17.269,
-               "task 53: release 0.5 is a 2.5 s time constant (measured -60 dB time within 3 %)", buf);
+               "release 0.5 is a 2.5 s time constant (measured -60 dB time within 3 %)", buf);
     }
-    // (task 37) The Sine Limiter is a TRUE PER-PARTIAL CEILING with ONE global makeup: at a
+    // The Sine Limiter is a TRUE PER-PARTIAL CEILING with ONE global makeup: at a
     // deep setting every partial converges to the same capped amplitude (flat spectrum), and a
-    // single scalar restores the total partial energy ("compress + makeup", the task-01b law).
-    // Task 15's per-band makeup (band-envelope restore, band steps in the view) and task 29's
+    // single scalar restores the total partial energy ("compress + makeup", the law).
+    // the per-band makeup (band-envelope restore, band steps in the view) and the
     // uniform retained reduction are gone (R8 in reports/11-test-relaxations.md).
     // The 440 Hz / 3 kHz two-tone is the sharpest probe: the source has a 40 dB spread, the
     // quiet 3 kHz is lifted by the makeup while the loud 440 is capped, so they converge.
@@ -2356,7 +2356,7 @@ int main (int argc, char** argv)
     check (limSpread[0] > limSpread[1] + 3.0 && limSpread[1] > limSpread[2] + 3.0
              && limSpread[2] < 2.0,
            "sine limiter depth: the flat ceiling is monotone and genuinely flat at -96 dB", buf);
-    { // (task 37) within-band cluster: the global makeup restores the cluster's TOTAL energy
+    { // within-band cluster: the global makeup restores the cluster's TOTAL energy
       // (it is the whole signal, so +0.00 dB) while the three peaks flatten towards one level;
       // the flattening is progressive across -24/-46/-96 dB.
         Audio& wOff = res ().wet;
@@ -2394,9 +2394,9 @@ int main (int argc, char** argv)
         check (red[1] > red[0] + 1.5 && red[2] > red[1] + 1.5,
                "sine limiter depth: within-band flattening is monotone across -24/-46/-96 dB", buf);
     }
-    { // (task 37) lone -1 dBFS 440 Hz sine at -96 dB. The stage caps the partial to the
+    { // lone -1 dBFS 440 Hz sine at -96 dB. The stage caps the partial to the
       // threshold; the single global makeup is the exact identity on a one-partial signal (its
-      // own energy is the total), so the output level equals dry at every depth — NOT task 29's
+      // own energy is the total), so the output level equals dry at every depth — NOT the
       // 3 dB retained trim. The real cap (two partials -> one amplitude) is pinned above.
         Audio& w24 = res ().wet;
         Audio& w46 = res ().wet;
@@ -2412,11 +2412,11 @@ int main (int argc, char** argv)
                  && std::fabs (l96 - dry) < 0.5,
                "sine limiter on a loud sine: the global makeup restores the lone partial (identity, no 3 dB trim)", buf);
     }
-    { // (task 37) Flat ceiling in the live view (takeSpectrumView = the spectrograph amplitudes):
+    { // Flat ceiling in the live view (takeSpectrumView = the spectrograph amplitudes):
       // the 12-partial synthetic signal has a ~34 dB descending source envelope. Every probe
       // partial must sit within 2 dB of the others at -96 dB (p10..p90 of the view amplitudes)
       // and the 1/3-octave band means must show no more than 2 dB of step spread. The flattening
-      // must be monotone across -24/-46/-96 dB (task 29's depth blend). The amplitude-vs-
+      // must be monotone across -24/-46/-96 dB ('s depth blend). The amplitude-vs-
       // frequency correlation (a per-band restore would keep the source's slope) is printed.
         const float flatDb[3] = { -24.0f, -46.0f, -96.0f };
         const std::vector<ViewHop> hopsOff = renderViewHops (limFlat, 1.0f, 512, 2048, 0.0, 1.5, 3.0);
@@ -2441,7 +2441,7 @@ int main (int argc, char** argv)
         check (on[0].partialDb > on[1].partialDb + 1.0 && on[1].partialDb > on[2].partialDb + 1.0,
                "sine limiter depth: the synthetic multi-partial spread flattens monotonically", buf);
     }
-    { // tilt: exact spectral balance shift. Negative tilt is exact; positive is owned by task 03.
+    { // tilt: exact spectral balance shift. Negative tilt is exact; positive is owned.
         Audio& w = res ().wet;
         const double shift1 = bal (w) - baseBal;
         std::snprintf (buf, sizeof buf, "(tilt -1: 3k-440 shift %+.2f dB, expected %+.2f)", shift1, tiltShift);
@@ -2459,14 +2459,14 @@ int main (int argc, char** argv)
     }
     { // everything on at once, plus stress signals: must stay finite
       // (settings already submitted to the pool above: cutoff 0.85 / balance 1 / tilt +0.7 /
-      //  limiter -96 dB (deepest, task 01b) / linear / residual 50% / release 0.5 /
-      //  decorrelation 50% / clone 100% at -24 st with 100% spread (task 03)
-      //  / formant +12 (task 02b envelope-warp extreme))
+      // limiter -96 dB (deepest) / linear / residual 50% / release 0.5 /
+      // decorrelation 50% / clone 100% at -24 st with 100% spread 
+      // / formant +12 (envelope-warp extreme))
         bool ok = true;
         for ([[maybe_unused]] auto& t : tests) { Audio& w = res ().wet; ok = ok && allFinite (w); }
         check (ok, "all controls extreme at once: output finite on every test signal (incl. cloning, formant, comb, blur)", "");
     }
-    // ---- (task 05b) smooth / smeared gate: the core fix --------------------------------
+    // ---- smooth / smeared gate: the core fix --------------------------------
     // A 2 kHz tone steps 0.5 -> 0.02 at 0.6 s (strong -> weak at cutoff 0.7 / balance 0.7).
     // Per hop, the gated render's RMS relative to the ungated render is the gate gain. The old
     // gates switched that gain in ONE hop (measured on the same kind of decaying tone:
@@ -2547,8 +2547,8 @@ int main (int argc, char** argv)
         check (allFinite (d32g) && m32 < 6.0 && h32 >= 5 && std::fabs (e32 - weakDb) < 2.0,
                "spectral gate decay at N=32768 is smeared (no step > 6 dB/hop) and settles on the weak scale", buf);
     }
-    { // (task 05b) FFT 32768: selectable and stable, with the one-off prepare/reprepare cost
-      // measured (task 10 will optimise it; the default sizes are unchanged).
+    { // FFT 32768: selectable and stable, with the one-off prepare/reprepare cost
+      // measured (will optimise it; the default sizes are unchanged).
         const auto t0 = std::chrono::steady_clock::now();
         ss::SpectralEngine e;
         e.prepare (fs, 2, 32768);
@@ -2587,7 +2587,7 @@ int main (int argc, char** argv)
         check (e2.getFFTSize() == 32768 && allFinite (w) && snr > 20.0,
                "reprepare() to FFT 32768 mid-playback renders a finite, correct tone", buf);
 
-        // (task 10, P1-3b) The same change through the two-phase API the plugin uses: the
+        // The same change through the two-phase API the plugin uses: the
         // expensive build runs OFF the audio thread, and the audio thread only ever pauses
         // for commitFftChange() (history copy + state swap). Worst case: a FULL input ring
         // (30 s at 48 kHz) so the history copy is as large as it can get.
@@ -2604,9 +2604,9 @@ int main (int argc, char** argv)
                        "(build %.1f ms off the audio thread; audio-thread stall/commit %.2f ms, %.0f s history copied)",
                        buildMs, commitMs, 1700000.0 / fs);
         check (e3.getFFTSize() == 32768 && commitMs < 10.0,
-               "FFT-size change: audio-thread stall (commit) is < 10 ms (was the full 67-69 ms)", buf);
+               "FFT-size change: audio-thread stall (commit) is < 10 ms", buf);
     }
-    { // (task 46) Analysis hop divisor: Fine N/64 / Normal N/32 (the default) / Coarse N/16.
+    { // Analysis hop divisor: Fine N/64 / Normal N/32 (the default) / Coarse N/16.
       // The hop sets the reported latency (M + hop) and is applied through the same
       // buildFftChange/commitFftChange path as an FFT-size change (a host PDC jump).
         const int divisors[3] = { 64, 32, 16 };
@@ -2695,10 +2695,10 @@ int main (int argc, char** argv)
                "refractor 30% spreads a steady tone while keeping the level", buf);
     }
 
-    // ---- (task 05, reworked task 29) spectral comb: amplitude notches ----------------------
-    // The old design was a per-hop PHASE rotation: a constant per-hop angle is a frequency
-    // offset (ring-modulation / squarewave-like phase errors) and a magnitude spectrograph
-    // could not show it. Task 29 makes it a smooth AMPLITUDE comb:
+    // ---- spectral comb: amplitude notches ----------------------
+    // A per-hop PHASE rotation would be a frequency offset (ring-modulation / squarewave-like
+    // phase errors) and a magnitude spectrograph could not show it. The comb is therefore a
+    // smooth AMPLITUDE comb:
     //   gain_j = 1 - depth*0.5*(1 - cos(2*pi*notches*log2(fEff/ref) + phase)),  ref = 311 Hz
     // Partials at the notch frequencies are attenuated, everything else passes; it is a pure
     // gain, so there is no frequency shift and no hop-rate phase sideband. `Sweep` = depth,
@@ -2729,7 +2729,7 @@ int main (int argc, char** argv)
                  && std::fabs (c3k - base3k - e3k) < 1.0 && c3k < c440 - 4.0,
                "comb is an amplitude comb: 440 Hz passes, 3 kHz sits in a Notches-2 notch", buf);
 
-        // (task 29) A steady tone must NOT acquire frequency shifts or hop-rate sidebands: the
+        // A steady tone must NOT acquire frequency shifts or hop-rate sidebands: the
         // old per-hop phase rotation shifted 440 Hz by hundreds of Hz; the amplitude comb leaves
         // the carrier at 440 and puts no energy at the hop-rate / rate multiples.
         {
@@ -2784,7 +2784,7 @@ int main (int argc, char** argv)
         std::snprintf (buf, sizeof buf, "(Sweep 0 with Notches 7 / Rate 10 Hz vs default: max|diff| %.3g)", dOff);
         check (bitIdentical (dOff), "comb Sweep 0 is an exact no-op (Notches/Rate inert)", buf);
     }
-    { // (task 29) multi-partial notch probe: five tones on/next to the law's Notches-4 comb.
+    { // multi-partial notch probe: five tones on/next to the law's Notches-4 comb.
       // Notches 4: 959 Hz and 1919 Hz are notches, 622/1759 Hz are peaks, 1299 Hz is mid-slope.
       // Notches 1: 1759 Hz moves from peak to notch and 1919 Hz from notch to mid-slope.
         Audio& wOff  = res ().wet;   // comb off
@@ -2862,7 +2862,7 @@ int main (int argc, char** argv)
         std::snprintf (buf, sizeof buf, "(fresh re-render max|diff|: %.3g)", dN4);
         check (bitIdentical (dN4), "comb notch probe render is deterministic (fresh re-render bit-identical)", buf);
 
-        // (task 29) The attenuation is visible in takeSpectrumView (the UI spectrograph reads it):
+        // The attenuation is visible in takeSpectrumView (the UI spectrograph reads it):
         // render the same probe directly and compare the live partial amplitudes with comb off.
         auto renderView = [&] (float sweep, int notches, float rate, double (&amp)[5])
         {
@@ -2911,7 +2911,7 @@ int main (int argc, char** argv)
         check (viewOk, "comb notches are visible in takeSpectrumView (UI spectrograph amplitudes)", vbuf);
     }
 
-    // ---- (task 07) harmonic blur ---------------------------------------------------------
+    // ---- harmonic blur ---------------------------------------------------------
     // A unity-gain ENERGY redistribution across the live measured peaks: a row-normalised
     // Gaussian (σ = blurWidth·f_j, support ±3σ) is applied to each source peak, so its energy
     // is conserved (level within 0.5 dB) while the upper harmonics gain energy leaked from the
@@ -2979,7 +2979,7 @@ int main (int argc, char** argv)
         std::snprintf (buf, sizeof buf, "(Blur 0 %% with Width 7 / Tension +1 vs default: max|diff| %.3g)", dNoOp);
         check (bitIdentical (dNoOp), "blur Amount 0 is an exact no-op (Width/Tension inert)", buf);
 
-        // (task 17) sparse 3-4 partial probe: with only a handful of destinations the
+        // sparse 3-4 partial probe: with only a handful of destinations the
         // directional smear must move the power centroid a long way (not just a dense-
         // spectrum tilt), stay finite and keep the source energy (unity gain).
         Audio& spBase = res ().wet;
@@ -3004,7 +3004,7 @@ int main (int argc, char** argv)
                "unity gain", buf);
     }
 
-    // ---- (task 08) pluck / per-harmonic decay --------------------------------------------
+    // ---- pluck / per-harmonic decay --------------------------------------------
     // tau(h) = release·kReleaseMaxSecs·fs·pluckShape(h), h = the partial's rank in the
     // ascending-frequency peak list. Plucked shortens the high ranks' release (a struck
     // string: bright, then dull); Bloom lengthens it (the highs ring). Amount 0 is exact;
@@ -3018,9 +3018,9 @@ int main (int argc, char** argv)
         Audio& wR0P  = res ().wet;   // release 0, pluck 50 % (documented no-effect)
         Audio& wOffC = res ().wet;   // release 0.5, amount 0, curve Bloom (inert)
 
-        // decay starts at 0.5 s: "early" = 50..100 ms in, "late" = 850..950 ms in (task 53
-        // lengthened the release-0.5 tau from 0.75 s to 2.5 s, so the rank separation builds
-        // over a longer window; the feature and its 2 dB gate are unchanged).
+        // decay starts at 0.5 s: "early" = 50..100 ms in, "late" = 850..950 ms in
+        // (the release-0.5 tau is 2.5 s, so the rank separation builds over a longer
+        // window; the feature and its 2 dB gate are unchanged).
         const size_t e0 = static_cast<size_t> (fs * 0.55), e1 = static_cast<size_t> (fs * 0.60);
         const size_t l0 = static_cast<size_t> (fs * 1.35), l1 = static_cast<size_t> (fs * 1.45);
         const double lowF = 220.0, highF = 2200.0;   // fundamental (rank 0) vs harmonic 10
@@ -3076,8 +3076,8 @@ int main (int argc, char** argv)
                "pluck: deterministic; release 0 disables it; amount 0 is an exact no-op", pb);
     }
 
-    // ---- 3b. fractional-speed stationary tone (task 07) ----------------------------------
-    // Finding (reported by task 05): at 0.5x speed a stationary 220 Hz tone scores ~ -3 dB
+    // ---- 3b. fractional-speed stationary tone ----------------------------------
+    // Finding (reported by): at 0.5x speed a stationary 220 Hz tone scores ~ -3 dB
     // wet-vs-dry SNR in EVERY interpolation mode, vs ~ +43 dB at exactly 100%.
     // -3 dB is a tell: equal-amplitude same-frequency sines with a uniformly RANDOM phase
     // offset average exactly 20*log10(sqrt(0.5)) = -3.01 dB, and an ORTHOGONAL (wrong-
@@ -3085,10 +3085,9 @@ int main (int argc, char** argv)
     // phase-invariantly (toneDb sweep: 220 Hz = correct pitch, 110 Hz = octave-down bug),
     // then characterise the wet's 220 Hz phase offset vs the dry in ~50 ms windows over
     // time (flat = constant offset; wandering = per-granule re-estimation; steady drift =
-    // rate mismatch). Decision matrix in
-    // tasks/07-fractional-speed-snr.md. No audio path in this environment: the pitch+level
-    // (1) and phase (2) evidence below are the audibility proxy.
-    std::printf ("\n== 3b. fractional-speed stationary tone (task 07) ==\n");
+    // rate mismatch). No audio path in this environment: the pitch+level (1) and
+    // phase (2) evidence below are the audibility proxy.
+    std::printf ("\n== 3b. fractional-speed stationary tone ==\n");
     const Audio tone220 = makeSig (fs, 4.0, [&] (size_t i, float& l, float& r)
     { l = r = 0.5f * static_cast<float> (std::sin (2 * kPi * 220.0 * static_cast<double> (i) / fs)); });
     {
@@ -3156,7 +3155,7 @@ int main (int argc, char** argv)
 
         // PART 3: the user confirmed this is a real bug (a v4-inherited sub-bin bias in the
         // log-parabolic estimator) and the engine fix has landed (Shaping.cpp refinePeaks +
-        // buildCalibration, task 07), so the `checkKnown` that reported it is now promoted to
+        // buildCalibration,), so the `checkKnown` that reported it is now promoted to
         // a real `check`. A correct 0.5x stretch of a stationary tone still carries a
         // *constant, deterministic* phase offset vs the dry, so raw sample-aligned SNR is a
         // metric property (20*log10|cos phi0|, here phi0 = -0.193 rad -> 14.3 dB) and NOT a
@@ -3174,7 +3173,7 @@ int main (int argc, char** argv)
         std::snprintf (d7, sizeof d7,
             "(0.5x stationary 220 Hz: wet 220 Hz %+.2f dB re dry (dev %+.2f), 110 Hz %+.1f dB (%+.1f under 220) | "
             "phase vs dry: first %+.3f rad, sweep %+.3f rad (%+.2f deg), jitter %.3f rad | "
-            "raw SNR off/lin/cub %.1f/%.1f/%.1f dB | 1.0x %.1f dB; see tasks/07-fractional-speed-snr.md)",
+            "raw SNR off/lin/cub %.1f/%.1f/%.1f dB | 1.0x %.1f dB)",
             wet220, wet220 - d220, wet110, wet110 - wet220, off5a, swp5, swp5 * 180.0 / ss::kPiDouble, jit5,
             snrO, snrL, snrC, snr1);
         check (allFinite (wCub.wet)
@@ -3210,7 +3209,7 @@ int main (int argc, char** argv)
     // ---- 3c. reverse-playback symmetry --------------------------------------------------
     // Running the input backwards (speed -100 %) and reversing the output should reproduce
     // the forward render up to a constant delay. This is a structural symmetry property.
-    // (task 11) The engine now mirrors the rotor's rotation direction and re-phases its
+    // The engine now mirrors the rotor's rotation direction and re-phases its
     // analysis grid for negative speed (see updateRotors / renderSample), so the reverse
     // render reconstructs the same waveform as a function of the input content: the square
     // tone matches almost exactly (~114 dB) and the impulses focus into their true spike
@@ -3487,7 +3486,7 @@ int main (int argc, char** argv)
         }
     }
 
-    // ---- 3f. stereo image preservation under speed (task 16) ------------------------------
+    // ---- 3f. stereo image preservation under speed ------------------------------
     // User bug report 2026-11-29: slowing the sample with a TINY input stereo image makes the
     // output image much wider (the oscilloscope shows a large L/R phase/level offset); a mono
     // input shows nothing. Measured before the fix (bank 512, residual 0, 50 % speed):
@@ -3506,7 +3505,7 @@ int main (int argc, char** argv)
     // L/R correlation. Speed 50 % and 100 % use the normal streaming renderer; speed 200 %
     // needs renderFast() (the streaming renderer's playhead saturates at the write head, so
     // it plays at 1x after ~the latency), and its same-content 1x control is the reference.
-    std::printf ("\n== 3f. stereo image preservation under speed (task 16) ==\n");
+    std::printf ("\n== 3f. stereo image preservation under speed ==\n");
     {
         Audio amen;
         const std::string wav = std::string (TEST_DATA_DIR) + "/prog-amen-8a.wav";
@@ -3681,7 +3680,7 @@ int main (int argc, char** argv)
         }
     }
 
-    // ---- 3g. pitch modulation: zero-crossing clicks + rendered frequency (task 23) -------
+    // ---- 3g. pitch modulation: zero-crossing clicks + rendered frequency -------
     // Bug 1 (user report): a steady sine with the plugin's PITCH control modulated by a slow
     // LFO clicks each time the pitch value crosses 0.
     // Root cause (measured): the step-8 phase lock is fully engaged only inside
@@ -3697,7 +3696,7 @@ int main (int argc, char** argv)
     // around each crossing versus the median window away from crossings. The rotor at render
     // sample i = wet sample i + latency used the pitch at time i, so crossings map to wet time
     // t - latency. Measured before the fix: 3.26x the clean median; after: 1.20x (gate 1.6x).
-    std::printf ("\n== 3g. pitch modulation: zero-crossing clicks + rendered frequency (task 23) ==\n");
+    std::printf ("\n== 3g. pitch modulation: zero-crossing clicks + rendered frequency ==\n");
     {
         const size_t n = static_cast<size_t> (fs * 4.0);
         Audio lfoTone; lfoTone.fs = fs; lfoTone.l.assign (n, 0.0f); lfoTone.r.assign (n, 0.0f);
@@ -3803,14 +3802,14 @@ int main (int argc, char** argv)
                cbuf);
     }
 
-    // ---- 3h. task 45: per-partial pitch glide modes --------------------------------------
+    // ---- 3h.: per-partial pitch glide modes --------------------------------------
     // A slow vibrato (440 Hz, +/-6 st at 2 Hz) is rendered in each of the four Pitch Glide
     // modes. The wet's instantaneous frequency is measured at sub-hop resolution from the
     // analytic signal (FFT Hilbert transform, phase unwrap, phase increment over each
     // 1/8-hop sub-block). Step/Hold are constant inside a hop; Linear/Cubic ramp, and Cubic
     // additionally has a continuous slope across hop boundaries. All four integrate to the
     // same mean frequency.
-    std::printf ("\n== 3h. pitch glide modes (task 45) ==\n");
+    std::printf ("\n== 3h. pitch glide modes ==\n");
     {
         const size_t n = static_cast<size_t> (fs * 4.0);
         Audio vib; vib.fs = fs; vib.l.assign (n, 0.0f); vib.r.assign (n, 0.0f);
@@ -3946,7 +3945,7 @@ int main (int argc, char** argv)
             within[m] = wcount ? wsum / static_cast<double> (wcount) : 0.0;
             boundary[m] = bcount ? bsum / static_cast<double> (bcount) : 0.0;
             slopeJump[m] = jcount ? jsum / static_cast<double> (jcount) : 0.0;
-            std::printf ("info : task45 %-6s mean %.2f Hz, within-hop step %.3f Hz, "
+            std::printf ("info : %-6s mean %.2f Hz, within-hop step %.3f Hz, "
                          "hop-boundary step %.3f Hz, slope jump %.3f Hz\n",
                          names[m], mean[m], within[m], boundary[m], slopeJump[m]);
         }
@@ -3959,7 +3958,7 @@ int main (int argc, char** argv)
             std::snprintf (d, sizeof d, "(%s: within %.3f Hz, boundary %.3f Hz)",
                            names[m], within[m], boundary[m]);
             check (within[m] < 0.20 * boundary[m] && boundary[m] > 0.25,
-                   (std::string ("task45: ") + names[m] + " holds a plateau inside each hop").c_str(), d);
+                   (std::string (names[m]) + " holds a plateau inside each hop").c_str(), d);
         }
         {
             // The raw step and the midpoint hold differ by half a hop's frequency change.
@@ -3972,7 +3971,7 @@ int main (int argc, char** argv)
             std::snprintf (d, sizeof d, "(step-hold plateau difference %.3f Hz, step boundary %.3f Hz)",
                            diff, boundary[0]);
             check (diff > 0.25 * boundary[0] && diff < 0.75 * boundary[0],
-                   "task45: step uses the raw measurement, hold the mid-hop average (half a hop apart)", d);
+                   "step uses the raw measurement, hold the mid-hop average (half a hop apart)", d);
         }
 
         // Linear and Cubic are continuous at hop boundaries: the boundary change is the same
@@ -3983,7 +3982,7 @@ int main (int argc, char** argv)
             std::snprintf (d, sizeof d, "(%s: within %.3f Hz, boundary %.3f Hz)",
                            names[m], within[m], boundary[m]);
             check (within[m] > 0.0 && boundary[m] < 2.5 * within[m],
-                   (std::string ("task45: ") + names[m] + " is continuous at hop boundaries").c_str(), d);
+                   (std::string (names[m]) + " is continuous at hop boundaries").c_str(), d);
         }
         // Cubic additionally keeps the slope continuous, unlike the piecewise-linear glide.
         {
@@ -3991,7 +3990,7 @@ int main (int argc, char** argv)
             std::snprintf (d, sizeof d, "(linear slope jump %.3f Hz, cubic slope jump %.3f Hz)",
                            slopeJump[2], slopeJump[3]);
             check (slopeJump[3] < 0.5 * slopeJump[2],
-                   "task45: Smooth (cubic) has a continuous slope at hop boundaries", d);
+                   "Smooth (cubic) has a continuous slope at hop boundaries", d);
         }
 
         // All four modes integrate to the same mean frequency (same phase path on average).
@@ -4001,15 +4000,15 @@ int main (int argc, char** argv)
             char d[220];
             std::snprintf (d, sizeof d, "(mean step %.2f / hold %.2f / linear %.2f / cubic %.2f Hz)",
                            mean[0], mean[1], mean[2], mean[3]);
-            check (hi - lo <= 0.5, "task45: all four pitch-glide modes share the same mean frequency", d);
+            check (hi - lo <= 0.5, "all four pitch-glide modes share the same mean frequency", d);
         }
 
-        // ---- 3i. pitch grid dial + time hold (tasks 51/58/59) -------------------------
+        // ---- 3i. pitch grid dial + time hold -----------------------------------
         // Same 440 Hz / +/-6 st / 2 Hz vibrato. The engine's renderFreq (takeSpectrumView) is
         // sampled once per analysis hop for the dominant partial; that is the frequency the
         // rotor is asked to render, so the grid/hold gates measure the intended trajectory
         // directly. The audio is checked against it with the analytic-signal helper above.
-        std::printf ("\n== 3i. pitch grid dial + time hold (tasks 51/58/59) ==\n");
+        std::printf ("\n== 3i. pitch grid dial + time hold ==\n");
         {
             const size_t nq = n;
 
@@ -4034,7 +4033,7 @@ int main (int argc, char** argv)
                     p.pitchSemis = 6.0f * static_cast<float> (std::sin (2.0 * kPi * 2.0
                                                                         * static_cast<double> (i) / fs));
                     p.pitchGlide = mode;
-                    p.pitchQuant = quantPct;   // (task 59) 0..100 % dial
+                    p.pitchQuant = quantPct;   // 0..100 % dial
                     p.timeQuant = hold;
                     float w[2];
                     e.renderSample (p, w);
@@ -4056,7 +4055,7 @@ int main (int argc, char** argv)
                 }
             };
 
-            // (a) Pitch grid dial (task 59): 0 % is bit-identical to the unquantized task-45
+            // (a) Pitch grid dial: 0 % is bit-identical to the unquantized 
             // render; 25/50/75/100 % snap every rendered frequency onto their own grid, and
             // the snap error against the unquantized trajectory grows with the dial.
             {
@@ -4069,7 +4068,7 @@ int main (int argc, char** argv)
                     maxDiff = std::max (maxDiff, (double) std::fabs (ref.l[i] - off.l[i]));
                 char d[260];
                 std::snprintf (d, sizeof d, "(0 %% vs unquantized: max|diff| %.3g)", maxDiff);
-                check (maxDiff == 0.0, "task59: Pitch Grid 0 % is bit-identical to the unquantized render", d);
+                check (maxDiff == 0.0, "Pitch Grid 0 % is bit-identical to the unquantized render", d);
 
                 const float dials[4] = { 25.0f, 50.0f, 75.0f, 100.0f };
                 double prevSnap = 0.0;
@@ -4106,19 +4105,19 @@ int main (int argc, char** argv)
                                    "%d off-grid, mean snap %.2f cents)",
                                    pct, divisions, stepCents, (int) freqs.size(), maxErr, offGrid,
                                    meanSnap);
-                    std::printf ("info : task59 grid %3.0f %% d %d step %.2f cents, mean snap %.2f cents\n",
+                    std::printf ("info : grid %3.0f %% d %d step %.2f cents, mean snap %.2f cents\n",
                                  pct, divisions, stepCents, meanSnap);
                     check (freqs.size() > 40 && offGrid == 0 && maxErr < 1.0e-3,
-                           "task59: the pitch dial snaps every rendered frequency to its grid (< 1e-3 st)",
+                           "the pitch dial snaps every rendered frequency to its grid (< 1e-3 st)",
                            d);
                     // Coarser grid = larger displacement of the same trajectory.
                     if (q > 0 && meanSnap <= prevSnap) monotone = false;
                     prevSnap = meanSnap;
                 }
-                check (monotone, "task59: the snap error grows monotonically with the dial", d);
+                check (monotone, "the snap error grows monotonically with the dial", d);
             }
 
-            // (b) task 58: a GLOBAL frame hold with inter-frame pitch interpolation.
+            // (b): a GLOBAL frame hold with inter-frame pitch interpolation.
             // A 60 Hz <-> 4 kHz, 1 Hz log vibrato is rendered at 1x and 0.5x with Hold 0.5 s,
             // bank 512. The engine's per-hop renderFreq (the value the tap publishes and the
             // UI draws) and the wet's instantaneous frequency are recorded. For every frame
@@ -4205,7 +4204,7 @@ int main (int argc, char** argv)
                     p.pitchSemis = i < n ? semis[i] : 0.0f;
                     p.pitchGlide = mode;
                     p.timeQuant = hold;
-                    p.pitchQuant = quantPct;   // (task 59) grid snap at the ticks
+                    p.pitchQuant = quantPct;   // grid snap at the ticks
                     float w[2];
                     e.renderSample (p, w);
                     if (i >= out.latency) { out.wet.l[i - out.latency] = w[0]; out.wet.r[i - out.latency] = w[1]; }
@@ -4300,12 +4299,12 @@ int main (int argc, char** argv)
                                "renderFreq-vs-staircase %.2f Hz over %.0f Hz frames, freeze amp %.2e, count swaps %d)",
                                shapeName[si], stStep.stairErr, stStep.rampErr, stStep.rfStair,
                                stStep.span, stStep.freezeAmp, stStep.freezeCountMismatch);
-                std::printf ("info : task58 staircase %s\n", d);
+                std::printf ("info : staircase %s\n", d);
                 check (stStep.frames >= 4 && stStep.samples > 0 && stStep.span > 500.0
                          && stStep.rfStair < 1.0
                          && stStep.stairErr < 0.6 * stStep.rampErr
                          && stStep.freezeAmp < 1.0e-4 && stStep.freezeCountMismatch == 0,
-                       (std::string ("task58: Hold 0.5 s + Step at ") + shapeName[si]
+                       (std::string ("Hold 0.5 s + Step at ") + shapeName[si]
                         + " is a flat staircase, frozen between ticks").c_str(), d);
 
                 std::snprintf (d, sizeof d,
@@ -4313,17 +4312,17 @@ int main (int argc, char** argv)
                                "renderFreq-vs-ramp %.2f Hz over %.0f Hz frames, freeze amp %.2e, count swaps %d)",
                                shapeName[si], stLin.stairErr, stLin.rampErr, stLin.rfRamp,
                                stLin.span, stLin.freezeAmp, stLin.freezeCountMismatch);
-                std::printf ("info : task58 zigzag %s\n", d);
+                std::printf ("info : zigzag %s\n", d);
                 check (stLin.frames >= 4 && stLin.samples > 0 && stLin.span > 500.0
                          && stLin.rfRamp < 1.0
                          && stLin.rampErr < 0.6 * stLin.stairErr
                          && stLin.freezeAmp < 1.0e-4 && stLin.freezeCountMismatch == 0,
-                       (std::string ("task58: Hold 0.5 s + Glide (linear) at ") + shapeName[si]
+                       (std::string ("Hold 0.5 s + Glide (linear) at ") + shapeName[si]
                         + " ramps between the tick values (a zigzag), frozen amplitudes").c_str(), d);
             }
 
 
-            // (c) task 58 sweep: the RENDERED pitch 440 -> 880 over 3 s with Hold 3 s (driven
+            // (c) sweep: the RENDERED pitch 440 -> 880 over 3 s with Hold 3 s (driven
             // through Pitch on the steady tone, so the partial survives the held frames). The
             // wet must be HELD, not the continuous glide: in the first frame (t = 1.5 s, the
             // continuous pitch would be 622 Hz) both modes sit near the first tick (440 Hz). One
@@ -4366,16 +4365,16 @@ int main (int argc, char** argv)
                                "(Hold 3 s: t=1.5 s continuous 622 Hz -> Step %.0f / Linear %.0f Hz; "
                                "t=4.5 s Step %.0f / Linear %.0f Hz)",
                                stepMid1, linMid1, stepMid2, linMid2);
-                std::printf ("info : task58 sweep %s\n", d);
+                std::printf ("info : sweep %s\n", d);
                 check (stepMid1 > 350.0 && stepMid1 < 0.8 * 622.0
                          && linMid1 > 350.0 && linMid1 < 0.8 * 622.0
                          && stepMid2 > 0.85 * 880.0
                          && linMid2 > 1.3 * stepMid1 && linMid2 < 0.85 * stepMid2,
-                       "task58: a 3 s frame holds/ramps the 440->880 sweep instead of following the glide",
+                       "a 3 s frame holds/ramps the 440->880 sweep instead of following the glide",
                        d);
             }
 
-            // (c2) task 59 combined gate: with a Hold time + Glide (linear), the grid dial
+            // (c2) combined gate: with a Hold time + Glide (linear), the grid dial
             // snaps the frame TARGETS at the ticks, and the wet must land on those grid
             // steps (measured from the audio, not from renderFreq). A slow 440 -> ~660 Hz
             // Pitch sweep advances under one 80-cent grid step per 0.5 s frame; the wet is
@@ -4437,12 +4436,12 @@ int main (int argc, char** argv)
                                "grid error %.2f / max %.2f cents over %d frame ends; raw glide "
                                "mean %.2f cents)",
                                dial, divisions, 1200.0 / divisions, wetMean, wetMax, count, rawMean);
-                std::printf ("info : task59 combined %s\n", d);
+                std::printf ("info : combined %s\n", d);
                 check (count >= 6 && wetMean < 3.0 && wetMax < 10.0 && wetMean < 0.5 * rawMean,
-                       "task59: Hold + Glide lands the wet on the dial's grid steps", d);
+                       "Hold + Glide lands the wet on the dial's grid steps", d);
             }
 
-            // (d) task 58 CPU: at Hold 3 s the analysis (FFT, peak pick, refine, tracking) runs
+            // (d) CPU: at Hold 3 s the analysis (FFT, peak pick, refine, tracking) runs
             // once per 3 s, so the render cost drops sharply against Hold 0. A harmonically
             // rich input keeps the per-tick analysis expensive.
             {
@@ -4484,21 +4483,21 @@ int main (int argc, char** argv)
                 std::snprintf (d, sizeof d,
                                "(render %.1f ms/s at Hold 0 vs %.1f ms/s at Hold 3 s, %.2fx lower)",
                                offMs, heldMs, offMs / std::max (heldMs, 1.0e-6));
-                std::printf ("info : task58 CPU %s\n", d);
+                std::printf ("info : CPU %s\n", d);
                 check (heldMs < 0.85 * offMs,
-                       "task58: Hold 3 s skips the between-tick analysis (cheaper than Hold 0)", d);
+                       "Hold 3 s skips the between-tick analysis (cheaper than Hold 0)", d);
             }
         }
     }
 
-    // ---- 4. phase decorrelation (task 04) -------------------------------------------------
+    // ---- 4. phase decorrelation -------------------------------------------------
     // Per-hop phase jitter: a phase-only, energy-preserving "cloud". Acceptance:
     //   (a) deterministic for a given seed (two consecutive renders -> bit-identical wet),
     //   (b) a mono input (L == R) decorrelates L vs R (differ at depth > 0, identical at 0),
     //   (c) energy preserved: level within ~1 dB of the default render on every test signal,
     //       the output stays finite, and a steady tone stays well above the noise floor
     //       (phase jitter must not cancel a tone to silence).
-    std::printf ("\n== 4. phase decorrelation (task 04) ==\n");
+    std::printf ("\n== 4. phase decorrelation ==\n");
     // render phase (section-4 names to avoid clashing with section 3's pool locals):
     // all renders in the exact order the checks below consume them. The two determinism
     // renders are forced so they are two genuine executions, not two reads of one cache entry.
@@ -4575,12 +4574,12 @@ int main (int argc, char** argv)
                "phase decorrelation: steady tone stays well above the noise floor", buf);
     }
 
-    // ---- 5. formant shift (task 02b) -----------------------------------------------------
-    // (task 02b) Formant is an AMPLITUDE-envelope warp, not a frequency shift: a partial's
+    // ---- 5. formant shift -----------------------------------------------------
+    // Formant is an AMPLITUDE-envelope warp, not a frequency shift: a partial's
     // frequency (pitch) stays at its measured value, while its amplitude is taken from the
-    // envelope sampled at f / 2^(formantSemis/12). Task 02's "440 -> 880 Hz" expectation
-    // encoded the bug (formant was a duplicate of pitch); these checks assert independence.
-    std::printf ("\n== 5. formant shift (task 02b) ==\n");
+    // envelope sampled at f / 2^(formantSemis/12). The "440 -> 880 Hz" expectation is
+    // what these checks assert: formant is independent of pitch and must not change it.
+    std::printf ("\n== 5. formant shift ==\n");
 
     // Harmonic source: 220 Hz fundamental, 10 harmonics, flat-ish amplitude with a clear
     // +6 dB bump at harmonic 3 (660 Hz). The bump is an isolated feature of the amplitude
@@ -4722,7 +4721,7 @@ int main (int argc, char** argv)
         }
     }
 
-    // ---- 6. harmonic cloning (task 03) ---------------------------------------------------
+    // ---- 6. harmonic cloning ---------------------------------------------------
     // Clone duplicates the live partial set at cloneShift with amplitude pkAmp·amount,
     // spread detune from the seeded per-slot detune[] stream (mirrored per channel).
     // Acceptance: (2) clone 0 % -> quality-equivalent to the default render (no-op);
@@ -4731,7 +4730,7 @@ int main (int argc, char** argv)
     // originals within 2 dB and present; slot budget: quietest clones dropped, originals
     // untouched; (7) level ceiling: wet <= no-clone wet + 6 dB at Clone/Spread 100 %
     // (documented: a coherent equal-amplitude copy adds at most 6.02 dB).
-    std::printf ("\n== 6. harmonic cloning (task 03) ==\n");
+    std::printf ("\n== 6. harmonic cloning ==\n");
     // two-tone reference (440 + 3 kHz) for the cloning level-ceiling checks
     const Audio two02 = makeSig (fs, 3.0, [&] (size_t i, float& l, float& r)
     {
@@ -4836,7 +4835,7 @@ int main (int argc, char** argv)
           // Spot checks: the fundamental, two strong uppers (110/550/990 Hz) and the 3rd
           // harmonic (330 Hz). 330 is an ODD harmonic (it has no clone of its own) and sits
           // next to the 220 Hz original + the 110 Hz clone's ghost, both at 220 Hz. Before the
-          // duplicate-frequency matcher fix (task 03 follow-up) those two peaks swapped slots
+          // duplicate-frequency matcher fix those two peaks swapped slots
           // every hop, and the re-born ghost's source-phase seed generated a cancelling 330 Hz
           // sideband (-8.2 dB). Now 330 must stay within 2 dB like the others; this is a real
           // regression gate, not information.
@@ -4900,7 +4899,7 @@ int main (int argc, char** argv)
         }
     }
 
-    // ---- 7. real-material benchmark: prog-amen-8a.wav (task 05a) ---------------------------
+    // ---- 7. real-material benchmark: prog-amen-8a.wav ---------------------------
     // The user's dense stereo break (PCM16 44.1 kHz, tests/data/prog-amen-8a.wav), 2.0 s
     // segment (1.0-3.0 s). Acceptance (brief 05a): the measured residual is NEVER worse at
     // bank 512 and improves low-bank SNR by > 1 dB. Plus the CPU/SNR crossover: the residual
@@ -5032,7 +5031,7 @@ int main (int argc, char** argv)
                     std::printf ("\n");
                 }
             }
-            // ---- (task 12) the residual layer follows pitch / formant --------------------
+            // ---- the residual layer follows pitch / formant --------------------
             // Level: with residual=1 a transform must keep the wet level at the no-transform
             // residual render's level (the warped/shifted residual superposes). SNR: at the
             // same transform the measured layer must not make the aligned SNR worse than the
@@ -5063,21 +5062,21 @@ int main (int argc, char** argv)
                 std::snprintf (buf, sizeof buf, "(pitch +7: level %+.2f dB vs no-transform %+.2f dB, SNR %.1f vs r0 %.1f)",
                                lev12[0], lev7[1], snr12[0], snr12[1]);
                 check (std::fabs (lev12[0] - lev7[1]) <= 1.0,
-                       "task 12: residual 1 + pitch +7 keeps the sample's wet level", buf);
+                       "residual 1 + pitch +7 keeps the sample's wet level", buf);
                 std::snprintf (buf, sizeof buf, "(formant +12: level %+.2f dB vs no-transform %+.2f dB, SNR %.1f vs r0 %.1f)",
                                lev12[2], lev7[1], snr12[2], snr12[3]);
                 check (std::fabs (lev12[2] - lev7[1]) <= 1.0,
-                       "task 12: residual 1 + formant +12 keeps the sample's wet level", buf);
+                       "residual 1 + formant +12 keeps the sample's wet level", buf);
                 std::snprintf (buf, sizeof buf, "(formant -12: level %+.2f dB vs no-transform %+.2f dB, SNR %.1f vs r0 %.1f)",
                                lev12[4], lev7[1], snr12[4], snr12[5]);
                 check (std::fabs (lev12[4] - lev7[1]) <= 1.0,
-                       "task 12: residual 1 + formant -12 keeps the sample's wet level", buf);
+                       "residual 1 + formant -12 keeps the sample's wet level", buf);
                 check (snr12[0] >= snr12[1] - 0.25,
-                       "task 12: pitch +7 residual 1 SNR not worse than residual 0", "");
+                       "pitch +7 residual 1 SNR not worse than residual 0", "");
                 check (snr12[2] >= snr12[3] - 0.25,
-                       "task 12: formant +12 residual 1 SNR not worse than residual 0", "");
+                       "formant +12 residual 1 SNR not worse than residual 0", "");
                 check (snr12[4] >= snr12[5] - 0.25,
-                       "task 12: formant -12 residual 1 SNR not worse than residual 0", "");
+                       "formant -12 residual 1 SNR not worse than residual 0", "");
 
                 // The formant warp must reach the broadband residual, not just the sines:
                 // white noise + a 660 Hz resonator bump; formant +12 moves the bump to 1320,
@@ -5119,11 +5118,11 @@ int main (int argc, char** argv)
                                "(660/1320: %.1f dB at formant 0 -> %.1f dB at +12 (%+.1f); 330/660: %.1f -> %.1f (%+.1f))",
                                r0, rUp, rUp - r0, q0, qDn, qDn - q0);
                 check (rUp < r0 - 6.0 && qDn > q0 + 6.0,
-                       "task 12: formant +12/-12 moves the residual layer's envelope with the partials", buf);
+                       "formant +12/-12 moves the residual layer's envelope with the partials", buf);
             }
-            // ---- (task 37) Sine Limiter: TRUE FLAT per-partial ceiling on real material -------
-            // Task 15's per-1/3-octave makeup preserved every band's envelope (and made a
-            // one-partial band an exact no-op); task 37 removes it, so at a deep setting the
+            // ---- Sine Limiter: TRUE FLAT per-partial ceiling on real material -------
+            // the per-1/3-octave makeup preserved every band's envelope (and made a
+            // one-partial band an exact no-op); removes it, so at a deep setting the
             // limiter caps EVERY partial to one amplitude and the single global makeup restores
             // only the TOTAL level. The user-visible evidence is takeSpectrumView (the
             // spectrograph): the per-partial spread, the 1/3-octave band-mean spread and the
@@ -5187,10 +5186,10 @@ int main (int argc, char** argv)
                                limRms[2] - rmsOff, vs[2].partialDb, vsOff.partialDb,
                                vs[2].bandDb, vsOff.bandDb, vs[2].tiltCorr, vsOff.tiltCorr);
                 check (vs[0].hops >= 20 && std::fabs (limRms[0] - rmsOff) <= 1.5,
-                       "task 37: sample at limiter -24 dB keeps the total level (one global makeup)", b24);
+                       "sample at limiter -24 dB keeps the total level (one global makeup)", b24);
                 check (vs[2].hops >= 20 && std::fabs (limRms[2] - rmsOff) <= 1.5
                          && vs[2].partialDb <= 5.0 && vs[2].bandDb <= 0.5,
-                       "task 37: sample at limiter -96 dB: flat per-partial ceiling (<= 5 dB incl. attack "
+                       "sample at limiter -96 dB: flat per-partial ceiling (<= 5 dB incl. attack "
                        "smoothing), no "
                        "third-octave band steps (band-mean spread <= 0.5 dB), total level preserved", b96);
                 std::snprintf (buf, sizeof buf,
@@ -5198,10 +5197,10 @@ int main (int argc, char** argv)
                                "the -96 end is the flattest, no band steps)",
                                vsOff.bandDb, vs[0].bandDb, vs[1].bandDb, vs[2].bandDb);
                 check (vs[2].bandDb + 0.3 < vsOff.bandDb && vs[2].bandDb + 0.3 < vs[1].bandDb,
-                       "task 37: the sample's band-mean spread collapses at -96 dB (the flat ceiling "
+                       "the sample's band-mean spread collapses at -96 dB (the flat ceiling "
                        "leaves no third-octave steps)", buf);
             }
-            // ---- (task 17) Blur Tension on dense real material --------------------------
+            // ---- Blur Tension on dense real material --------------------------
             // The user's complaint: tension was too faint to use as an artistic control.
             // On the dense break the directional smear must move the power centroid by
             // >= 1.4x (T+1 vs T-1), move the 16k-63 Hz octave difference by >= 6 dB, stay
@@ -5216,7 +5215,7 @@ int main (int argc, char** argv)
                     Job j; j.in = &seg; j.s = s; j.force = true;
                     jobs17.push_back (j);
                 }
-                // (task 17) extremes: Blur 100 %, Width 8, T +/-1 on the same dense sample.
+                // extremes: Blur 100 %, Width 8, T +/-1 on the same dense sample.
                 // (The engine's raw output preserves the source energy exactly; the output
                 // soft limiter can still shave a crest-heavy render such as a fully blurred
                 // 40-harmonic saw. The real-material sample is the acceptance material.)
@@ -5257,22 +5256,22 @@ int main (int argc, char** argv)
                          && std::fabs (rms17[0] - rmsNoBlur) <= 1.5
                          && std::fabs (rms17[1] - rmsNoBlur) <= 1.5
                          && std::fabs (rms17[2] - rmsNoBlur) <= 1.5,
-                       "task 17: sample Blur 50% W2 stays within 1.5 dB of the no-blur level at T 0/+1/-1 "
+                       "sample Blur 50% W2 stays within 1.5 dB of the no-blur level at T 0/+1/-1 "
                        "(the ghost cloud's interference can add up to ~1.1 dB)", buf);
 
                 std::snprintf (buf, sizeof buf, "(centroid T+1 %.0f Hz / T-1 %.0f Hz = %.2fx)",
                                cen17[1], cen17[2], cen17[1] / std::max (cen17[2], 1.0e-9));
                 check (cen17[1] / std::max (cen17[2], 1.0e-9) >= 1.10,
-                       "task 17: sample Blur 50% W2 centroid ratio T+1 vs T-1 >= 1.10x", buf);
+                       "sample Blur 50% W2 centroid ratio T+1 vs T-1 >= 1.10x", buf);
 
                 std::snprintf (buf, sizeof buf,
                     "(16k-63 Hz octave difference T+1 %+.2f / T-1 %+.2f dB, T+1 minus T-1 %+.2f dB; "
                     "16k band alone %+.2f dB)",
                     oct17[1], oct17[2], oct17[1] - oct17[2], os17[1].db[8] - os17[2].db[8]);
                 check (oct17[1] - oct17[2] >= 1.0,
-                       "task 17: sample Blur 50% W2 16k-63 Hz octave difference T+1 vs T-1 >= 1 dB", buf);
+                       "sample Blur 50% W2 16k-63 Hz octave difference T+1 vs T-1 >= 1 dB", buf);
 
-                // (task 17) extremes: Blur 100 %, Width 8, T +/-1 on the dense sample must
+                // extremes: Blur 100 %, Width 8, T +/-1 on the dense sample must
                 // stay finite, keep the level within 1.5 dB and not run away. The source
                 // energy is preserved exactly by the row-normalised kernel; this checks the
                 // rendered (soft-limited) output too.
@@ -5286,7 +5285,7 @@ int main (int argc, char** argv)
                 check (allFinite (wet17 (3)) && allFinite (wet17 (4))
                          && std::fabs (rmsXUp - rmsNoBlur) <= 2.0
                          && std::fabs (rmsXdn - rmsNoBlur) <= 2.0,
-                       "task 17: blur tension extremes (100 % / Width 8 / T +/-1): finite, level within 2 dB, no runaway", buf);
+                       "blur tension extremes (100 % / Width 8 / T +/-1): finite, level within 2 dB, no runaway", buf);
 
                 // Serial CPU report (the render pool above is parallel, so time the
                 // off/on pair directly; this is the honest per-core cost).
@@ -5311,12 +5310,12 @@ int main (int argc, char** argv)
                                100.0 * secsZero / segSecs, 100.0 * secsOff / segSecs,
                                100.0 * secsUp / segSecs, 100.0 * secsDn / segSecs);
                 check (secsZero <= secsOff * 1.10 + 0.02,
-                       "task 17: no measurable CPU cost when Blur is 0", buf);
+                       "no measurable CPU cost when Blur is 0", buf);
             }
         }
     }
 
-    // ---- 7b. large-FFT bank cap: high-band retention (task 56) ----------------------------
+    // ---- 7b. large-FFT bank cap: high-band retention ----------------------------
     // A larger FFT resolves far more partials than the 512-slot bank can hold (at 48 kHz /
     // N = 16384 the amen break finds ~1800 peaks per hop). The old global "keep the strongest
     // bankSize" cap kept the low/mid programme and emptied the top octaves: the wet's total
@@ -5325,11 +5324,11 @@ int main (int argc, char** argv)
     // The cap is now a per-octave distribution plus a residual-layer spill, so the same 1 s of
     // amen must keep its high band at every size. The longer window's own transient softening
     // is separate: it shows up in the SNR column, not in this gate.
-    // ---- 7b. bank cap: per-octave lines + power fold (tasks 56/57) ------------------------
+    // ---- 7b. bank cap: per-octave lines + power fold ------------------------
     // A larger FFT resolves far more partials than the bank can hold (at 48 kHz / N = 16384
     // the amen break finds ~1800 peaks per hop). The old global "keep the strongest bankSize"
     // cap kept the low/mid programme and emptied the top octaves, so the wet read as
-    // spectrally cut. Task 56 made the cap a per-octave distribution; task 57 removed its
+    // spectrally cut. made the cap a per-octave distribution; removed its
     // residual-layer spill and folds the dropped peaks' measured power into the band's kept
     // peaks (a uniform band gain) instead. These gates therefore measure the BAND BALANCE of
     // the sine model:
@@ -5339,20 +5338,20 @@ int main (int argc, char** argv)
     //  * the POWER-weighted spectral centroid (the standard band-balance measure) stays within
     //    10 % of dry. The amplitude-weighted centroid is printed too but it is not a
     //    band-balance measure for a sparse sine model (one line carries a band's power with a
-    //    larger amplitude than many lines do), and it used to be held up by the task-56
+    // larger amplitude than many lines do), and it used to be held up by the 
     //    spill's coherent hidden layer - relaxation R24.
     //  * a lowered bank (64 = a few lines per octave) is a genuinely smaller model: the band
     //    power is kept, both centroids are printed.
     //  * bank 2 with residual 0 emits exactly TWO partials per channel: the per-octave
     //    selection cannot reconstruct the input any more (low SNR, low wet/dry correlation),
     //    which is the direct proof that no hidden layer is re-synthesising the dropped peaks.
-    std::printf ("\n== 7b. bank cap: per-octave lines + power fold (tasks 56/57) ==\n");
+    std::printf ("\n== 7b. bank cap: per-octave lines + power fold ==\n");
     {
         Audio amen;
         const std::string wav = std::string (TEST_DATA_DIR) + "/prog-amen-8a.wav";
         if (!readWav (wav, amen) || amen.l.size() < static_cast<size_t> (amen.fs * 2.0))
         {
-            check (false, "task 56: amen sample readable", "(could not read prog-amen-8a.wav)");
+            check (false, "amen sample readable", "(could not read prog-amen-8a.wav)");
         }
         else
         {
@@ -5424,7 +5423,7 @@ int main (int argc, char** argv)
                                "(2-10k: N=2048 %.2f dB, N=%d %.2f dB, delta %+.2f dB; dry %.2f dB)",
                                hf56[0], cfgs56[i].n, hf56[i], hf56[i] - hf56[0], dryHf);
                 check (std::fabs (hf56[i] - hf56[0]) <= 1.5,
-                       ("task 56: the high band at N=" + std::to_string (cfgs56[i].n)
+                       ("the high band at N=" + std::to_string (cfgs56[i].n)
                         + " is within 1.5 dB of the 2048 render").c_str(), b56);
             }
             // (2) the octave band balance from 125 Hz to 16 kHz stays within 2 dB of dry
@@ -5442,7 +5441,7 @@ int main (int argc, char** argv)
                                "(octave bands 125 Hz..16 kHz: worst |wet-dry| %.2f dB at band %d; full "
                                "row above)", worst, worstB);
                 check (worst <= 2.5,
-                       ("task 57: the octave band power at N=" + std::to_string (cfgs56[i].n)
+                       ("the octave band power at N=" + std::to_string (cfgs56[i].n)
                         + " stays within 2.5 dB of dry (the fold keeps the band balance)").c_str(), b56);
             }
             // (3) the power-weighted spectral centroid stays within 10 % of the dry centroid,
@@ -5457,7 +5456,7 @@ int main (int argc, char** argv)
                                cfgs56[i].n, cen56[i], 100.0 * (cen56[i] / dryCentroid - 1.0),
                                cenAmp56[i]);
                 check (std::fabs (cen56[i] / dryCentroid - 1.0) < 0.10,
-                       ("task 57: the spectral centroid at N=" + std::to_string (cfgs56[i].n)
+                       ("the spectral centroid at N=" + std::to_string (cfgs56[i].n)
                         + " shifts by less than 10 % (power-weighted)").c_str(), b56);
             }
             // (4) the peak count never exceeds the bank, probed once per hop at the largest size
@@ -5496,7 +5495,7 @@ int main (int argc, char** argv)
                                "partials/hop, %.1f above 10 kHz)",
                                worst, hops, (double) liveTotal / std::max (hops, 1),
                                (double) hiTotal / std::max (hops, 1));
-                check (hops > 20 && worst <= 512, "task 56: the peak count never exceeds bankSize", b56);
+                check (hops > 20 && worst <= 512, "the peak count never exceeds bankSize", b56);
             }
             // (5) a lowered bank (64) is a genuinely smaller model: the band power is kept, the
             //     lines are fewer. Print both centroids; the power centroid is the band-balance
@@ -5511,7 +5510,7 @@ int main (int argc, char** argv)
                                100.0 * (cenAmp56[5] / dryCentroidAmp - 1.0));
                 check (std::fabs (hf56[5] - hf56[4]) <= 1.5
                          && std::fabs (cen56[5] / dryCentroid - 1.0) < 0.12,
-                       "task 57: a user-lowered bank keeps the band power at a large FFT (fewer lines)", b56);
+                       "a user-lowered bank keeps the band power at a large FFT (fewer lines)", b56);
             }
 
             // (6) bank 2, residual 0, default FFT: EXACTLY two partials per channel, and the
@@ -5581,16 +5580,16 @@ int main (int argc, char** argv)
                                most, checked, twoCount, wrong, snr2, lev2, corr2);
                 check (checked > 20 && most == 2 && wrong == 0 && twoCount * 100 >= checked * 70
                          && snr2 < 10.0 && std::fabs (corr2) < 0.5,
-                       "task 57: bank 2 is two sines carrying the energy - low SNR/correlation, no hidden layer", b56);
+                       "bank 2 is two sines carrying the energy - low SNR/correlation, no hidden layer", b56);
             }
         }
     }
 
-    // ---- 7c. task 52: blur as visible ghost diffusion ------------------------------------
+    // ---- 7c.: blur as visible ghost diffusion ------------------------------------
     // The old pass-2a amplitude cross-blur is replaced by a ghost cloud. This section pins the
     // brief's gates directly: the 1+K spectrum-view lines and their power/centroid, the dense
     // amen's bank cap / total level / stereo image, and the serial CPU.
-    std::printf ("\n== 7c. task 52: blur as ghost diffusion ==\n");
+    std::printf ("\n== 7c. : blur as ghost diffusion ==\n");
     {
         auto renderBlur = [&] (const Audio& in, const Settings& st, Audio& wet,
                                ss::SpectrumView* view) -> double
@@ -5688,16 +5687,16 @@ int main (int argc, char** argv)
             check (allFinite (wOn) && nMeas == 1 && nGhost == 4
                      && std::fabs (10.0 * std::log10 ((p1 + 1.0e-30) / (p0 + 1.0e-30))) <= 0.5
                      && std::fabs (lc1 - lc0) <= 0.005,
-                   "task 52: a 1 kHz tone at blur 100 % K=4 has 1+K spectrum-view lines, the cloud "
+                   "a 1 kHz tone at blur 100 % K=4 has 1+K spectrum-view lines, the cloud "
                    "carries the source's power (0.5 dB) and the log centroid is unchanged", b52);
-            std::printf ("  task52 1 kHz lines:");
+            std::printf ("1 kHz lines:");
             for (const auto& pi : vOn.channels[0].partials)
                 std::printf (" %.1f Hz(%s, %.4f)", pi.renderFreq, pi.ghost ? "ghost" : "meas", pi.amp);
             std::printf ("\n");
             std::snprintf (b52, sizeof b52, "(Hz centroid %.1f -> %.1f, %+.2f %%)", c0, c1,
                            100.0 * (c1 / std::max (c0, 1.0e-9) - 1.0));
             check (std::fabs (c1 / std::max (c0, 1.0e-9) - 1.0) <= 0.02,
-                   "task 52: the ghost cloud leaves the power centroid within 2 %", b52);
+                   "the ghost cloud leaves the power centroid within 2 %", b52);
         }
 
         // ---- (b) dense amen: bank cap, total level, stereo image, CPU -------------------
@@ -5705,7 +5704,7 @@ int main (int argc, char** argv)
             Audio amen;
             const std::string wav = std::string (TEST_DATA_DIR) + "/prog-amen-8a.wav";
             if (! readWav (wav, amen) || amen.l.size() < static_cast<size_t> (amen.fs * 2.0))
-                check (false, "task 52: amen sample readable", "(could not read prog-amen-8a.wav)");
+                check (false, "amen sample readable", "(could not read prog-amen-8a.wav)");
             else
             {
                 const size_t a0 = static_cast<size_t> (amen.fs * 1.0);
@@ -5739,24 +5738,24 @@ int main (int argc, char** argv)
                                smOn - smOff, 1000.0 * secsOn, 1000.0 * secsOff);
                 check (allFinite (wOn) && worst <= 512
                          && std::fabs (rOn - rOff) <= 1.5,
-                       "task 52: the dense amen at blur 100 % K=8 respects the bank cap and keeps "
+                       "the dense amen at blur 100 % K=8 respects the bank cap and keeps "
                        "the total level within 1.5 dB of blur 0", b52);
                 std::snprintf (b52, sizeof b52,
                                "(amen side/mid: %.2f -> %.2f dB, delta %+.2f dB; the source layer's "
                                "pan is unchanged, the cloud follows the input's image at its own "
                                "frequencies)", smOff, smOn, smOn - smOff);
                 check (std::fabs (smOn - smOff) <= 5.0,
-                       "task 52: the dense amen's stereo image stays within 5 dB of blur 0 "
+                       "the dense amen's stereo image stays within 5 dB of blur 0 "
                        "(the diffusion itself is the remaining spread)", b52);
                 std::snprintf (b52, sizeof b52,
                                "(amen CPU: blur 100 %% %.1f ms/s vs blur 0 %.1f ms/s, %.2fx at a "
                                "512-slot bank, K=8)", 1000.0 * secsOn, 1000.0 * secsOff,
                                secsOn / std::max (secsOff, 1.0e-9));
                 check (secsOn <= secsOff * 2.5 + 0.02,
-                       "task 52: the diffusion stays within 2.5x of the blur-0 CPU at a full bank", b52);
-                std::printf ("  task52 bank (channel 0): %d measured + %d ghosts = %d live / 512 "
+                       "the diffusion stays within 2.5x of the blur-0 CPU at a full bank", b52);
+                std::printf ("bank (channel 0): %d measured + %d ghosts = %d live / 512 "
                              "slots (worst channel %d)\n", meas, ghost, meas + ghost, worst);
-                // The non-unit-speed path is the task-16 two-pass path: the ghosts are staged
+                // The non-unit-speed path is the two-pass path: the ghosts are staged
                 // and the measured-image lock (lockStereoImage) covers them. Check it stays
                 // finite and does not collapse/explode the image.
                 Settings half = on; half.speed = 0.5f;
@@ -5767,7 +5766,7 @@ int main (int argc, char** argv)
                                "(amen 0.5x, blur 100 %% K=8: finite %d, side/mid %.2f vs %.2f dB "
                                "[%+.2f])", (int) allFinite (wHalf), smHalf, smOff, smHalf - smOff);
                 check (allFinite (wHalf) && std::fabs (smHalf - smOff) <= 8.0,
-                       "task 52: the ghost cloud stays finite and keeps a usable image on the "
+                       "the ghost cloud stays finite and keeps a usable image on the "
                        "non-unit-speed stereo path", b52);
             }
         }

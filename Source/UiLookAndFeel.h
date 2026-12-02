@@ -2,12 +2,12 @@
 
 #include <juce_gui_basics/juce_gui_basics.h>
 
-// UiLookAndFeel — the fresh SpectralStretch UI theme (task 18, task 19, task 20).
+// UiLookAndFeel — the fresh SpectralStretch UI theme.
 //
 // Dark, flat, CIRCULAR rotary knobs, sharp (radius 0) combo boxes and
 // toggles. All visible text is ASCII; the labels themselves live in
-// UiEditor. Task 19: the normal accent is MAGENTA; the small/niche dials
-// use a WHITE accent instead. Task 20: the four heroes are a WHITE disc
+// UiEditor. The normal accent is MAGENTA; the small/niche dials use a WHITE
+// accent instead. The four heroes are a WHITE disc
 // with a BLACK marker and a magenta arc (no ring); the arc starts at the
 // meaningful floor (`arcFrom`) and Seed draws no arc (`noArc`). There is
 // no green in the theme.

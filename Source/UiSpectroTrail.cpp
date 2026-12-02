@@ -4,11 +4,11 @@
 #include <algorithm>
 #include <cmath>
 
-// (task 36) Trail DATA half of UiSpectrograph: the per-column display history,
+// Trail DATA half of UiSpectrograph: the per-column display history,
 // the resize-safe trail image, the scroll accumulator, the test-column seams and
 // the display mapping. The control/host half lives in UiSpectrograph.cpp and the
 // per-column trace drawing in UiSpectroTrailDraw.cpp; all three are one class,
-// so component IDs, the public test seams and the task-38 renderer are unchanged.
+// so component IDs, the public test seams and the renderer are unchanged.
 
 using namespace ui_spectro;
 
@@ -19,7 +19,7 @@ namespace
 
 juce::Colour ui_spectro::trailBase() { return juce::Colour (0xff0a0710); }
 
-// Level map (task 28 item 6): t = (dB + 90) / 90.
+// Level map: t = (dB + 90) / 90.
 //   floor (-90 dB) -> black, mid (-45 dB) -> magenta, 0 dB -> white.
 juce::Colour ui_spectro::heatColour (float t)
 {
@@ -51,7 +51,7 @@ double ui_spectro::topHz (const ss::SpectrumView& view)
 
 void UiSpectrograph::pushTestColumn (const std::vector<std::pair<float, float>>& lines)
 {
-    // (task 32/38) Display-only test seam (no engine read, no audio parameter).
+    // Display-only test seam (no engine read, no audio parameter).
     // Each pair keeps its input index as its identity, so successive ticks are
     // the same partials even when frequencies move.
     syncTraceInterpolation();
@@ -89,7 +89,7 @@ void UiSpectrograph::pushTestColumn (const std::vector<std::pair<float, float>>&
         rerenderHistory();
     }
 
-    // (task 38/35) Fractional columns/second accumulator: one synthetic tick
+    // Fractional columns/second accumulator: one synthetic tick
     // is one 20 Hz data tick, so 0.25x pushes one column every four ticks.
     const int steps = pendingColumns (1.0 / kDataTickHz);
     pushColumn (column, steps);
@@ -150,17 +150,17 @@ void UiSpectrograph::clearTrail()
     columnCarry = 0.0;
     lastColumnTime = 0.0;
     lastContentTime = 0.0;
-    // (task 49) Start the newest-frame tracking fresh; the next display tick seeds it.
+    // Start the newest-frame tracking fresh; the next display tick seeds it.
     haveNewestFrame = false;
     newestFrameTime = 0.0;
     contentRate = 1.0;   // pre-play default; the next 60 Hz tick replaces it
     lastRateSign = 0;
-    seekResyncPending = false;   // (task 44) a fresh trail has no seek to re-anchor
+    seekResyncPending = false;   // a fresh trail has no seek to re-anchor
 }
 
 int UiSpectrograph::pendingColumns (double seconds)
 {
-    // (task 38/39) columns/second = kDataTickHz * speed. The display timer runs at
+    // columns/second = kDataTickHz * speed. The display timer runs at
     // 60 Hz and passes its elapsed seconds; the nominal column rate is still
     // 20*speed cols/s. advanceTrail() then distributes the ACTUAL content advance
     // over those columns (see scrollAndPush).
@@ -190,7 +190,7 @@ void UiSpectrograph::pushColumn (const DisplayColumn& column, int steps)
             history.pop_front();
         ++pushedColumns;
     }
-    // (task 48) The image and history scrolled left, so a running sliced re-render
+    // The image and history scrolled left, so a running sliced re-render
     // boundary scrolls with them; once the last old column leaves, the pass is done.
     if (trailDirty)
     {
@@ -212,7 +212,7 @@ void UiSpectrograph::pushColumn (const DisplayColumn& column, int steps)
 
 void UiSpectrograph::ensureTrail()
 {
-    // (task 28, item 1) The trail is one column per display pixel. A WIDTH
+    // The trail is one column per display pixel. A WIDTH
     // change copies the history right-aligned 1:1 at nearest quality (exact
     // columns, no horizontal halo). A HEIGHT change re-renders the stored
     // columns at the new height: the data is frequency/level, so the redraw is
@@ -244,7 +244,7 @@ void UiSpectrograph::ensureTrail()
         }
         else if (hadValid && heightChanged)
         {
-            // (task 41) Cheap placeholder during a live resize: scale the old image
+            // Cheap placeholder during a live resize: scale the old image
             // into the new height. The crisp data-backed redraw is deferred until the
             // drag settles (or runs immediately for a headless paint).
             g.setImageResamplingQuality (juce::Graphics::lowResamplingQuality);
@@ -264,7 +264,7 @@ void UiSpectrograph::ensureTrail()
     trailW = w;
     trailH = h;
 
-    // (task 48) Keep a running sliced pass aligned with the image: a width resize
+    // Keep a running sliced pass aligned with the image: a width resize
     // copies the columns right-aligned (so the boundary moves by the width delta);
     // a height resize scales the placeholder, so the whole history must be redone.
     if (trailDirty || resizeDirty)
@@ -285,7 +285,7 @@ void UiSpectrograph::ensureTrail()
 
     if (hadValid && heightChanged)
     {
-        // (task 41) Live resize: keep the cheap scaled placeholder and defer the
+        // Live resize: keep the cheap scaled placeholder and defer the
         // crisp re-render until the drag has been quiet for ~120 ms. Headless tests
         // (no peer) still get the exact re-render immediately.
         if (getPeer() == nullptr)
@@ -301,7 +301,7 @@ void UiSpectrograph::ensureTrail()
 
 void UiSpectrograph::buildColumnIndex (DisplayColumn& column) const
 {
-    // (task 38) One identity -> line lookup per column, sorted for binary
+    // One identity -> line lookup per column, sorted for binary
     // search. Rebuilt whenever a column is made or the history is re-stored.
     column.byId.clear();
     column.byId.reserve (column.lines.size());
@@ -318,8 +318,8 @@ UiSpectrograph::DisplayColumn UiSpectrograph::makeColumn (const ss::SpectrumView
 {
     DisplayColumn column;
     // MONO image: every channel's partials, per-row maximum at render time.
-    // renderFreq (task 23) falls back to the measured freq. The identity
-    // (task 38) keeps a channel's partial distinct from the other channel's
+    // renderFreq falls back to the measured freq. The identity
+    // keeps a channel's partial distinct from the other channel's
     // partial in the same bank slot.
     for (int c = 0; c < (int) view.channels.size(); ++c)
         for (const auto& part : view.channels[(size_t) c].partials)
@@ -339,7 +339,7 @@ UiSpectrograph::DisplayColumn UiSpectrograph::makeColumn (const ss::SpectrumView
     return column;
 }
 
-// (task 39/49) Append the new hop-rate frames to the short recent window. Each frame's
+// Append the new hop-rate frames to the short recent window. Each frame's
 // lines are sorted by identity key so makeColumnAt() can binary-search the bracketing
 // frame. Frames are dropped once they are outside the current content-time window
 // (the image itself keeps the long history).
@@ -360,7 +360,7 @@ void UiSpectrograph::appendRecentFrames (const std::vector<ss::PartialLineView>&
         std::sort (frame.lines.begin(), frame.lines.end(),
                    [] (const ss::PartialFrameLine& a, const ss::PartialFrameLine& b)
                    { return a.key < b.key; });
-        // (task 49) The last frame appended is the most recently RECEIVED one. In reverse the
+        // The last frame appended is the most recently RECEIVED one. In reverse the
         // frames arrive in descending content time, so this is not recentFrames.back().
         newestFrameTime = frame.time;
         haveNewestFrame = true;
@@ -371,11 +371,11 @@ void UiSpectrograph::appendRecentFrames (const std::vector<ss::PartialLineView>&
 
     for (const auto& l : lines)
     {
-        // (task 44) The tap publishes a zero-amplitude time marker for a frame with no
+        // The tap publishes a zero-amplitude time marker for a frame with no
         // partials. Its TIME is real content time and must always advance the column
         // grid's limit: dropping it in normal playback froze the grid through silence
         // (a sound after a pause then appeared seconds late while the grid climbed the
-        // gap one column step at a time). (task 50) The marker updates the time only;
+        // gap one column step at a time). The marker updates the time only;
         // it is not stored as a trace frame unless a seek needs the re-anchor.
         if (l.key == 0 && l.hz <= 0.0f && l.amp <= 0.0f)
         {
@@ -406,7 +406,7 @@ void UiSpectrograph::appendRecentFrames (const std::vector<ss::PartialLineView>&
     }
     flush();
 
-    // (task 49) makeColumnAt() requires recentFrames sorted ASCENDING by time. Forward
+    // makeColumnAt requires recentFrames sorted ASCENDING by time. Forward
     // batches are already ascending; reverse batches arrive descending, so sort the merged
     // set every tick (<= 256 frames, trivial at 60 Hz) and keep that contract.
     std::sort (recentFrames.begin(), recentFrames.end(),
@@ -437,7 +437,7 @@ void UiSpectrograph::appendRecentFrames (const std::vector<ss::PartialLineView>&
     }
 }
 
-// (task 39) Build the display column at a content time by interpolating the recent
+// Build the display column at a content time by interpolating the recent
 // hop-rate frames. Same identity in the two bracketing frames -> linear hz/amp; a frame
 // edge holds the nearest value; a >4-octave jump is not interpolated across.
 UiSpectrograph::DisplayColumn UiSpectrograph::makeColumnAt (double time) const
@@ -514,7 +514,7 @@ UiSpectrograph::DisplayColumn UiSpectrograph::makeColumnAt (double time) const
     return column;
 }
 
-// (task 39) Keep the drawn-row test seams in step with the newest column. The engine view
+// Keep the drawn-row test seams in step with the newest column. The engine view
 // (20 Hz) supplies the (channel, slot, birth) order the tests index; the actual row comes
 // from the interpolated column that was just drawn.
 void UiSpectrograph::updateLastDrawn (const DisplayColumn& newest)
@@ -543,9 +543,9 @@ void UiSpectrograph::updateLastDrawn (const DisplayColumn& newest)
 
 float UiSpectrograph::bandHalfWidthRows (double hz, int height) const
 {
-    // (task 39) Axis-agnostic display bandwidth: evaluate the mapping at hz +/- half
+    // Axis-agnostic display bandwidth: evaluate the mapping at hz +/- half
     // the absolute bandwidth and use the row difference. b = 0 gives the same log
-    // result as the task-28 formula.
+    // result as the formula.
     if (hz <= 0.0 || height <= 1)
         return kHalfWidthMin;
     const float yHi = rowForHzFloat (hz + 0.5 * kBandwidthHz);
@@ -583,7 +583,7 @@ void UiSpectrograph::fillTrail (const ss::SpectrumView& view)
     DisplayColumn column;
     if (! recentFrames.empty())
     {
-        // (task 49) In reverse the most recently received frame is the smallest content
+        // In reverse the most recently received frame is the smallest content
         // time, so use the tracked newest, never recentFrames.back().
         lastColumnTime = haveNewestFrame ? newestFrameTime : recentFrames.back().time;
         lastContentTime = lastColumnTime;
@@ -611,7 +611,7 @@ void UiSpectrograph::fillTrail (const ss::SpectrumView& view)
 
 void UiSpectrograph::scrollAndPush (int steps, double stepContent, double contentLimit)
 {
-    // (task 39/42/49) Advance the content-time column grid by one uniform SIGNED step per
+    // Advance the content-time column grid by one uniform SIGNED step per
     // column. Every column is sampled from the hop-rate frames at ITS content time, so
     // consecutive columns differ by the true motion. In reverse the stored times decrease.
     // If the tap has not reached a column's time yet (the display is ahead of the drained
@@ -641,10 +641,10 @@ void UiSpectrograph::scrollAndPush (int steps, double stepContent, double conten
 
     for (int k = 0; k < steps; ++k)
     {
-        // (task 39/42/49) The uniform grid advances by one estimated step per column,
+        // The uniform grid advances by one estimated step per column,
         // and only when the tap has delivered that much content; otherwise the column
         // holds the last content time (the honest clamped case, never extrapolated).
-        // (task 50) The tap's empty-frame TIME markers now keep the grid advancing
+        // The tap's empty-frame TIME markers now keep the grid advancing
         // through silence, so a sound after a pause is current instead of seconds late.
         const bool haveNext = stepContent > 0.0
                                 ? (lastColumnTime + stepContent <= contentLimit)
@@ -665,7 +665,7 @@ void UiSpectrograph::scrollAndPush (int steps, double stepContent, double conten
         ++pushedColumns;
     }
 
-    // (task 48) See pushColumn(): a running sliced pass scrolls with the image and
+    // See pushColumn: a running sliced pass scrolls with the image and
     // finishes once the last not-yet-redone column has left the strip.
     if (trailDirty)
     {
@@ -677,7 +677,7 @@ void UiSpectrograph::scrollAndPush (int steps, double stepContent, double conten
         }
     }
 
-    // (task 47 performance) The snapshot fixture feeds thousands of columns; the
+    // The snapshot fixture feeds thousands of columns; the
     // final image is rendered once by repaintTrail(), so skip the per-step tail
     // rasterisation while bulk-feeding. The stored columns are identical either way.
     if (! bulkFeed)
@@ -692,11 +692,11 @@ void UiSpectrograph::scrollAndPush (int steps, double stepContent, double conten
 
 void UiSpectrograph::repaintTrail()
 {
-    // (task 47) Exact synchronous history rasterisation (snapshot fixture).
+    // Exact synchronous history rasterisation (snapshot fixture).
     rerenderHistory();
 }
 
-// (task 48) A display change requests ONE pending re-render. If a pass is already
+// A display change requests ONE pending re-render. If a pass is already
 // running, resetting to the newest column coalesces the new value into that same
 // pass; the next ticks repaint from the right with the latest display state.
 void UiSpectrograph::requestRerender()
@@ -769,7 +769,7 @@ void UiSpectrograph::flushPendingRerender()
 
 void UiSpectrograph::rerenderHistory()
 {
-    // (task 28, item 3c) Display-parameter changes recolour the EXISTING
+    // Display-parameter changes recolour the EXISTING
     // history from its stored per-column data; columns are never refilled
     // from the newest frame, so the old time span survives.
     if (! trail.isValid() || trailH <= 0)

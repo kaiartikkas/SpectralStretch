@@ -33,7 +33,7 @@
 namespace ss
 {
 
-// (task 59) Pitch-grid dial -> divisions per octave. 0 % is OFF (the block is skipped,
+// Pitch-grid dial -> divisions per octave. 0 % is OFF (the block is skipped,
 // bit-identical); above that the dial is exponential, from ~240 divisions (5-cent pixels)
 // at the bottom to 1 division (octaves) at 100 %:
 //     u = percent/100;  d = round(2^(log2(240) * (1 - u)))
@@ -58,14 +58,14 @@ inline int pitchQuantDivisions (float percent)
 // Interpolation of the analysis frames: off = stepped (no interpolation, granular sound),
 // linear, cubic (default, v4 behaviour).
 // ============================================================================
-// Read-only analysis snapshot for the UI (task 17, spec §3).
+// Read-only analysis snapshot for the UI.
 // A plain copy of existing per-channel state for the editor's spectrograph —
 // the live partials being synthesized and the smoothed noise-floor shape.
 // NO audio behaviour change: `takeSpectrumView()` (below) is a
 // `const noexcept` pure read of the members the audio path already writes
 // (EngineCore.cpp), so the audio path and the ctest oracle are structurally
 // unaffected. This is the guardrail's one exception (spec §8).
-// (task 38) The identity fields are display metadata only: `birthGen` is a
+// The identity fields are display metadata only: `birthGen` is a
 // per-slot counter the tracker increments when a free slot is re-born, so the
 // spectrograph can tell a continuing partial from a reused slot. It is never
 // read by the audio/render path (golden renders stay byte-identical).
@@ -74,18 +74,18 @@ struct PartialInfo
 {
     float freq = 0.0f;        // Hz, MEASURED input frequency (what the analysis tracker saw)
     float amp = 0.0f;         // linear amplitude (already shaped by comp/envGain)
-    // (task 23) The frequency the rotor actually renders this hop: the measured f times the
+    // The frequency the rotor actually renders this hop: the measured f times the
     // pitch / refractor / clone-spread ratio (fEff in updateRotors). A pure read of existing
     // rotor state — the spectrograph can now follow the Pitch control. `freq` is kept as the
     // measured value for compatibility; the audio path never reads this field.
     float renderFreq = 0.0f;  // Hz
-    // (task 38) Read-only partial identity: the bank slot plus the birth generation of that
+    // Read-only partial identity: the bank slot plus the birth generation of that
     // slot. The UI connects only lines with the same (slot, birth), so a slot reused by a new
     // partial starts a new trace instead of drawing a vertical bar across the discontinuity.
     int slot = -1;
     uint32_t birth = 0;
-    // (task 52) Display metadata: 0 = measured input partial, 1 = task-03 clone ghost,
-    // 2 = task-52 blur-diffusion ghost. Never read by the audio path; it lets the
+    // Display metadata: 0 = measured input partial, 1 = clone ghost,
+    // 2 = blur-diffusion ghost. Never read by the audio path; it lets the
     // spectrograph (and the oracle) tell the synthesised cloud from the measured lines.
     int ghost = 0;
 };
@@ -98,7 +98,7 @@ struct ChannelView
     float residual = 0.0f;               // engine residual, 0..1
 };
 
-// (task 39) Read-only hop-rate partial tap for the spectrograph. The engine already
+// Read-only hop-rate partial tap for the spectrograph. The engine already
 // computes the live partials every analysis hop (N/32, ~750 Hz at 48 kHz Auto); the UI
 // used to read only 20 snapshots per second and stamp each into several pixel columns,
 // which is the source of the 10x staircase. These frames publish the SAME state at
@@ -119,8 +119,8 @@ struct PartialLineView
     float amp = 0.0f;
 };
 
-// (task 39) One identity-key packing shared by the engine tap and the UI (task 38 used the
-// same layout in UiSpectroTrace.h). A slot reuse starts a new birth generation, so a
+// One identity-key packing shared by the engine tap and the UI (the same
+// layout is used in UiSpectroTrace.h). A slot reuse starts a new birth generation, so a
 // re-born partial never bridges to the old trace.
 inline uint64_t partialKey (int channel, int slot, uint32_t birth) noexcept
 {
@@ -139,7 +139,7 @@ struct SpectrumView
     int numChannels = 0;
     std::vector<ChannelView> channels;
 
-    // ---- playhead / buffer fields (task 18, spec §4) ----------------------
+    // ---- playhead / buffer fields ----------------------
     // Filled by extendWithPlayhead() (below); zero/empty until then.
     int64_t writeCount = 0;     // head of the input history
     double  readPos      = 0.0; // analysis playhead (sample index into history)
@@ -151,7 +151,7 @@ struct SpectrumView
 };
 
 enum class Interp { off, linear, cubic };
-// (task 45) Per-partial pitch motion *within* an analysis hop. The analysis-frame resampling
+// Per-partial pitch motion *within* an analysis hop. The analysis-frame resampling
 // (Interp, above) is a separate, offline/test-only concern: the plugin always renders cubic
 // frames and exposes this enum as the visible "Pitch Glide" control instead.
 //   step   - each hop renders at its own measurement (no averaging; the sharpest stairs)
@@ -164,13 +164,13 @@ struct Params
 {
     float speed = 1.0f;
     float pitchSemis = 0.0f;
-    float formantSemis = 0.0f;   // (task 02b) amplitude-envelope warp in st; 0 = exact no-op (no frequency change)
+    float formantSemis = 0.0f;   // amplitude-envelope warp in st; 0 = exact no-op (no frequency change)
     float refractor = 0.0f;
     float release = 0.0f;
-    // (task 53) The 0..1 control maps to seconds with a SQUARE skew: release^2 · 10 s. The
+    // The 0..1 control maps to seconds with a SQUARE skew: release^2 · 10 s. The
     // long end reaches a 10 s time constant while the short end keeps fine resolution
     // (0.5 = 2.5 s, not 5 s). release = 0 still skips the branch entirely (the v4 ramp).
-    // (task 08) Pluck / per-harmonic decay: the release time becomes a function of the
+    // Pluck / per-harmonic decay: the release time becomes a function of the
     // partial's RANK h (0 = lowest tracked peak, ascending frequency). It SHAPES an existing
     // release — it never creates one — so release == 0 keeps the exact v4 linear ramp and
     // Pluck has no effect there (documented composition rule):
@@ -181,7 +181,7 @@ struct Params
     // pluckAmount == 0 is the exact no-op path (shape is not evaluated; tau unchanged).
     float pluckAmount = 0.0f;      // 0..1 (plugin % · 0.01); 0 = off
     int   pluckCurve = 0;          // 0 = Plucked (bright -> dull), 1 = Bloom (highs ring)
-    // (task 05b) Spectral gate (SpectralSuite-style). cutoff 0 = OFF and an exact no-op (the
+    // Spectral gate (SpectralSuite-style). cutoff 0 = OFF and an exact no-op (the
     // gain law is not evaluated at all; the raw formula would give gate_high = 0 and still
     // multiply everything by balance^3). For cutoff > 0 the gate is a per-partial gain:
     //     gate_high = cutoff^10, gate_low = cutoff * 0.6
@@ -195,13 +195,13 @@ struct Params
     float spectralTilt = 0.0f;
     float phaseDecorrelation = 0.0f;
     float sineLimiterThreshold = 1.0f;
-    // (task 03) Harmonic cloning: duplicate the live partial set at a fixed shift, at a
+    // Harmonic cloning: duplicate the live partial set at a fixed shift, at a
     // per-clone amplitude, with a small stable per-clone detune. cloneAmount 0 = exact
     // no-op (no ghost is spawned at all). cloneSpread 0 = clones land exactly on the shift.
     float cloneAmount = 0.0f;      // 0..1 (plugin % · 0.01); 0 = off
     float cloneShift = 12.0f;      // semitones, -24..24; ghost freq = f · 2^(shift/12)
     float cloneSpread = 0.15f;     // 0..1 (plugin % · 0.01); stable per-clone detune depth
-    // (task 05, reworked task 29) Spectral comb (report §2.4): a smooth AMPLITUDE comb. Each
+    // Spectral comb (report §2.4): a smooth AMPLITUDE comb. Each
     // partial's amplitude target (in updateRotors) is multiplied by
     //     gain_j = 1 - combSweep * 0.5 * (1 - cos(2*pi*combNotches*log2(fEff_j/kCombRefHz) + combPhase))
     //     combPhase += 2*pi * combRate * hop / fs        (radians, once per hop)
@@ -213,8 +213,8 @@ struct Params
     float combSweep = 0.0f;        // 0..1 (plugin % · 0.01); 0 = off
     int   combNotches = 2;         // 1..16; comb cycles per octave (frequency spacing)
     float combRate = 0.0f;         // 0..10 Hz sweep rate; 0 = static (inert while sweep == 0)
-    // (task 07, reworked task 52) Harmonic blur is now a GHOST-DIFFUSION spawner (step 6b in
-    // Partials.cpp), not a pass-2 cross-blur of the existing peak amplitudes. For every
+    // Harmonic blur is a GHOST-DIFFUSION spawner (step 6a in Blur.cpp), not a
+    // cross-blur of the existing peak amplitudes. For every
     // measured partial it spawns a deterministic cloud of K = blurWidth ghosts at
     //     f_j * 2^(+/-m * kBlurStepOct)   (pairs, m = 1..K/2)
     // with a Gaussian kernel (blurTension tilts the two sides). The cloud + its source carry
@@ -225,20 +225,20 @@ struct Params
     int   blurWidth = 2;           // 1..8; number of ghost partials per source
     float blurTension = 0.0f;      // -1..+1; 0 = symmetric, > 0 = top-biased
     Interp interpolation = Interp::cubic;
-    PitchGlide pitchGlide = PitchGlide::hold;   // (task 45) per-hop partial pitch motion
-    // (task 59, supersedes task 51's choice) pitchQuant is a 0..100 % EXPONENTIAL dial that
+    PitchGlide pitchGlide = PitchGlide::hold;   // per-hop partial pitch motion
+    // pitchQuant is a 0..100 % EXPONENTIAL dial that
     // pixelates the rendered pitch onto a grid anchored at A4 = 440 Hz:
     //     f = 440 * 2^(round(log2(f/440) * d) / d),  d = pitchQuantDivisions(pitchQuant)
     // d falls exponentially from ~240 divisions (5-cent pixels) to 1 (octaves) as the dial
     // rises; 0 % skips the block entirely (exact no-op = the golden render is bit-identical).
-    // (task 58) timeQuant is a GLOBAL frame hold in seconds (0 = off = the per-hop path,
+    // timeQuant is a GLOBAL frame hold in seconds (0 = off = the per-hop path,
     // bit-identical). Every T seconds one "tick" runs the whole analysis/synthesis update
     // (peaks, close pairs, bank cap/fold, gate/tilt/blur, tracking incl. births/deaths,
     // amplitudes, phases, grid snap, frame targets). Between ticks the model is frozen; the
     // only thing that moves is the rendered PITCH, which follows the Pitch Glide mode between
     // the last two frame targets over the frame interval: Hold/Step = a flat staircase, Glide =
     // a linear ramp, Smooth = a smoothstep ramp. Expressed in seconds, not hops, so it is
-    // independent of the task-46 hop divisor. The first hop after enable/reset/seek is a tick.
+    // independent of the hop divisor. The first hop after enable/reset/seek is a tick.
     float pitchQuant = 0.0f;    // 0..100 % dial; 0 = off (exponential grid, see above)
     float timeQuant = 0.0f;
 };
@@ -251,14 +251,14 @@ class SpectralEngine
 public:
     // ---- tuning constants -------------------------------------------------
     static constexpr int    kMaxPartials   = 512;
-    // (task 45) Glide/smooth split every analysis hop into this many constant-increment
+    // Glide/smooth split every analysis hop into this many constant-increment
     // sub-blocks. Every supported hop is N/32 with N a power of two >= 512, so hop is always
     // a multiple of 8; the boundary check in renderSample is exact.
     static constexpr int    kPitchGlideSegments = 8;
     static constexpr int    kMaxChannels   = 2;
     static constexpr double kWindowSeconds = 0.0426;  // long analysis window (frequency resolution)
-    static constexpr int    kHopDivisor    = 32;      // (task 46) default hop = window / 32
-    // (task 46) The analysis hop is a divisor choice: Fine N/64, Normal N/32 (the default above,
+    static constexpr int    kHopDivisor    = 32;      // default hop = window / 32
+    // The analysis hop is a divisor choice: Fine N/64, Normal N/32 (the default above,
     // so existing renders are bit-identical), Coarse N/16. It drives the analysis cadence, CPU,
     // the reported latency (M + hop), the tap stride and the low-band update cadence.
     static constexpr double kShortSeconds  = 0.0053;  // short analysis window (time resolution)
@@ -266,15 +266,15 @@ public:
     static constexpr float  kEnvMaxBoostDb = 15.0f;   // max boost applied on a detected attack
     static constexpr float  kEnvMinDb      = -40.0f;  // max attenuation (pre-/post-echo removal)
     static constexpr float  kEnvRiseDb     = 2.0f;    // rise above recent average that counts as an attack
-    // (task 13) A per-hop model overshoot deeper than this is treated as a genuine echo /
+    // A per-hop model overshoot deeper than this is treated as a genuine echo /
     // artifact (the source has essentially nothing in the band) and followed immediately;
     // shallower overshoot must persist for kEnvPersistHops hops first.
     static constexpr float  kEnvDeepDb     = 10.0f;
-    // (task 13) Consecutive hops a shallow per-band model overshoot must last before the
+    // Consecutive hops a shallow per-band model overshoot must last before the
     // envelope lock attenuates it. A per-hop source null (unresolved close partials) is a
     // one-hop event; pre-/post-echo and a mis-resolved distribution last several hops.
     static constexpr int    kEnvPersistHops = 2;
-    // (task 13 run 3) Jacobi iterations of the step-4 joint leakage correction. One step
+    // Jacobi iterations of the step-4 joint leakage correction. One step
     // removes a close neighbour's first-order lobe bias; the second step re-estimates against
     // the residuals of the first, worth ~2 dB on the close-tone chord. The second iteration
     // re-estimates only the resolvable few-sinusoid clusters (kLeakageMaxCluster); a densely
@@ -282,28 +282,28 @@ public:
     // (measured: white noise / prog-amen unchanged within 0.01 dB).
     static constexpr int    kLeakageIters = 2;
     static constexpr int    kLeakageMaxCluster = 4;   // largest active-peak cluster that takes the 2nd step
-    // (task 13 run 3) A frame with more active partials than this is a dense field, not a
+    // A frame with more active partials than this is a dense field, not a
     // resolved few-line superposition; the second step is a noise-fitting step there (measured:
     // no score change on noise / hard-edged square while paying the cost), so it is skipped.
     static constexpr int    kLeakageMaxActive = 64;
-    // (task 56) Bank-cap spectral distribution. When a hop resolves MORE local maxima than
+    // Bank-cap spectral distribution. When a hop resolves MORE local maxima than
     // the bank can hold (the large FFTs on dense material: at 48 kHz / N = 16384 the amen
     // break finds ~1800 peaks for 512 slots), keeping the globally strongest peaks empties
     // the top octaves (the score's selTilt only partly compensates the 1/f programme level),
     // which reads as a spectral cutoff. The peak list is therefore split into OCTAVE bands
     // from the scan's low cut up, every non-empty band keeps an equal share of the bank and
     // the remainder goes to the band with the largest relative deficit (so no decade is
-    // dropped and the dense top bands still get the most slots). (task 57) The peaks that do
+    // dropped and the dense top bands still get the most slots). The peaks that do
     // not fit are not spilled anywhere: their measured POWER is folded into the band's kept
     // peaks (applyBankFold), so the energy stays in the sines the bank actually emits. A hop
     // that fits the bank is untouched (exact no-op).
     static constexpr int    kQuotaBands  = 16;   // >= ceil(log2(Nyquist / 5 Hz)) = 14 at 192 kHz
-    static constexpr float  kReleaseMaxSecs = 10.0f;  // release = 1 -> this time constant (task 53; the control is squared: tau = release^2 * this)
-    // (task 08) Bloom curve: the per-rank release multiplier reaches its maximum at this
+    static constexpr float  kReleaseMaxSecs = 10.0f;  // release = 1 -> this time constant (the control is squared: tau = release^2 * this)
+    // Bloom curve: the per-rank release multiplier reaches its maximum at this
     // rank (all higher partials get `1 + kPluckBloomGain·amount`), capped at 4 at amount 1.
     static constexpr float  kPluckBloomRankSpan = 8.0f;
     static constexpr float  kPluckBloomGain = 3.0f;
-    // (task 33) Dedicated sub-cut low-band tracker (LowBand.cpp). Only active when the main
+    // Dedicated sub-cut low-band tracker (LowBand.cpp). Only active when the main
     // peak scan's low cut (kLo * binHz) is above ~8 Hz, i.e. at the small FFT sizes / Auto
     // where a 10 Hz tone lives in the DC bin and cannot be a tracked partial. It analyses a
     // longer, past-window (~0.17 s) so the low band is resolved, and carries a single strong,
@@ -315,14 +315,14 @@ public:
     static constexpr int    kLowBandStableUpdates = 3;   // consecutive stable detections before a birth
     static constexpr float  kLowBandMinAmp       = 0.01f;   // ~-40 dBFS: below this, no line
     static constexpr float  kLowBandPurity       = 0.45f;   // peak power share of the low band
-    // (task 33) A tonal line is far above the searched band's median bin power; low-band
+    // A tonal line is far above the searched band's median bin power; low-band
     // noise is not (measured: 10/15/20 Hz tones ~>900x, white noise ~2-10x). This is the
     // gate that keeps the dedicated path from inventing a tone in broadband noise.
     static constexpr float  kLowBandPeakToMedian = 30.0f;
-    // (task 55) Long-window close-pair resolver (ClosePair.cpp). The main frame at Auto
+    // Long-window close-pair resolver (ClosePair.cpp). The main frame at Auto
     // (2048 @ 48 kHz, 23.4 Hz/bin, Hann main lobe ~94 Hz) merges a pair 10-40 Hz apart into
     // one local maximum whose measured amplitude/frequency beat at the difference. The same
-    // task-33 long FFT (0.17 s, 5.86 Hz bins) resolves them; this path splits the merged main
+    // long FFT (0.17 s, 5.86 Hz bins) resolves them; this path splits the merged main
     // peak into two measured partials. It reuses that FFT (no new per-hop cost); the pair is
     // measured once per kLowBandUpdateHops hops and held between updates, so the split does
     // not toggle. It only touches the low-mid band, requires exactly one main-frame local
@@ -344,20 +344,20 @@ public:
     static constexpr float  kClosePairConfirmAmp     = 2.5f;    // level ratio allowed while confirming
     static constexpr float  kClosePairWStepBins      = 0.04f;   // exact-Hann W table resolution
     static constexpr float  kClosePairWRangeBins     = 64.0f;   // table half-width (long-frame bins)
-    // (task 05b) Spectral-gate smear time constant. The per-partial gate gain follows its
+    // Spectral-gate smear time constant. The per-partial gate gain follows its
     // hard strong/weak decision with a one-pole of this time constant, so the decision is
     // averaged over ~2 analysis windows (kWindowSeconds) instead of stepping in one hop.
     // 0.08 s keeps the one-pole's own per-hop gain change below ~1 dB even at N = 32768
     // (hop 21.3 ms), and
     // the 20 dB part of a strong->weak fade takes ~0.2 s (a tail, not a click).
     static constexpr float  kGateSmearSeconds = 0.08f;
-    // (task 16) Stereo image lock: time constant of the per-partial one-pole that averages the
+    // Stereo image lock: time constant of the per-partial one-pole that averages the
     // measured L/R relative phase before it is imposed on the (unlocked) rotors at speed != 1.
     // ~5 ms (a few hops; about the short analysis window) is long enough to average the
     // per-hop phase-estimate noise of the two channels' independent peak measurements and
     // short enough to follow a moving image on drum loops (a slower average measured worse).
     static constexpr float  kImageSmearSeconds = 0.005f;
-    // (task 23) Pitch-modulation click fix: time constant of the per-channel one-pole that
+    // Pitch-modulation click fix: time constant of the per-channel one-pole that
     // smooths the effective pitch-lock factor lockP. The hard lock window (|pitch| < 0.02 st)
     // is crossed in less than one hop by a normal pitch LFO, so the one-hop lock correction
     // (delta = lockW * e / hop) steps in/out and is audible as a click at every zero crossing.
@@ -370,25 +370,25 @@ public:
     // (a click spike, a tone's in-band energy) lose level ~(1 - (sin j / j)^2), so j is capped
     // where that stays inside the ~1 dB energy budget: j = 0.8 rad -> -0.95 dB at full depth.
     static constexpr float  kPhaseJitterRad = 0.8f;
-    // (task 03) Clone spread: max detune (semitones) at cloneSpread 1. Drawn from the seeded
+    // Clone spread: max detune (semitones) at cloneSpread 1. Drawn from the seeded
     // per-slot detune[] stream, mirrored per channel (ch.cloneSign) so L != R when spread > 0.
     static constexpr float  kCloneMaxDetuneSt = 0.5f;
-    // (task 52) Blur ghost cloud. kBlurMaxGhosts is the control's maximum (K = blurWidth).
+    // Blur ghost cloud. kBlurMaxGhosts is the control's maximum (K = blurWidth).
     // kBlurStepOct is the per-step ratio in octaves (one whole tone, so the K=8 cloud spans
     // +/- 8 semitones and the K=4 cloud stays within 1.5 % of the source's Hz centroid).
     // The kernel is Gaussian in the step index, sigma = K/2; blurTension multiplies the upper
     // ghosts by exp(+kTilt*T*m/sigma) and the lower ones by the reciprocal, so +1 strongly
-    // biases the cloud upward (like the task-07/17 tilt) without changing the total power.
+    // biases the cloud upward (like the earlier tilt) without changing the total power.
     static constexpr int    kBlurMaxGhosts = 8;
     static constexpr float  kBlurStepOct   = 1.0f / 6.0f;
     static constexpr float  kBlurTilt      = 2.0f / 3.0f;
-    // (task 01b / 37) Sine-limiter global makeup-gain cap. At the deepest setting (-96 dB,
+    // Sine-limiter global makeup-gain cap. At the deepest setting (-96 dB,
     // threshold 10^(-96/20) = 1.585e-5) a full-scale partial is limited to ~0.1*t = 1.585e-6,
     // so the amplitude ratio can reach ~6.3e5 (~116 dB). 1e7 (140 dB) leaves margin for a
     // partial far above the threshold and bounds a near-silent total ePost (division safety).
-    // (task 37) This is ONE scalar for all partials, so the makeup cannot re-tilt a band.
+    // This is ONE scalar for all partials, so the makeup cannot re-tilt a band.
     static constexpr float  kMakeupMax = 1.0e7f;
-    // (task 05 / 29) Fixed comb reference frequency (Hz). The amplitude law has a peak at
+    // Fixed comb reference frequency (Hz). The amplitude law has a peak at
     // f = kCombRefHz * 2^(k/notches) and a notch halfway between (at 2^((k+0.5)/notches)).
     // 311 Hz = 440/sqrt(2): with Notches 1 the 440 Hz partial lands on a notch, with
     // Notches 2/4 it lands on a peak — the oracle uses exactly this to pin that the notch
@@ -396,8 +396,8 @@ public:
     static constexpr float  kCombRefHz = 311.0f;
 
     // ------------------------------------------------------------------ setup
-    // (task 46) hopDivisor is 64 (Fine), 32 (Normal, the default) or 16 (Coarse). The default
-    // keeps the pre-task-46 hop exactly: hop = max(16, N / kHopDivisor), latency = M + hop.
+    // hopDivisor is 64 (Fine), 32 (Normal, the default) or 16 (Coarse). The default
+    // keeps the original hop exactly: hop = max(16, N / kHopDivisor), latency = M + hop.
     void prepare (double sampleRate, int numChannels, int fftSize, double maxZoneSeconds = 30.0,
                   int hopDivisor = kHopDivisor);
 
@@ -407,7 +407,7 @@ public:
     // synthesis state via resetSynth(). This is the single-threaded convenience form.
     void reprepare (int fftSize);
 
-    // (task 10, P1-3b) The same FFT-size change, split so the AUDIO THREAD never waits for
+    // The same FFT-size change, split so the AUDIO THREAD never waits for
     // the expensive part (the sub-bin calibration table, FFT tables, buffers):
     //   buildFftChange(fftSize)  call WITHOUT the audio lock (message thread): builds the
     //                            complete new N-dependent state into a scratch engine while
@@ -415,13 +415,13 @@ public:
     //   commitFftChange()        call UNDER the audio lock: copies the recent input history
     //                            into the new ring buffers and swaps the state (the only
     //                            pause the audio thread ever sees - measured ~1 ms for a
-    //                            30 s history; the stall used to be the full 67-69 ms).
+    //                            30 s history).
     // buildFftChange() is idempotent (a newer call discards the uncommitted one); prepare()
     // discards any pending change. The 4-argument form takes the runtime settings the plugin
     // otherwise writes from the audio thread (bank size / residual / seed), so building
     // off-lock never reads a field the audio thread is writing; the 1-argument form uses the
     // engine's own current settings (single-threaded callers only).
-    // (task 46) buildFftChange also carries the hop divisor: a hop change is applied through
+    // buildFftChange also carries the hop divisor: a hop change is applied through
     // the same off-lock build / under-lock commit path as an FFT-size change (and, like it, is
     // a host PDC jump because latency = M + hop changes).
     void buildFftChange (int fftSize);
@@ -440,7 +440,7 @@ public:
     // Call it right AFTER writeFrame() of the current sample.
     void resetSynth();
 
-    // (task 40) Audible locate within the input history (FREE RUN only at the UI level).
+    // Audible locate within the input history (FREE RUN only at the UI level).
     // Clears the synth state and sets the analysis playhead to `sample`, clamped to the
     // retained history / latency window. The UI tap epoch is bumped so the spectrograph
     // drops traces from the old position. Message thread, under the plugin's engine lock.
@@ -449,22 +449,22 @@ public:
     int getLatencySamples() const noexcept { return latency; }
     int getFFTSize() const noexcept { return N; }
     int getHopSize() const noexcept { return hop; }
-    int getHopDivisor() const noexcept { return hopDivisor; }   // (task 46) 64 / 32 / 16
-    // (task 23 addendum) Pure reads of the analysis playhead for the UI: the processor tags
+    int getHopDivisor() const noexcept { return hopDivisor; }   // 64 / 32 / 16
+    // Pure reads of the analysis playhead for the UI: the processor tags
     // each wet sample with the engine's ACTUAL analysis position instead of mirroring it (the
     // mirror drifts and is not reset by resetSynth(), e.g. after a mid-playback FFT change).
     // No DSP path reads these; they are const noexcept accessors like the three above.
     double getReadPos() const noexcept { return readPos; }
     int64_t getWriteCount() const noexcept { return writeCount; }
 
-    // Read-only UI snapshot (task 17, spec §3): copies the live partials
-    // (freq/amp, plus task 23's rendered frequency renderFreq, per channel)
+    // Read-only UI snapshot: copies the live partials
+    // (freq/amp, plus 's rendered frequency renderFreq, per channel)
     // + the smoothed noise-floor shape. Pure reads of
     // existing members — no state writes, no non-const calls, no engine-state
     // allocation (only the returned copy allocates). See EngineCore.cpp.
     SpectrumView takeSpectrumView() const noexcept;
 
-    // Read-only UI snapshot extension (task 18, spec §4): fills the
+    // Read-only UI snapshot extension: fills the
     // playhead/buffer fields of a SpectrumView — writeCount, readPos,
     // effSpeed, lagMax, plus the last `historyLength` samples of the input
     // history per channel, via the existing const copyRange (it already
@@ -473,7 +473,7 @@ public:
     // (only the caller's view copy allocates). See EngineCore.cpp.
     void extendWithPlayhead (SpectrumView& v, int historyLength) const noexcept;
 
-    // (task 27) Read-only UI copy of the input history AROUND an absolute input
+    // Read-only UI copy of the input history AROUND an absolute input
     // position: `length` mono-mixed samples starting at `start` (0.5*(L+R), the
     // same mix the waveform displays). Uses the existing const copyRange, so
     // ring wrap-around, positions below 0 and positions past the newest input
@@ -484,13 +484,13 @@ public:
     // calls, no audio-path involvement (run_tests never calls it).
     void copyHistoryAt (int64_t start, int length, std::vector<float>& monoOut) const noexcept;
 
-    // (task 39) Read-only hop-rate partial tap (see PartialFrameLine above).
+    // Read-only hop-rate partial tap (see PartialFrameLine above).
     // The caller (PluginProcessor) must hold the engine lock while draining; the audio
     // thread publishes frames under the same lock, so the ring needs no seqlock. `cursor`
     // is owned by the reader and is advanced to the current write index. A cursor that
     // fell behind the retained ring is clamped to the oldest frame still present.
     uint64_t getPartialEpoch() const noexcept { return partialEpoch; }
-    // (task 40) Current tap write index and whether the epoch change came from a seek
+    // Current tap write index and whether the epoch change came from a seek
     // (start from the current index) rather than prepare/FFT (start from 0).
     uint64_t getPartialFrameWrite() const noexcept { return partialFrameWrite; }
     bool getPartialEpochIsSeek() const noexcept { return partialEpochIsSeek; }
@@ -498,7 +498,7 @@ public:
 
     void setSeed (int newSeed, bool force = false);
     void setBankSize (int n) noexcept { bankSize = std::clamp (n, 2, kMaxPartials); }
-    // (task 55, offline oracle only) A/B switch for the close-pair resolver: the stereo-image
+    // A/B switch for the close-pair resolver: the stereo-image
     // gate renders the same material with the split disabled to measure the envelope delta.
     // The plugin never calls it; resolution is enabled by default and this is not an audio
     // parameter (a plain field, never read by any control).
@@ -526,7 +526,7 @@ public:
     void renderSample (const Params& p, float* wetOut);
 
 private:
-    // (task 55) One measured close pair held between long-window updates. `hz`/`amp` are the
+    // One measured close pair held between long-window updates. `hz`/`amp` are the
     // two lines from the two-line fit; `cr`/`ci` are their unit phasors at the long frame's
     // centre (`center`), extrapolated to the current main centre every hop. Applying the pair
     // every hop (not only on the measurement update) is what keeps the split from toggling.
@@ -544,31 +544,31 @@ private:
         std::vector<float> buf;
         PartialBank bank;
         std::vector<float> trkFreq;     // last measured Hz of each slot
-        std::vector<float> renderFreq; // (task 23) last RENDERED Hz of each slot (fEff)
+        std::vector<float> renderFreq; // last RENDERED Hz of each slot (fEff)
         std::vector<float> prevEffC;    // last effective cycles/sample of each slot
-        // (task 45) Cubic pitch glide history: the measurement two hops ago, clamped at
+        // Cubic pitch glide history: the measurement two hops ago, clamped at
         // births/resets exactly like prevEffC (a born slot seeds both to its own fEffC).
         std::vector<float> prevEffC2;
-        // (task 45) Per-slot constant rotor increments for the kPitchGlideSegments sub-blocks
+        // Per-slot constant rotor increments for the kPitchGlideSegments sub-blocks
         // of the current hop (linear/cubic only; step/hold never write/read these). The
         // angles are the sub-block mean frequencies, and glideRr/glideRi are the unit rotor
         // increments including the hop's phase-lock correction.
         std::vector<float> glideAng, glideRr, glideRi;
         std::vector<int>   glideSlots;   // slots updated this hop (linear/cubic)
         int                glideCount = 0;
-        // (task 58) Global frame hold: the rendered frequency target at the current tick
+        // Global frame hold: the rendered frequency target at the current tick
         // (frameFreq) and at the previous tick (frameFreqPrev). Between ticks these two are
         // the endpoints of the Pitch Glide interpolation; renderFreq is the interpolated
         // value the rotor actually plays. Cleared by resetSynth.
         std::vector<float> frameFreq, frameFreqPrev;
         std::vector<uint8_t> alive, matched;
-        // (task 38) Per-slot birth generation for the read-only UI identity (never read by audio).
+        // Per-slot birth generation for the read-only UI identity (never read by audio).
         std::vector<uint32_t> birthGen;
-        // (task 52) Per-slot ghost kind of the last rotor update (0 measured, 1 clone,
+        // Per-slot ghost kind of the last rotor update (0 measured, 1 clone,
         // 2 blur). Display metadata only: takeSpectrumView reports it, the audio path never
         // reads it.
         std::vector<uint8_t> slotGhost;
-        // (task 52) Per-slot blur ghost stereo image q (R = L * q) for the ghost image lock.
+        // Per-slot blur ghost stereo image q (R = L * q) for the ghost image lock.
         std::vector<float> ghostQr, ghostQi;
         std::vector<uint8_t> ghostQOk;
         std::vector<int> order, newOrder;
@@ -576,23 +576,23 @@ private:
         int loopCount = 8;
         NoiseLayer noise;
         uint32_t phaseRng = 1u;   // per-channel stream for phase decorrelation (seeded per channel, so L != R)
-        float cloneSign = 1.0f;   // (task 03) +1 (L) / -1 (R): mirrors the clone-spread detune per channel (L != R)
+        float cloneSign = 1.0f;   // +1 (L) / -1 (R): mirrors the clone-spread detune per channel (L != R)
         float comp = 1.0f;
         bool compInit = false;
         std::vector<float> bandRms;     // smoothed noise-floor shape (fine bands)
         std::vector<float> envSlow;     // slow average of the short-window band energy
-        // (task 13) Consecutive hops the band's model overshoot has persisted (step 6).
+        // Consecutive hops the band's model overshoot has persisted (step 6).
         std::vector<int> envBelow;
-        // (task 05b) Spectral-gate gain per slot, one-pole-smoothed over hops (1 = open).
+        // Spectral-gate gain per slot, one-pole-smoothed over hops (1 = open).
         std::vector<float> gateGain;
-        // (task 16) Step-8 staging: a channel's step-1..7 peak list while the other channel is
+        // Step-8 staging: a channel's step-1..7 peak list while the other channel is
         // analysed (the pk* arrays are shared scratch).
         int npPeaks = 0;
         std::vector<float> stFreq, stAmp, stCr, stCi, stGate;
         std::vector<float> stEnvGain;
         std::vector<int>   stBand, stSlot;
         std::vector<uint8_t> stBorn, stGhost;
-        // (task 33) dedicated sub-cut low-band tracker state (LowBand.cpp)
+        // dedicated sub-cut low-band tracker state (LowBand.cpp)
         bool   lowValid = false;
         int    lowTick = 0;
         int    lowStable = 0;
@@ -604,7 +604,7 @@ private:
         float  lowCandHz = 0.0f;
         float  lowCandAmp = 0.0f;
         std::vector<uint8_t> stLow;
-        // (task 55) Close-pair state measured from the same long FFT (ClosePair.cpp). The
+        // Close-pair state measured from the same long FFT (ClosePair.cpp). The
         // pairs are re-measured every lowUpdateHops hops and applied every hop. `cand` holds
         // the previous update's unconfirmed detection: a pair must be seen on two consecutive
         // updates before it is split (a single FM/vibrato line is never accepted).
@@ -612,13 +612,13 @@ private:
         int nPairs = 0;
         ClosePair cand[kClosePairMax];
         int nCand = 0;
-        // (task 16) relative-phase (stereo image) lock state of the DST channel (R): per-slot
+        // relative-phase (stereo image) lock state of the DST channel (R): per-slot
         // smoothed measured relative phasor (L->R) and a valid flag (reset on a birth).
         std::vector<float> imgCr, imgCi;
         std::vector<uint8_t> imgOk;
-        // (task 23) Per-channel one-pole-smoothed pitch-lock factor lockP (see updateRotors).
+        // Per-channel one-pole-smoothed pitch-lock factor lockP (see updateRotors).
         // The first hop that applies a lock seeds it from that hop's target, so a constant
-        // pitch setting reproduces the pre-task-23 render exactly.
+        // pitch setting reproduces the original render exactly.
         float lockPSmooth = 1.0f;
         bool  lockPInit = false;
     };
@@ -626,20 +626,20 @@ private:
     // EngineCore.cpp
     void allocate (int fftSize);   // (re)creates all N-dependent state; leaves history/playhead alone
     void advancePlayhead (double speed) noexcept;
-    // (task 58) Between ticks: set every live rotor's increment and renderFreq from the
+    // Between ticks: set every live rotor's increment and renderFreq from the
     // Pitch Glide interpolation between the last two frame targets. `progress` is the elapsed
     // fraction of the current frame interval (0 at a tick, ->1 just before the next one).
     // freezeAmp also zeroes bank.step so the amplitudes hold between ticks.
     void applyHeldPitch (Channel& ch, const Params& p, float progress, bool freezeAmp);
-    void publishPartialFrame (double center) noexcept;   // (task 39) hop-rate UI tap
+    void publishPartialFrame (double center) noexcept;   // hop-rate UI tap
     void copyRange (const Channel& ch, int64_t start, int count, float* dst) const noexcept;
     void loadFrameN (const Channel& ch, double center, int n, const float* win, float* dst, Interp interp);
 
     // Partials.cpp
-    // (task 16) The per-hop pipeline runs in two orders. At speed ~1 (or when a feature
+    // The per-hop pipeline runs in two orders. At speed ~1 (or when a feature
     // deliberately diverges the channels, see stereoFixApplies()) it is the original
     // per-channel order: analyseFrame -> updateRotors (step 8) -> updateNoise (step 9), with
-    // no staging and no coupling, bit-identical to the pre-task-16 code. When the stereo fix
+    // no staging and no coupling, bit-identical to the original code. When the stereo fix
     // applies, BOTH channels' analyses (steps 1-7 + step 9, which reads that channel's live
     // measured peak list) run first; each channel's peak list is staged in the Channel. Then
     // coupleStereoFrequencies() (step 7b) puts matched L/R partials on one common frequency,
@@ -647,38 +647,38 @@ private:
     // restores the measured L/R relative phase.
     void analyseFrame (Channel& ch, double center, const Params& p, bool stage);
     bool stereoFixApplies (const Params& p) const noexcept;
-    // (task 16) broadband normalised L/R correlation of the most recent input history: ~1 for
+    // broadband normalised L/R correlation of the most recent input history: ~1 for
     // a shared-content (tiny-image) pair, ~0 for genuinely different channel content.
     float lrCorrelation() const noexcept;
     void stagePeaks (Channel& ch, int np);
     void restorePeaks (Channel& ch);
     void coupleStereoFrequencies (Channel& a, Channel& b, const Params& p);   // caller: stereoFixApplies
-    // (task 16) step 8b: impose the measured (time-smoothed) L/R relative phase of matched
+    // step 8b: impose the measured (time-smoothed) L/R relative phase of matched
     // partials on the free-running rotors, so the stereo image survives a non-unit speed.
     void lockStereoImage (Channel& ref, Channel& dst, const Params& p);   // caller: stereoFixApplies
     int  pickPeaks();
-    // (task 56) step 3: keep `bankSize` of `np` detected peaks with the per-octave
-    // distribution described at kQuotaBands; (task 57) the dropped peaks' power is summed
+    // step 3: keep `bankSize` of `np` detected peaks with the per-octave
+    // distribution described at kQuotaBands; the dropped peaks' power is summed
     // per band into foldDrop.
     int  selectBankPeaks (int np);
-    // (task 57) step 4b: fold each band's dropped power into its kept peaks (uniform band
+    // step 4b: fold each band's dropped power into its kept peaks (uniform band
     // gain sqrt(1 + P_drop/P_keep)). Called from refinePeaks right after the step-4
     // measurement, so the folded amplitudes are ordinary measured peaks for every later step.
     void applyBankFold (int np);
-    // (task 03) step 6b: append one ghost peak per (budgeted) live peak, at cloneShift.
+    // step 6b: append one ghost peak per (budgeted) live peak, at cloneShift.
     int  appendClonePeaks (int np, const Params& p);
-    // (task 52) step 6a: spawn the blur-diffusion ghost cloud around every measured peak.
+    // step 6a: spawn the blur-diffusion ghost cloud around every measured peak.
     // Runs BEFORE the clones (both consume the bank; measured partials always win, the cloud
     // is bounded by the remaining slots). Channel 0 publishes the plan and the other channel
     // adopts the same ghost frequencies/phases, so L/R stay coherent (no image widening).
     int  appendBlurGhosts (int np, const Params& p, bool master);
-    // (task 52) Ghost-only stereo image lock at unit speed: R's blur ghosts adopt L's rotor
+    // Ghost-only stereo image lock at unit speed: R's blur ghosts adopt L's rotor
     // rotated by the measured input image at their own frequency.
     void lockBlurGhostImage (Channel& ref, Channel& dst);
     void trackPartials (Channel& ch, int np, const Params& p);
     void updateRotors (Channel& ch, int np, const Params& p);
 
-    // LowBand.cpp (task 33)
+    // LowBand.cpp 
     void prepareLowBand();   // (re)builds the optional sub-cut long-window analyser
     // Measures (once every kLowBandUpdateHops hops) and injects (every hop) the single
     // tracked sub-cut line. Returns the peak count, with the low peak inserted at index 0
@@ -686,7 +686,7 @@ private:
     int appendLowPeak (Channel& ch, int np, float& ePart, double center, const Params& p,
                        bool allowClosePairs = true);
 
-    // ClosePair.cpp (task 55)
+    // ClosePair.cpp 
     void prepareClosePairs();   // (re)builds the exact-Hann W table for the long window
     // Runs on a long-window update tick (low spectrum already in lowRe/lowIm/lowMag2):
     // re-fits every held pair and detects new ones from the main peak list.
@@ -699,29 +699,29 @@ private:
     void refinePeaks (const float* P, const float* R, const float* I, int np, const Params& p, float& ePart);
     // Step-4 pass 1 for ONE measured peak (sub-bin frequency + calibrated amplitude
     // + phase at the window centre). Shared by refinePeaks (kept peaks) and the bank-cap
-    // distribution (selectBankPeaks measures the dropped peaks' power with it - task 57).
+    // distribution (selectBankPeaks measures the dropped peaks' power with it).
     void refineMeasuredPeak (const float* P, const float* R, const float* I, int k, float mag,
                              float& freq, float& ampRaw, float& cr, float& ci) const noexcept;
-    void leakageCorrect (int np);   // (task 13) step 4 pass 1b: joint (leakage-corrected) re-estimation
-    void buildCalibration();   // step 4: inverts the biased 3-bin sub-bin fit (task 07); called from allocate()
+    void leakageCorrect (int np);   // step 4 pass 1b: joint (leakage-corrected) re-estimation
+    void buildCalibration();   // step 4: inverts the biased 3-bin sub-bin fit; called from allocate
     void applySpectralGate (Channel& ch, const float* P, int np, float ePart, const Params& p);
     void envelopeLock (Channel& ch, double center, int np, const Params& p);
 
     // Analysis.cpp
     float hannKernelLut (float d) const noexcept;
-    void buildLongKernel();   // (task 13) exact periodic-Hann transform W(d)/(N/2) for the long window
+    void buildLongKernel();   // exact periodic-Hann transform W(d)/(N/2) for the long window
     void shortBandPower (const Channel& ch, double center, float* out, Interp interp = Interp::cubic);
     void estimateNoiseShape (Channel& ch, int np);
-    // (task 05a) Subtract one sinusoid's complex Hann-lobe spectrum from a spectrum of length n
+    // Subtract one sinusoid's complex Hann-lobe spectrum from a spectrum of length n
     // (measured freq/amp/phase, phase advanced by advSamples from the analysis centre).
     void subtractSinusoid (int n, float freq, float amp, float cr, float ci, float advSamples,
                            float* specRe, float* specIm) const noexcept;
     void updateNoise (Channel& ch, int np, double center, double nCenter, const Params& p);
-    // (task 05a) Build the measured residual spectrum (input short frame minus the emitted
+    // Build the measured residual spectrum (input short frame minus the emitted
     // partials) into nsRe/nsIm and blend it to the residual energy share. Split out of
-    // updateNoise by task 56 as the layer's single builder (task 57: the only texture layer).
+    // updateNoise as the layer's single builder (the only texture layer).
     void buildMeasuredResidual (Channel& ch, int np, double center, double nCenter, const Params& p);
-    // (task 12) Value of the measured model envelope (envFreq/envAmp, `ne` entries) at f:
+    // Value of the measured model envelope (envFreq/envAmp, `ne` entries) at f:
     // piecewise-linear in log frequency, flat-extrapolated outside the measured range.
     float modelEnvelopeAt (float f, int ne) const noexcept;
     int  buildModelEnvelope (int np) noexcept;   // fills envFreq/envAmp from pkAmpMeas
@@ -734,10 +734,10 @@ private:
     double fs = 48000.0;
     int nCh = 2;
     int N = 2048, M = 1024, hop = 64, latency = 1088;
-    int hopDivisor = kHopDivisor;   // (task 46) active analysis hop divisor (64 / 32 / 16)
+    int hopDivisor = kHopDivisor;   // active analysis hop divisor (64 / 32 / 16)
     float binHz = 23.4375f;
     int kLo = 1, kHi = 1000;
-    // (task 33) The step-5 frame-energy reference keeps its original 20 Hz low bound even
+    // The step-5 frame-energy reference keeps its original 20 Hz low bound even
     // when the peak scan's low cut is lowered. This is the no-op guard for the golden rows:
     // a signal with no sub-cut content gets the same compensation reference as before.
     int kFrameLo = 1;
@@ -752,11 +752,11 @@ private:
     double maxZoneSeconds = 30.0;   // playback look-back horizon (kept stable across re-prepares)
     double lagMax = 0.0;
     int hopCounter = 0;
-    // (task 05 / 29) Comb pattern phase (radians), advanced once per hop so L and R share the
+    // Comb pattern phase (radians), advanced once per hop so L and R share the
     // same notch pattern. It moves the amplitude notches in log-frequency (it is not a rotor
     // phase). Deterministic: reset by resetSynth() and advanced only from hop count / rate / fs.
     float combPhase = 0.0f;
-    // (task 58) Global frame-hold clock. holdHopCount is the number of output hops since the
+    // Global frame-hold clock. holdHopCount is the number of output hops since the
     // last tick (the period is recomputed from timeQuant in hops each hop, so the average is
     // within half a hop of the requested seconds and hop-divisor independent); holdActive is
     // false after reset/a disable so the next hold hop is a tick; holdFramesValid gates the
@@ -768,7 +768,7 @@ private:
     int seed = 42;
     int bankSize = kMaxPartials;
     float residual = 0.0f;
-    bool closePairTestOff = false;   // (task 55) offline A/B only, see setClosePairResolutionForTest
+    bool closePairTestOff = false;   // offline A/B only, see setClosePairResolutionForTest
 
     RealFFT fft;
     std::vector<float> window, frame, tmp, re, im, m2, selTilt;
@@ -779,20 +779,20 @@ private:
     std::vector<uint8_t> pkBorn;
     std::vector<float> detune;
 
-    // (task 03) Clone bookkeeping. pkGhost[j] = 1 marks a peak appended by appendClonePeaks
+    // Clone bookkeeping. pkGhost[j] = 1 marks a peak appended by appendClonePeaks
     // (a free-running clone; step 8 disables its phase lock), 0 = a measured live partial.
     // cloneSrc is the candidate-source scratch for the slot budget; mergePeaks is the
     // ascending-frequency merge buffer (originals + ghosts) copied back into the pk* arrays.
     struct MergePeak { float freq, amp, cr, ci, ampMeas, gate; int bin, band; uint8_t ghost, low;
-                       // (task 52) blur ghost stereo image at its own frequency (R = L * q).
+                       // blur ghost stereo image at its own frequency (R = L * q).
                        float gqr = 1.0f, gqi = 0.0f; uint8_t gqOk = 0; };
     std::vector<uint8_t> pkGhost;
-    // (task 52) blur ghost stereo image q (R = L * q), copied to the bank slot each hop.
+    // blur ghost stereo image q (R = L * q), copied to the bank slot each hop.
     std::vector<float> pkGhostQr, pkGhostQi;
     std::vector<uint8_t> pkGhostQOk;
     std::vector<int> cloneSrc;
     std::vector<MergePeak> mergePeaks;
-    // (task 52) Blur-diffusion plan. Channel 0 (the master) fills blurSrc/blurGhost for the
+    // Blur-diffusion plan. Channel 0 (the master) fills blurSrc/blurGhost for the
     // sources that receive a cloud this hop; the other channel matches its measured peaks to
     // blurSrc and adopts the SAME ghost frequencies and deterministic phase offsets, so the
     // cloud cannot widen the stereo image. Counts are per source and already fit the bank.
@@ -816,16 +816,16 @@ private:
     std::vector<int> blurOrder;            // source indices by descending amplitude
     int nBlurSrc = 0;
     int nBlurGhost = 0;
-    // (task 33) 1 marks a peak injected by the dedicated sub-cut low-band tracker: it renders
+    // 1 marks a peak injected by the dedicated sub-cut low-band tracker: it renders
     // at the measured amplitude (the global step-5 comp is not applied to it, because its
     // energy lies outside the main frame's compensated band) and the low bins are excluded
     // from the gate's frame-energy reference. 0 for every ordinary/ghost peak, so the
     // default path is untouched.
     std::vector<uint8_t> pkLow;
 
-    // (task 56) Bank-cap spectral distribution. quotaBandOf[bin] = octave band index
+    // Bank-cap spectral distribution. quotaBandOf[bin] = octave band index
     // (bands are contiguous bin ranges from kLo up, one octave each). pkKeep[j] = 1 keeps a
-    // detected peak in the bank. (task 57) The peaks that do not fit are measured like a kept
+    // detected peak in the bank. The peaks that do not fit are measured like a kept
     // peak (refineMeasuredPeak) and their power (0.5 A^2, the ePart/eFrame unit) is summed per
     // band into foldDrop; applyBankFold then scales the band's kept amplitudes by
     // sqrt(1 + foldDrop/foldKeep), so the band's power is exact and no hidden layer exists.
@@ -837,8 +837,8 @@ private:
     std::vector<float> foldKeep;   // per band: kept model energy, then the band gain (applyBankFold)
     bool foldActive = false;       // something was dropped this hop (selectBankPeaks)
 
-    // (task 33) optional sub-cut low-band analyser (see prepareLowBand/LowBand.cpp)
-    // (task 46) The update cadence is kept at a constant TIME (kLowBandUpdateHops hops at the
+    // optional sub-cut low-band analyser (see prepareLowBand/LowBand.cpp)
+    // The update cadence is kept at a constant TIME (kLowBandUpdateHops hops at the
     // default divisor): Fine analyses twice as often, Coarse half as often in hops.
     int lowUpdateHops = kLowBandUpdateHops;
     int lowN = 0, lowM = 0;
@@ -846,12 +846,12 @@ private:
     int lowKLo = 1, lowKHi = 0;
     RealFFT lowFft;
     std::vector<float> lowWin, lowFrame, lowTmp, lowRe, lowIm, lowMag2;
-    // (task 55) exact-Hann window transform W(+d) table for the long window, used by the
+    // exact-Hann window transform W(+d) table for the long window, used by the
     // two-line least-squares fit. Index i -> d = (i - pairWHalf) * pairWStepBins.
     std::vector<float> pairWRe, pairWIm;
     int pairWHalf = 0;
     float pairWStepBins = kClosePairWStepBins;
-    // (task 55) Stereo-coherent split. At unit speed the channels are analysed in order, so
+    // Stereo-coherent split. At unit speed the channels are analysed in order, so
     // channel 0 is the MASTER: its confirmed pairs are published here and every other channel
     // ADOPTS the same frequencies (measuring its own phases/amplitudes), so one channel can
     // never split a pair the other leaves merged. Non-unit speed skips the resolver entirely
@@ -859,7 +859,7 @@ private:
     ClosePair sharedPairs[kClosePairMax];
     int nSharedPairs = 0;
 
-    // Step-4 sub-bin calibration (task 07): table inversion of the 3-bin log-parabolic fit
+    // Step-4 sub-bin calibration: table inversion of the 3-bin log-parabolic fit
     // against the exact periodic-Hann window response (see Shaping.cpp buildCalibration).
     // N-dependent, rebuilt in allocate(). calibDelta[i] = true offset delta for the
     // pb value -0.5 + i/(kCalibPoints-1); calibGain[i] = |W(0)|/|W(delta)| amplitude correction.
@@ -874,47 +874,47 @@ private:
     std::vector<float> envEdgeHz, envPsrc, envPwet, envGain, kernLut, swr, swi;
     std::vector<int> envLoBin, envHiBin;
 
-    // noise layer / measured residual (task 05a)
+    // noise layer / measured residual 
     std::vector<int> bandLoBin, bandHiBin;
     std::vector<float> bandLoHz, bandHiHz;
     int nsN = 256, ringSize = 1024;
     RealFFT nsFFT;
     std::vector<float> nsWin, nsFrame, nsRe, nsIm, nsOut;
-    // (task 12) scratch for the frequency-scaled residual spectrum (pitch/formant follow)
+    // scratch for the frequency-scaled residual spectrum (pitch/formant follow)
     std::vector<float> nsTmpRe, nsTmpIm;
     std::vector<float> kernRe, kernIm;   // exact discrete Hann transform (residual model)
-    // (task 13) exact periodic-Hann transform W(d)/(N/2) for the LONG window, used by the
+    // exact periodic-Hann transform W(d)/(N/2) for the LONG window, used by the
     // step-4 pass-1b leakage correction (the residual's kernRe/kernIm are tabulated for nsN).
     std::vector<float> kernNRe, kernNIm;
-    // (task 13) step-4 pass-1b scratch: the model spectrum (bin-indexed), every peak's own lobe at its
+    // step-4 pass-1b scratch: the model spectrum (bin-indexed), every peak's own lobe at its
     // 3 measurement bins (3 per peak), and the corrected peak parameters (Jacobi output).
     std::vector<float> pkModRe, pkModIm, pkOwnRe, pkOwnIm;
     std::vector<float> pk2Freq, pk2Amp, pk2Cr, pk2Ci;
-    // (task 13 run 3) ascending indices of the peaks whose 3 measurement bins can receive a
+    // ascending indices of the peaks whose 3 measurement bins can receive a
     // neighbour's (or an image's) leakage; only those are modelled and re-estimated.
     std::vector<int> pkActive;
     std::vector<uint8_t> pkActiveFlag;
-    // (task 13 run 3) the second-step sets: the peaks re-estimated (the small resolvable
+    // the second-step sets: the peaks re-estimated (the small resolvable
     // clusters) and the wider build set that can reach their measurement bins.
     std::vector<int> pkRefine, pkBuild2;
     std::vector<uint8_t> pkTightFlag;
-    // (task 05a) pre-gate measured partial amplitudes (the residual's model).
+    // pre-gate measured partial amplitudes (the residual's model).
     std::vector<float> pkAmpMeas;
-    // (task 12) the measured model envelope (pkFreq, pkAmpMeas of the non-ghost peaks),
+    // the measured model envelope (pkFreq, pkAmpMeas of the non-ghost peaks),
     // compacted per hop for the residual's formant follow.
     std::vector<float> envFreq, envAmp;
-    // (task 05b) per-peak spectral-gate target gain (step 5), consumed by updateRotors (step 8).
+    // per-peak spectral-gate target gain (step 5), consumed by updateRotors (step 8).
     std::vector<float> pkGateTarget;
-    // (task 14 run 2) updateRotors scratch: the per-peak rotor angles and their 8-wide
+    // updateRotors scratch: the per-peak rotor angles and their 8-wide
     // trig results, computed in batches so the 2 fastSinCos + fastAtan2 per peak per hop
     // run through the bit-identical SIMD versions (SpectralMath.h).
     std::vector<float> rotEff, rotAng, rotHop, rotSw, rotCw, rotSp, rotCp, rotDr, rotDi, rotE;
-    // (task 51) Per-peak phase-lock scale for the quantization paths (1.0 = today's lock).
+    // Per-peak phase-lock scale for the quantization paths (1.0 = today's lock).
     // The grid detune releases the lock like pitchSemis does, and a held partial fades its
     // lock towards the next latch, so the correction cannot fight the intended frequency.
     std::vector<float> rotLock;
 
-    // (task 39) Hop-rate partial-frame ring for the spectrograph. Frames are written by the
+    // Hop-rate partial-frame ring for the spectrograph. Frames are written by the
     // audio thread and read by the message thread under the plugin's engine lock, so the
     // ring itself needs no atomics. Each frame holds the live partials at ~250 Hz wall time;
     // the UI interpolates them at its fixed content-time column grid.
@@ -934,7 +934,7 @@ private:
 
     std::unique_ptr<Channel> chan[kMaxChannels];
 
-    // (task 10, P1-3b) The FFT-size change built by buildFftChange() and swapped in by
+    // The FFT-size change built by buildFftChange and swapped in by
     // commitFftChange() (see the API comment above). Null when nothing is pending.
     std::unique_ptr<SpectralEngine> pending;
 };
