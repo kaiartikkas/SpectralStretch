@@ -175,7 +175,7 @@ private:
     std::atomic<float>* timeQuantParam   = nullptr;   // hold division index 0..12 (0 = Off)
     std::atomic<float>* releaseParam     = nullptr;
     std::atomic<float>* pluckAmountParam = nullptr;   // pluck depth
-    std::atomic<float>* pluckCurveParam  = nullptr;   // 0 = 1/h, 1 = Linear
+    std::atomic<float>* pluckCurveParam  = nullptr;   // 0 = Fade, 1 = Linger
     std::atomic<float>* cutoffParam      = nullptr;   // spectral gate
     std::atomic<float>* balanceParam     = nullptr;   // weak/strong crossfade
     std::atomic<float>* combSweepParam   = nullptr;   // spectral comb

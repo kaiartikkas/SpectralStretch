@@ -15,7 +15,7 @@
        >= the hard 48 px floor; exactly three dial sizes; the deltas stay
        obvious; small dials white, large magenta)
     7. unit-bearing values (st / s / % / dB / dB/oct / Off; integer values)
-    8. pluck choice names '1/h' / 'Linear'
+    8. pluck choice names 'Fade' / 'Linger'
     9. arcs: `arcFrom` table, inverted Sine Limiter, Seed `noArc`; hero
        style white disc / black marker / magenta arc / no ring
     9b. groups: eight visible cards with exact
@@ -657,8 +657,8 @@ int main (int argc, char* argv[])
     checkText ("blurTension", "+50 %");
     setValue ("blurTension", 0.0f);
 
-    check (textOf ("pluckCurve") == "1/h",
-           "pluck curve: default choice text is '1/h'");
+    check (textOf ("pluckCurve") == "Fade",
+           "pluck curve: default choice text is 'Fade'");
     check (textOf ("hopSize") == "Normal",
            "hop size: default choice text is 'Normal'");
 
@@ -985,8 +985,8 @@ int main (int argc, char* argv[])
     if (auto* choice = dynamic_cast<juce::AudioParameterChoice*> (
             proc.apvts.getParameter ("pluckCurve")))
     {
-        check (choice->choices == juce::StringArray { "1/h", "Linear" },
-               "pluck: choices are '1/h' / 'Linear'");
+        check (choice->choices == juce::StringArray { "Fade", "Linger" },
+               "pluck: choices are 'Fade' / 'Linger'");
     }
     else
     {
@@ -995,13 +995,22 @@ int main (int argc, char* argv[])
     if (auto* combo = dynamic_cast<juce::ComboBox*> (findControl ("pluckCurve")))
     {
         check (combo->getNumItems() == 2
-                   && combo->getItemText (0) == "1/h"
-                   && combo->getItemText (1) == "Linear",
-               "pluck: ComboBox items are '1/h' / 'Linear'");
-        check (combo->getTooltip().contains ("tau(h)")
-                   && combo->getTooltip().contains ("min(h,8)")
-                   && combo->getTooltip().containsIgnoreCase ("exponential"),
-               "pluck: tooltip states the hyperbolic/linear rank shapes of the exponential decay");
+                   && combo->getItemText (0) == "Fade"
+                   && combo->getItemText (1) == "Linger",
+               "pluck: ComboBox items are 'Fade' / 'Linger'");
+        check (! combo->getTooltip().contains ("1/h")
+                   && combo->getTooltip().containsIgnoreCase ("rank")
+                   && combo->getTooltip().containsIgnoreCase ("exponential")
+                   && combo->getTooltip().containsIgnoreCase ("die first")
+                   && combo->getTooltip().containsIgnoreCase ("ring longer"),
+               "pluck: tooltip names the rank shape in words (no '1/h'; exponential in both)");
+        const auto help = UiHelpText::forParameter ("pluckCurve");
+        check (! help.contains ("1/h")
+                   && help.containsIgnoreCase ("rank")
+                   && help.containsIgnoreCase ("exponential")
+                   && help.containsIgnoreCase ("die first")
+                   && help.containsIgnoreCase ("ring longer"),
+               "pluck: help explains Fade/Linger by rank without '1/h' (exponential in both)");
     }
     else
     {

@@ -301,8 +301,8 @@ juce::AudioProcessorValueTreeState::ParameterLayout SpectralStretchAudioProcesso
             .withStringFromValueFunction ([] (float v, int) { return releaseText (v); })));
 
     // Pluck / per-harmonic decay (report §2.7): the partial release time becomes a
-    // function of the partial's rank. 1/h (tau = release/(1+a*h)) makes the high partials
-    // decay first ("bright then dull", a struck string); Linear
+    // function of the partial's rank. Fade (tau = release/(1+a*h)) makes the high
+    // partials decay first ("bright then dull", a struck string); Linger
     // (tau = release*(1+3a*min(h,8)/8)) lets them ring longer. It SHAPES an existing
     // release (release 0 = the v4 one-hop ramp = no effect). Amount 0 = exact no-op;
     // Curve is inert while Amount is 0.
@@ -313,7 +313,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout SpectralStretchAudioProcesso
             .withStringFromValueFunction ([] (float v, int) { return percentText (v); })));
     params.push_back (std::make_unique<juce::AudioParameterChoice> (
         juce::ParameterID { "pluckCurve", 1 }, "Pluck Curve",
-        juce::StringArray { "1/h", "Linear" }, 0));
+        juce::StringArray { "Fade", "Linger" }, 0));
 
     // Spectral gate (SpectralSuite-style): replaces the old floor + loudness
     // gates. Cutoff 0 = OFF (exact no-op; the reference's 0.6 is deliberately not used so the
@@ -420,7 +420,7 @@ juce::String SpectralStretchAudioProcessor::getParameterTooltip (const juce::Str
     if (parameterID == "refractor")              return "Per-partial frequency refraction amount (%).";
     if (parameterID == "release")                return "Exponential decay time constant in seconds (0 = off, 1 s at the top, exponential curve). It also delays a partial's death after its measured peak disappears.";
     if (parameterID == "pluckAmount")            return "Pluck depth: rank-dependent partial decay (%).";
-    if (parameterID == "pluckCurve")             return "Curve: the rank shape of an exponential decay. 1/h: tau(h)=release/(1+a*h), higher ranks decay faster. Linear: tau(h)=release*(1+3a*min(h,8)/8), higher ranks ring longer. It shapes the tracked decay and the death tail.";
+    if (parameterID == "pluckCurve")             return "Curve: how the exponential decay time changes with a partial's rank when Pluck is up. Fade: each higher partial's decay time is shortened in proportion to its rank, so the highs die first. Linger: each higher partial's decay time grows with its rank, so the highs ring longer. The amplitude decay stays exponential in both; this shapes the tracked decay and the death tail.";
     if (parameterID == "residual")               return "Measured residual noise layer level (%).";
     if (parameterID == "phaseDecorrelation")     return "Randomise partial phases across the stereo field (%).";
     if (parameterID == "cloneAmount")            return "Harmonic clone level (%).";

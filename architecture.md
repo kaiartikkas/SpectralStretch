@@ -351,10 +351,10 @@ Per kept peak:
   exponential from 0 to 1 s (`releaseSeconds`, shared with the value text):
   0.25/0.5/0.75/1 map to ~78/223/494/1000 ms. `release = 0` is the one-hop ramp
   (bit-identical default). Pluck makes the time constant a function of the partial's rank:
-  `1/h` gives `1/(1 + amount*h)` (highs die first), `Linear` gives
-  `1 + 3*amount*min(h,8)/8` (highs ring). The amplitude decay itself is exponential in both;
-  the choice names the rank shape. Pluck shapes the tracked decay and the death tail; it has
-  no effect at `release = 0`.
+  `Fade` gives `1/(1 + amount*h)` (the highs die first), `Linger` gives
+  `1 + 3*amount*min(h,8)/8` (the highs ring). The amplitude decay itself is exponential in
+  both; the choice names the rank shape. Pluck shapes the tracked decay and the death tail;
+  it has no effect at `release = 0`.
 - **Phase decorrelation.** `phaseDecorrelation > 0` rotates each partial's unit rotor by a
   seeded uniform angle in `[-0.8*depth, +0.8*depth]` rad. Phase-only; the cap keeps the energy
   loss within about 1 dB.
@@ -486,7 +486,7 @@ control's default is an exact no-op.
 | `cloneAmount` / `cloneShift` / `cloneSpread` | 0 / +12 st / 15 % | `appendClonePeaks` (6b) and the ghost detune in `updateRotors` (8) |
 | `refractor` | 0.0 | seeded per-slot detune in `updateRotors` (8) |
 | `release` | 0.0 | amplitude target in `updateRotors` (8), advanced by the per-hop `applyReleaseStage` (EngineCore, after the hold); the dying tail uses the same state; `releaseSeconds` is 0..1 s exponential (0.5 = 223 ms) |
-| `pluckAmount` / `pluckCurve` | 0 / 1/h | release time constant scaled by partial rank, for both the tracked decay and the death tail (7/8) |
+| `pluckAmount` / `pluckCurve` | 0 / Fade | release time constant scaled by partial rank, for both the tracked decay and the death tail (7/8) |
 | `cutoff` / `balance` | 0 / 1.0 | target in `applySpectralGate` (5), applied in `updateRotors` (8), residual gated per bin (9) |
 | `spectralTilt` | 0.0 | `refinePeaks` (4) |
 | `phaseDecorrelation` | 0.0 | `updateRotors` (8) |

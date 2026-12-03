@@ -239,12 +239,12 @@ struct Params
     // release and is used by both the tracked decay and the dying tail, so release == 0 keeps
     // the exact v4 linear ramp and Pluck has no effect there (documented composition rule):
     //     tau(h) = releaseSeconds(release) · fs · pluckShape(h)
-    // 1/h    (curve 0): pluckShape = 1 / (1 + amount·h)            -> highs decay faster
-    // Linear (curve 1): pluckShape = 1 + 3·amount·min(h, span)/span -> highs ring longer
+    // Fade   (curve 0): pluckShape = 1 / (1 + amount·h)            -> highs decay faster
+    // Linger (curve 1): pluckShape = 1 + 3·amount·min(h, span)/span -> highs ring longer
     //                    (span = kPluckBloomRankSpan, capped at 1 + 3 = 4 at amount 1)
     // pluckAmount == 0 is the exact no-op path (shape is not evaluated; tau unchanged).
     float pluckAmount = 0.0f;      // 0..1 (plugin % · 0.01); 0 = off
-    int   pluckCurve = 0;          // 0 = 1/h (bright -> dull), 1 = Linear (highs ring)
+    int   pluckCurve = 0;          // 0 = Fade (bright -> dull), 1 = Linger (highs ring)
     // Spectral gate (SpectralSuite-style). cutoff 0 = OFF and an exact no-op (the
     // gain law is not evaluated at all; the raw formula would give gate_high = 0 and still
     // multiply everything by balance^3). For cutoff > 0 the gate is a per-partial gain:
@@ -385,7 +385,7 @@ public:
     // peaks (applyBankFold), so the energy stays in the sines the bank actually emits. A hop
     // that fits the bank is untouched (exact no-op).
     static constexpr int    kQuotaBands  = 16;   // >= ceil(log2(Nyquist / 5 Hz)) = 14 at 192 kHz
-    // Linear curve: the per-rank release multiplier reaches its maximum at this
+    // Linger curve: the per-rank release multiplier reaches its maximum at this
     // rank (all higher partials get `1 + kPluckBloomGain·amount`), capped at 4 at amount 1.
     static constexpr float  kPluckBloomRankSpan = 8.0f;
     static constexpr float  kPluckBloomGain = 3.0f;

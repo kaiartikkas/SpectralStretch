@@ -195,8 +195,8 @@ dial again after loading an old preset.
 | **Formant** | Warps the spectral envelope (the resonances and body of the sound) while every partial keeps its own frequency, so the pitch does not move. | -12 ... +12 st | 0 st |
 | **Refractor** | A seeded random detune spread across the partials: a smeared, shimmering, less "locked" version of the tone. | 0 ... 100 % | 0 % |
 | **Release** | Adds a decay tail: after a partial disappears it is held and faded out instead of dying in one hop. | 0 ... 1 s (exponential curve) | 0 s |
-| **Pluck** | Shapes Release by harmonic rank, so high partials fade sooner (Plucked) or later (Bloom), including the death tail. | 0 ... 100 % | 0 % |
-| **Curve** | Which harmonics decay first when Pluck is up: **Plucked 1/h** kills the highs first (bright, then dull) or **Bloom linear** lets the highs ring longest. | Plucked 1/h / Bloom linear | Plucked 1/h |
+| **Pluck** | Shapes Release by harmonic rank, so with Fade the high partials die first and with Linger they ring longer, including the death tail. | 0 ... 100 % | 0 % |
+| **Curve** | Which harmonics decay first when Pluck is up: **Fade** shortens each higher partial's decay time in proportion to its rank (bright, then dull); **Linger** lengthens it with rank so the highs ring longest. Both decays stay exponential. | Fade / Linger | Fade |
 
 *Try it:* 10-30 % Refractor on a pad gives a wide, drifting halo that still follows the
 input. A short Release plus Pluck 60 % turns a held note into a plucked one. Long Release
