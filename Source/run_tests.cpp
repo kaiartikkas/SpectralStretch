@@ -9101,12 +9101,13 @@ int main (int argc, char** argv)
                     dryMaxD2[si][ch] = std::max (dryMaxD2[si][ch],
                         std::fabs (double (x[i]) - 2.0 * double (x[i - 1]) + double (x[i - 2])));
             }
-        std::printf ("  %-22s %5s %10s %8s %8s %5s %4s\n",
-                     "parameter", "cells", "click", "DC", "finite", "det", "ok");
+        std::printf ("  %-22s %5s %10s %10s %8s %8s %5s %4s\n",
+                     "parameter", "cells", "click", "peak", "DC", "finite", "det", "ok");
         for (const auto& sp : specs)
         {
             int nCells = 0, badFinite = 0, badDet = 0, badClick = 0;
             double worstRatio = 0.0, worstT = 0.0, worstDc = 0.0, worstAbs = 0.0;
+            double peakRatio = 0.0;
             int worstCh = 0;
             float worstVal = 0.0f;
             const char* worstSig = "";
@@ -9144,6 +9145,7 @@ int main (int argc, char** argv)
                         }
                         if (! silent && ratio > 1.6)
                         {
+                            peakRatio = std::max (peakRatio, ratio);
                             // A pitch/speed transform scales the curvature by
                             // (speed * 2^(pitch/12))^2; compare with the dry's own peak
                             // scaled the same way. The phase-decorrelation control is the
@@ -9178,9 +9180,9 @@ int main (int argc, char** argv)
             }
             const bool ok = badFinite == 0 && badDet == 0 && badClick == 0 && worstDc <= 0.05;
             sweepOk = sweepOk && ok;
-            std::printf ("  %-22s %5d %9.2fx %8.4f %8d %4d %4s  worst %s ch%d @%.2fs val %.3g d2 %.2g\n",
-                         sp.name, nCells, worstRatio, worstDc, badFinite, badDet,
-                         ok ? "yes" : "NO", worstSig, worstCh, worstT, worstVal, worstAbs);
+            std::printf ("  %-22s %5d %9.2fx %9.2fx %8.4f %8d %4d %4s  %s ch%d @%.2fs val %.3g d2 %.2g\n",
+                         sp.name, nCells, worstRatio, peakRatio, worstDc, badFinite, badDet,
+                         ok ? "yes" : "NO", (worstSig && worstSig[0]) ? worstSig : "-", worstCh, worstT, worstVal, worstAbs);
         }
         check (sweepOk,
                "parameter stress sweep: finite/|wet|<=4, click < 1.6x the local median, "
