@@ -618,7 +618,20 @@ engine code.
   stored history, skips the pre-seek tap frames and re-anchors the column grid on the first
   post-seek frame, drawing that column on the same tick; a host loop therefore keeps the
   pre-loop trace and shows the post-loop content at the new host time immediately at any Speed.
-  Only a prepare / FFT/hop change clears the trail.
+  A stopped tap is treated as a stopped stream: when the tap time (host time while the transport
+  is followed) has not advanced for `kTapStallSeconds` — a transport pause with a frozen host
+  clock, or no `processBlock` — the grid stops following the tap and keeps scrolling empty
+  columns at the wall rate, so the drawn partials end at the last measurement instead of the
+  last lines freezing on the strip for the whole pause. The grid never runs away from the tap:
+  the first tap advance after a stall, a tap that moves against the direction of travel (a host
+  clock that jumped back when playback resumed from the paused playhead, a locate, a loop) and a
+  grid more than `kMaxContentLag` from a live tap all re-anchor it on the newest content time,
+  so a pause/resume resumes the trace at the new content time within one display tick without a
+  manual UI refresh. A frame that re-measures a content time already in the recent window
+  replaces that measurement, so the newest reading at a time wins and a stopped tap that
+  re-reports the same time with no partials ends the trace at the stop. The FREE RUN content-time
+  tap legitimately stops at a clamped playhead, so the stall death applies only to the host-time
+  base there. Only a prepare / FFT/hop change clears the trail.
 
 ## 6. Determinism and threading
 

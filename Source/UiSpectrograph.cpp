@@ -171,6 +171,10 @@ void UiSpectrograph::advanceTrail (double dtSeconds)
             seekResyncPending = false;
             trailDirty = false;
             rerenderNext = -1;
+            haveTapTime = false;
+            lastTapTime = 0.0;
+            tapStallSeconds = 0.0;
+            tapStalled = false;
         }
         else
         {
@@ -201,8 +205,39 @@ void UiSpectrograph::advanceTrail (double dtSeconds)
         if (trailValid)
             seekResyncPending = true;
         transportFollowSeen = followHost;
+        // The next frame seeds the stall clock in the new time base; the old base's tap time
+        // cannot be compared with it.
+        haveTapTime = false;
+        tapStallSeconds = 0.0;
+        tapStalled = false;
     }
     contentRate = followHost ? 1.0 : proc.getPlaybackInfo().effSpeed;
+
+    // Tap advance tracking. While the transport is followed the tap time is host time, a wall
+    // clock: a tap that stops advancing means the transport stopped (a paused host with a
+    // frozen clock, or no processBlock calls). That is the only base where the stall clock
+    // runs: in free run the tap is analysis-content time, which legitimately stops at a
+    // clamped playhead, and the display holds honestly there.
+    const double tapPrev = lastTapTime;
+    bool tapMoved = false;
+    if (haveNewestFrame)
+    {
+        if (! haveTapTime)
+        {
+            haveTapTime = true;
+            lastTapTime = newestFrameTime;   // the first frame seeds the clock, it is not a jump
+        }
+        else if (std::abs (newestFrameTime - lastTapTime) > 1.0e-9)
+        {
+            tapMoved = true;
+            lastTapTime = newestFrameTime;
+        }
+    }
+    tapStallSeconds = tapMoved ? 0.0 : tapStallSeconds + juce::jmax (0.0, dtSeconds);
+    const bool wasTapStalled = tapStalled;
+    tapStalled = followHost && tapStallSeconds >= kTapStallSeconds;
+    const bool tapResumed = tapMoved && wasTapStalled;
+    const double tapNow = haveNewestFrame ? newestFrameTime : lastTapTime;
 
     // The engine view is still needed for the sample rate / axis top / test seams, but
     // it is a full partial+noise copy: keep it at 20 Hz, not on every 60 Hz tick.
@@ -216,6 +251,19 @@ void UiSpectrograph::advanceTrail (double dtSeconds)
         fillTrail (lastView);
         return;
     }
+
+    // A tap that moves AGAINST the direction of travel is a time discontinuity, not content
+    // motion: a host clock that jumped back when the transport resumed from the paused
+    // playhead, a locate/loop, or the content/host base switch. Left alone, the column grid
+    // stayed ahead of the tap and the display stayed blank until the tap climbed back to it
+    // (a pause of D seconds blanked the strip for D seconds). A grid further than
+    // kMaxContentLag from a live tap is re-anchored too, in either direction.
+    const bool forward = contentRate >= 0.0;
+    const double tapDelta = tapNow - tapPrev;
+    const bool tapJumpedBack = followHost && tapMoved
+                               && (forward ? tapDelta < -1.0e-9 : tapDelta > 1.0e-9);
+    const bool gridOffTap = followHost && tapMoved
+                            && std::abs (tapNow - lastColumnTime) > kMaxContentLag;
 
     // After a seek, wait at most one tick for a post-seek hop-rate frame and
     // then restart the uniform column grid at its content time. Until it arrives, the
@@ -235,6 +283,15 @@ void UiSpectrograph::advanceTrail (double dtSeconds)
         // already here, so the display must not wait for the fractional column accumulator.
         columnCarry = juce::jmax (columnCarry, 1.0);
     }
+    else if (tapResumed || tapJumpedBack || gridOffTap)
+    {
+        // The measured stream is live again after a stop, or the host time jumped. Anchor the
+        // grid exactly on the newest content time and draw that column on this tick, so the
+        // trace resumes at the new content time instead of replaying the stale head.
+        lastColumnTime = tapNow;
+        lastContentTime = lastColumnTime;
+        columnCarry = juce::jmax (columnCarry, 1.0);
+    }
 
     const int steps = pendingColumns (dtSeconds);
     if (steps > 0)
@@ -248,6 +305,10 @@ void UiSpectrograph::advanceTrail (double dtSeconds)
         // column (a clamped/stalled playhead legitimately repeats, it is never extrapolated).
         const double contentNow = haveNewestFrame ? newestFrameTime : lastContentTime;
         double stepContent = contentStepSeconds();
+        // A stopped tap has no content rate of its own (a clamped free-run playhead reports
+        // 0), so scroll one wall-rate column per column to keep the empty tail advancing.
+        if (tapStalled && std::abs (stepContent) < 1.0e-9)
+            stepContent = (lastRateSign < 0 ? -1.0 : 1.0) / (kDataTickHz * getScrollSpeed());
         // On a direction flip, distribute the ACTUAL available content span over
         // this tick's columns instead of stepping the nominal amount: the columns fill the
         // span from the previous grid time to the newest frame (catching up to the last
@@ -255,7 +316,7 @@ void UiSpectrograph::advanceTrail (double dtSeconds)
         // tread/gap and never extrapolates. The first actual DECREASING step is the reverse.
         const int rateSign = contentRate > 0.0 ? 1 : contentRate < 0.0 ? -1 : 0;
         const bool flipped = rateSign != 0 && lastRateSign != 0 && rateSign != lastRateSign;
-        if (flipped && haveNewestFrame && steps > 0)
+        if (flipped && haveNewestFrame && steps > 0 && ! tapStalled)
         {
             const double span = contentNow - lastColumnTime;
             if (std::abs (span) > 1.0e-12)
@@ -263,7 +324,14 @@ void UiSpectrograph::advanceTrail (double dtSeconds)
         }
         if (rateSign != 0)
             lastRateSign = rateSign;
-        scrollAndPush (steps, stepContent, contentNow);
+        // The grid follows the tap while the stream is live. A stopped tap (the transport
+        // paused: host time frozen, or no processBlock) must not pin the grid: without moving
+        // past it the trail froze with the last lines on the strip for the whole pause. The
+        // grid scrolls at the wall rate instead and every column past the last measurement is
+        // empty, so the trace ends; the re-anchor above restarts it on the next tap advance.
+        const double contentLimit = tapStalled
+            ? lastColumnTime + stepContent * (double) steps : contentNow;
+        scrollAndPush (steps, stepContent, contentLimit);
         // lastContentTime follows the direction of travel: forward takes the newest, reverse
         // takes the oldest received content time (both are "the newest data" for that sign).
         if (stepContent > 0.0)

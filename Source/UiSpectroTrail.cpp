@@ -158,6 +158,10 @@ void UiSpectrograph::clearTrail()
     lastRateSign = 0;
     seekResyncPending = false;   // a fresh trail has no seek to re-anchor
     transportFollowSeen = false; // and it must re-anchor on the next tick's time base
+    haveTapTime = false;         // the next tap frame seeds the stall clock
+    lastTapTime = 0.0;
+    tapStallSeconds = 0.0;
+    tapStalled = false;
 }
 
 int UiSpectrograph::pendingColumns (double seconds)
@@ -370,7 +374,16 @@ void UiSpectrograph::appendRecentFrames (const std::vector<ss::PartialLineView>&
         // frames arrive in descending content time, so this is not recentFrames.back().
         newestFrameTime = frame.time;
         haveNewestFrame = true;
-        recentFrames.push_back (std::move (frame));
+        // A frame that re-measures a time already in the window replaces that measurement:
+        // the newest reading at a content time wins. A stopped tap re-reports the same time
+        // for every hop, so without this the window filled with duplicates of one instant and
+        // makeColumnAt() could read an arbitrary old one (a held line) instead of the newest.
+        auto same = std::lower_bound (recentFrames.begin(), recentFrames.end(), frame.time,
+                                      [] (const RecentFrame& f, double t) { return f.time < t; });
+        if (same != recentFrames.end() && std::abs (same->time - frame.time) <= 1.0e-9)
+            *same = std::move (frame);
+        else
+            recentFrames.insert (same, std::move (frame));   // keeps the window sorted
         frame = RecentFrame {};
         have = false;
     };
@@ -390,7 +403,17 @@ void UiSpectrograph::appendRecentFrames (const std::vector<ss::PartialLineView>&
             newestFrameTime = l.time;
             haveNewestFrame = true;
             if (! keepEmptyFrames)
+            {
+                // The same content time re-measured with no partials: the newest measurement
+                // at that time wins, so the trace ends at the stop instead of holding the
+                // line an older frame at the same time carried.
+                auto same = std::lower_bound (recentFrames.begin(), recentFrames.end(), l.time,
+                                              [] (const RecentFrame& f, double t)
+                                              { return f.time < t; });
+                if (same != recentFrames.end() && std::abs (same->time - l.time) <= 1.0e-9)
+                    same->lines.clear();
                 continue;
+            }
         }
 
         if (! have)
@@ -648,6 +671,11 @@ void UiSpectrograph::fillTrail (const ss::SpectrumView& view)
         column = makeColumn (view);
     }
     column.time = lastColumnTime;
+    // A fresh head is anchored on the newest received tap time, so the stall clock restarts.
+    haveTapTime = haveNewestFrame;
+    lastTapTime = haveNewestFrame ? newestFrameTime : 0.0;
+    tapStallSeconds = 0.0;
+    tapStalled = false;
 
     history.clear();
     history.insert (history.begin(), (size_t) juce::jmax (1, trailW), column);

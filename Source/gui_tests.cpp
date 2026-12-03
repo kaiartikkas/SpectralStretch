@@ -55,6 +55,13 @@
        phase and renders bit-identically at any host position; a host loop at
        0.5/0.1x is a seek (pre-loop trace kept, no empty region, post-loop
        content at the new host time within a display tick)
+    15c. transport pause/resume at 1.0/0.5x with a frozen host clock, no
+       processBlock, an input kept alive, a stopped transport with no position
+       and a host clock that runs while stopped then jumps back to the paused
+       playhead: the stopped tap scrolls empty columns so the drawn partials
+       end (release 0 included), and the first post-resume frame re-anchors the
+       grid so a lit column is at the new content time within one display tick;
+       the no-refresh state matches a refreshed one; FREE RUN is unchanged
     16. help mode: the header helpMode toggle (not an APVTS parameter,
        default off, no APVTS change), the highlight property on every bound
        control, a nearby dialog with the exact mapped musician text for
@@ -8632,6 +8639,270 @@ int main (int argc, char* argv[])
 
         for (double sp : { 0.5, 0.1 })
             measureLoop (sp);
+
+        proc.setPlayHead (nullptr);
+        restoreDefaults();
+        proc.prepareToPlay (kTestSampleRate, kTestBlock);
+        editor->setSize (1120, 640);
+    }
+
+    //======================================================================
+    // 15c. transport pause/resume: the trail re-anchors, and a stopped tap ends the trace.
+    //  At defaults (FREE RUN off) the transport is followed and the tap is stamped with host
+    //  time. A host whose clock runs while stopped and then resumes from the paused playhead
+    //  jumps the tap BACK by the pause duration: the column grid was left ahead of it and the
+    //  only stall resync skipped a grid BEHIND the tap, so the strip stayed blank for the whole
+    //  pause (a UI refresh anchored the grid and fixed it at once). A host with a frozen clock
+    //  (or no processBlock while stopped) froze the grid at the last frame instead, holding the
+    //  last lines on the strip. Measured here for both host behaviours at speed 1.0 and 0.5:
+    //  once a post-resume tap frame arrives a lit column is at the new content time within one
+    //  display tick, the empty head of the strip grows while the audio is stopped (the drawn
+    //  partials end, release 0 included), and the no-refresh state matches a refreshed one.
+    {
+        const double tau = juce::MathConstants<double>::twoPi;
+        const double tickSec = 1.0 / 60.0;
+        constexpr int kColumnRate = 40;     // 2x display: 20 * 2 content columns per second
+
+        enum PauseMode
+        {
+            kFrozenClock,      // host time frozen while stopped, silence input, processBlock runs
+            kNoHostTime,       // the host reports no position while stopped (content-time base)
+            kRunningClock,     // host time keeps running while stopped and continues on resume
+            kNoProcess,        // processBlock stops during the pause
+            kInputAlive,       // host frozen but the input keeps flowing (partials stay alive)
+            kRunningThenJump   // host clock runs while stopped, then jumps back to the playhead
+        };
+
+        struct PauseResult
+        {
+            double speed = 1.0;
+            int mode = 0;
+            bool freeRun = false;
+            bool follow = false;
+            double hostPause = 0.0, tapPause = 0.0, gridPause = 0.0;
+            double lastLine = 0.0, newestLit = -1.0, columnStep = 0.025;
+            int emptyHead = 0, litBeyondLine = 0;
+            double emptyHeadSeconds = 0.0;
+            int emptyTicksFromFrame = -1;      // ticks from the first post-resume tap frame
+            double firstLitColumn = -1.0, firstLitHost = -1.0;
+            double headAfter = 0.0, hostAfter = 0.0;
+            double refreshHead = 0.0, refreshHost = 0.0;
+        };
+
+        auto measurePause = [&] (double speed, double pauseSec, int mode,
+                                 bool freeRun) -> PauseResult
+        {
+            PauseResult r;
+            r.speed = speed;
+            r.mode = mode;
+            r.freeRun = freeRun;
+            const bool processWhilePaused = mode != kNoProcess;
+            const bool feedInputWhilePaused = mode == kInputAlive;
+            const bool hostNoTime = mode == kNoHostTime;
+            const bool hostAdvance = mode == kRunningClock || mode == kRunningThenJump;
+            const bool hostJumpBack = mode == kRunningThenJump;
+
+            restoreDefaults();
+            setValue ("freeRunning", freeRun ? 1.0f : 0.0f);
+            setValue ("speed", (float) (speed * 100.0));
+            setValue ("release", 0.0f);          // no dying tail: the trace must end at the stop
+            editor->setSize (1600, 900);         // wide strip
+
+            MockPlayHead mock;
+            mock.hasTime = true;
+            mock.isPlaying = true;
+            mock.timeInSamples = 0;
+            proc.setPlayHead (&mock);
+            proc.prepareToPlay (kTestSampleRate, 64);
+            spec->onDisplayTick();               // consume the prepare epoch
+            spec->clearTrail();
+
+            const int block = 64;
+            juce::AudioBuffer<float> buf (2, block);
+            juce::MidiBuffer midi;
+            double tonePhase = 0.0, dispAccum = 0.0;
+            auto hostSeconds = [&] { return (double) mock.timeInSamples / kTestSampleRate; };
+
+            bool resumeStarted = false, sawPostResumeFrame = false, firstLit = false;
+            int ticksSinceFrame = 0;
+            double tapAtResume = 0.0;
+            auto observe = [&] ()
+            {
+                if (! resumeStarted)
+                    return;
+                if (! sawPostResumeFrame
+                    && std::abs (spec->getNewestFrameTime() - tapAtResume) > 1.0e-9)
+                    sawPostResumeFrame = true;
+                if (sawPostResumeFrame)
+                    ++ticksSinceFrame;
+                if (! firstLit && spec->getHistoryLineCount (0) > 0)
+                {
+                    firstLit = true;
+                    r.emptyTicksFromFrame = sawPostResumeFrame ? ticksSinceFrame - 1 : -1;
+                    r.firstLitColumn = spec->getHistoryTime (0);
+                    r.firstLitHost = hostSeconds();
+                }
+            };
+            auto tick = [&] () { spec->onDisplayTick(); observe(); };
+            auto feed = [&] (bool playing, bool feedTone, bool process, bool advanceHost)
+            {
+                for (int i = 0; i < block; ++i)
+                {
+                    const float v = feedTone
+                        ? (float) (0.4 * std::sin (tonePhase
+                                   + tau * 750.0 / kTestSampleRate * (double) i)) : 0.0f;
+                    buf.setSample (0, i, v);
+                    buf.setSample (1, i, v);
+                }
+                tonePhase = std::fmod (tonePhase + tau * 750.0 / kTestSampleRate * (double) block, tau);
+                if (process)
+                    proc.processBlock (buf, midi);
+                if (playing || advanceHost)
+                    mock.timeInSamples += block;
+                dispAccum += (double) block / kTestSampleRate;
+                while (dispAccum >= tickSec)
+                {
+                    dispAccum -= tickSec;
+                    tick();
+                }
+            };
+
+            // 1.2 s of tone: the strip has a live trace.
+            for (int b = 0; b < (int) std::lround (1.2 * kTestSampleRate / block); ++b)
+                feed (true, true, true, false);
+
+            // Pause: the transport stops; the DAW writes silence at the head.
+            mock.isPlaying = false;
+            r.hostPause = hostSeconds();
+            if (hostNoTime)
+                mock.hasTime = false;
+            for (int b = 0; b < (int) std::lround (pauseSec * kTestSampleRate / block); ++b)
+                feed (false, feedInputWhilePaused, processWhilePaused, hostAdvance);
+
+            r.follow = proc.isTransportFollowing();
+            r.tapPause = spec->getNewestFrameTime();
+            r.gridPause = spec->getLastColumnTime();
+            r.lastLine = spec->getNewestLineTime();
+            r.columnStep = std::abs (spec->getColumnStep());
+            for (int back = 0; back < spec->getHistorySize(); ++back)
+            {
+                if (spec->getHistoryLineCount (back) > 0)
+                {
+                    r.newestLit = spec->getHistoryTime (back);
+                    r.emptyHead = back;
+                    break;
+                }
+            }
+            r.emptyHeadSeconds = (double) r.emptyHead / (double) kColumnRate;
+            for (int back = 0; back < spec->getHistorySize(); ++back)
+                if (spec->getHistoryLineCount (back) > 0
+                    && spec->getHistoryTime (back) > r.lastLine + 1.5 * r.columnStep)
+                    ++r.litBeyondLine;
+
+            // Resume from the paused playhead.
+            if (hostNoTime || hostJumpBack)
+                mock.timeInSamples = (int64_t) std::llround (r.hostPause * kTestSampleRate);
+            mock.hasTime = true;
+            tapAtResume = spec->getNewestFrameTime();
+            resumeStarted = true;
+            mock.isPlaying = true;
+            for (int b = 0; b < (int) std::lround (0.6 * kTestSampleRate / block); ++b)
+                feed (true, true, true, false);
+
+            r.headAfter = spec->getLastColumnTime();
+            r.hostAfter = hostSeconds();
+
+            // A fresh trail (what a UI refresh builds) anchors on the newest tap time. Feed a
+            // few blocks so the first post-refresh tap frame re-anchors it like the live path.
+            spec->clearTrail();
+            for (int b = 0; b < (int) std::lround (0.12 * kTestSampleRate / block); ++b)
+                feed (true, true, true, false);
+            r.refreshHead = spec->getLastColumnTime();
+            r.refreshHost = hostSeconds();
+            return r;
+        };
+
+        auto printResult = [&] (const PauseResult& r)
+        {
+            std::printf ("info : pause/resume %s speed %.1f mode %d: follow %d | pause: host %.3f"
+                         " tap %.3f grid %.3f last line %.3f | empty head %d cols (%.2f s),"
+                         " %d lit beyond the line | resume: %d ticks to first line, column %.3f"
+                         " vs host %.3f | settled head %.3f host %.3f | refresh head %.3f host %.3f"
+                         " | rate %.2f content %.3f\n",
+                         r.freeRun ? "FREE RUN" : "transport", r.speed, r.mode,
+                         r.follow ? 1 : 0, r.hostPause, r.tapPause, r.gridPause, r.lastLine,
+                         r.emptyHead, r.emptyHeadSeconds, r.litBeyondLine,
+                         r.emptyTicksFromFrame, r.firstLitColumn, r.firstLitHost,
+                         r.headAfter, r.hostAfter, r.refreshHead, r.refreshHost,
+                         spec->getContentRate(), spec->getLastContentTime());
+        };
+
+        auto gateTransport = [&] (const PauseResult& r)
+        {
+            const juce::String tag = "pause/resume speed " + juce::String (r.speed, 1)
+                                     + " mode " + juce::String (r.mode);
+            if (r.mode != kNoHostTime)   // a stopped transport reports no position at all
+                check (r.follow, tag + ": the display follows the host transport");
+            // The drawn trace ends where the engine's last line was measured.
+            check (r.newestLit < 0.0 || r.newestLit <= r.lastLine + 1.5 * r.columnStep,
+                   tag + ": no drawn line beyond the last tap line (newest lit "
+                       + juce::String (r.newestLit, 3) + " s vs line "
+                       + juce::String (r.lastLine, 3) + " s)");
+            // The empty tail grows while the audio is stopped, so the partials end.
+            check (r.emptyHead >= kColumnRate / 4 && r.litBeyondLine == 0,
+                   tag + ": the stopped tap scrolls the last lines off (empty head "
+                       + juce::String (r.emptyHead) + " cols / "
+                       + juce::String (r.emptyHeadSeconds, 2) + " s)");
+            // The resume re-anchors on the first post-resume frame, within one tick.
+            check (r.emptyTicksFromFrame >= 0 && r.emptyTicksFromFrame <= 1,
+                   tag + ": the trace resumes within one display tick after the first"
+                       " post-resume tap frame (" + juce::String (r.emptyTicksFromFrame)
+                       + " ticks)");
+            check (r.firstLitColumn >= 0.0
+                       && std::abs (r.firstLitColumn - r.firstLitHost) <= 0.06,
+                   tag + ": the resumed trace sits at the new content time (column "
+                       + juce::String (r.firstLitColumn, 3) + " s vs host "
+                       + juce::String (r.firstLitHost, 3) + " s)");
+            // The settled head is the host time, not a stale grid waiting for the tap.
+            check (std::abs (r.headAfter - r.hostAfter) <= 0.1,
+                   tag + ": the settled head is at the host time (head "
+                       + juce::String (r.headAfter, 3) + " s vs host "
+                       + juce::String (r.hostAfter, 3) + " s)");
+            // No manual refresh is needed: a fresh trail lands on the host time with the same
+            // offset as the running trail.
+            check (std::abs (r.refreshHead - r.refreshHost) <= 0.1
+                       && std::abs ((r.refreshHead - r.refreshHost)
+                                    - (r.headAfter - r.hostAfter)) <= 4.0 * r.columnStep,
+                   tag + ": the no-refresh state matches the refreshed state (offset "
+                       + juce::String (r.headAfter - r.hostAfter, 3) + " s vs "
+                       + juce::String (r.refreshHead - r.refreshHost, 3) + " s)");
+        };
+
+        for (const auto& c : std::initializer_list<std::pair<double, int>>
+                 { { 1.0, kFrozenClock }, { 0.5, kFrozenClock },
+                   { 1.0, kRunningThenJump }, { 0.5, kRunningThenJump },
+                   { 1.0, kNoProcess }, { 1.0, kNoHostTime },
+                   { 1.0, kRunningClock }, { 1.0, kInputAlive } })
+        {
+            const PauseResult r = measurePause (c.first, 2.0, c.second, false);
+            printResult (r);
+            gateTransport (r);
+        }
+
+        // FREE RUN ignores the transport: the pause changes nothing, the trail keeps drawing,
+        // and the head keeps advancing with the content (no stall, no re-anchor).
+        {
+            const PauseResult r = measurePause (1.0, 2.0, kFrozenClock, true);
+            printResult (r);
+            check (! r.follow, "pause/resume FREE RUN: the host transport is ignored");
+            check (r.emptyTicksFromFrame >= 0 && r.emptyTicksFromFrame <= 1,
+                   "pause/resume FREE RUN: the trail keeps drawing through the pause ("
+                       + juce::String (r.emptyTicksFromFrame) + " ticks)");
+            check (r.headAfter > r.hostPause + 1.0,
+                   "pause/resume FREE RUN: the content-time head advances through the pause ("
+                       + juce::String (r.headAfter, 3) + " s vs paused host "
+                       + juce::String (r.hostPause, 3) + " s)");
+        }
 
         proc.setPlayHead (nullptr);
         restoreDefaults();

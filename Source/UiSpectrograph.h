@@ -93,6 +93,23 @@ class SpectralStretchAudioProcessor;
 //     grid is re-anchored on the first post-seek frame. Only a prepare / FFT change
 //     still clears the trace.
 //
+// (pause/resume and a stopped tap):
+//   * the tap time is host time while the transport is followed and analysis-content time
+//     in free run. While the transport is followed a tap that stops advancing for
+//     kTapStallSeconds means the transport stopped, so the grid stops following it and keeps
+//     scrolling EMPTY columns at the wall rate: the drawn trace ends at the last measured
+//     content instead of the last lines freezing on the strip for the whole pause. (Free run's
+//     content time legitimately stops at a clamped playhead, so the display holds there.)
+//   * the grid never runs away from the tap: a tap advance after a stall, a tap that moves
+//     against the direction of travel (a host clock that jumped back on resume, a locate or
+//     loop), and a grid left more than kMaxContentLag from the tap all re-anchor the grid on
+//     the newest content time and draw that column on the same tick. A pause whose host clock
+//     resumed from the paused playhead therefore resumes the trace at the new content time
+//     within one display tick, with no manual UI refresh;
+//   * a frame that re-measures a content time already in the recent window replaces that
+//     frame, so the newest measurement at a time wins: a stopped tap that re-reports the same
+//     time with no partials ends the trace at the stop instead of holding an older line.
+//
 // (AXIS/TILT re-render without a freeze):
 //   * a display change recolours the stored history in colour-bucket batches: one
 //     strokePath per level bucket and part instead of six per partial, inside a
@@ -271,6 +288,13 @@ public:
         return (f >= 0 && f < static_cast<int> (recentFrames.size()))
                    ? recentFrames[static_cast<size_t> (f)].time : 0.0;
     }
+
+    // Read-only trail time state for the re-anchor gates: the content time of the newest stored
+    // column, the newest data-bearing content time it was sampled from, and the signed content
+    // rate of the column grid (host seconds while followed, content seconds in free run).
+    double getLastColumnTime() const noexcept { return lastColumnTime; }
+    double getLastContentTime() const noexcept { return lastContentTime; }
+    double getContentRate() const noexcept { return contentRate; }
     int getRecentFrameLineCount (int f) const noexcept
     {
         return (f >= 0 && f < static_cast<int> (recentFrames.size()))
@@ -438,6 +462,13 @@ private:
     // followed, analysis/content time in free-run). A change re-anchors the column grid so
     // the switch never leaves a fixed time offset in the drawn history.
     bool transportFollowSeen = false;
+    // Tap advance tracking for the stopped-stream death and the pause/resume re-anchor:
+    // the newest tap time seen, how long (wall seconds supplied to advanceTrail) it has not
+    // advanced, and the latched stall state (see kTapStallSeconds).
+    double lastTapTime = 0.0;
+    bool haveTapTime = false;
+    double tapStallSeconds = 0.0;
+    bool tapStalled = false;
 
     // What the last drawn column used (for the display gates).
     std::vector<std::vector<int>> lastRow;

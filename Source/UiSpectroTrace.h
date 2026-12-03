@@ -25,6 +25,13 @@ namespace ui_spectro
     // Longest content history a drawn column may replay. The tap keeps ~1 s;
     // anything further back is a stall we resync past instead of redrawing.
     constexpr double kMaxContentLag = 0.5;
+    // A tap time that has not advanced for this long means the measured content stream
+    // stopped: a host clock frozen by a transport pause, or no processBlock. The column grid
+    // then stops following the tap and keeps scrolling empty columns at the wall rate, so the
+    // trace ends at the last measurement instead of freezing the last lines on the strip.
+    // The first tap advance after that re-anchors the grid on the new time. A host block
+    // longer than this (an unprocessed gap) is not realistic, so a big block is not a stall.
+    constexpr double kTapStallSeconds = 0.5;
 
     // The one frequency-axis mapping shared by the content and the markers:
     // u = 0 is the log axis, u = 1 is the linear axis, in between a log/linear blend.
