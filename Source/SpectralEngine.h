@@ -72,21 +72,33 @@ inline float releaseSeconds (float value)
                            / (std::exp (kReleaseCurveA) - 1.0f);
 }
 
-// Hold dial -> output-time period in hops. The dial is a binary note value:
+// Hold dial -> musical period in seconds. The dial is a binary note value:
 // index 0 = Off, 1..12 = 1/2048 .. 1/1. A whole note is four beats, so the period is
 //     T = (240 / bpm) / 2^(12 - index)   seconds
-// and the period in output hops is round(T * fs / hop), at least one hop. The finest
-// divisions at a fast tempo are shorter than the analysis hop; clamped to one hop they
-// behave like the per-hop path. bpm <= 0 falls back to the 120 BPM default.
+// and one period is 2^(index - 10) beats (a 1/8 note at index 9 is half a beat). bpm <= 0
+// falls back to the 120 BPM default.
 constexpr int kHoldDivisions = 12;
+inline double holdPeriodSecondsFor (int index, float bpm)
+{
+    if (index <= 0)
+        return 0.0;
+    const int i = std::min (index, kHoldDivisions);
+    const double b = (bpm > 0.0f) ? static_cast<double> (bpm) : 120.0;
+    return (240.0 / b) / std::pow (2.0, 12 - i);
+}
+inline double holdBeatsPerDivision (int index)
+{
+    const int i = std::clamp (index, 1, kHoldDivisions);
+    return std::pow (2.0, i - 10);
+}
+// The same period in output hops: round(T * fs / hop), at least one hop. The finest
+// divisions at a fast tempo are shorter than the analysis hop; clamped to one hop they
+// behave like the per-hop path.
 inline int holdPeriodHopsFor (int index, float bpm, double fs, int hop)
 {
     if (index <= 0)
         return 0;
-    const int i = std::min (index, kHoldDivisions);
-    const double b = (bpm > 0.0f) ? static_cast<double> (bpm) : 120.0;
-    const double division = std::pow (2.0, 12 - i);
-    const double seconds = (240.0 / b) / division;
+    const double seconds = holdPeriodSecondsFor (index, bpm);
     const long long hops = std::llround (seconds * fs / static_cast<double> (std::max (1, hop)));
     return static_cast<int> (std::max (1LL, hops));
 }
@@ -303,6 +315,16 @@ struct Params
     // Host tempo for the hold division. Default 120 so a direct engine render is
     // deterministic; <= 0 also falls back to 120.
     float bpm = 120.0f;
+    // Host transport follow. When true the Hold clock is referenced to the host musical
+    // grid instead of the last reset: a tick happens at the first output hop at or after each
+    // division boundary (transportPpq / transportSample describe the current output sample).
+    // The UI tap is then stamped with the host sample time, so the spectrograph is
+    // latency-corrected to the same host time as the audible wet. False (free-run) keeps the
+    // reset-anchored clock and the content-time tap exactly as before.
+    bool   transportFollow = false;
+    double transportSample = 0.0;    // host sample time of the current output sample
+    double transportPpq = 0.0;       // host PPQ (beats) of the current output sample
+    bool   transportPpqValid = false;
 };
 
 // ============================================================================
@@ -523,6 +545,12 @@ public:
     // drops traces from the old position. Message thread, under the plugin's engine lock.
     void seekToSample (int64_t sample) noexcept;
 
+    // Re-sync the synthesis state and playhead to the latest input (the same reset a host
+    // start/locate performs) but mark the tap epoch as a seek. The spectrograph then keeps
+    // its pre-locate trace and re-anchors its column grid at the new position instead of
+    // stalling across the content it skipped. The audio reset is identical to resetSynth().
+    void seekToLatest() noexcept;
+
     int getLatencySamples() const noexcept { return latency; }
     int getFFTSize() const noexcept { return N; }
     int getHopSize() const noexcept { return hop; }
@@ -606,6 +634,9 @@ public:
     // Current tap write index and whether the epoch change came from a seek
     // (start from the current index) rather than prepare/FFT (start from 0).
     uint64_t getPartialFrameWrite() const noexcept { return partialFrameWrite; }
+    // The tap write index at the most recent seek. Draining from here (instead of the current
+    // write head) delivers the frames published in the same block as a host locate.
+    uint64_t getPartialFrameSeekCursor() const noexcept { return partialSeekFrame; }
     bool getPartialEpochIsSeek() const noexcept { return partialEpochIsSeek; }
     void drainPartialFrames (uint64_t& cursor, std::vector<PartialLineView>& out) const;
 
@@ -954,6 +985,11 @@ private:
     bool  holdActive = false;
     bool  holdFramesValid = false;
     int   holdTickCount = 0;
+    // Host-referenced hold grid (only used when Params::transportFollow is true): the
+    // division index of the current output hop. A change is a tick. holdGridValid is false
+    // after a reset/seek or a switch back to free-run, so the next held hop ticks.
+    int64_t holdGridIndex = 0;
+    bool    holdGridValid = false;
 
     // Measured births that reclaimed a dying slot (bank full). Diagnostic only.
     uint64_t dyingReclaims = 0;
@@ -1154,6 +1190,7 @@ private:
     static constexpr int kPartialFrameCapacity = 192;   // ~0.77 s at 250 Hz
     std::unique_ptr<PartialFrame[]> partialFrames;
     uint64_t partialFrameWrite = 0;
+    uint64_t partialSeekFrame = 0;   // the write index at the last seek (see getPartialFrameSeekCursor)
     uint64_t partialFrameHop = 0;
     int partialFrameStride = 1;
     uint64_t partialEpoch = 1;

@@ -86,7 +86,9 @@ The output render order inside `renderSample` (`EngineCore.cpp`) is:
 1. **Time quantization (`timeQuant`).** The hold period decides whether this hop is a tick.
    A tick runs the analysis and pitch grid (steps 1–8); a non-tick hop freezes the analysis
    model, births/deaths and amplitude targets and only re-installs the interpolated frame
-   pitch (`applyHeldPitch`). The clock is output time, independent of the hop divisor.
+   pitch (`applyHeldPitch`). The clock is output time, independent of the hop divisor; when the
+   host transport is followed it is referenced to the host musical division grid, so a
+   loop/locate re-anchors it immediately.
 2. **Release envelope (`applyReleaseStage`).** Runs every hop, after the hold stage and before
    the bank renders. A dying slot advances its exponential decay one output hop at a time; a
    live releasing slot moves toward the target frozen at the tick. This is the one continuous
@@ -327,6 +329,15 @@ Per kept peak:
   hold. The clock runs in output time, so it is independent of the hop divisor. The finest
   divisions at a fast tempo are shorter than one hop and clamp to it (they behave like the
   per-hop path); `0` is the ordinary per-hop path.
+  With the host transport followed (FREE RUN off and the transport playing), the clock is
+  referenced to the host instead of the last reset: the tick is the first output hop at or after
+  a musical division boundary, evaluated from the host PPQ (or its sample time when PPQ is
+  absent) every hop. The audible change happens on the output hop, which the host's PDC aligns
+  with the transport, so the held steps land on the division grid with no accumulated rounding
+  error. The UI tap is stamped with the same host time, so the drawn held columns are
+  latency-corrected to the audible steps. A loop or locate moves the host position, so the grid
+  index jumps and the next hop ticks; FREE RUN keeps the reset-anchored free-running phase
+  unchanged.
   A preset that stored the old seconds value loads that number as the integer index, so reset
   the dial after loading one.
 - **Amplitude ramp and release.** The target is
@@ -531,9 +542,14 @@ engine code.
   history instead of refilling it. The engine publishes a read-only partial tap at about
   250 Hz (including the dying partials and their dying flag), and the spectrograph
   interpolates each column at its own content time on a signed, uniform content-time grid, so
-  forward and reverse playback are both smooth and a stopped playhead freezes honestly. A
-  dying line's pitch is constant in the engine, so the trail steps (never interpolates the Hz)
-  at the live-to-dying boundary and draws the tail flat; the live lines keep their glide. A
+  forward and reverse playback are both smooth and a stopped playhead freezes honestly. In FREE
+  RUN the tap time is the analysis-centre content time. While the host transport is followed the
+  tap is stamped with the host sample time of the output hop instead, so the columns, the drawn
+  held steps and the audible wet share one timeline (latency-corrected and independent of the
+  Speed control); switching between the two time bases re-anchors the grid on the first frame in
+  the new base. A dying line's pitch is constant in the engine, so the trail steps (never
+  interpolates the Hz) at the live-to-dying boundary and draws the tail flat; the live lines keep
+  their glide. A
   trace is drawn only where the tap actually measured it: a line in the older frame and not
   in the newer one ends at the newer
   frame, and a column later than the newest stored frame is empty (a single coarse column may
@@ -546,6 +562,11 @@ engine code.
   `displayTilt` (±12 dB/oct), `displayAxis` (LOG↔LINEAR blend), `displaySpeed` (0.25x / 2x /
   10x, default 2x). AXIS/TILT recolour the stored history in level buckets; on screen the
   pass is spread over 60 Hz ticks with a fixed budget, newest columns first.
+  A seek (a FREE RUN click, or a host locate/loop when the transport is followed) keeps the
+  stored history, skips the pre-seek tap frames and re-anchors the column grid on the first
+  post-seek frame, drawing that column on the same tick; a host loop therefore keeps the
+  pre-loop trace and shows the post-loop content at the new host time immediately at any Speed.
+  Only a prepare / FFT/hop change clears the trail.
 
 ## 6. Determinism and threading
 
@@ -565,7 +586,9 @@ engine code.
 - In the plugin the engine is shared with the message thread. `processBlock` holds
   `engineLock` for the rendered block; an FFT/hop change is built off-lock on the message
   thread and committed under the lock. The transport state is audio-thread-only: the playhead
-  is read once per block, and the wet gate is a `SmoothedValue` touched nowhere else.
+  is read once per block, and the wet gate is a `SmoothedValue` touched nowhere else. The one
+  transport signal the display reads is the `transportFollowing` atomic, which only selects
+  the spectrograph's time base (host time vs analysis-content time); it never feeds audio.
 
 ## 7. Multi-rate and mid-playback changes
 

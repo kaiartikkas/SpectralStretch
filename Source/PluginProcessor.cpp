@@ -508,6 +508,7 @@ void SpectralStretchAudioProcessor::prepareToPlay (double sampleRate, int)
     transportHasPlayed = false;
     transportHasPosition = false;
     transportLastSamples = 0;
+    transportFollowing.store (false, std::memory_order_relaxed);
 
     speedSmoothed.setCurrentAndTargetValue (speedParam->load() * 0.01f);
     pitchSmoothed.setCurrentAndTargetValue (pitchParam->load());
@@ -651,12 +652,18 @@ void SpectralStretchAudioProcessor::processBlock (juce::AudioBuffer<float>& buff
     // ---- host transport follow ---------------------------------
     // freeRunning == true, a null playhead, or position info without a valid
     // time mean "free-run": exactly today's behaviour (no snap, no fade). A
-    // start (isPlaying false -> true) or a locate (a host-time jump beyond the
-    // block advance) re-syncs the engine to the latest input; pause/stop fades
-    // only the wet path (the latency-aligned dry path is untouched).
+    // start (isPlaying false -> true) re-syncs the engine to the latest input; a locate or
+    // a host loop (a host-time jump beyond the block advance) does the same reset but as a
+    // SEEK epoch, so the spectrograph keeps its trace and re-anchors at the new position.
+    // pause/stop fades only the wet path (the latency-aligned dry path is untouched).
     bool hostTransport = false;
     bool hostPlaying = false;
     bool snapToLatest = false;
+    bool seekToLatest = false;
+    bool hostSamplesValid = false;
+    bool hostPpqValid = false;
+    int64_t hostSamples = 0;
+    double hostPpq = 0.0;
 
     if (freeRunningParam->load() <= 0.5f)
     {
@@ -667,15 +674,22 @@ void SpectralStretchAudioProcessor::processBlock (juce::AudioBuffer<float>& buff
                 hostTransport = true;
                 hostPlaying = info->getIsPlaying();
 
-                auto hostSamples = info->getTimeInSamples();
-                if (! hostSamples.hasValue())
+                const auto ppq = info->getPpqPosition();
+                const auto bpm = info->getBpm();
+                hostPpqValid = ppq.hasValue();
+                if (hostPpqValid)
+                    hostPpq = *ppq;
+
+                auto samples = info->getTimeInSamples();
+                if (! samples.hasValue())
                 {
                     // Fall back to musical time (some hosts omit sample time).
-                    const auto ppq = info->getPpqPosition();
-                    const auto bpm = info->getBpm();
                     if (ppq.hasValue() && bpm.hasValue() && *bpm > 0.0)
-                        hostSamples = (int64_t) std::llround (*ppq * 60.0 / *bpm * getSampleRate());
+                        samples = (int64_t) std::llround (*ppq * 60.0 / *bpm * getSampleRate());
                 }
+                hostSamplesValid = samples.hasValue();
+                if (hostSamplesValid)
+                    hostSamples = *samples;
 
                 if (hostPlaying)
                 {
@@ -684,18 +698,21 @@ void SpectralStretchAudioProcessor::processBlock (juce::AudioBuffer<float>& buff
                     {
                         snapToLatest = true;                        // start
                     }
-                    else if (hostSamples.hasValue() && transportHasPosition)
+                    else if (hostSamplesValid && transportHasPosition)
                     {
-                        const int64_t drift = *hostSamples
+                        const int64_t drift = hostSamples
                                             - (transportLastSamples + (int64_t) numSamples);
                         if (drift > (int64_t) numSamples || drift < -(int64_t) numSamples)
+                        {
                             snapToLatest = true;                    // locate
+                            seekToLatest = true;                    // ... keep the trace
+                        }
                     }
                 }
 
-                if (hostSamples.hasValue())
+                if (hostSamplesValid)
                 {
-                    transportLastSamples = *hostSamples;
+                    transportLastSamples = hostSamples;
                     transportHasPosition = true;
                 }
                 else
@@ -713,6 +730,12 @@ void SpectralStretchAudioProcessor::processBlock (juce::AudioBuffer<float>& buff
         transportHasPlayed = false;
         transportHasPosition = false;
     }
+
+    // Host time mapping for the hold grid and the display. A transport that has never
+    // played is free-run (there is no host time to follow yet).
+    const bool followHost = hostTransport && transportHasPlayed
+                            && (hostSamplesValid || hostPpqValid);
+    transportFollowing.store (followHost, std::memory_order_relaxed);
 
     if (snapToLatest)
         synthRunning = false;   // the first synth sample re-syncs readPos + clears state
@@ -748,6 +771,22 @@ void SpectralStretchAudioProcessor::processBlock (juce::AudioBuffer<float>& buff
     const int holdIndex = juce::jlimit (0, ss::kHoldDivisions,
                                         static_cast<int> (std::lround (timeQuantParam->load())));
 
+    // Host time of the block's first output sample (and its PPQ), used to reference the
+    // hold clock and to stamp the UI tap. Derived from PPQ only when the host omits sample
+    // time, so both paths describe the same timeline.
+    double blockHostSample = 0.0;
+    if (followHost)
+    {
+        if (hostSamplesValid)
+            blockHostSample = static_cast<double> (hostSamples);
+        else
+            blockHostSample = hostPpq * 60.0
+                            / static_cast<double> (blockBpm > 0.0f ? blockBpm : 120.0f)
+                            * preparedSampleRate;
+    }
+    const double hostBeatsPerSample = static_cast<double> (blockBpm > 0.0f ? blockBpm : 120.0f)
+                                    / (60.0 * preparedSampleRate);
+
     float* data[2] = { buffer.getWritePointer (0), numCh > 1 ? buffer.getWritePointer (1) : nullptr };
 
     for (int n = 0; n < numSamples; ++n)
@@ -780,7 +819,10 @@ void SpectralStretchAudioProcessor::processBlock (juce::AudioBuffer<float>& buff
         {
             if (! synthRunning)
             {
-                engine.resetSynth();     // must run after writeFrame() of the current sample
+                if (seekToLatest)
+                    engine.seekToLatest();   // same reset, as a seek epoch for the display
+                else
+                    engine.resetSynth();     // must run after writeFrame() of the current sample
                 synthRunning = true;
             }
             ss::Params p;
@@ -810,6 +852,13 @@ void SpectralStretchAudioProcessor::processBlock (juce::AudioBuffer<float>& buff
             p.pitchQuant = juce::jlimit (0.0f, 100.0f, pitchQuantParam->load());   // 0..100 % dial
             p.timeQuant = holdIndex;   // 0 = Off, 1..12 = 1/2048 .. 1/1
             p.bpm = blockBpm;
+            p.transportFollow = followHost;
+            if (followHost)
+            {
+                p.transportSample = blockHostSample + static_cast<double> (n);
+                p.transportPpqValid = hostPpqValid;
+                p.transportPpq = hostPpq + static_cast<double> (n) * hostBeatsPerSample;
+            }
 
             // The wet sample is tagged with the engine's ACTUAL analysis
             // position for THIS sample, read BEFORE renderSample(): renderSample()
@@ -923,8 +972,10 @@ bool SpectralStretchAudioProcessor::collectPartialFrames (std::vector<ss::Partia
         // A prepare resets the ring (write 0) so drain from the start; a seek
         // keeps the ring but must not replay pre-seek frames into the kept UI history.
         // The caller distinguishes the two through `isSeek`: a seek keeps the trace.
+        // A seek cursor is the write index captured AT the seek, so frames published in the
+        // same block as a host locate are still delivered (the first post-seek frame).
         const bool seek = engine.getPartialEpochIsSeek();
-        partialFrameCursor = seek ? engine.getPartialFrameWrite() : 0;
+        partialFrameCursor = seek ? engine.getPartialFrameSeekCursor() : 0;
         if (isSeek != nullptr)
             *isSeek = seek;
         reset = true;

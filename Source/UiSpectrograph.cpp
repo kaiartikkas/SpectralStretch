@@ -189,7 +189,20 @@ void UiSpectrograph::advanceTrail (double dtSeconds)
     // refreshed every third tick (20 Hz); that stale estimate made the uniform column grid
     // jitter (the small forward "kinks") and flipped direction a tick or two late at the
     // reverse speed change. The tap's own newest frame supplies the content time itself.
-    contentRate = proc.getPlaybackInfo().effSpeed;
+    // When the host transport is followed the tap is stamped with the host time, so the
+    // columns advance in host seconds (1 s per wall second) regardless of Speed; free-run
+    // keeps the content-time rate (the playhead's real advance).
+    const bool followHost = proc.isTransportFollowing();
+    if (followHost != transportFollowSeen)
+    {
+        // The tap just switched between content time and host time. Re-anchor the column
+        // grid on the first frame in the new base so the two timelines do not leave a
+        // permanent offset in the drawn history.
+        if (trailValid)
+            seekResyncPending = true;
+        transportFollowSeen = followHost;
+    }
+    contentRate = followHost ? 1.0 : proc.getPlaybackInfo().effSpeed;
 
     // The engine view is still needed for the sample rate / axis top / test seams, but
     // it is a full partial+noise copy: keep it at 20 Hz, not on every 60 Hz tick.
@@ -218,6 +231,9 @@ void UiSpectrograph::advanceTrail (double dtSeconds)
         lastColumnTime = haveNewestFrame ? newestFrameTime : lastColumnTime;
         lastContentTime = lastColumnTime;
         seekResyncPending = false;
+        // Draw the new position's column on this same tick: the first post-seek frame is
+        // already here, so the display must not wait for the fractional column accumulator.
+        columnCarry = juce::jmax (columnCarry, 1.0);
     }
 
     const int steps = pendingColumns (dtSeconds);

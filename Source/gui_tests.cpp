@@ -49,6 +49,12 @@
        freeRunning default (false), start/locate snap to latest, the pause
        fade to silence, restart, freeRunning=true ignoring the events, and
        the null-playhead free-run
+   15b. transport timing: with the transport followed the Hold steps (audio)
+       and the drawn held columns land on the host division grid (1/8 at 120 BPM)
+       within one hop/column at 1.0/0.5/0.1x; FREE RUN keeps the reset-anchored
+       phase and renders bit-identically at any host position; a host loop at
+       0.5/0.1x is a seek (pre-loop trace kept, no empty region, post-loop
+       content at the new host time within a display tick)
     16. help mode: the header helpMode toggle (not an APVTS parameter,
        default off, no APVTS change), the highlight property on every bound
        control, a nearby dialog with the exact mapped musician text for
@@ -8000,6 +8006,387 @@ int main (int argc, char* argv[])
         proc.setPlayHead (nullptr);
         restoreDefaults();
         proc.prepareToPlay (kTestSampleRate, kTestBlock);
+    }
+
+    //======================================================================
+    // 11b. Transport timing: Hold is referenced to the host grid, and a loop is a seek.
+    //  With FREE RUN off the Hold clock follows the host transport/division grid
+    //  (latency-corrected): the audible step and the drawn held column land on the boundary
+    //  within one hop/column. FREE RUN keeps the reset-anchored clock and the content-time
+    //  display, and ignores the host entirely. A host backward jump/loop is a seek: the
+    //  pre-loop trace is kept, the column grid re-anchors on the first post-loop frame, and
+    //  no empty region opens at 0.5x/0.1x.
+    {
+        const double tau = juce::MathConstants<double>::twoPi;
+        const double period = 0.25;                 // 1/8 note at 120 BPM
+        const double columnSec = 1.0 / (UiSpectrograph::kDataTickHz * 2.0);  // 2x scroll
+        const int64_t hostStart = (int64_t) std::llround (0.37 * kTestSampleRate);
+        const double resetPhase = 0.37 - period * std::floor (0.37 / period);
+
+        struct HoldMeasurement
+        {
+            bool follow = false;
+            double hopSec = 64.0 / kTestSampleRate;
+            int audioEdges = 0, audioOnGrid = 0;
+            double audioMean = 0.0, audioWorst = 0.0;
+            int drawnEdges = 0;
+            double drawnMean = 0.0, drawnWorst = 0.0;
+            double headMean = 0.0, headWorst = 0.0;
+            std::vector<double> audioTimes, drawnTimes;
+        };
+
+        auto measureHold = [&] (double speed, bool freeRun) -> HoldMeasurement
+        {
+            HoldMeasurement m;
+            restoreDefaults();
+            setValue ("freeRunning", freeRun ? 1.0f : 0.0f);
+            setValue ("timeQuant", 9.0f);          // 1/8 at 120 BPM = 0.25 s
+            setValue ("speed", (float) (speed * 100.0));
+            editor->setSize (1600, 900);
+
+            MockPlayHead mock;
+            mock.hasTime = true;
+            mock.isPlaying = true;
+            mock.timeInSamples = hostStart;
+            proc.setPlayHead (&mock);
+            proc.prepareToPlay (kTestSampleRate, 64);
+            m.hopSec = proc.getEngineHop() / kTestSampleRate;
+            spec->clearTrail();
+
+            const int block = 64;                  // one default hop
+            juce::AudioBuffer<float> buf (2, block);
+            juce::MidiBuffer midi;
+            double holdPhase = 0.0;
+            double dispAccum = 0.0;
+            std::vector<double> hopPeak, hopHost;
+            std::vector<double> tickHost, tickNewest;
+
+            const int64_t total = (int64_t) (3.0 * kTestSampleRate);
+            for (int64_t p = 0; p < total; p += block)
+            {
+                mock.timeInSamples = hostStart + p;
+                // A sqrt ramp keeps a detectable level change per held period even at 0.1x,
+                // where the analysed content advances only a tenth as fast as the wall clock.
+                const double amp = 0.02 + 0.9 * std::sqrt ((double) p / (double) total);
+                for (int i = 0; i < block; ++i)
+                {
+                    const float s = (float) (amp * std::sin (holdPhase
+                                     + tau * 750.0 / kTestSampleRate * (double) i));
+                    buf.setSample (0, i, s);
+                    buf.setSample (1, i, s);
+                }
+                holdPhase = std::fmod (holdPhase + tau * 750.0 / kTestSampleRate * (double) block,
+                                       tau);
+                proc.processBlock (buf, midi);
+                double pk = 0.0;
+                for (int i = 0; i < block; ++i)
+                    pk = juce::jmax (pk, (double) std::fabs (buf.getSample (0, i)));
+                hopPeak.push_back (pk);
+                hopHost.push_back ((double) (hostStart + p) / kTestSampleRate);
+
+                dispAccum += (double) block / kTestSampleRate;
+                while (dispAccum >= 1.0 / 60.0)
+                {
+                    dispAccum -= 1.0 / 60.0;
+                    spec->onDisplayTick();
+                    tickHost.push_back ((double) (hostStart + p + block) / kTestSampleRate);
+                    tickNewest.push_back (spec->getHistoryTime (0));
+                }
+            }
+
+            // Audio hold edges: the amplitude ramp makes the frozen level step at a tick.
+            // The tick's one-hop amplitude ramp puts the first step at the tick hop (the
+            // next hop completes it), so a refractory window counts one edge per period.
+            m.follow = proc.isTransportFollowing();
+            int lastEdge = -100;
+            for (size_t i = 1; i < hopPeak.size(); ++i)
+            {
+                if (hopHost[i] < 0.9) continue;    // skip reset/warm-up
+                if (std::abs (hopPeak[i] - hopPeak[i - 1]) > 0.004
+                    && (int) i - lastEdge > 8)
+                {
+                    lastEdge = (int) i;
+                    const double off = std::fmod (hopHost[i] + 0.5 * period, period)
+                                     - 0.5 * period;
+                    m.audioWorst = juce::jmax (m.audioWorst, std::abs (off));
+                    m.audioMean += std::abs (off);
+                    m.audioTimes.push_back (hopHost[i]);
+                    ++m.audioEdges;
+                    if (std::abs (off) <= m.hopSec) ++m.audioOnGrid;
+                }
+            }
+            if (m.audioEdges > 0) m.audioMean /= (double) m.audioEdges;
+
+            // Display head: newest column time vs the host time at that display tick.
+            int dispN = 0;
+            for (size_t i = 0; i < tickNewest.size(); ++i)
+            {
+                if (tickHost[i] < 0.9) continue;
+                const double off = tickNewest[i] - tickHost[i];
+                m.headWorst = juce::jmax (m.headWorst, std::abs (off));
+                m.headMean += std::abs (off);
+                ++dispN;
+            }
+            if (dispN > 0) m.headMean /= (double) dispN;
+
+            // Drawn held-step edges: strongest stored line per column, oldest first.
+            const int hs = spec->getHistorySize();
+            std::vector<double> colT, colA;
+            for (int back = hs - 1; back >= 0; --back)
+            {
+                double bestA = 0.0;
+                for (int l = 0; l < spec->getHistoryLineCount (back); ++l)
+                    bestA = juce::jmax (bestA, (double) spec->getHistoryAmp (back, l));
+                colT.push_back (spec->getHistoryTime (back));
+                colA.push_back (bestA);
+            }
+            for (size_t i = 1; i < colA.size(); ++i)
+            {
+                if (colT[i] < 0.9) continue;
+                if (std::abs (colA[i] - colA[i - 1]) > 0.004)
+                {
+                    const double off = std::fmod (colT[i] + 0.5 * period, period)
+                                     - 0.5 * period;
+                    m.drawnWorst = juce::jmax (m.drawnWorst, std::abs (off));
+                    m.drawnMean += std::abs (off);
+                    m.drawnTimes.push_back (colT[i]);
+                    ++m.drawnEdges;
+                }
+            }
+            if (m.drawnEdges > 0) m.drawnMean /= (double) m.drawnEdges;
+
+            std::printf ("info : transport hold speed %.2f freeRun %d: follow %d | audio"
+                         " %d edges on-grid(1 hop) %d |off| mean/max %.2f/%.2f ms"
+                         " | drawn %d edges |off| mean/max %.2f/%.2f ms"
+                         " | display head |off| mean/max %.2f/%.2f ms\n",
+                         speed, freeRun ? 1 : 0, m.follow ? 1 : 0,
+                         m.audioEdges, m.audioOnGrid,
+                         1000.0 * m.audioMean, 1000.0 * m.audioWorst,
+                         m.drawnEdges, 1000.0 * m.drawnMean, 1000.0 * m.drawnWorst,
+                         1000.0 * m.headMean, 1000.0 * m.headWorst);
+            return m;
+        };
+
+        for (double sp : { 1.0, 0.5, 0.1 })
+        {
+            const HoldMeasurement host = measureHold (sp, false);
+            const HoldMeasurement free = measureHold (sp, true);
+
+            check (host.follow,
+                   "transport hold: the display follows the host at speed "
+                       + juce::String (sp, 1));
+            check (host.audioEdges >= 5 && host.audioWorst <= host.hopSec + 1.0e-4,
+                   "transport hold: the audible steps land on the host division grid within"
+                   " one hop (speed " + juce::String (sp, 1) + ", worst "
+                       + juce::String (1000.0 * host.audioWorst, 2) + " ms, hop "
+                       + juce::String (1000.0 * host.hopSec, 2) + " ms)");
+            check (host.headWorst <= 2.0 * columnSec + 2.0 * host.hopSec,
+                   "transport hold: the display head is at the host time (speed "
+                       + juce::String (sp, 1) + ", worst "
+                       + juce::String (1000.0 * host.headWorst, 2) + " ms)");
+            check (host.drawnEdges >= 5 && host.drawnWorst <= columnSec,
+                   "transport hold: the drawn held columns land on the host grid within one"
+                   " column (speed " + juce::String (sp, 1) + ", worst "
+                       + juce::String (1000.0 * host.drawnWorst, 2) + " ms, column "
+                       + juce::String (1000.0 * columnSec, 2) + " ms)");
+
+            // Display vs audio: each drawn step is within one column of an audible step.
+            double pairWorst = 0.0;
+            for (double dt : host.drawnTimes)
+            {
+                double best = 1.0e9;
+                for (double at : host.audioTimes)
+                    best = juce::jmin (best, std::abs (dt - at));
+                pairWorst = juce::jmax (pairWorst, best);
+            }
+            check (host.drawnEdges > 0 && pairWorst <= columnSec,
+                   "transport hold: each drawn step is within one column of the audible step"
+                   " (speed " + juce::String (sp, 1) + ", worst "
+                       + juce::String (1000.0 * pairWorst, 2) + " ms)");
+
+            // FREE RUN is unchanged: still reset-anchored, never snapped to the host grid.
+            check (! free.follow && free.audioOnGrid == 0
+                       && std::abs (free.audioMean - resetPhase) <= 0.010,
+                   "FREE RUN keeps the reset-anchored hold phase, not the host grid (speed "
+                       + juce::String (sp, 1) + ", offset "
+                       + juce::String (1000.0 * free.audioMean, 2) + " ms vs reset phase "
+                       + juce::String (1000.0 * resetPhase, 2) + " ms)");
+        }
+
+        // FREE RUN ignores the host: the same input at two different host positions (and
+        // with no playhead) renders bit-identical wet.
+        auto renderFreeRun = [&] (juce::AudioPlayHead* host, std::vector<float>& out)
+        {
+            restoreDefaults();
+            setValue ("freeRunning", 1.0f);
+            setValue ("timeQuant", 9.0f);
+            setValue ("speed", 100.0f);
+            proc.setPlayHead (host);
+            proc.prepareToPlay (kTestSampleRate, 64);
+            juce::AudioBuffer<float> b (2, 64);
+            juce::MidiBuffer midi;
+            double ph = 0.0;
+            out.clear();
+            const int blocks = (int) (1.0 * kTestSampleRate / 64.0);
+            out.reserve ((size_t) blocks * 64);
+            for (int k = 0; k < blocks; ++k)
+            {
+                for (int i = 0; i < 64; ++i)
+                {
+                    const float s = (float) (0.4 * std::sin (ph
+                                     + tau * 750.0 / kTestSampleRate * (double) i));
+                    b.setSample (0, i, s);
+                    b.setSample (1, i, s);
+                }
+                ph = std::fmod (ph + tau * 750.0 / kTestSampleRate * 64.0, tau);
+                proc.processBlock (b, midi);
+                out.insert (out.end(), b.getReadPointer (0), b.getReadPointer (0) + 64);
+            }
+        };
+        {
+            MockPlayHead a, bb;
+            a.hasTime = bb.hasTime = true;
+            a.isPlaying = bb.isPlaying = true;
+            a.timeInSamples = 0;
+            bb.timeInSamples = 123456;
+            std::vector<float> outA, outB, outNull;
+            renderFreeRun (&a, outA);
+            renderFreeRun (&bb, outB);
+            renderFreeRun (nullptr, outNull);
+            check (! outA.empty() && outA == outB && outA == outNull,
+                   "FREE RUN audio is bit-identical at any host position and with no"
+                   " playhead (host ignored)");
+        }
+
+        auto measureLoop = [&] (double speed)
+        {
+            restoreDefaults();
+            setValue ("freeRunning", 0.0f);
+            setValue ("speed", (float) (speed * 100.0));
+            editor->setSize (1600, 900);
+
+            MockPlayHead mock;
+            mock.hasTime = true;
+            mock.isPlaying = true;
+            mock.timeInSamples = 0;
+            proc.setPlayHead (&mock);
+            proc.prepareToPlay (kTestSampleRate, 64);
+            spec->clearTrail();
+
+            const int block = 64;
+            juce::AudioBuffer<float> buf (2, block);
+            juce::MidiBuffer midi;
+            double loopPhase = 0.0;
+            double dispAccum = 0.0;
+            int64_t processed = 0;
+            bool looped = false;
+            int ticksAfterLoop = 0, emptyNewestTicks = 0;
+            double loopHost = 0.0, firstDataHost = -1.0, firstDataColumn = -1.0;
+            long long pushedBefore = 0;
+            double oldProbeTime = 0.0;
+            int oldProbeBack = 0;
+
+            auto feed = [&] (int nBlocks)
+            {
+                for (int b = 0; b < nBlocks; ++b)
+                {
+                    if (! looped && processed >= (int64_t) (3.0 * kTestSampleRate))
+                    {
+                        // Host loop back to 1.0 s; the input stream continues.
+                        loopHost = 1.0;
+                        looped = true;
+                        pushedBefore = spec->getPushedColumnCount();
+                        oldProbeBack = 100;
+                        oldProbeTime = spec->getHistoryTime (oldProbeBack);
+                    }
+                    mock.timeInSamples = looped
+                        ? (int64_t) (1.0 * kTestSampleRate)
+                              + (processed - (int64_t) (3.0 * kTestSampleRate))
+                        : processed;
+
+                    for (int i = 0; i < block; ++i)
+                    {
+                        const float s = (float) (0.4 * std::sin (loopPhase
+                                         + tau * 750.0 / kTestSampleRate * (double) i));
+                        buf.setSample (0, i, s);
+                        buf.setSample (1, i, s);
+                    }
+                    loopPhase = std::fmod (loopPhase + tau * 750.0 / kTestSampleRate
+                                                       * (double) block, tau);
+                    proc.processBlock (buf, midi);
+                    processed += block;
+
+                    dispAccum += (double) block / kTestSampleRate;
+                    while (dispAccum >= 1.0 / 60.0)
+                    {
+                        dispAccum -= 1.0 / 60.0;
+                        spec->onDisplayTick();
+                        if (looped)
+                        {
+                            ++ticksAfterLoop;
+                            const int lines = spec->getHistoryLineCount (0);
+                            if (lines == 0)
+                                ++emptyNewestTicks;
+                            else if (firstDataHost < 0.0)
+                            {
+                                firstDataHost = 1.0 + (double) (processed
+                                             - (int64_t) (3.0 * kTestSampleRate)) / kTestSampleRate;
+                                firstDataColumn = spec->getHistoryTime (0);
+                            }
+                        }
+                    }
+                }
+            };
+
+            feed ((int) (3.0 * kTestSampleRate / block));
+            feed ((int) (2.0 * kTestSampleRate / block));
+
+            const long long pushedAfter = spec->getPushedColumnCount();
+            const int pushed = (int) (pushedAfter - pushedBefore);
+            const double probeAfter = oldProbeBack + pushed < spec->getHistorySize()
+                                    ? spec->getHistoryTime (oldProbeBack + pushed) : -1.0;
+            const double newestTime = spec->getHistoryTime (0);
+            const double tickSec = 1.0 / 60.0;
+
+            std::printf ("info : transport loop speed %.2f: loop host %.3f -> first data"
+                         " host %.3f / column %.3f after %d ticks | empty newest ticks %d"
+                         " | probe %.3f -> %.3f | newest %.3f / %d lines\n",
+                         speed, loopHost, firstDataHost, firstDataColumn, ticksAfterLoop,
+                         emptyNewestTicks, oldProbeTime, probeAfter, newestTime,
+                         spec->getHistoryLineCount (0));
+
+            check (pushed > 0 && std::abs (probeAfter - oldProbeTime) < 1.0e-9,
+                   "host loop: the pre-loop trace is kept (a seek, not a wipe) at speed "
+                       + juce::String (speed, 1) + " (probe "
+                       + juce::String (oldProbeTime, 3) + " -> "
+                       + juce::String (probeAfter, 3) + " s)");
+            check (ticksAfterLoop > 0 && emptyNewestTicks <= 1,
+                   "host loop: no empty display region after the first post-loop tick at"
+                   " speed " + juce::String (speed, 1) + " ("
+                       + juce::String (emptyNewestTicks) + " empty of "
+                       + juce::String (ticksAfterLoop) + " ticks)");
+            check (firstDataHost >= 0.0 && firstDataColumn >= 0.0
+                       && firstDataColumn - loopHost <= 2.0 * tickSec
+                       && firstDataHost - loopHost <= 2.0 * tickSec,
+                   "host loop: the post-loop content appears at the new host time within a"
+                   " display tick at speed " + juce::String (speed, 1) + " (column "
+                       + juce::String (1000.0 * (firstDataColumn - loopHost), 1) + " ms, host "
+                       + juce::String (1000.0 * (firstDataHost - loopHost), 1) + " ms)");
+            check (std::abs (newestTime - (loopHost + 2.0)) < 0.15
+                       && spec->getHistoryLineCount (0) > 0,
+                   "host loop: the post-loop columns are stamped in host time at speed "
+                       + juce::String (speed, 1) + " (newest "
+                       + juce::String (newestTime, 3) + " s vs host "
+                       + juce::String (loopHost + 2.0, 3) + " s)");
+        };
+
+        for (double sp : { 0.5, 0.1 })
+            measureLoop (sp);
+
+        proc.setPlayHead (nullptr);
+        restoreDefaults();
+        proc.prepareToPlay (kTestSampleRate, kTestBlock);
+        editor->setSize (1120, 640);
     }
 
     //======================================================================

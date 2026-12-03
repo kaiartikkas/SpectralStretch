@@ -105,6 +105,14 @@ public:
     // host transport is following, the host owns the playhead). The waveform checks this
     // before a click and shows a warning instead of seeking.
     bool isFreeRunning() const noexcept;
+    // True while the plugin follows the host transport (FREE RUN off, a host position is
+    // present and the transport has played). The spectrograph then maps its columns to the
+    // host time (latency-corrected) so the drawn held steps match the audible wet; free-run
+    // keeps the analysis/content-time mapping.
+    bool isTransportFollowing() const noexcept
+    {
+        return transportFollowing.load (std::memory_order_acquire);
+    }
     // Audible locate to an absolute input sample (clamped to the retained history).
     // Returns false when FREE RUN is off. Fades the wet in from silence after the jump.
     bool requestSeekToSample (int64_t sample);
@@ -216,6 +224,7 @@ private:
     bool transportHasPlayed = false;    // the host has reported playing since prepare/off
     bool transportHasPosition = false;  // lastHostSamples is valid
     int64_t transportLastSamples = 0;   // last host time in samples
+    std::atomic<bool> transportFollowing { false };   // display: host-time mapping active
     juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> wetGateSmoothed;
 
     // FFT-size changes are applied on the message thread (Timer), never on the audio thread.

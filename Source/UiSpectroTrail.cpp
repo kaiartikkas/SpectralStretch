@@ -157,6 +157,7 @@ void UiSpectrograph::clearTrail()
     contentRate = 1.0;   // pre-play default; the next 60 Hz tick replaces it
     lastRateSign = 0;
     seekResyncPending = false;   // a fresh trail has no seek to re-anchor
+    transportFollowSeen = false; // and it must re-anchor on the next tick's time base
 }
 
 int UiSpectrograph::pendingColumns (double seconds)
@@ -627,10 +628,12 @@ void UiSpectrograph::fillTrail (const ss::SpectrumView& view)
     // lag it by up to 50 ms); otherwise fall back to the view.
     DisplayColumn column;
     columnStep = 1.0 / kDataTickHz;
-    if (! recentFrames.empty())
+    if (haveNewestFrame || ! recentFrames.empty())
     {
-        // In reverse the most recently received frame is the smallest content
-        // time, so use the tracked newest, never recentFrames.back().
+        // The newest received time may be a zero-amplitude marker (the reset/latency
+        // warm-up publishes frame times with no lines). Anchor on it anyway: anchoring on 0
+        // would leave the grid a fixed offset behind the host/content time forever, because
+        // both then advance at the same rate.
         lastColumnTime = haveNewestFrame ? newestFrameTime : recentFrames.back().time;
         lastContentTime = lastColumnTime;
         column = makeColumnAt (lastColumnTime);
@@ -674,16 +677,18 @@ void UiSpectrograph::scrollAndPush (int steps, double stepContent, double conten
         contentLimit = lastColumnTime;
     columnStep = stepContent;   // one column's content interval (signed)
     // Directional stall resync: skip past a tap that jumped farther than the replay window,
-    // on whichever side that is for the sign of travel.
+    // on whichever side that is for the sign of travel. Anchor exactly on the newest content:
+    // leaving a fixed window behind it would never close (both sides then advance at the same
+    // rate) and the drawn head would stay offset from the data.
     if (stepContent > 0.0)
     {
         if (contentLimit - lastColumnTime > kMaxContentLag)
-            lastColumnTime = contentLimit - kMaxContentLag;   // never replay a long stall
+            lastColumnTime = contentLimit;
     }
     else if (stepContent < 0.0)
     {
         if (lastColumnTime - contentLimit > kMaxContentLag)
-            lastColumnTime = contentLimit + kMaxContentLag;
+            lastColumnTime = contentLimit;
     }
 
     for (int k = 0; k < steps; ++k)

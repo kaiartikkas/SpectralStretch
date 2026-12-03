@@ -424,8 +424,13 @@ private:
     int lastRateSign = 0;              // +1 forward / -1 reverse, for the flip resync
     int lastViewPhase = 0;
     // A seek bumped the tap epoch but must NOT clear the stored trace. Wait for
-    // the first post-seek hop-rate frame, then restart the content-time column grid there.
+    // the first post-seek hop-rate frame, then restart the column grid there (content time in
+    // free-run, host time when the transport is followed).
     bool seekResyncPending = false;
+    // The tap time base of the previous display tick (host time while the host transport is
+    // followed, analysis/content time in free-run). A change re-anchors the column grid so
+    // the switch never leaves a fixed time offset in the drawn history.
+    bool transportFollowSeen = false;
 
     // What the last drawn column used (for the display gates).
     std::vector<std::vector<int>> lastRow;

@@ -50,6 +50,7 @@ void SpectralEngine::allocate (int fftSize)
     // It only exposes state the analysis already computed; no DSP path reads it.
     partialFrames = std::make_unique<PartialFrame[]> (kPartialFrameCapacity);
     partialFrameWrite = 0;
+    partialSeekFrame = 0;
     partialFrameHop = 0;
     {
         const double hopRate = hop > 0 ? fs / static_cast<double> (hop) : 250.0;
@@ -435,6 +436,8 @@ void SpectralEngine::resetSynth()
     holdActive = false;
     holdFramesValid = false;
     holdTickCount = 0;
+    holdGridIndex = 0;
+    holdGridValid = false;
 }
 
 // Audible locate within the retained input history. resetSynth clears the
@@ -455,6 +458,18 @@ void SpectralEngine::seekToSample (int64_t sample) noexcept
     hopCounter = hop;         // analyse the new position immediately
     partialEpoch = nextPartialEpoch();
     partialEpochIsSeek = true;
+    partialSeekFrame = partialFrameWrite;
+}
+
+// A host start/locate resets to the latency edge exactly like resetSynth(), but the display
+// must read the jump as a seek: the pre-locate trace is kept and the next tap frame
+// re-anchors the column grid. The audio state is resetSynth()'s, unchanged.
+void SpectralEngine::seekToLatest() noexcept
+{
+    resetSynth();
+    partialEpoch = nextPartialEpoch();
+    partialEpochIsSeek = true;
+    partialSeekFrame = partialFrameWrite;
 }
 
 void SpectralEngine::setSeed (int newSeed, bool force)
@@ -649,9 +664,38 @@ void SpectralEngine::renderSample (const Params& p, float* wetOut)
         float interp = 0.0f;
         if (holdOn)
         {
-            if (!holdActive)
+            if (p.transportFollow)
+            {
+                // Host-referenced clock: tick at the first output hop at or after each
+                // musical division boundary. The grid is evaluated from the host position
+                // every hop, so rounding never accumulates and a loop/locate re-anchors
+                // immediately (the grid index jumps -> a tick).
+                double gridPos;
+                if (p.transportPpqValid)
+                    gridPos = p.transportPpq / holdBeatsPerDivision (holdIndex);
+                else
+                {
+                    const double beats = p.transportSample / fs
+                                       * (static_cast<double> (p.bpm > 0.0f ? p.bpm : 120.0f) / 60.0);
+                    gridPos = beats / holdBeatsPerDivision (holdIndex);
+                }
+                const int64_t grid = static_cast<int64_t> (std::floor (gridPos + 1.0e-9));
+                const bool boundary = !holdGridValid || grid != holdGridIndex || !holdActive;
+                holdGridIndex = grid;
+                holdGridValid = true;
+                holdActive = true;
+                tick = boundary;
+                if (boundary)
+                    holdHopCount = 0;
+                else
+                    interp = holdPeriodHops > 1
+                        ? static_cast<float> (holdHopCount) / static_cast<float> (holdPeriodHops)
+                        : 0.0f;
+            }
+            else if (!holdActive)
             {
                 // First hold hop after enable/reset/seek: a full tick.
+                holdGridValid = false;
                 holdActive = true;
                 holdFramesValid = false;
                 holdHopCount = 0;
@@ -660,6 +704,7 @@ void SpectralEngine::renderSample (const Params& p, float* wetOut)
             }
             else if (holdHopCount >= holdPeriodHops)
             {
+                holdGridValid = false;
                 tick = true;
                 interp = 0.0f;
                 holdHopCount -= holdPeriodHops;
@@ -667,6 +712,7 @@ void SpectralEngine::renderSample (const Params& p, float* wetOut)
             }
             else
             {
+                holdGridValid = false;
                 tick = false;
                 interp = holdPeriodHops > 1
                     ? static_cast<float> (holdHopCount) / static_cast<float> (holdPeriodHops)
@@ -678,6 +724,7 @@ void SpectralEngine::renderSample (const Params& p, float* wetOut)
             holdActive = false;
             holdFramesValid = false;
             holdHopCount = 0;
+            holdGridValid = false;
         }
 
         if (tick)
@@ -746,7 +793,11 @@ void SpectralEngine::renderSample (const Params& p, float* wetOut)
                 || (partialFrameHop % static_cast<uint64_t> (std::max (1, partialFrameStride))) == 0;
             ++partialFrameHop;
             if (tapThis)
-                publishPartialFrame (center);
+                // In transport follow the tap is stamped with the host sample time of this
+                // output hop, so the spectrograph's content and the held steps land at the
+                // same host time as the audible wet (latency-corrected). Free-run keeps the
+                // analysis-centre content time.
+                publishPartialFrame (p.transportFollow ? p.transportSample : center);
         }
 
         hopCounter = 0;
