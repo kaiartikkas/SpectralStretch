@@ -411,41 +411,43 @@ juce::AudioProcessorValueTreeState::ParameterLayout SpectralStretchAudioProcesso
 
 juce::String SpectralStretchAudioProcessor::getParameterTooltip (const juce::String& parameterID)
 {
-    // One-line ASCII tooltips, display metadata only (the editor
-    // sets these on each control/label). No ID/range/default change.
-    if (parameterID == "enabled")                return "Master enable for the spectral engine.";
-    if (parameterID == "speed")                  return "Playback speed in percent (100 = original).";
-    if (parameterID == "pitch")                  return "Transpose the partials in semitones (st).";
-    if (parameterID == "formantSemis")           return "Shift the spectral envelope in semitones (st); pitch stays put.";
-    if (parameterID == "refractor")              return "Per-partial frequency refraction amount (%).";
-    if (parameterID == "release")                return "Exponential decay time constant in seconds (0 = off, 1 s at the top, exponential curve). It also delays a partial's death after its measured peak disappears.";
-    if (parameterID == "pluckAmount")            return "Pluck depth: rank-dependent partial decay (%).";
-    if (parameterID == "pluckCurve")             return "Curve: how the exponential decay time changes with a partial's rank when Pluck is up. Fade: each higher partial's decay time is shortened in proportion to its rank, so the highs die first. Linger: each higher partial's decay time grows with its rank, so the highs ring longer. The amplitude decay stays exponential in both; this shapes the tracked decay and the death tail.";
-    if (parameterID == "residual")               return "Measured residual noise layer level (%).";
-    if (parameterID == "phaseDecorrelation")     return "Randomise partial phases across the stereo field (%).";
-    if (parameterID == "cloneAmount")            return "Harmonic clone level (%).";
-    if (parameterID == "cloneShift")             return "Clone transposition in semitones (st).";
-    if (parameterID == "cloneSpread")            return "Seeded clone detune spread (%).";
-    if (parameterID == "combSweep")              return "Spectral comb depth; partials at the notches are attenuated (0 = off).";
-    if (parameterID == "combNotches")            return "Comb notch spacing in cycles per octave (integer).";
-    if (parameterID == "combRate")               return "Comb pattern motion in Hz (0 = static).";
-    if (parameterID == "blurAmount")             return "Harmonic blur depth (%).";
-    if (parameterID == "blurWidth")              return "Blur width: 2, 4, 6 or 8 harmonics (a linear energy ramp, so higher harmonics are quieter).";
-    if (parameterID == "blurTension")            return "Tension pulls the cloud towards the source: 0 % = symmetric, +100 % = collapsed onto it, -100 % = widest.";
-    if (parameterID == "cutoff")                 return "Spectral gate cutoff; Off at 0, otherwise dB.";
-    if (parameterID == "balance")                return "Weak/strong balance of the spectral gate (%); 100 % passes the strong side at unity and fully cuts the weak side (hard cutoff).";
-    if (parameterID == "spectralTilt")           return "Spectral tilt in dB per octave.";
-    if (parameterID == "sineLimiterThreshold")   return "Sine limiter depth in dB; 0 dB = off, deeper flattens partials within a band.";
-    if (parameterID == "bankSize")               return "Number of sine partials (bank size).";
-    if (parameterID == "fftSize")                return "Analysis FFT size (Auto follows the sample rate).";
-    if (parameterID == "hopSize")                return "Analysis hop divisor: Fine N/64 (smoothest motion, shortest PDC, most CPU), Normal N/32 (default), Coarse N/16 (longest PDC, lightest CPU).";
-    if (parameterID == "interpolationMode")      return "Interpolation between analysis hops: Hold = one flat value per frame (the mid-hop average; a flat value per hop when the frame hold is off); Linear = a linear ramp between frames (within the hop when the frame hold is off); Cubic = a smoothstep between frames (a C1 cubic through the last three measurements when the frame hold is off).";
-    if (parameterID == "pitchQuant")             return "Pixelates the pitch: 0 % = off, higher = coarser grid, 100 % = octaves. Snaps every measured partial onto a grid anchored at A4 = 440 Hz before Pitch, Refractor, Clone and Blur (divisions per octave fall exponentially from ~240 at the bottom to 1 at the top; 25/50/75 % are about 20/80/300-cent steps).";
-    if (parameterID == "timeQuant")              return "Frame hold as a musical division of the host tempo: once per division the whole analysis update runs (partials, tracking, levels, phases), and between updates the model is frozen while the rendered pitch follows Interpolation (Hold = one flat value per frame, Linear = a ramp, Cubic = a smooth ramp). 1/2048..1/1 are binary note values (1/1 = a whole note); Off is the per-hop path. Independent of the FFT/hop divisor; works with Pitch Grid.";
-    if (parameterID == "seed")                   return "Determinism seed for clone spread and decorrelation.";
-    if (parameterID == "freeRunning")            return "Ignore the host transport and free-run through the input history (default off).";
-    if (parameterID == "mix")                    return "Dry/wet mix (%).";
-    if (parameterID == "gain")                   return "Output gain in dB.";
+    // One-line ASCII tooltips, display metadata only (the editor sets these on
+    // each control/label). Every line is short enough for the editor's
+    // TooltipWindow and names how the control acts on the tracked sine
+    // partials. No ID/range/default change.
+    if (parameterID == "enabled")                return "Master enable; off bypasses the partial bank and passes the dry signal.";
+    if (parameterID == "speed")                  return "Speed: moves the playhead through the input; every partial follows at this rate (100 = original).";
+    if (parameterID == "pitch")                  return "Pitch: shifts every tracked partial in semitones.";
+    if (parameterID == "formantSemis")           return "Formant: moves the partials' spectral envelope in semitones; their pitch stays.";
+    if (parameterID == "refractor")              return "Refractor: detunes partials by a seeded per-slot amount (%).";
+    if (parameterID == "release")                return "Release: exponential decay time; it also holds a partial after its peak disappears.";
+    if (parameterID == "pluckAmount")            return "Pluck: rank-dependent extra decay; higher partials fade faster as depth rises.";
+    if (parameterID == "pluckCurve")             return "Curve: rank-dependent exponential decay per partial. Fade: highs die first. Linger: highs ring longer.";
+    if (parameterID == "residual")               return "Residual: the measured noise left after the sine partials are removed (%).";
+    if (parameterID == "phaseDecorrelation")     return "Phase Decorr: randomises each partial's phase across the stereo field (%).";
+    if (parameterID == "cloneAmount")            return "Clone: adds harmonic copies of each partial at the set level (%).";
+    if (parameterID == "cloneShift")             return "Clone Shift: transposes the cloned partials in semitones.";
+    if (parameterID == "cloneSpread")            return "Clone Spread: seeded detune of the cloned partials (%).";
+    if (parameterID == "combSweep")              return "Comb: attenuates partials at moving spectral notches (0 = off).";
+    if (parameterID == "combNotches")            return "Comb Notches: notch spacing in cycles per octave across the partials.";
+    if (parameterID == "combRate")               return "Comb Rate: moves the notch pattern across the partials in Hz (0 = static).";
+    if (parameterID == "blurAmount")             return "Blur: spawns detuned ghost partials around each source (%).";
+    if (parameterID == "blurWidth")              return "Blur Width: 2, 4, 6 or 8 ghost partials per source; higher ghosts are quieter.";
+    if (parameterID == "blurTension")            return "Tension: pulls the ghost partials toward the source; 0 = symmetric, +100 = collapsed.";
+    if (parameterID == "cutoff")                 return "Cutoff: spectral gate on the partials; Off at 0, otherwise dB.";
+    if (parameterID == "balance")                return "Balance: weak/strong split of the gated partials; 100 % passes the strong side only.";
+    if (parameterID == "spectralTilt")           return "Tilt: tilts partial level by dB per octave.";
+    if (parameterID == "sineLimiterThreshold")   return "Limiter: caps each partial inside a band; 0 dB = off, deeper = flatter.";
+    if (parameterID == "bankSize")               return "Bank: maximum number of sine partials tracked at once.";
+    if (parameterID == "fftSize")                return "FFT: analysis window; Auto follows the sample rate to resolve the partials.";
+    if (parameterID == "hopSize")                return "Hop: analysis update rate; Fine tracks partials smoothest, Coarse is lightest CPU.";
+    if (parameterID == "interpolationMode")      return "Interpolation: how each partial's measured value moves between analysis frames.";
+    if (parameterID == "pitchQuant")             return "Grid: pixelates every partial's pitch. 0 % = off, higher = coarser, 100 % = octaves.";
+    if (parameterID == "timeQuant")              return "Hold: freezes the partial analysis at a musical division; 1/1 = whole note, Off = per hop.";
+    if (parameterID == "seed")                   return "Seed: determinism seed for per-partial clone spread and phase decorrelation.";
+    if (parameterID == "freeRunning")            return "Free Run: ignores the host transport and keeps tracking the input history for the partials (default off).";
+    if (parameterID == "mix")                    return "Mix: dry/wet blend of the synthesised partials against the dry signal (%).";
+    if (parameterID == "gain")                   return "Gain: output level in dB applied after the partial bank and residual.";
     return {};
 }
 

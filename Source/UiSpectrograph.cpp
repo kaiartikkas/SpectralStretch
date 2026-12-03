@@ -24,6 +24,12 @@ UiSpectrograph::UiSpectrograph (SpectralStretchAudioProcessor& p)
 {
     setComponentID ("spectrograph");
     setOpaque (true);
+    // What the trace means: this is the one place the display explains the
+    // partial model, so it is kept short enough for the tooltip window to
+    // wrap fully.
+    setTooltip ("A sine partial is one tracked sinusoid: frequency, amplitude and phase "
+                "measured every hop. One line per partial; frequency vertical, level "
+                "brightness, time horizontal; blur/clone ghosts are synthesised.");
 
     tiltDown.setComponentID ("displayTiltDown");
     tiltDown.setButtonText ("-");

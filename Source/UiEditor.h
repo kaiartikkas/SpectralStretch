@@ -23,9 +23,9 @@ class SpectralStretchAudioProcessor;
 // header (name + live engine status), the waveform, then EIGHT visible group
 // cards:
 //
-//   MOTION   Speed (hero), Release, Hold, Interpolation
+//   MOTION   Speed (hero), Release, Hold, Interpolation, Pluck, Curve
 //   COMB     Comb Sweep, Comb Notches, Comb Rate
-//   TONAL    Pitch, Grid, Refractor (hero), Pluck, Curve
+//   TONAL    Pitch, Grid, Refractor (hero)
 //   CLONE    Clone, Clone Shift, Clone Spread
 //   BLUR     Blur (hero), Blur Width, Blur Tension
 //   ENGINE   Bank Size, FFT Size, Hop Size, Seed, Enabled, Mix, Gain, Free Run
@@ -159,6 +159,10 @@ private:
     juce::Component dialZone;        // bounded control region (ID "dial_zone")
     UiWaveform waveform;
     UiSpectrograph spectrograph;
+    // Owned hover tooltips: the editor creates the window so the host does
+    // not need to provide one, and it uses the editor's LookAndFeel (which
+    // wraps a tip at kTooltipMaxWidth instead of the JUCE default 400 px).
+    juce::TooltipWindow tooltipWindow;
 
     UiHelpOverlay helpOverlay;       // highlight rings (ID "helpOverlay")
     UiHelpPanel helpDialog;          // nearby dialog (ID "helpDialog")

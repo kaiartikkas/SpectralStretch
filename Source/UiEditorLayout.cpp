@@ -84,19 +84,21 @@ namespace
     // column with BLUR instead of stacking MOTION, ENGINE and COMB in one. The
     // cards stay content-sized and are stacked vertically inside each column.
     const std::array<GroupDef, 8> kGroupDefs {{
-        // Speed is the hero; Release shares its column. The Hold dial carries
-        // Interpolation directly below it, in the same column.
+        // Speed is the hero; Release shares its column. The next column
+        // carries the Hold dial with Interpolation directly below it, then the
+        // Pluck dial and its Curve choice: they sit beside Release (their rows
+        // overlap) without adding a fifth control column to the card.
         { "group_motion", "MOTION",
           { { "speed", "release" },
-            { "timeQuant", "interpolationMode" } } },
+            { "timeQuant", "interpolationMode", "pluckAmount", "pluckCurve" } } },
         { "group_comb", "COMB",
           { { "combSweep" }, { "combNotches" }, { "combRate" } } },
 
-        // Refractor is the hero; Pitch is the small trim beside it. The frame
-        // dials (Grid, Hold) stay large, and Curve sits directly under Pluck.
+        // Refractor is the hero; Pitch is the small trim beside it. The Grid
+        // dial is large and stays the only other control in the card.
         { "group_tonal", "TONAL",
           { { "refractor", "pitch" },
-            { "pitchQuant", "pluckAmount", "pluckCurve" } } },
+            { "pitchQuant" } } },
         { "group_clone", "CLONE",
           { { "cloneAmount" }, { "cloneShift" }, { "cloneSpread" } } },
 
@@ -411,10 +413,11 @@ void SpectralStretchEditor::prepareCellMetrics()
         }
 }
 
-// MOTION carries four cells (Speed, Release, Hold, Interpolation) in two
-// columns: Speed shares its column with Release, and Hold carries Interpolation
-// directly below it. The cards are content-sized and the four hero cards stay
-// the first card of their column, so the hero dials align at every size.
+// MOTION carries six cells (Speed, Release, Hold, Interpolation, Pluck, Curve)
+// in two columns: Speed shares its column with Release, and the other column
+// holds Hold, Interpolation, Pluck and Curve. The cards are content-sized and
+// the four hero cards stay the first card of their column, so the hero dials
+// align at every size.
 void SpectralStretchEditor::resized()
 {
     // The dial zone takes the space the window gives it. Its width

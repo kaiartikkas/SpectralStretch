@@ -73,6 +73,55 @@ UiLookAndFeel::UiLookAndFeel()
     setColour (juce::ToggleButton::tickDisabledColourId, UiTheme::muted);
 }
 
+namespace
+{
+    constexpr int kTooltipPadY = 6;
+}
+
+juce::TextLayout UiLookAndFeel::layoutTooltip (const juce::String& text)
+{
+    juce::AttributedString s;
+    s.setJustification (juce::Justification::centred);
+    s.append (text, juce::Font (juce::FontOptions (13.0f)).boldened(), UiTheme::text);
+
+    juce::TextLayout layout;
+    layout.createLayoutWithBalancedLineLengths (
+        s, (float) (kTooltipMaxWidth - kTooltipPadding));
+    return layout;
+}
+
+juce::Rectangle<int> UiLookAndFeel::getTooltipBounds (const juce::String& tipText,
+                                                      juce::Point<int> screenPos,
+                                                      juce::Rectangle<int> parentArea)
+{
+    const auto layout = layoutTooltip (tipText);
+    const int w = juce::jmin (kTooltipMaxWidth,
+                              juce::roundToInt (layout.getWidth()) + kTooltipPadding);
+    const int h = juce::roundToInt (layout.getHeight()) + kTooltipPadY;
+
+    return juce::Rectangle<int> (screenPos.x > parentArea.getCentreX()
+                                     ? screenPos.x - (w + 12) : screenPos.x + 24,
+                                 screenPos.y > parentArea.getCentreY()
+                                     ? screenPos.y - (h + 6) : screenPos.y + 6,
+                                 w, h)
+               .constrainedWithin (parentArea);
+}
+
+void UiLookAndFeel::drawTooltip (juce::Graphics& g, const juce::String& text,
+                                 int width, int height)
+{
+    const juce::Rectangle<int> bounds (width, height);
+    constexpr float cornerSize = 5.0f;
+
+    g.setColour (findColour (juce::TooltipWindow::backgroundColourId));
+    g.fillRoundedRectangle (bounds.toFloat(), cornerSize);
+
+    g.setColour (findColour (juce::TooltipWindow::outlineColourId));
+    g.drawRoundedRectangle (bounds.toFloat().reduced (0.5f), cornerSize, 1.0f);
+
+    layoutTooltip (text).draw (g, bounds.toFloat());
+}
+
 void UiLookAndFeel::drawRotarySlider (juce::Graphics& g, int x, int y, int width, int height,
                                       float sliderPos, float rotaryStartAngle,
                                       float rotaryEndAngle, juce::Slider& slider)

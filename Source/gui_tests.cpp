@@ -9,7 +9,8 @@
        Bank / FFT / Interpolation / Pluck Curve ComboBox)
     4. combo selection sync for every choice value (incl. bank 512 and
        FFT 32768) — the reported highlight bug
-    5. tooltips (every interactive control has a one-line ASCII tooltip)
+    5. tooltips (every interactive control has a one-line ASCII tooltip, the
+       parameter lines name the partials and fit the editor's TooltipWindow)
     6. importance hierarchy (heroes Speed/Refractor/Cutoff/Blur, the four
        largest; standard tiers 96/62/48 at every size, small = hero/2 and
        >= the hard 48 px floor; exactly three dial sizes; the deltas stay
@@ -663,8 +664,13 @@ int main (int argc, char* argv[])
            "hop size: default choice text is 'Normal'");
 
     //======================================================================
-    // 4c. Every interactive control carries a one-line ASCII tooltip.
+    // 4c. Every interactive control carries a one-line ASCII tooltip. The
+    //     parameter tooltips are short enough for the editor's TooltipWindow,
+    //     name the partial model, and the longest one wraps inside 420 px.
+    constexpr int kTooltipMaxChars = 120;
     int tooltipCount = 0;
+    int longestChars = 0;
+    juce::String longestTooltip;
     bool tooltipsOk = true;
     for (auto* c : all)
     {
@@ -678,16 +684,116 @@ int main (int argc, char* argv[])
         ++tooltipCount;
         auto* tip = dynamic_cast<juce::SettableTooltipClient*> (c);
         const auto text = tip != nullptr ? tip->getTooltip() : juce::String();
-        if (text.isEmpty() || ! isAscii (text) || text.containsChar ('\n'))
+        if (text.isEmpty() || ! isAscii (text) || text.containsChar ('\n')
+            || text.length() > kTooltipMaxChars)
         {
             check (false, "tooltip: control '" + c->getComponentID()
-                              + "' has a missing/non-ASCII/multi-line tooltip");
+                              + "' has a missing/non-ASCII/multi-line/overlong tooltip ("
+                              + juce::String (text.length()) + " chars)");
             tooltipsOk = false;
+        }
+        if (text.length() > longestChars)
+        {
+            longestChars = text.length();
+            longestTooltip = text;
         }
     }
     check (tooltipsOk && tooltipCount > 0,
            "tooltips: all " + juce::String (tooltipCount)
-               + " interactive controls have a one-line ASCII tooltip");
+               + " interactive controls have a one-line ASCII tooltip <= "
+               + juce::String (kTooltipMaxChars) + " chars");
+
+    int paramTooltipCount = 0;
+    bool paramTooltipsOk = true;
+    for (auto* p : proc.getParameters())
+    {
+        auto* ranged = dynamic_cast<juce::RangedAudioParameter*> (p);
+        if (ranged == nullptr)
+            continue;
+        const auto text = SpectralStretchAudioProcessor::getParameterTooltip (
+            ranged->getParameterID());
+        ++paramTooltipCount;
+        if (text.isEmpty() || ! isAscii (text) || text.containsChar ('\n')
+            || text.length() > kTooltipMaxChars
+            || ! text.containsIgnoreCase ("partial"))
+        {
+            check (false, "tooltip: parameter '" + ranged->getParameterID()
+                              + "' is empty/non-ASCII/multi-line/overlong or does not "
+                                "mention the partials: '" + text + "'");
+            paramTooltipsOk = false;
+        }
+        if (text.length() > longestChars)
+        {
+            longestChars = text.length();
+            longestTooltip = text;
+        }
+    }
+    check (paramTooltipsOk && paramTooltipCount == paramCount,
+           "tooltips: all " + juce::String (paramTooltipCount)
+               + " parameter tooltips are one short line and name the partials");
+
+    const auto longestLayout = UiLookAndFeel::layoutTooltip (longestTooltip);
+    const int longestWidth = juce::roundToInt (longestLayout.getWidth())
+                             + UiLookAndFeel::kTooltipPadding;
+    check (longestWidth <= UiLookAndFeel::kTooltipMaxWidth
+               && longestLayout.getNumLines() > 0,
+           "tooltip fit: longest is " + juce::String (longestChars) + " chars, wraps to "
+               + juce::String (longestWidth) + " px / "
+               + juce::String (longestLayout.getNumLines()) + " lines <= "
+               + juce::String (UiLookAndFeel::kTooltipMaxWidth) + " px");
+    std::printf ("info : tooltip longest (%d chars): %s\n",
+                 longestChars, longestTooltip.toRawUTF8());
+
+    // The editor owns the hover window (so tooltips work in the VST3 host)
+    // and it uses the editor LookAndFeel's 420 px wrap.
+    juce::TooltipWindow* ownedTooltipWindow = nullptr;
+    for (auto* c : all)
+        if (auto* tw = dynamic_cast<juce::TooltipWindow*> (c))
+            ownedTooltipWindow = tw;
+    check (ownedTooltipWindow != nullptr,
+           "tooltip window: the editor owns a juce::TooltipWindow");
+    check (ownedTooltipWindow != nullptr
+               && dynamic_cast<UiLookAndFeel*> (&ownedTooltipWindow->getLookAndFeel())
+                      != nullptr,
+           "tooltip window: uses the editor's UiLookAndFeel (420 px wrap)");
+
+    // The spectrograph explains what one line is: a tracked sine partial,
+    // measured every hop and drawn on the frequency/level/time axes.
+    if (auto* spec = findById (all, "spectrograph"))
+    {
+        auto* specTip = dynamic_cast<juce::SettableTooltipClient*> (spec);
+        const auto text = specTip != nullptr ? specTip->getTooltip() : juce::String();
+        check (text.containsIgnoreCase ("sine partial")
+                   && text.containsIgnoreCase ("tracked sinusoid")
+                   && text.containsIgnoreCase ("frequency")
+                   && text.containsIgnoreCase ("amplitude")
+                   && text.containsIgnoreCase ("phase")
+                   && text.containsIgnoreCase ("every hop")
+                   && text.containsIgnoreCase ("one line per partial")
+                   && text.containsIgnoreCase ("vertical")
+                   && text.containsIgnoreCase ("brightness")
+                   && text.containsIgnoreCase ("horizontal")
+                   && text.containsIgnoreCase ("ghosts")
+                   && text.containsIgnoreCase ("synthesised"),
+               "spectrograph tooltip explains the partial, its analysis and the display");
+        check (! text.isEmpty() && ! text.containsChar ('\n') && isAscii (text),
+               "spectrograph tooltip is a single ASCII string (wraps in the window)");
+        const auto specLayout = UiLookAndFeel::layoutTooltip (text);
+        const int specWidth = juce::roundToInt (specLayout.getWidth())
+                              + UiLookAndFeel::kTooltipPadding;
+        check (specWidth <= UiLookAndFeel::kTooltipMaxWidth
+                   && specLayout.getNumLines() > 1,
+               "spectrograph tooltip fits: " + juce::String (text.length())
+                   + " chars wraps to " + juce::String (specWidth) + " px / "
+                   + juce::String (specLayout.getNumLines()) + " lines <= "
+                   + juce::String (UiLookAndFeel::kTooltipMaxWidth) + " px");
+        std::printf ("info : spectrograph tooltip (%d chars, %d px, %d lines)\n",
+                     text.length(), specWidth, specLayout.getNumLines());
+    }
+    else
+    {
+        check (false, "spectrograph tooltip: the spectrograph component is missing");
+    }
 
     //======================================================================
     // 4d. Importance hierarchy (fixed zone; three tiers). Four heroes; the
@@ -1152,10 +1258,10 @@ int main (int argc, char* argv[])
 
     const std::vector<GroupSpec> groupSpecs {
         { "group_motion",   "MOTION",    { "speed", "release", "timeQuant",
-                                           "interpolationMode" } },
+                                           "interpolationMode", "pluckAmount",
+                                           "pluckCurve" } },
         { "group_comb",     "COMB",      { "combSweep", "combNotches", "combRate" } },
-        { "group_tonal",    "TONAL",     { "pitch", "pitchQuant", "refractor",
-                                           "pluckAmount", "pluckCurve" } },
+        { "group_tonal",    "TONAL",     { "pitch", "pitchQuant", "refractor" } },
         { "group_clone",    "CLONE",     { "cloneAmount", "cloneShift", "cloneSpread" } },
         { "group_blur",     "BLUR",      { "blurAmount", "blurWidth", "blurTension" } },
         { "group_engine",   "ENGINE",    { "bankSize", "fftSize", "hopSize", "seed",
@@ -1578,13 +1684,13 @@ int main (int argc, char* argv[])
     };
 
     // Interpolation must sit directly under the Hold dial in MOTION, and Curve
-    // directly under Pluck in TONAL, in the same column.
+    // directly under Pluck in MOTION, in the same column.
     auto checkControlPlacement = [&] (const juce::String& where)
     {
         struct Pair { const char* upper; const char* lower; const char* upperGroup; };
         const Pair pairs[] = {
             { "timeQuant", "interpolationMode", "group_motion" },
-            { "pluckAmount", "pluckCurve", "group_tonal" },
+            { "pluckAmount", "pluckCurve", "group_motion" },
         };
         for (const auto& pair : pairs)
         {
@@ -1612,6 +1718,23 @@ int main (int argc, char* argv[])
                        + juce::String (lb.getCentreX()) + " / "
                        + juce::String (ub.getCentreX()) + ")");
         }
+
+        // Pluck sits in the control column beside Release: same MOTION card,
+        // to the right of Release, with overlapping vertical spans.
+        auto* motion = findById (all, "group_motion");
+        auto* release = findControl ("release");
+        auto* pluck = findControl ("pluckAmount");
+        const bool beside = motion != nullptr && release != nullptr && pluck != nullptr
+                            && motion->isParentOf (release)
+                            && motion->isParentOf (pluck)
+                            && pluck->getScreenBounds().getX()
+                                   >= release->getScreenBounds().getRight()
+                            && pluck->getScreenBounds().getY()
+                                   < release->getScreenBounds().getBottom()
+                            && pluck->getScreenBounds().getBottom()
+                                   > release->getScreenBounds().getY();
+        check (beside, "placement at " + where
+                           + ": Pluck sits in the MOTION column beside Release");
     };
 
     auto printLayout = [&] (const juce::String& where)

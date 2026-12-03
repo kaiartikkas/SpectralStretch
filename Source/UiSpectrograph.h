@@ -138,7 +138,8 @@ class SpectralStretchAudioProcessor;
 //   so the pillar gate measures a connector's vertical run on its own.
 //
 // The controls are DISPLAY-ONLY and never write an audio parameter.
-class UiSpectrograph : public juce::Component
+class UiSpectrograph : public juce::Component,
+                       public juce::SettableTooltipClient
 {
 public:
     explicit UiSpectrograph (SpectralStretchAudioProcessor& p);

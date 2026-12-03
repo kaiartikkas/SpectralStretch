@@ -533,10 +533,10 @@ engine code.
   Tilt are the small trims.
   Visible labels are group-relative (the group header supplies context); tooltips carry the
   full parameter name. All visible text is ASCII-only. MOTION holds Speed, Release, Hold and
-  Interpolation; TONAL holds Pitch, Grid, Refractor, Pluck and Curve; TEXTURE holds Formant,
-  Residual and Phase Decorr; AMPLITUDE holds Cutoff, Balance, Tilt and Limiter. The ENGINE
-  card is the engine settings and the output stage in one card: Bank, FFT, Hop, Seed, Enabled,
-  Mix, Gain and FREE RUN.
+  Interpolation, plus Pluck and Curve in the column beside Release; TONAL holds Pitch, Grid
+  and Refractor; TEXTURE holds Formant, Residual and Phase Decorr; AMPLITUDE holds Cutoff,
+  Balance, Tilt and Limiter. The ENGINE card is the engine settings and the output stage in
+  one card: Bank, FFT, Hop, Seed, Enabled, Mix, Gain and FREE RUN.
 - **Value display.** The value line uses the parameter's own `getCurrentValueAsText()`:
   semitones are `st`, Release is seconds, Cutoff and the Limiter read `Off` at 0 and dB
   otherwise, Hold reads `Off` or its division (`1/8`, `1/1`), Spectral Tilt reads `dB/oct`,
@@ -545,6 +545,13 @@ engine code.
   around every bound control and opens a nearby plain-language dialog on hover, using the
   per-parameter musician text in `UiHelpText.h`. Moving off the control, clicking, resizing or
   turning the mode off dismisses it. Standard tooltips return when the mode is off.
+- **Tooltips.** The editor owns a `juce::TooltipWindow` (parented to the editor, so it works
+  in the VST3 host) and uses the editor LookAndFeel's wrap: a tip is laid out with balanced
+  line lengths inside 420 px including padding, never cut at the JUCE 400 px default. The
+  parameter strings in `getParameterTooltip()` are one concise ASCII line each and say how
+  the control acts on the tracked sine partials. The spectrograph carries a longer wrapped tip
+  that defines a sine partial and explains its frequency/amplitude/phase analysis and the
+  frequency/brightness/time display.
 - **Display tick.** One `juce::Timer` runs at 60 Hz. Every third tick (20 Hz) the waveform does
   its expensive work (`sampleData()`: one snapshot copy and envelope rebuild). The
   spectrograph runs on every tick, draining the engine's hop-rate partial tap and advancing

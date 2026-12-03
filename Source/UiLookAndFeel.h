@@ -39,6 +39,19 @@ class UiLookAndFeel : public juce::LookAndFeel_V4
 public:
     UiLookAndFeel();
 
+    // Hover tooltips wrap inside this width (including the 14 px padding), so
+    // a longer technical tip is shown in a few lines instead of being cut at
+    // the JUCE default. layoutTooltip() is the exact layout the window uses.
+    static constexpr int kTooltipMaxWidth = 420;
+    static constexpr int kTooltipPadding = 14;
+    static juce::TextLayout layoutTooltip (const juce::String& text);
+
+    juce::Rectangle<int> getTooltipBounds (const juce::String& tipText,
+                                           juce::Point<int> screenPos,
+                                           juce::Rectangle<int> parentArea) override;
+    void drawTooltip (juce::Graphics&, const juce::String& text,
+                      int width, int height) override;
+
     // Circular knob: flat disc, 1px rim, arc from the meaningful floor and a pointer.
     void drawRotarySlider (juce::Graphics&, int x, int y, int width, int height,
                            float sliderPosProportional, float rotaryStartAngle,

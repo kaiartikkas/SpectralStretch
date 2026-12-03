@@ -2,7 +2,8 @@
 #include "PluginProcessor.h"
 
 SpectralStretchEditor::SpectralStretchEditor (SpectralStretchAudioProcessor& p)
-    : juce::AudioProcessorEditor (&p), processor (p), waveform (p), spectrograph (p)
+    : juce::AudioProcessorEditor (&p), processor (p), waveform (p), spectrograph (p),
+      tooltipWindow (this, 700)
 {
     setComponentID ("editor");
     setLookAndFeel (&lookAndFeel);
