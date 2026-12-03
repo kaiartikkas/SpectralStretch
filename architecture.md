@@ -594,9 +594,21 @@ engine code.
   tap is stamped with the host sample time of the output hop instead, so the columns, the drawn
   held steps and the audible wet share one timeline (latency-corrected and independent of the
   Speed control); switching between the two time bases re-anchors the grid on the first frame in
-  the new base. A dying line's pitch is constant in the engine, so the trail shows a break at
-  the live-to-dying boundary (no connector) and draws the tail flat; the live lines keep their
-  glide. A
+  the new base. A dying line's pitch is constant in the engine, so the trail draws the tail
+  flat; a partial whose last live `renderFreq` differs from the frozen death pitch is a real
+  jump, and the interpolator reports both sides of that boundary as dying, so the dying flag
+  alone cannot separate it. The connector break is driven by the ENGINE path: the spectrograph
+  compares each identity's `renderFreq` in consecutive hop frames and flags the column interval
+  where it jumps by more than `kFrameJumpOct` (0.25 octave). That one signal covers a
+  seed/refractor detune change, a death pitch freeze, a tracker re-match and a ghost-plan step,
+  while a real glide (even a fast vibrato or a rapid low-partial sweep) moves a small amount per
+  hop and still connects. A live↔dying boundary is also a break. The row-span rules are the
+  backstop for display-only columns (a supplied or clamped feed has no frame path): a step
+  larger than `kMaxConnectRows` needs real same-identity neighbours on both sides (a missing
+  neighbour is not evidence of a glide) and a plausible step ratio, and two columns that share
+  one content time are one held sample, so a large step between them is a re-measurement jump,
+  not motion. The connector's cubic control points never reach across such a break, so a jump
+  one column away cannot bow an otherwise flat segment into a vertical seam. A
   trace is drawn only where the tap actually measured it: a line in the older frame and not
   in the newer one ends at the newer
   frame, and a column later than the newest stored frame is empty (a single coarse column may
@@ -605,12 +617,8 @@ engine code.
   sound has stopped. Each partial is a float-coordinate antialiased path with a 2 px core
   and a soft glow whose width follows an absolute 40 Hz bandwidth. Successive columns are
   joined only for the same partial identity `(channel, slot, birth)` and only across a
-  continuous live glide: a live↔dying boundary is a break, and a row step that is a
-  discontinuity (larger than `kMaxConnectRows` and not part of an otherwise continuous coarse
-  glide) is a break too, so a Hold tick or a death reads as a break rather than a near-vertical
-  bar. Columns that share one content time are one clamped/supplied sample held across several
-  columns and are not treated as a step. A birth or death is an honest gap, never a vertical
-  bar. The three header controls are display-only:
+  continuous glide; a birth or death is an honest gap, never a vertical bar. The three header
+  controls are display-only:
   `displayTilt` (±12 dB/oct), `displayAxis` (LOG↔LINEAR blend), `displaySpeed` (0.25x / 2x /
   10x, default 2x). AXIS/TILT recolour the stored history in level buckets; on screen the
   pass is spread over 60 Hz ticks with a fixed budget, newest columns first.

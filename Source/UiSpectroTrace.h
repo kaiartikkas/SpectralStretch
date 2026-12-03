@@ -56,29 +56,67 @@ namespace ui_spectro
     constexpr double kMaxConnectOct = 4.0;   // kept as a safety bound (see drawColumn)
     // A connector joins the same partial identity across adjacent columns only
     // across a continuous LIVE glide. A live<->dying boundary is a break (the
-    // dying rows keep their constant engine pitch). A row step larger than
-    // kMaxConnectRows is a discontinuity (a hold tick) and breaks when it is not part
-    // of a continuous motion. Columns that share one content time are one clamped /
-    // supplied sample spread over several display columns, not a hold step, so their
-    // duplicates do not count as flat neighbours.
+    // dying rows keep their constant engine pitch; a partial whose last live
+    // frequency differs from the frozen death pitch is still a jump, and the
+    // interpolator reports both sides of that boundary as dying).
+    //
+    // The authoritative discontinuity test is the ENGINE TAP itself: when the same
+    // identity's renderFreq jumps by more than kFrameJumpOct between two consecutive
+    // hop frames inside the column interval, the trace breaks there (`jumpBefore`).
+    // That is generic: a seed/refractor detune change, a death pitch freeze, a
+    // tracker re-match or a ghost-plan step all show up as one frame-to-frame jump,
+    // while a real glide (even a fast vibrato or a rapid low-partial sweep) moves a
+    // small amount per frame and still connects. A row-span heuristic alone cannot
+    // tell a fast glide from a jump.
+    //
+    // The row spans are the backstop for display-only columns (a synthetic or
+    // clamped feed has no frame path): a small step connects; a larger step needs
+    // real same-identity neighbours (a fabricated linear extrapolation used to make an
+    // isolated two-column segment look like a continuous ramp, which is how a
+    // birth/death jump got a connector) and a plausible step ratio. Two
+    // columns that share one content time are one held sample spread over several
+    // columns; a large step between them is a re-measurement jump, not a glide, so it
+    // breaks. A held neighbour pair contributes no motion of its own, so it is not
+    // counted as a flat tread.
     constexpr float kMaxConnectRows = 6.0f;
     constexpr float kStepRatio = 2.0f;      // a discontinuity is >2x its neighbours...
     constexpr float kStepMarginRows = 1.0f; // ...plus a stroke's worth of slack
+    // At a trace edge (a birth or the live head) only one adjacent step exists to
+    // compare against; a real sweep can accelerate into its first drawn column.
+    constexpr float kEdgeStepRatio = 2.5f;
+    // A frame-to-frame renderFreq step larger than this (octaves) is a discontinuity,
+    // not motion. A real fast vibrato at the ~250 Hz hop rate changes well under this;
+    // the smallest jump that can draw a visible vertical seam is above it.
+    constexpr double kFrameJumpOct = 0.25;
     inline bool connectorSpansContinuousGlide (bool lineDying, bool neighbourDying,
                                                float rowSpan, float beforeSpan,
-                                               float afterSpan, bool pairSameTime,
-                                               bool beforeSameTime, bool afterSameTime)
+                                               float afterSpan, bool haveBefore,
+                                               bool haveAfter, bool pairSameTime,
+                                               bool beforeSameTime, bool afterSameTime,
+                                               bool jumpBefore)
     {
         if (lineDying != neighbourDying)
             return false;   // live<->dying boundary
-        if (rowSpan <= kMaxConnectRows || pairSameTime)
-            return true;
-        // A duplicate/held column pair is the same content sample, so it is not a
+        if (jumpBefore)
+            return false;   // the engine path is discontinuous across this pair
+        if (rowSpan <= kMaxConnectRows)
+            return true;    // an ordinary trace step (a glide, vibrato or hold tread)
+        if (pairSameTime)
+            return false;   // same content time, different value: a re-measurement jump
+        if (! haveBefore && ! haveAfter)
+            return false;   // an isolated segment is not evidence of a glide
+        // A duplicate/held neighbour pair is the same content sample, so it is not a
         // flat plateau on either side of a step.
-        const float before = beforeSameTime ? rowSpan : beforeSpan;
-        const float after  = afterSameTime  ? rowSpan : afterSpan;
-        const float adjacent = 0.5f * (before + after);
-        return rowSpan <= kStepRatio * adjacent + kStepMarginRows;
+        const float before = haveBefore ? (beforeSameTime ? rowSpan : beforeSpan) : -1.0f;
+        const float after  = haveAfter  ? (afterSameTime  ? rowSpan : afterSpan)  : -1.0f;
+        if (haveBefore && haveAfter)
+        {
+            const float adjacent = 0.5f * (before + after);
+            return rowSpan <= kStepRatio * adjacent + kStepMarginRows;
+        }
+        // A trace edge: judge the step against the one adjacent step that exists.
+        const float edge = haveBefore ? before : after;
+        return rowSpan <= kEdgeStepRatio * edge + kStepMarginRows;
     }
 
     // Display-only scroll modes: exactly 0.25x / 2x / 10x.

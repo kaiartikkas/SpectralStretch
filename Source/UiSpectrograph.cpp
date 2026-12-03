@@ -592,6 +592,17 @@ uint64_t UiSpectrograph::getHistoryKey (int back, int line) const
     return lines[(size_t) line].key;
 }
 
+bool UiSpectrograph::getHistoryBreakBefore (int back, int line) const
+{
+    const int i = (int) history.size() - 1 - back;
+    if (i < 0 || i >= (int) history.size())
+        return false;
+    const auto& lines = history[(size_t) i].lines;
+    if (line < 0 || line >= (int) lines.size())
+        return false;
+    return lines[(size_t) line].breakBefore;
+}
+
 bool UiSpectrograph::getHistoryDying (int back, int line) const
 {
     const int i = (int) history.size() - 1 - back;

@@ -7108,6 +7108,323 @@ int main (int argc, char* argv[])
         restoreDefaults();
     }
 
+    // ---- UI: no vertical pillars across a real engine jump ----------------------
+    // A connector joins the same partial identity across adjacent columns only across
+    // a continuous LIVE glide. The authoritative discontinuity is the ENGINE TAP: when
+    // one identity's renderFreq jumps by more than kFrameJumpOct between two consecutive
+    // hop frames inside a column interval, the trace breaks there (DisplayLine::
+    // breakBefore). A seed/refractor change, a death pitch freeze, a tracker re-match and
+    // a ghost-plan step are all one frame-to-frame jump; a real glide (even a fast
+    // vibrato or a rapid low-partial sweep) is smooth at the hop rate and still connects.
+    // The row-span backstop (kMaxConnectRows, the step ratio, same-time and dying rules)
+    // covers display-only columns that have no engine frame path.
+    //
+    // A dense real-material spectrum fills a connector-only image with a mesh, so a raw
+    // vertical-run scan there would count the mesh rather than a pillar. The per-identity
+    // seam scan below is the dense form of the connector scan: it reproduces the exact
+    // renderer inputs for every same-identity pair and counts the pairs a connector is
+    // drawn across. The sparse seed case additionally scans the painted connector-only
+    // image directly.
+    {
+        const int tallRun = (int) ui_spectro::kMaxConnectRows + 6;
+
+        struct SeamStats
+        {
+            int pairs = 0;          // same-identity adjacent pairs with a previous line
+            int jumpSeams = 0;      // ...where the engine tap jumps into this column
+            int oldDrawnBig = 0;    // jump pairs the row-only rule would connect
+            int newDrawnBig = 0;    // ...that the current rule connects (must stay 0)
+            int drawnBig = 0;       // all drawn steps > kMaxConnectRows (real glides)
+            float maxJumpDrawn = 0.0f;
+            float maxDrawn = 0.0f;
+            float maxOldJump = 0.0f;
+        };
+
+        // The same row/span math drawColumn uses. `legacy` reproduces the pre-break
+        // behaviour: a missing neighbour is extrapolated (2*row - neighbour) and the
+        // engine jump is ignored, so the report can show what the old rule would draw.
+        auto scanSeams = [&] (bool legacy, int printLimit) -> SeamStats
+        {
+            SeamStats r;
+            const int n = spec->getHistorySize();
+            auto rowIn = [&] (int c, uint64_t key, float* out) -> bool
+            {
+                if (c < 0 || c >= n) return false;
+                const int back = n - 1 - c;
+                const int nl = spec->getHistoryLineCount (back);
+                for (int l = 0; l < nl; ++l)
+                    if (spec->getHistoryKey (back, l) == key)
+                    {
+                        *out = spec->rowForHzFloat ((double) spec->getHistoryHz (back, l));
+                        return true;
+                    }
+                return false;
+            };
+            auto hzIn = [&] (int c, uint64_t key, float* out) -> bool
+            {
+                if (c < 0 || c >= n) return false;
+                const int back = n - 1 - c;
+                const int nl = spec->getHistoryLineCount (back);
+                for (int l = 0; l < nl; ++l)
+                    if (spec->getHistoryKey (back, l) == key)
+                    {
+                        *out = spec->getHistoryHz (back, l);
+                        return true;
+                    }
+                return false;
+            };
+            auto dyingIn = [&] (int c, uint64_t key) -> bool
+            {
+                if (c < 0 || c >= n) return false;
+                const int back = n - 1 - c;
+                const int nl = spec->getHistoryLineCount (back);
+                for (int l = 0; l < nl; ++l)
+                    if (spec->getHistoryKey (back, l) == key)
+                        return spec->getHistoryDying (back, l);
+                return false;
+            };
+            auto sameTime = [&] (int a, int b)
+            {
+                if (a < 0 || b < 0 || a >= n || b >= n) return false;
+                return std::abs (spec->getHistoryTime (n - 1 - a)
+                                 - spec->getHistoryTime (n - 1 - b)) <= 1.0e-9;
+            };
+            int printed = 0;
+            for (int c = 1; c < n; ++c)
+            {
+                const int back = n - 1 - c;
+                const int nl = spec->getHistoryLineCount (back);
+                for (int l = 0; l < nl; ++l)
+                {
+                    const uint64_t key = spec->getHistoryKey (back, l);
+                    const float hz = spec->getHistoryHz (back, l);
+                    const float y = spec->rowForHzFloat ((double) hz);
+                    float yPrev = 0.0f, hzPrev = 0.0f;
+                    if (! rowIn (c - 1, key, &yPrev) || ! hzIn (c - 1, key, &hzPrev))
+                        continue;
+                    ++r.pairs;
+                    const bool jump = spec->getHistoryBreakBefore (back, l);
+                    float yPrev2 = 0.0f, yNext = 0.0f;
+                    const bool haveBefore = rowIn (c - 2, key, &yPrev2);
+                    const bool haveAfter = rowIn (c + 1, key, &yNext);
+                    if (legacy)
+                    {
+                        if (! haveBefore) yPrev2 = 2.0f * yPrev - y;
+                        if (! haveAfter) yNext = 2.0f * y - yPrev;
+                    }
+                    else
+                    {
+                        if (! haveBefore) yPrev2 = yPrev;
+                        if (! haveAfter) yNext = y;
+                    }
+                    const float span = std::abs (y - yPrev);
+                    const float oct = std::abs (std::log2 (juce::jmax (1.0e-3f, hz)
+                                                         / juce::jmax (1.0e-3f, hzPrev)));
+                    const bool draws = oct <= ui_spectro::kMaxConnectOct
+                        && ui_spectro::connectorSpansContinuousGlide (
+                               spec->getHistoryDying (back, l), dyingIn (c - 1, key),
+                               span, std::abs (yPrev - yPrev2), std::abs (yNext - y),
+                               legacy ? true : haveBefore, legacy ? true : haveAfter,
+                               sameTime (c - 1, c), sameTime (c - 2, c - 1),
+                               sameTime (c + 1, c),
+                               legacy ? false : jump);
+                    const bool big = span > (float) ui_spectro::kMaxConnectRows;
+                    if (draws && big)
+                    {
+                        ++r.drawnBig;
+                        r.maxDrawn = juce::jmax (r.maxDrawn, span);
+                    }
+                    if (! jump)
+                        continue;
+                    ++r.jumpSeams;
+                    r.maxOldJump = juce::jmax (r.maxOldJump, span);
+                    if (legacy && big && printed < printLimit)
+                    {
+                        ++printed;
+                        std::printf ("info : engine jump %llu: %.2f Hz (row %.1f) -> "
+                                     "%.2f Hz (row %.1f), step %.1f px: %s\n",
+                                     (unsigned long long) key, hzPrev, yPrev, hz, y,
+                                     span, draws ? "the row-only rule CONNECTS it"
+                                                 : "the row rule alone breaks it");
+                    }
+                    if (draws && big)
+                    {
+                        ++r.newDrawnBig;
+                        r.maxJumpDrawn = juce::jmax (r.maxJumpDrawn, span);
+                    }
+                    if (legacy && draws && big)
+                        ++r.oldDrawnBig;
+                }
+            }
+            return r;
+        };
+
+        // (a) 1 kHz sine, Blur 100 % width 8, Refractor 100 %, seed changed mid-render.
+        {
+            restoreDefaults();
+            setSpeedTo (1);
+            setTiltTo (0.0f);
+            setAxisTo (0.0f);
+            setValue ("speed", 100.0f);
+            setValue ("blurAmount", 100.0f);
+            setValue ("blurWidth", 8.0f);
+            setValue ("refractor", 100.0f);
+            setValue ("seed", 42.0f);
+            editor->setSize (1120, 640);
+            proc.prepareToPlay (kTestSampleRate, 800);
+            paintToImage (*spec);
+            spec->clearTrail();
+
+            const int tick = 800;
+            juce::AudioBuffer<float> buf (2, tick);
+            juce::MidiBuffer midi;
+            double ph = 0.0;
+            for (int b = 0; b < 60; ++b)
+            {
+                if (b == 2)
+                    spec->clearTrail();   // the warm frame already filled the strip
+                if (b == 30)
+                    setValue ("seed", 43.0f);
+                for (int i = 0; i < tick; ++i)
+                {
+                    const float s = (float) (0.35 * std::sin (ph));
+                    ph += juce::MathConstants<double>::twoPi * 1000.0 / kTestSampleRate;
+                    buf.setSample (0, i, s);
+                    buf.setSample (1, i, s);
+                }
+                proc.processBlock (buf, midi);
+                spec->onDisplayTick();
+            }
+            paintToImage (*spec);
+
+            // Painted connector-only scan: the seed jump is sparse enough that a
+            // vertical seam shows up directly (the old code drew a 16-20 px seam).
+            spec->setConnectorsOnlyForTest (true);
+            spec->repaintTrail();
+            int tall = 0, connCols = 0;
+            const int maxRun = scanConnectorVerticalRuns (spec->getTrailImage(), baseColour,
+                                                          tallRun, &tall, &connCols);
+            const int skippedSeed = spec->getJumpBreaksSkippedForTest();
+            spec->setConnectorsOnlyForTest (false);
+            paintToImage (*spec);
+
+            const SeamStats oldSeed = scanSeams (true, 6);
+            const SeamStats newSeed = scanSeams (false, 0);
+            std::printf ("info : seed jump seams: %d jump pairs, old rule draws %d (max jump "
+                         "%.1f px), new rule draws %d (max %.1f px); painted tall columns "
+                         "%d, max run %d px, %d jump seams skipped; %d drawn big glides "
+                         "(max %.1f px)\n",
+                         newSeed.jumpSeams, oldSeed.oldDrawnBig, (double) oldSeed.maxOldJump,
+                         newSeed.newDrawnBig, (double) newSeed.maxJumpDrawn,
+                         tall, maxRun, skippedSeed, newSeed.drawnBig,
+                         (double) newSeed.maxDrawn);
+
+            check (tall == 0,
+                   "seed change under Blur 100 % / Refractor 100 %: no vertical connector "
+                   "pillar in the painted trail (" + juce::String (tall)
+                       + " tall columns, max run " + juce::String (maxRun) + " px)");
+            check (newSeed.jumpSeams > 0 && skippedSeed > 0,
+                   "the seed change really produces engine frame jumps in the drawn history ("
+                       + juce::String (newSeed.jumpSeams) + " seams, "
+                       + juce::String (skippedSeed) + " connectors skipped)");
+            check (newSeed.newDrawnBig == 0 && newSeed.maxJumpDrawn == 0.0f,
+                   "no connector is drawn across a seed-change engine jump ("
+                       + juce::String (newSeed.newDrawnBig) + " drawn)");
+            restoreDefaults();
+        }
+
+        // (b) prog-amen-8a.wav at speed 0.8, no hold, release 0.5 (and 0), 1.5 s.
+        {
+            juce::AudioFormatManager formats;
+            formats.registerBasicFormats();
+            juce::File wav (juce::String (TEST_DATA_DIR) + "/prog-amen-8a.wav");
+            std::unique_ptr<juce::AudioFormatReader> reader (formats.createReaderFor (wav));
+            juce::AudioBuffer<float> amen;
+            if (reader != nullptr)
+            {
+                const int n = (int) juce::jmin<int64_t> (reader->lengthInSamples, (int64_t) (1 << 24));
+                amen.setSize (2, juce::jmax (1, n));
+                const bool stereo = reader->numChannels >= 2;
+                reader->read (&amen, 0, n, 0, true, stereo);
+                if (! stereo)
+                    amen.copyFrom (1, 0, amen, 0, 0, n);
+            }
+            check (amen.getNumSamples() > 0,
+                   "the amen break loads for the engine-jump pillar gate");
+
+            for (float rel : { 0.5f, 0.0f })
+            {
+                restoreDefaults();
+                setSpeedTo (1);
+                setTiltTo (0.0f);
+                setAxisTo (0.0f);
+                setValue ("speed", 80.0f);
+                setValue ("timeQuant", 0.0f);
+                setValue ("release", rel);
+                editor->setSize (1120, 640);
+                proc.prepareToPlay (kTestSampleRate, 800);
+                paintToImage (*spec);
+                spec->clearTrail();
+
+                const int tick = 800;
+                juce::AudioBuffer<float> buf (2, tick);
+                juce::MidiBuffer midi;
+                int64_t pos = 0;
+                const int blocks = (int) std::lround (1.5 * kTestSampleRate / (double) tick);
+                for (int b = 0; b < blocks; ++b)
+                {
+                    if (b == 2)
+                        spec->clearTrail();   // the warm frame already filled the strip
+                    for (int i = 0; i < tick; ++i)
+                    {
+                        const int64_t src = amen.getNumSamples() > 0
+                                              ? (pos + i) % amen.getNumSamples() : 0;
+                        const float lSample = amen.getNumSamples() > 0
+                                                ? amen.getSample (0, (int) src) : 0.0f;
+                        const float rSample = amen.getNumSamples() > 0
+                                                ? amen.getSample (1, (int) src) : 0.0f;
+                        buf.setSample (0, i, lSample);
+                        buf.setSample (1, i, rSample);
+                    }
+                    pos += tick;
+                    proc.processBlock (buf, midi);
+                    spec->onDisplayTick();
+                }
+                paintToImage (*spec);
+                spec->repaintTrail();   // one full pass; the probe counts the skipped seams
+                const int skippedA = spec->getJumpBreaksSkippedForTest();
+
+                const SeamStats oldA = scanSeams (true, 6);
+                const SeamStats newA = scanSeams (false, 0);
+                const juce::String tag = "amen release " + juce::String (rel, 1);
+                std::printf ("info : %s: %d jump pairs, old rule draws %d big jump connectors "
+                             "(max %.1f px), new rule draws %d (max %.1f px); %d drawn big "
+                             "glides of %d pairs (max %.1f px); %d jump seams skipped\n",
+                             tag.toRawUTF8(), newA.jumpSeams, oldA.oldDrawnBig,
+                             (double) oldA.maxOldJump, newA.newDrawnBig,
+                             (double) newA.maxJumpDrawn, newA.drawnBig, newA.pairs,
+                             (double) newA.maxDrawn, skippedA);
+
+                check (newA.jumpSeams > 0 && skippedA > 0,
+                       tag + ": the real engine path has frame jumps in the drawn history ("
+                           + juce::String (newA.jumpSeams) + " seam pairs, "
+                           + juce::String (skippedA) + " connectors skipped)");
+                check (oldA.oldDrawnBig > 0,
+                       tag + ": the row-only connector rule would draw "
+                           + juce::String (oldA.oldDrawnBig) + " big jump connectors (max "
+                           + juce::String (oldA.maxOldJump, 1) + " px)");
+                check (newA.newDrawnBig == 0 && newA.maxJumpDrawn == 0.0f,
+                       tag + ": no connector is drawn across a real engine jump ("
+                           + juce::String (newA.newDrawnBig) + " drawn)");
+                check (newA.drawnBig > 0,
+                       tag + ": a genuine fast glide still connects ("
+                           + juce::String (newA.drawnBig) + " drawn big steps, max "
+                           + juce::String (newA.maxDrawn, 1) + " px)");
+                restoreDefaults();
+            }
+        }
+    }
+
     // at a true 1/60 s (800 samples at 48 kHz) per 60 Hz display tick, so every
     // spectrograph column is one real content step instead of a held/repeated 11 ms
     // block. The trail is cleared first and the same history survives the resize loop.

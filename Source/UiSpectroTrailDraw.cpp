@@ -99,11 +99,6 @@ void UiSpectrograph::drawColumn (juce::Graphics& g, int x, int width, int height
                     return nullptr;
                 return &col->lines[(size_t) it->index];
             };
-            auto matchedY = [&] (const DisplayColumn* col, uint64_t key, float fallback)
-            {
-                const DisplayLine* l = findLine (col, key);
-                return l != nullptr ? rowOf ((double) l->hz) : fallback;
-            };
             auto octaveGap = [] (float a, float b)
             {
                 return std::abs (std::log2 (juce::jmax (1.0e-3f, a) / juce::jmax (1.0e-3f, b)));
@@ -213,33 +208,51 @@ void UiSpectrograph::drawColumn (juce::Graphics& g, int x, int width, int height
                 }
 
                 // Connect only to the SAME partial identity, and only across a
-                // continuous live glide: a birth starts a line, a death ends it, a
-                // live<->dying boundary is a break, and a step larger than
-                // kMaxConnectRows (a hold tick) is a break instead of a near-vertical
-                // bar. A dying line's pitch is constant, so its tail stays flat.
+                // continuous glide. The engine tap decides: a renderFreq jump between
+                // consecutive hop frames (breakBefore) or a live<->dying boundary ends
+                // the connector, so a seed/refractor change, a death pitch freeze, a
+                // tracker re-match or a hold tick reads as a break instead of a vertical
+                // bar. The row spans are the backstop for columns with no frame path.
                 if (traceInterp == 2)
                     continue;
 
                 if (const DisplayLine* pl = findLine (previous, key))
                 {
+                    if (line.breakBefore)
+                        ++jumpBreaksSkipped;
+                    const DisplayLine* pl2 = findLine (previous2, key);
+                    const DisplayLine* nl  = findLine (next, key);
                     const float yPrev = rowOf ((double) pl->hz);
-                    const float yPrev2 = matchedY (previous2, key, 2.0f * yPrev - y);
-                    const float yNext = matchedY (next, key, 2.0f * y - yPrev);
+                    const bool haveBefore = pl2 != nullptr;
+                    const bool haveAfter  = nl != nullptr;
+                    const float yPrev2 = haveBefore ? rowOf ((double) pl2->hz) : yPrev;
+                    const float yNext  = haveAfter  ? rowOf ((double) nl->hz)  : y;
                     if (octaveGap (line.hz, pl->hz) <= kMaxConnectOct
                         && connectorSpansContinuousGlide (line.dying, pl->dying,
                                                           std::abs (y - yPrev),
                                                           std::abs (yPrev - yPrev2),
                                                           std::abs (yNext - y),
+                                                          haveBefore, haveAfter,
                                                           sameTime (previous, &column),
                                                           sameTime (previous2, previous),
-                                                          sameTime (next, &column)))
+                                                          sameTime (next, &column),
+                                                          line.breakBefore))
                     {
                         const int nb = binFor (juce::jmax (t, levelOf ((double) pl->hz, pl->amp)),
                                                kConnectorBins, connT.data(), connUsed.data());
                         auto& conn = scratch.previousConn[(size_t) nb];
                         if (traceInterp == 1)
-                            appendCubic (conn, -1.5f, yPrev2, -0.5f, yPrev,
-                                         0.5f, y, 1.5f, yNext);
+                        {
+                            // Do not let the cubic's far control point reach across a
+                            // broken neighbour: a jump one column away would bow this
+                            // otherwise flat segment into a vertical seam.
+                            const float cp0 = std::abs (yPrev - yPrev2) <= kMaxConnectRows
+                                                ? yPrev2 : yPrev;
+                            const float cp3 = std::abs (yNext - y) <= kMaxConnectRows
+                                                ? yNext : y;
+                            appendCubic (conn, -1.5f, cp0, -0.5f, yPrev,
+                                         0.5f, y, 1.5f, cp3);
+                        }
                         else
                         {
                             conn.startNewSubPath (-0.5f, yPrev);
@@ -250,24 +263,38 @@ void UiSpectrograph::drawColumn (juce::Graphics& g, int x, int width, int height
 
                 if (const DisplayLine* nl = findLine (next, key))
                 {
+                    if (nl->breakBefore)
+                        ++jumpBreaksSkipped;
+                    const DisplayLine* pl  = findLine (previous, key);
+                    const DisplayLine* nl2 = findLine (next2, key);
                     const float yNext = rowOf ((double) nl->hz);
-                    const float yPrev = matchedY (previous, key, 2.0f * y - yNext);
-                    const float yNext2 = matchedY (next2, key, 2.0f * yNext - y);
+                    const bool haveBefore = pl != nullptr;
+                    const bool haveAfter  = nl2 != nullptr;
+                    const float yPrev  = haveBefore ? rowOf ((double) pl->hz)  : y;
+                    const float yNext2 = haveAfter  ? rowOf ((double) nl2->hz) : yNext;
                     if (octaveGap (line.hz, nl->hz) <= kMaxConnectOct
                         && connectorSpansContinuousGlide (line.dying, nl->dying,
                                                           std::abs (yNext - y),
                                                           std::abs (y - yPrev),
                                                           std::abs (yNext2 - yNext),
+                                                          haveBefore, haveAfter,
                                                           sameTime (&column, next),
                                                           sameTime (previous, &column),
-                                                          sameTime (next, next2)))
+                                                          sameTime (next, next2),
+                                                          nl->breakBefore))
                     {
                         const int nb = binFor (juce::jmax (t, levelOf ((double) nl->hz, nl->amp)),
                                                kConnectorBins, connT.data(), connUsed.data());
                         auto& conn = scratch.nextConn[(size_t) nb];
                         if (traceInterp == 1)
-                            appendCubic (conn, -0.5f, yPrev, 0.5f, y,
-                                         1.5f, yNext, 2.5f, yNext2);
+                        {
+                            const float cp0 = std::abs (y - yPrev) <= kMaxConnectRows
+                                                ? yPrev : y;
+                            const float cp3 = std::abs (yNext2 - yNext) <= kMaxConnectRows
+                                                ? yNext2 : yNext;
+                            appendCubic (conn, -0.5f, cp0, 0.5f, y,
+                                         1.5f, yNext, 2.5f, cp3);
+                        }
                         else
                         {
                             conn.startNewSubPath (0.5f, y);

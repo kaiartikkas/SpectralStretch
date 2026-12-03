@@ -216,6 +216,9 @@ public:
     // point cores or their glow. The pillar gate scans this image so a vertical
     // connector segment is measured on its own, never merged with a line's band.
     void setConnectorsOnlyForTest (bool shouldBeOn) noexcept { connectorsOnlyForTest = shouldBeOn; }
+    // Number of same-identity connector seams the last repaintTrail() pass skipped
+    // because the engine tap jumped there. Display-only renderer probe.
+    int getJumpBreaksSkippedForTest() const noexcept { return jumpBreaksSkipped; }
 
     // Trail state for the hard gates.
     static constexpr int kTrailMax = 2208;   // 57.5 % of a 3840-wide window
@@ -262,6 +265,9 @@ public:
     int getHistoryLineCount (int back) const;
     float getHistoryHz (int back, int line) const;
     float getHistoryAmp (int back, int line) const;
+    // True when the engine tap jumped this identity between the previous stored
+    // column and this one, so the trace must break there (read-only display state).
+    bool getHistoryBreakBefore (int back, int line) const;
     // Engine identity of a stored line (channel, slot, birth), so the reverse gate can
     // prove the same partial connects across the speed change. Display-only.
     uint64_t getHistoryKey (int back, int line) const;
@@ -336,7 +342,8 @@ private:
         float hz = 0.0f;
         float amp = 0.0f;
         uint64_t key = 0;
-        bool dying = false;   // engine metadata: a dying tail's pitch is constant
+        bool dying = false;        // engine metadata: a dying tail's pitch is constant
+        bool breakBefore = false;  // the engine tap jumped between the previous column and this one
     };
     struct IdEntry
     {
@@ -356,16 +363,24 @@ private:
     {
         double time = 0.0;
         std::vector<ss::PartialFrameLine> lines;   // sorted by key
+        // Identities whose renderFreq jumped (more than kFrameJumpOct) from this
+        // frame's predecessor; sorted, so a column can binary-search the break.
+        std::vector<uint64_t> jumpKeys;
     };
 
     juce::Rectangle<int> calculatePlotBounds() const;
     void ensureTrail();
     DisplayColumn makeColumn (const ss::SpectrumView& view) const;
-    // Interpolate the recent hop-rate frames at a content time (seconds).
-    DisplayColumn makeColumnAt (double time) const;
+    // Interpolate the recent hop-rate frames at a content time (seconds). `previousTime`
+    // is the content time of the previously stored column; the engine-frame jump between
+    // the two is what flags a discontinuous line (breakBefore).
+    DisplayColumn makeColumnAt (double time, double previousTime, bool havePrevious);
     void buildColumnIndex (DisplayColumn& column) const;
     void appendRecentFrames (const std::vector<ss::PartialLineView>& lines,
                              bool keepEmptyFrames = false);
+    // Recompute, for every recent frame, the identities whose renderFreq jumped from
+    // the previous frame in time (the engine path's discontinuities).
+    void markFrameJumps();
     void pruneRecentFrames();
     void updateLastDrawn (const DisplayColumn& newest);
     // Draw one display column: its antialiased float-coordinate core + glow,
@@ -430,6 +445,7 @@ private:
     bool resizeDirty = false;         // height changed: crisp re-render after settle
     double resizeSettleMs = 0.0;
     bool syntheticHead = false;       // head came from pushTestColumn (test seam)
+    int jumpBreaksSkipped = 0;        // connectors skipped for an engine jump (renderer probe)
     ss::SpectrumView lastView;
 
     // One entry per displayed column, oldest first; size == trailW.

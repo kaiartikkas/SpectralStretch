@@ -464,15 +464,69 @@ void UiSpectrograph::appendRecentFrames (const std::vector<ss::PartialLineView>&
         else
             recentFrames.pop_back();
     }
+
+    markFrameJumps();
+}
+
+// Mark, per frame, the identities whose renderFreq jumped from the previous frame in
+// time. This is the display's only authoritative discontinuity signal: the engine's
+// own path, not a row heuristic. A real glide (a fast vibrato or a rapid sweep) moves
+// a small amount per hop; a seed/refractor detune change, a death pitch freeze, a
+// tracker re-match or a ghost-plan step is one large hop-to-hop jump.
+void UiSpectrograph::markFrameJumps()
+{
+    for (auto& f : recentFrames)
+        f.jumpKeys.clear();
+    for (size_t i = 1; i < recentFrames.size(); ++i)
+    {
+        const auto& prev = recentFrames[i - 1].lines;
+        auto& cur = recentFrames[i].lines;
+        size_t a = 0, b = 0;
+        while (a < prev.size() && b < cur.size())
+        {
+            if (prev[a].key < cur[b].key) { ++a; continue; }
+            if (cur[b].key < prev[a].key) { ++b; continue; }
+            const float hzPrev = prev[a].hz;
+            const float hz = cur[b].hz;
+            if (hzPrev > 0.0f && hz > 0.0f
+                && std::abs (std::log2 ((double) hz / (double) hzPrev)) > kFrameJumpOct)
+                recentFrames[i].jumpKeys.push_back (cur[b].key);
+            ++a;
+            ++b;
+        }
+    }
 }
 
 // Build the display column at a content time by interpolating the recent
 // hop-rate frames. Same identity in the two bracketing frames -> linear hz/amp; a frame
 // edge holds the nearest value; a >4-octave jump is not interpolated across.
-UiSpectrograph::DisplayColumn UiSpectrograph::makeColumnAt (double time) const
+// A line whose engine identity jumped between the previously stored column and this
+// content time is flagged breakBefore, so the connector entering it is not drawn.
+UiSpectrograph::DisplayColumn UiSpectrograph::makeColumnAt (double time, double previousTime,
+                                                            bool havePrevious)
 {
     if (recentFrames.empty())
         return makeColumn (lastView);
+
+    // Collect the identity keys whose engine path jumped inside this column interval.
+    // A jump flag on a frame means the step from its predecessor INTO that frame, so a
+    // frame exactly on the previous column's time is already part of the old column.
+    std::vector<uint64_t> intervalJumps;
+    if (havePrevious)
+    {
+        const double lo = juce::jmin (time, previousTime);
+        const double hi = juce::jmax (time, previousTime);
+        for (const auto& f : recentFrames)
+            if (f.time > lo + 1.0e-9 && f.time <= hi + 1.0e-9)
+                intervalJumps.insert (intervalJumps.end(), f.jumpKeys.begin(), f.jumpKeys.end());
+        std::sort (intervalJumps.begin(), intervalJumps.end());
+        intervalJumps.erase (std::unique (intervalJumps.begin(), intervalJumps.end()),
+                             intervalJumps.end());
+    }
+    auto jumped = [&] (uint64_t key)
+    {
+        return std::binary_search (intervalJumps.begin(), intervalJumps.end(), key);
+    };
 
     // No data at this content time: the tap has already sent a newer (empty) frame marker,
     // or the column is before the oldest received frame in reverse. Returning an EMPTY column
@@ -495,7 +549,7 @@ UiSpectrograph::DisplayColumn UiSpectrograph::makeColumnAt (double time) const
         held.time = time;
         for (const auto& l : f.lines)
             if (l.amp > 1.0e-6f && l.hz > 0.0f)
-                held.lines.push_back (DisplayLine { l.hz, l.amp, l.key, l.dying });
+                held.lines.push_back (DisplayLine { l.hz, l.amp, l.key, l.dying, jumped (l.key) });
         std::sort (held.lines.begin(), held.lines.end(),
                    [] (const DisplayLine& a, const DisplayLine& b) { return a.hz < b.hz; });
         buildColumnIndex (held);
@@ -527,7 +581,7 @@ UiSpectrograph::DisplayColumn UiSpectrograph::makeColumnAt (double time) const
     {
         if (amp <= 1.0e-6f || hz <= 0.0f)
             return;
-        column.lines.push_back (DisplayLine { hz, amp, key, dying });
+        column.lines.push_back (DisplayLine { hz, amp, key, dying, jumped (key) });
     };
 
     for (const auto& a : lo->lines)
@@ -662,7 +716,7 @@ void UiSpectrograph::fillTrail (const ss::SpectrumView& view)
         // both then advance at the same rate.
         lastColumnTime = haveNewestFrame ? newestFrameTime : recentFrames.back().time;
         lastContentTime = lastColumnTime;
-        column = makeColumnAt (lastColumnTime);
+        column = makeColumnAt (lastColumnTime, lastColumnTime, false);
     }
     else
     {
@@ -722,6 +776,8 @@ void UiSpectrograph::scrollAndPush (int steps, double stepContent, double conten
             lastColumnTime = contentLimit;
     }
 
+    double previousColumnTime = lastColumnTime;
+    bool havePreviousColumn = ! history.empty();
     for (int k = 0; k < steps; ++k)
     {
         // The uniform grid advances by one estimated step per column,
@@ -738,7 +794,8 @@ void UiSpectrograph::scrollAndPush (int steps, double stepContent, double conten
             lastColumnTime += stepContent;
         // else: no data yet for the next step -> hold this column's content time.
 
-        DisplayColumn column = makeColumnAt (lastColumnTime);
+        DisplayColumn column = makeColumnAt (lastColumnTime, previousColumnTime,
+                                             havePreviousColumn);
         column.time = lastColumnTime;
 
         trail.moveImageSection (0, 0, 1, 0, trailW - 1, trailH);
@@ -746,6 +803,8 @@ void UiSpectrograph::scrollAndPush (int steps, double stepContent, double conten
         while ((int) history.size() > trailW)
             history.pop_front();
         ++pushedColumns;
+        previousColumnTime = lastColumnTime;
+        havePreviousColumn = true;
     }
 
     // See pushColumn: a running sliced pass scrolls with the image and
@@ -775,7 +834,9 @@ void UiSpectrograph::scrollAndPush (int steps, double stepContent, double conten
 
 void UiSpectrograph::repaintTrail()
 {
-    // Exact synchronous history rasterisation (snapshot fixture).
+    // Exact synchronous history rasterisation (snapshot fixture). The jump-break
+    // probe counts the seams this one pass skips.
+    jumpBreaksSkipped = 0;
     rerenderHistory();
 }
 
