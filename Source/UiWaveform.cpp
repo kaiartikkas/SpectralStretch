@@ -91,6 +91,17 @@ UiWaveform::UiWaveform (SpectralStretchAudioProcessor& p)
     };
     addAndMakeVisible (wetButton);
 
+    // Momentary Reset Playhead control: a TextButton that toggles the automatable
+    // bool parameter, and the processor seeks on each 0.5 crossing (both edges), so
+    // every press is one seek and automation can drive it too.
+    resetButton.setComponentID ("resetPlayhead");
+    resetButton.setButtonText ("RESET");
+    resetButton.setTooltip ("Reset the playhead to the latest input position (automate: a 0.5 crossing triggers).");
+    resetButton.setClickingTogglesState (true);
+    addAndMakeVisible (resetButton);
+    resetAttachment = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (
+        proc.apvts, "resetPlayhead", resetButton);
+
     // The legend is real components so the contract can read the
     // A / B / overlap entries and their colours (the drawn overlap swatch is
     // the Difference blend, not either pure colour).
@@ -134,6 +145,8 @@ juce::Rectangle<int> UiWaveform::calculatePlotBounds() const
 void UiWaveform::resized()
 {
     auto header = getLocalBounds().reduced (6, 3).removeFromTop (18);
+    resetButton.setBounds (header.removeFromRight (58));
+    header.removeFromRight (4);
     wetButton.setBounds (header.removeFromRight (70));
     header.removeFromRight (4);
     followButton.setBounds (header.removeFromRight (70));

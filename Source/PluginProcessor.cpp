@@ -157,6 +157,7 @@ SpectralStretchAudioProcessor::SpectralStretchAudioProcessor()
     phaseDecorrelationParam  = apvts.getRawParameterValue ("phaseDecorrelation");
     sineLimiterThresholdParam = apvts.getRawParameterValue ("sineLimiterThreshold");
     freeRunningParam = apvts.getRawParameterValue ("freeRunning");
+    resetPlayheadParam = apvts.getRawParameterValue ("resetPlayhead");
 }
 
 juce::AudioProcessorValueTreeState::ParameterLayout SpectralStretchAudioProcessor::createParameterLayout()
@@ -406,6 +407,12 @@ juce::AudioProcessorValueTreeState::ParameterLayout SpectralStretchAudioProcesso
     params.push_back (std::make_unique<juce::AudioParameterBool> (
         juce::ParameterID { "freeRunning", 1 }, "Free Running", false));
 
+    // Momentary seek trigger for the waveform header's RESET control. The
+    // parameter is automatable and triggers on a 0.5 crossing in either direction;
+    // the value itself is not a continuous setting, so the default is a no-op.
+    params.push_back (std::make_unique<juce::AudioParameterBool> (
+        juce::ParameterID { "resetPlayhead", 1 }, "Reset Playhead", false));
+
     return { params.begin(), params.end() };
 }
 
@@ -446,6 +453,7 @@ juce::String SpectralStretchAudioProcessor::getParameterTooltip (const juce::Str
     if (parameterID == "timeQuant")              return "Hold: freezes the partial analysis at a musical division; 1/1 = whole note, Off = per hop.";
     if (parameterID == "seed")                   return "Seed: determinism seed for per-partial clone spread and phase decorrelation.";
     if (parameterID == "freeRunning")            return "Free Run: ignores the host transport and keeps tracking the input history for the partials (default off).";
+    if (parameterID == "resetPlayhead")          return "Reset: seeks the playhead to the latest input so every partial re-anchors there; automate a 0.5 crossing.";
     if (parameterID == "mix")                    return "Mix: dry/wet blend of the synthesised partials against the dry signal (%).";
     if (parameterID == "gain")                   return "Gain: output level in dB applied after the partial bank and residual.";
     return {};
@@ -512,6 +520,9 @@ void SpectralStretchAudioProcessor::prepareToPlay (double sampleRate, int)
     transportHasPosition = false;
     transportLastSamples = 0;
     transportFollowing.store (false, std::memory_order_relaxed);
+    // Seed the edge memory from the restored value: loading a state whose
+    // Reset Playhead was left at 1 must not seek before automation moves it.
+    resetPlayheadLast = resetPlayheadParam->load() > 0.5f;
 
     speedSmoothed.setCurrentAndTargetValue (speedParam->load() * 0.01f);
     pitchSmoothed.setCurrentAndTargetValue (pitchParam->load());
@@ -619,6 +630,14 @@ void SpectralStretchAudioProcessor::processBlock (juce::AudioBuffer<float>& buff
         return;
 
     const bool isEnabled = enabledParam->load() > 0.5f;
+
+    // Reset Playhead is a momentary trigger, not a continuous setting: only a 0.5
+    // crossing in either direction seeks; holding it at 1 does not retrigger. The
+    // seek is applied under the engine lock in the render loop, after the current
+    // input sample is written, so it lands at the latest legal input.
+    const bool resetPlayheadNow = resetPlayheadParam->load() > 0.5f;
+    bool resetPlayheadEdge = resetPlayheadNow != resetPlayheadLast;
+    resetPlayheadLast = resetPlayheadNow;
 
     speedSmoothed.setTargetValue (speedParam->load() * 0.01f);
     pitchSmoothed.setTargetValue (pitchParam->load());
@@ -792,10 +811,22 @@ void SpectralStretchAudioProcessor::processBlock (juce::AudioBuffer<float>& buff
 
     float* data[2] = { buffer.getWritePointer (0), numCh > 1 ? buffer.getWritePointer (1) : nullptr };
 
+    bool resetSeekApplied = false;
+
     for (int n = 0; n < numSamples; ++n)
     {
         float in[2] = { data[0][n], numCh > 1 ? data[1][n] : 0.0f };
         engine.writeFrame (in);
+
+        // A Reset Playhead edge seeks after the current sample is written: the target is the
+        // latest legal input, and the engine marks the jump as a seek epoch so the displays
+        // keep their trace and re-anchor instead of treating it as a synth wipe.
+        if (resetPlayheadEdge)
+        {
+            engine.seekToLatest();
+            resetPlayheadEdge = false;
+            resetSeekApplied = true;
+        }
 
         // UI waveform A: the input sample just written, at its
         // absolute input position (mono mix; display only).
@@ -822,10 +853,15 @@ void SpectralStretchAudioProcessor::processBlock (juce::AudioBuffer<float>& buff
         {
             if (! synthRunning)
             {
-                if (seekToLatest)
-                    engine.seekToLatest();   // same reset, as a seek epoch for the display
-                else
-                    engine.resetSynth();     // must run after writeFrame() of the current sample
+                // The Reset Playhead seek above already reset the synth state at the latest
+                // input; a second reset here would replace its seek epoch with a plain one.
+                if (! resetSeekApplied)
+                {
+                    if (seekToLatest)
+                        engine.seekToLatest();   // same reset, as a seek epoch for the display
+                    else
+                        engine.resetSynth();     // must run after writeFrame() of the current sample
+                }
                 synthRunning = true;
             }
             ss::Params p;

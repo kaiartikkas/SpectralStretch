@@ -50,6 +50,11 @@
        freeRunning default (false), start/locate snap to latest, the pause
        fade to silence, restart, freeRunning=true ignoring the events, and
        the null-playhead free-run
+   15d. reset playhead: the waveform RESET button and the automatable
+       resetPlayhead bool (default false); a 0.5 crossing in either direction
+       moves the playhead to the latest input with FREE RUN on and off, a value
+       held at 1 does not retrigger, the spectrograph keeps its history and
+       re-anchors, and the parameter round-trips through saved state
    15b. transport timing: with the transport followed the Hold steps (audio)
        and the drawn held columns land on the host division grid (1/8 at 120 BPM)
        within one hop/column at 1.0/0.5/0.1x; FREE RUN keeps the reset-anchored
@@ -405,6 +410,15 @@ int main (int argc, char* argv[])
     std::vector<juce::Component*> all;
     collect (*editor, all);
 
+    // The waveform header holds display controls (FOLLOW, A/B WET, RESET); RESET is
+    // bound to a parameter but is not a card control, so the group/help contracts
+    // below treat it as a display control rather than a dial-zone cell.
+    auto* waveformRoot = findById (all, "waveform");
+    auto inWaveformHeader = [waveformRoot] (juce::Component* c)
+    {
+        return c != nullptr && waveformRoot != nullptr && waveformRoot->isParentOf (c);
+    };
+
     //======================================================================
     // 2. Every APVTS parameter has exactly one bound control.
     int boundParams = 0;
@@ -422,7 +436,8 @@ int main (int argc, char* argv[])
             if (c->getComponentID() == id
                 && (dynamic_cast<juce::Slider*> (c) != nullptr
                     || dynamic_cast<juce::ComboBox*> (c) != nullptr
-                    || dynamic_cast<juce::ToggleButton*> (c) != nullptr))
+                    || dynamic_cast<juce::ToggleButton*> (c) != nullptr
+                    || dynamic_cast<juce::TextButton*> (c) != nullptr))
                 ++matches;
 
         if (matches != 1)
@@ -1302,9 +1317,11 @@ int main (int argc, char* argv[])
            "group: all " + juce::String ((int) groupSpecs.size())
                + " group headers exist with their exact names");
 
-    // Every parameter control belongs to exactly one group (and to no
-    // unexpected parent tree).
+    // Every parameter control in the dial zone belongs to exactly one group (and
+    // to no unexpected parent tree). The waveform-header RESET control is a display
+    // control bound to resetPlayhead, not a card cell.
     int membershipsOk = 0;
+    int groupedParams = 0;
     bool membershipUnique = true;
     for (auto* p : proc.getParameters())
     {
@@ -1312,8 +1329,9 @@ int main (int argc, char* argv[])
         if (ranged == nullptr)
             continue;
         auto* control = findControl (ranged->getParameterID());
-        if (control == nullptr)
+        if (control == nullptr || inWaveformHeader (control))
             continue;
+        ++groupedParams;
         int groupsContaining = 0;
         for (const auto& spec : groupSpecs)
             if (auto* group = findById (all, spec.id))
@@ -1328,9 +1346,9 @@ int main (int argc, char* argv[])
         else
             ++membershipsOk;
     }
-    check (membershipUnique && membershipsOk == paramCount,
+    check (membershipUnique && membershipsOk == groupedParams,
            "group: every one of the " + juce::String (membershipsOk)
-               + " parameter controls belongs to exactly one group");
+               + " parameter controls in the control zone belongs to exactly one group");
 
     // The output stage is merged into ENGINE: there is no separate OUTPUT card,
     // and the eight engine/output controls all live inside group_engine.
@@ -8712,6 +8730,207 @@ int main (int argc, char* argv[])
     }
 
     //======================================================================
+    // 11d. Reset Playhead: the waveform RESET control and the automatable
+    //     resetPlayhead bool. A 0.5 crossing in either direction calls
+    //     engine.seekToLatest() under the engine lock, so the playhead jumps to
+    //     the latest legal input as a seek: the spectrograph keeps its history
+    //     and re-anchors at the new content time. Holding the value at 1 does not
+    //     retrigger. Works with FREE RUN on and off.
+    {
+        auto* resetParam = dynamic_cast<juce::AudioParameterBool*> (
+            proc.apvts.getParameter ("resetPlayhead"));
+        check (resetParam != nullptr, "'resetPlayhead' is a bool parameter");
+        if (resetParam != nullptr)
+        {
+            check (! resetParam->get(), "'resetPlayhead' defaults to false");
+            check (resetParam->isAutomatable(), "'resetPlayhead' is automatable");
+        }
+
+        auto* resetButton = dynamic_cast<juce::Button*> (findControl ("resetPlayhead"));
+        check (resetButton != nullptr, "waveform: RESET button exists");
+        if (resetButton != nullptr)
+        {
+            check (resetButton->getButtonText() == "RESET",
+                   "waveform: the header button reads RESET");
+            const auto tip = resetButton->getTooltip();
+            check (tip.containsIgnoreCase ("latest input")
+                       && tip.contains ("0.5 crossing")
+                       && tip.containsIgnoreCase ("automate"),
+                   "waveform: RESET tooltip explains the edge trigger");
+            check (isAscii (tip), "waveform: RESET tooltip is ASCII");
+            const auto tipLayout = UiLookAndFeel::layoutTooltip (tip);
+            const int tipWidth = juce::roundToInt (tipLayout.getWidth())
+                                 + UiLookAndFeel::kTooltipPadding;
+            check (tipLayout.getNumLines() > 0
+                       && tipWidth <= UiLookAndFeel::kTooltipMaxWidth,
+                   "waveform: RESET tooltip fits the TooltipWindow without truncation ("
+                       + juce::String (tip.length()) + " chars, "
+                       + juce::String (tipWidth) + " px)");
+
+            auto* follow = dynamic_cast<juce::Button*> (findControl ("followPlayhead"));
+            auto* wet = dynamic_cast<juce::Button*> (findControl ("showWet"));
+            check (follow != nullptr && wet != nullptr
+                       && resetButton->getBounds().getY() == follow->getBounds().getY()
+                       && resetButton->getBounds().getY() == wet->getBounds().getY()
+                       && resetButton->getBounds().getBottom() <= wave->getPlotBounds().getY(),
+                   "waveform: RESET sits in the header beside FOLLOW and A/B WET");
+
+            // The button and the APVTS parameter drive each other: automation moves
+            // the button, and a button press writes the parameter.
+            if (resetParam != nullptr)
+            {
+                setValue ("resetPlayhead", 1.0f);
+                pump();
+                check (resetButton->getToggleState(),
+                       "automation sets the RESET button state");
+                setValue ("resetPlayhead", 0.0f);
+                pump();
+                check (! resetButton->getToggleState(),
+                       "automation clears the RESET button state");
+
+                resetButton->setToggleState (true, juce::sendNotificationSync);
+                check (resetParam->get(), "the RESET button sets the parameter");
+                resetButton->setToggleState (false, juce::sendNotificationSync);
+                check (! resetParam->get(), "the RESET button clears the parameter");
+            }
+        }
+
+        auto snap = [&] () { return proc.getWaveformSnapshot(); };
+        auto readPos = [&] () { return (int64_t) std::llround (snap().readPos); };
+        auto latest = [&] () -> int64_t
+        {
+            const auto s = snap();
+            return s.writeCount - 1
+                 - (int64_t) proc.getEngineLatencySamples();
+        };
+
+        const double twoPi = juce::MathConstants<double>::twoPi;
+        auto runMode = [&] (bool freeRun)
+        {
+            const juce::String label = freeRun ? "FREE RUN on" : "FREE RUN off";
+            restoreDefaults();
+            setValue ("freeRunning", freeRun ? 1.0f : 0.0f);
+            setValue ("speed", 50.0f);
+            setValue ("resetPlayhead", 0.0f);
+
+            MockPlayHead mock;
+            mock.isPlaying = ! freeRun;
+            mock.timeInSamples = 0;
+            proc.setPlayHead (freeRun ? nullptr : &mock);
+            proc.prepareToPlay (kTestSampleRate, kTestBlock);
+
+            juce::AudioBuffer<float> buf (2, kTestBlock);
+            juce::MidiBuffer midi;
+            double tonePhase = 0.0;
+            auto render = [&] (int blocks, bool tickSpec)
+            {
+                for (int b = 0; b < blocks; ++b)
+                {
+                    for (int i = 0; i < kTestBlock; ++i)
+                    {
+                        const float s = (float) std::sin (tonePhase);
+                        buf.setSample (0, i, s);
+                        buf.setSample (1, i, s);
+                        tonePhase += twoPi * 220.0 / kTestSampleRate;
+                    }
+                    tonePhase = std::fmod (tonePhase, twoPi);
+                    proc.processBlock (buf, midi);
+                    if (tickSpec)
+                        spec->onDisplayTick();
+                    if (! freeRun)
+                        mock.timeInSamples += kTestBlock;
+                }
+            };
+
+            // Build a visible playhead lag, then cross up: 0 -> 1.
+            render (40, true);
+            const int64_t lagBefore = latest() - readPos();
+            const int histBefore = spec->getHistorySize();
+            const double newestBefore = spec->getHistoryTime (0);
+
+            setValue ("resetPlayhead", 1.0f);
+            render (1, true);
+            const int64_t lagUp = latest() - readPos();
+            render (3, true);
+            const int histUp = spec->getHistorySize();
+            const double newestUp = spec->getHistoryTime (0);
+            const double latestUpSeconds = (double) latest() / kTestSampleRate;
+
+            // Hold the value at 1: no retrigger, so the lag grows again.
+            render (20, true);
+            const int64_t lagHeld = latest() - readPos();
+
+            // Cross down: 1 -> 0 triggers again.
+            setValue ("resetPlayhead", 0.0f);
+            render (1, true);
+            const int64_t lagDown = latest() - readPos();
+
+            std::printf ("info : reset playhead (%s): lag %lld -> up %lld -> held %lld"
+                         " -> down %lld samples; spec history %d -> %d, newest"
+                         " %.3f -> %.3f s\n",
+                         label.toRawUTF8(), (long long) lagBefore, (long long) lagUp,
+                         (long long) lagHeld, (long long) lagDown,
+                         histBefore, histUp, newestBefore, newestUp);
+
+            check (lagBefore > 4000,
+                   label + ": the 50 % playhead lagged before the reset ("
+                       + juce::String ((int) lagBefore) + " samples)");
+            check (lagUp >= 0 && lagUp <= (int64_t) kTestBlock,
+                   label + ": 0 -> 1 moves the playhead to the latest input (lag "
+                       + juce::String ((int) lagUp) + " samples)");
+            check (lagHeld > 4000,
+                   label + ": a value held at 1 does not retrigger (lag "
+                       + juce::String ((int) lagHeld) + " samples)");
+            check (lagDown >= 0 && lagDown <= (int64_t) kTestBlock,
+                   label + ": 1 -> 0 triggers again (lag "
+                       + juce::String ((int) lagDown) + " samples)");
+
+            // The spectrograph is not wiped: the pre-reset columns survive and the
+            // newest column re-anchors at the latest content time the playhead now reads.
+            check (histUp >= histBefore,
+                   label + ": the spectrograph history survives the seek ("
+                       + juce::String (histBefore) + " -> " + juce::String (histUp)
+                       + " columns)");
+            // FREE RUN stamps columns with analysis-content time, so the seek shows as a
+            // time jump to the latest input. With the host transport followed the column
+            // time base is host time, which was already current; the seek re-anchors the
+            // grid and the trace resumes there without being wiped.
+            const bool reanchored = freeRun
+                ? (newestUp > newestBefore + 0.05 && newestUp > latestUpSeconds - 0.35)
+                : (newestUp >= newestBefore - 0.02 && newestUp > latestUpSeconds - 0.35);
+            check (reanchored,
+                   label + ": the spectrograph re-anchors at the latest input (newest "
+                       + juce::String (newestBefore, 3) + " -> "
+                       + juce::String (newestUp, 3) + " s, playhead "
+                       + juce::String (latestUpSeconds, 3) + " s)");
+
+            render (20, true);
+            restoreDefaults();
+            proc.setPlayHead (nullptr);
+            proc.prepareToPlay (kTestSampleRate, kTestBlock);
+        };
+
+        runMode (true);
+        runMode (false);
+
+        // Save/load round-trip of the parameter.
+        if (resetParam != nullptr)
+        {
+            setValue ("resetPlayhead", 1.0f);
+            juce::MemoryBlock state;
+            proc.getStateInformation (state);
+            setValue ("resetPlayhead", 0.0f);
+            proc.setStateInformation (state.getData(), (int) state.getSize());
+            pump();
+            check (resetParam->get(), "the saved resetPlayhead value round-trips");
+            setValue ("resetPlayhead", 0.0f);
+            pump();
+            restoreDefaults();
+            proc.prepareToPlay (kTestSampleRate, kTestBlock);
+        }
+    }
+
+    //======================================================================
     // 11b. Transport timing: Hold is referenced to the host grid, and a loop is a seek.
     //  With FREE RUN off the Hold clock follows the host transport/division grid
     //  (latency-corrected): the audible step and the drawn held column land on the boundary
@@ -9415,14 +9634,19 @@ int main (int argc, char* argv[])
                 }
             check (apvtsSame, "turning help mode on changes no APVTS value");
 
-            // Every parameter control reports the highlight property.
+            // Every parameter control in the dial zone reports the highlight
+            // property. The waveform-header RESET is a display control, not a card.
             int highlighted = 0;
+            int highlightExpected = 0;
             bool highlightsOk = true;
             for (auto* p : proc.getParameters())
             {
                 auto* ranged = dynamic_cast<juce::RangedAudioParameter*> (p);
                 if (ranged == nullptr)
                     continue;
+                if (inWaveformHeader (findControl (ranged->getParameterID())))
+                    continue;
+                ++highlightExpected;
                 if (sse->isControlHelpHighlighted (ranged->getParameterID()))
                     ++highlighted;
                 else
@@ -9432,9 +9656,9 @@ int main (int argc, char* argv[])
                     highlightsOk = false;
                 }
             }
-            check (highlightsOk && highlighted == paramCount,
+            check (highlightsOk && highlighted == highlightExpected,
                    "all " + juce::String (highlighted)
-                       + " bound controls are highlighted in help mode");
+                       + " bound card controls are highlighted in help mode");
             check (sse->isHelpHighlightActive() && overlay->isVisible()
                        && overlay->getBounds() == editor->getLocalBounds(),
                    "the highlight overlay is active and covers the editor");
@@ -9528,7 +9752,9 @@ int main (int argc, char* argv[])
                     mapOk = false;
                 }
                 auto* control = findControl (id);
-                if (control == nullptr)
+                // The waveform-header RESET is a display control outside the help
+                // overlay's card cells; it has help text but no dialog placement gate.
+                if (control == nullptr || inWaveformHeader (control))
                     continue;
                 sse->mouseMove (makeMove (*control));
                 const auto dialogBounds = dialog->getBounds();

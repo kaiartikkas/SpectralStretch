@@ -188,6 +188,7 @@ private:
     std::atomic<float>* phaseDecorrelationParam = nullptr;
     std::atomic<float>* sineLimiterThresholdParam = nullptr;
     std::atomic<float>* freeRunningParam = nullptr;   // ignore host transport
+    std::atomic<float>* resetPlayheadParam = nullptr; // edge-triggered seek to latest
 
     ss::SpectralEngine engine;
     int preparedChannels = 2;
@@ -225,6 +226,11 @@ private:
     bool transportHasPosition = false;  // lastHostSamples is valid
     int64_t transportLastSamples = 0;   // last host time in samples
     std::atomic<bool> transportFollowing { false };   // display: host-time mapping active
+
+    // resetPlayhead is a momentary trigger: a 0.5 crossing in either direction seeks
+    // the playhead to the latest legal input. Audio-thread-only edge memory, seeded from
+    // the parameter in prepareToPlay so a restored value of 1 does not seek on load.
+    bool resetPlayheadLast = false;
     juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> wetGateSmoothed;
 
     // FFT-size changes are applied on the message thread (Timer), never on the audio thread.

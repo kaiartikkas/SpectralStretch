@@ -498,6 +498,7 @@ control's default is an exact no-op.
 | `pitchQuant` | 0 % | source snap in `applyPitchGrid` (before 6a); offset releases the lock in `updateRotors` (8) |
 | `timeQuant` | Off (0) | musical division -> period in `renderSample`; the tick gates `updateRotors` (8) and the whole analysis |
 | `freeRunning` (plugin-only) | false | host transport handling in `processBlock` |
+| `resetPlayhead` (plugin-only) | false | edge-triggered `engine.seekToLatest()` in `processBlock` (0.5 crossing in either direction) |
 | engine `setBankSize` | 512 | step 3 selection and slot limit in step 7 |
 | engine `setResidual` | 0.0 | `updateNoise` (9) and the step-5 `(1-residual)` split |
 | engine `setSeed` | 42 | detune table and per-channel phase RNG |
@@ -527,10 +528,11 @@ engine code.
 - **Controls.** Every APVTS parameter has exactly one bound control with
   `setComponentID(paramID)`. Continuous parameters are rotary `Slider`s with no text box;
   choice parameters are `ComboBox`es; `enabled` and `freeRunning` are `ToggleButton`s in
-  ENGINE. All knobs stay circular and never shrink below 48 px; the three tiers are 96 (hero),
-  62 (large) and 48 (small). The four heroes are Speed, Refractor, Cutoff and Blur Amount; the
-  three frame dials (Comb Sweep, Pitch Grid, Hold) are large, and Pitch, Formant and Spectral
-  Tilt are the small trims.
+  ENGINE. The waveform header's `RESET` `TextButton` is the bound control for the momentary
+  `resetPlayhead` parameter. All knobs stay circular and never shrink below 48 px; the three
+  tiers are 96 (hero), 62 (large) and 48 (small). The four heroes are Speed, Refractor,
+  Cutoff and Blur Amount; the three frame dials (Comb Sweep, Pitch Grid, Hold) are large, and
+  Pitch, Formant and Spectral Tilt are the small trims.
   Visible labels are group-relative (the group header supplies context); tooltips carry the
   full parameter name. All visible text is ASCII-only. MOTION holds Speed, Release, Hold and
   Interpolation, plus Pluck and Curve in the column beside Release; TONAL holds Pitch, Grid
@@ -569,7 +571,10 @@ engine code.
   adds its span, e.g. `FOLLOW 33 ms`). Follow is one adaptive live window
   (10–150 ms, at least two display frames of playhead motion) centred on the playhead; its A
   trace is read from the engine's real history around the playhead, and B from the live wet
-  ring. The playhead is always white.
+  ring. The playhead is always white. The header carries `FOLLOW`, `A/B WET` and `RESET`:
+  `RESET` toggles the automatable `resetPlayhead` bool, and each 0.5 crossing (either edge)
+  seeks the playhead to the latest legal input as a seek epoch, so the trace is kept and
+  re-anchored rather than wiped.
 - **Waveform warnings.** Two large 19 px warnings (2x the old small caption) sit on a
   translucent dark pill over the plot, warm-white text on black, with the trace still visible
   beneath the backing: `WARMING UP` upper-centre and the transient seek warning
@@ -669,6 +674,9 @@ engine code.
   is read once per block, and the wet gate is a `SmoothedValue` touched nowhere else. The one
   transport signal the display reads is the `transportFollowing` atomic, which only selects
   the spectrograph's time base (host time vs analysis-content time); it never feeds audio.
+  A `resetPlayhead` edge is detected against the previous block's value and applies
+  `engine.seekToLatest()` under the same lock, after the current input sample is written, in
+  either transport mode.
 
 ## 7. Multi-rate and mid-playback changes
 

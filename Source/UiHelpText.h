@@ -49,6 +49,7 @@ namespace UiHelpText
         { "timeQuant",               "Holds the whole analysis as a musical division of the host tempo: once per division the partials, levels and phases refresh, and in between the pitch follows Interpolation (Hold = one flat value per frame, Linear = a ramp, Cubic = a smooth ramp). 1/1 is a whole note, 1/8 an eighth; short divisions stutter, long ones hold a frame. Off runs the analysis every hop. Works with Pitch Grid." },
         { "seed",                    "Fixes the randomness used by Spread and Phase Decorr, so the same settings give the same result every time." },
         { "freeRunning",             "Ignores the host transport and keeps running through the input history; off follows play, pause and locate. In FREE RUN a click on the waveform seeks." },
+        { "resetPlayhead",           "Jumps the playhead to the latest input so the partials re-anchor there. The RESET button in the waveform does the same; automating a 0.5 crossing triggers it." },
         { "mix",                     "Dry/wet. 0 % is the input, 100 % is the full resynthesis." },
         { "gain",                    "Output trim in dB." },
     };

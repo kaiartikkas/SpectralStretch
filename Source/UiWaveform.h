@@ -1,7 +1,9 @@
 #pragma once
 
 #include <juce_gui_basics/juce_gui_basics.h>
+#include <juce_audio_processors/juce_audio_processors.h>
 #include <cstdint>
+#include <memory>
 #include <vector>
 #include "UiHistory.h"
 
@@ -177,6 +179,10 @@ private:
 
     juce::TextButton followButton;
     juce::TextButton wetButton;
+    juce::TextButton resetButton;
+    // The RESET button is bound to the automatable bool parameter, so the host
+    // automation and the button drive the same edge trigger.
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> resetAttachment;
     juce::Label legendA, legendB, legendMix;
 
     ss::WaveSnapshot snap;
