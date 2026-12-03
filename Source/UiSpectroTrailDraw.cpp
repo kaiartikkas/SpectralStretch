@@ -108,6 +108,13 @@ void UiSpectrograph::drawColumn (juce::Graphics& g, int x, int width, int height
             {
                 return std::abs (std::log2 (juce::jmax (1.0e-3f, a) / juce::jmax (1.0e-3f, b)));
             };
+            // Two stored columns that share one content time are the same sample held
+            // across several display columns (a clamped or synthetic feed), not a step.
+            auto sameTime = [] (const DisplayColumn* a, const DisplayColumn* b)
+            {
+                return a != nullptr && b != nullptr
+                    && std::abs (a->time - b->time) <= 1.0e-9;
+            };
 
             const float cx = 0.5f;   // pixel-column centre in LOCAL column coordinates
 
@@ -191,41 +198,46 @@ void UiSpectrograph::drawColumn (juce::Graphics& g, int x, int width, int height
                 const uint64_t key = line.key;
 
                 const int gb = binFor (t, kGlowBins, glowT.data(), glowUsed.data());
-                for (int l = 0; l < kGlowLayerCount; ++l)
+                if (! connectorsOnlyForTest)
                 {
-                    const float h = juce::jmax (0.35f, half * kGlowLayers[l].len);
-                    addVertical (scratch.glow[(size_t) gb].layer[l], cx, y - h, y + h);
+                    for (int l = 0; l < kGlowLayerCount; ++l)
+                    {
+                        const float h = juce::jmax (0.35f, half * kGlowLayers[l].len);
+                        addVertical (scratch.glow[(size_t) gb].layer[l], cx, y - h, y + h);
+                    }
+
+                    // A short fractional vertical core makes the point itself antialiased
+                    // even when no neighbour exists (the first/last column of a trace).
+                    const int cb = binFor (t, kCoreBins, coreT.data(), coreUsed.data());
+                    addVertical (scratch.core[(size_t) cb], cx, y - 0.5f, y + 0.5f);
                 }
 
-                // A short fractional vertical core makes the point itself antialiased
-                // even when no neighbour exists (the first/last column of a trace).
-                const int cb = binFor (t, kCoreBins, coreT.data(), coreUsed.data());
-                addVertical (scratch.core[(size_t) cb], cx, y - 0.5f, y + 0.5f);
-
-                // Connect only to the SAME partial identity: a birth starts
-                // a line, a death ends it, and a reused slot never bridges the gap.
+                // Connect only to the SAME partial identity, and only across a
+                // continuous live glide: a birth starts a line, a death ends it, a
+                // live<->dying boundary is a break, and a step larger than
+                // kMaxConnectRows (a hold tick) is a break instead of a near-vertical
+                // bar. A dying line's pitch is constant, so its tail stays flat.
                 if (traceInterp == 2)
                     continue;
 
                 if (const DisplayLine* pl = findLine (previous, key))
                 {
-                    if (octaveGap (line.hz, pl->hz) <= kMaxConnectOct)
+                    const float yPrev = rowOf ((double) pl->hz);
+                    const float yPrev2 = matchedY (previous2, key, 2.0f * yPrev - y);
+                    const float yNext = matchedY (next, key, 2.0f * y - yPrev);
+                    if (octaveGap (line.hz, pl->hz) <= kMaxConnectOct
+                        && connectorSpansContinuousGlide (line.dying, pl->dying,
+                                                          std::abs (y - yPrev),
+                                                          std::abs (yPrev - yPrev2),
+                                                          std::abs (yNext - y),
+                                                          sameTime (previous, &column),
+                                                          sameTime (previous2, previous),
+                                                          sameTime (next, &column)))
                     {
-                        const float yPrev = rowOf ((double) pl->hz);
-                        const float yPrev2 = matchedY (previous2, key, 2.0f * yPrev - y);
-                        const float yNext = matchedY (next, key, 2.0f * y - yPrev);
                         const int nb = binFor (juce::jmax (t, levelOf ((double) pl->hz, pl->amp)),
                                                kConnectorBins, connT.data(), connUsed.data());
                         auto& conn = scratch.previousConn[(size_t) nb];
-                        // A dying line's pitch is constant in the engine, so the boundary from
-                        // the last live value is a STEP, never an interpolated ramp.
-                        if (line.dying || pl->dying)
-                        {
-                            conn.startNewSubPath (-0.5f, yPrev);
-                            conn.lineTo (0.5f, yPrev);
-                            conn.lineTo (0.5f, y);
-                        }
-                        else if (traceInterp == 1)
+                        if (traceInterp == 1)
                             appendCubic (conn, -1.5f, yPrev2, -0.5f, yPrev,
                                          0.5f, y, 1.5f, yNext);
                         else
@@ -238,21 +250,22 @@ void UiSpectrograph::drawColumn (juce::Graphics& g, int x, int width, int height
 
                 if (const DisplayLine* nl = findLine (next, key))
                 {
-                    if (octaveGap (line.hz, nl->hz) <= kMaxConnectOct)
+                    const float yNext = rowOf ((double) nl->hz);
+                    const float yPrev = matchedY (previous, key, 2.0f * y - yNext);
+                    const float yNext2 = matchedY (next2, key, 2.0f * yNext - y);
+                    if (octaveGap (line.hz, nl->hz) <= kMaxConnectOct
+                        && connectorSpansContinuousGlide (line.dying, nl->dying,
+                                                          std::abs (yNext - y),
+                                                          std::abs (y - yPrev),
+                                                          std::abs (yNext2 - yNext),
+                                                          sameTime (&column, next),
+                                                          sameTime (previous, &column),
+                                                          sameTime (next, next2)))
                     {
-                        const float yPrev = matchedY (previous, key, 2.0f * y - rowOf ((double) nl->hz));
-                        const float yNext = rowOf ((double) nl->hz);
-                        const float yNext2 = matchedY (next2, key, 2.0f * yNext - y);
                         const int nb = binFor (juce::jmax (t, levelOf ((double) nl->hz, nl->amp)),
                                                kConnectorBins, connT.data(), connUsed.data());
                         auto& conn = scratch.nextConn[(size_t) nb];
-                        if (line.dying || nl->dying)
-                        {
-                            conn.startNewSubPath (0.5f, y);
-                            conn.lineTo (1.5f, y);
-                            conn.lineTo (1.5f, yNext);
-                        }
-                        else if (traceInterp == 1)
+                        if (traceInterp == 1)
                             appendCubic (conn, -0.5f, yPrev, 0.5f, y,
                                          1.5f, yNext, 2.5f, yNext2);
                         else

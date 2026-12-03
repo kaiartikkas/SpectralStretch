@@ -117,6 +117,8 @@ class SpectralStretchAudioProcessor;
 //   report the sliced pass, `runRerenderSlice()` drives one budgeted slice, and
 //   `flushPendingRerender()`/`settleForTest()` finish it exactly; `setSlicedRerenderForTest()`
 //   makes the headless test behave like the on-screen (peer-attached) path.
+//   `setConnectorsOnlyForTest()` rasterises the connector paths alone (no cores or glow)
+//   so the pillar gate measures a connector's vertical run on its own.
 //
 // The controls are DISPLAY-ONLY and never write an audio parameter.
 class UiSpectrograph : public juce::Component
@@ -193,6 +195,10 @@ public:
     // Tests may behave as if a peer were attached: paint and onDisplayTick
     // then take the time-sliced on-screen path instead of the synchronous headless one.
     void setSlicedRerenderForTest (bool shouldBeOn) noexcept { slicedRerenderForTest = shouldBeOn; }
+    // Display-only test seam: rasterise only the connector paths, without the
+    // point cores or their glow. The pillar gate scans this image so a vertical
+    // connector segment is measured on its own, never merged with a line's band.
+    void setConnectorsOnlyForTest (bool shouldBeOn) noexcept { connectorsOnlyForTest = shouldBeOn; }
 
     // Trail state for the hard gates.
     static constexpr int kTrailMax = 2208;   // 57.5 % of a 3840-wide window
@@ -395,6 +401,7 @@ private:
     bool trailDirty = false;          // a full re-render pass is pending/running
     int  rerenderNext = -1;           // next trail column to redraw (right -> left)
     bool slicedRerenderForTest = false;   // simulate an on-screen peer in tests
+    bool connectorsOnlyForTest = false;   // rasterise connectors alone (pillar gate)
     bool bulkFeed = false;            // suppress per-step drawing while bulk-feeding
     bool resizeDirty = false;         // height changed: crisp re-render after settle
     double resizeSettleMs = 0.0;

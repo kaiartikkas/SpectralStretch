@@ -547,9 +547,9 @@ engine code.
   tap is stamped with the host sample time of the output hop instead, so the columns, the drawn
   held steps and the audible wet share one timeline (latency-corrected and independent of the
   Speed control); switching between the two time bases re-anchors the grid on the first frame in
-  the new base. A dying line's pitch is constant in the engine, so the trail steps (never
-  interpolates the Hz) at the live-to-dying boundary and draws the tail flat; the live lines keep
-  their glide. A
+  the new base. A dying line's pitch is constant in the engine, so the trail shows a break at
+  the live-to-dying boundary (no connector) and draws the tail flat; the live lines keep their
+  glide. A
   trace is drawn only where the tap actually measured it: a line in the older frame and not
   in the newer one ends at the newer
   frame, and a column later than the newest stored frame is empty (a single coarse column may
@@ -557,8 +557,13 @@ engine code.
   trace at the engine's death time and never repaints the last non-empty frame after the
   sound has stopped. Each partial is a float-coordinate antialiased path with a 2 px core
   and a soft glow whose width follows an absolute 40 Hz bandwidth. Successive columns are
-  joined only for the same partial identity `(channel, slot, birth)`, so a birth or death is
-  an honest gap, never a vertical bar. The three header controls are display-only:
+  joined only for the same partial identity `(channel, slot, birth)` and only across a
+  continuous live glide: a live↔dying boundary is a break, and a row step that is a
+  discontinuity (larger than `kMaxConnectRows` and not part of an otherwise continuous coarse
+  glide) is a break too, so a Hold tick or a death reads as a break rather than a near-vertical
+  bar. Columns that share one content time are one clamped/supplied sample held across several
+  columns and are not treated as a step. A birth or death is an honest gap, never a vertical
+  bar. The three header controls are display-only:
   `displayTilt` (±12 dB/oct), `displayAxis` (LOG↔LINEAR blend), `displaySpeed` (0.25x / 2x /
   10x, default 2x). AXIS/TILT recolour the stored history in level buckets; on screen the
   pass is spread over 60 Hz ticks with a fixed budget, newest columns first.

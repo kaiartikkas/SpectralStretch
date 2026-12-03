@@ -47,6 +47,32 @@ namespace ui_spectro
     // neighbour line, so nothing is ever drawn across the discontinuity.
     constexpr float kCoreWidthPx = 2.0f;     // core stroke width (2-3 px)
     constexpr double kMaxConnectOct = 4.0;   // kept as a safety bound (see drawColumn)
+    // A connector joins the same partial identity across adjacent columns only
+    // across a continuous LIVE glide. A live<->dying boundary is a break (the
+    // dying rows keep their constant engine pitch). A row step larger than
+    // kMaxConnectRows is a discontinuity (a hold tick) and breaks when it is not part
+    // of a continuous motion. Columns that share one content time are one clamped /
+    // supplied sample spread over several display columns, not a hold step, so their
+    // duplicates do not count as flat neighbours.
+    constexpr float kMaxConnectRows = 6.0f;
+    constexpr float kStepRatio = 2.0f;      // a discontinuity is >2x its neighbours...
+    constexpr float kStepMarginRows = 1.0f; // ...plus a stroke's worth of slack
+    inline bool connectorSpansContinuousGlide (bool lineDying, bool neighbourDying,
+                                               float rowSpan, float beforeSpan,
+                                               float afterSpan, bool pairSameTime,
+                                               bool beforeSameTime, bool afterSameTime)
+    {
+        if (lineDying != neighbourDying)
+            return false;   // live<->dying boundary
+        if (rowSpan <= kMaxConnectRows || pairSameTime)
+            return true;
+        // A duplicate/held column pair is the same content sample, so it is not a
+        // flat plateau on either side of a step.
+        const float before = beforeSameTime ? rowSpan : beforeSpan;
+        const float after  = afterSameTime  ? rowSpan : afterSpan;
+        const float adjacent = 0.5f * (before + after);
+        return rowSpan <= kStepRatio * adjacent + kStepMarginRows;
+    }
 
     // Display-only scroll modes: exactly 0.25x / 2x / 10x.
     constexpr double kSpeedFactors[3] = { 0.25, 2.0, 10.0 };

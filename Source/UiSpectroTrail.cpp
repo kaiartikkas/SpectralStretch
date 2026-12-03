@@ -186,7 +186,10 @@ void UiSpectrograph::pushColumn (const DisplayColumn& column, int steps)
     {
         trail.moveImageSection (0, 0, 1, 0, trailW - 1, trailH);
         DisplayColumn stamped = column;
-        stamped.time = lastColumnTime + (double) (k + 1) / kDataTickHz;
+        // One synthetic tick supplies one content sample; at a scroll speed above 1x
+        // it occupies several display columns. They share the sample's content time,
+        // so the drawn trace reads it as one held sample, not as a hold-tick step.
+        stamped.time = lastColumnTime;
         history.push_back (std::move (stamped));
         while ((int) history.size() > trailW)
             history.pop_front();

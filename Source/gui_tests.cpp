@@ -292,6 +292,44 @@ namespace
         return dotted;
     }
 
+    // Connector-only pillar scan. Returns the longest contiguous vertical run of
+    // connector pixels in a single column and (via tallColumnsOut) how many
+    // columns hold a run taller than `tallThreshold`. A near-vertical connector
+    // segment is one tall run; a trace break leaves the column empty.
+    int scanConnectorVerticalRuns (const juce::Image& img, juce::Colour base,
+                                   int tallThreshold, int* tallColumnsOut,
+                                   int* connectorColumnsOut = nullptr)
+    {
+        if (tallColumnsOut != nullptr) *tallColumnsOut = 0;
+        if (connectorColumnsOut != nullptr) *connectorColumnsOut = 0;
+        if (! img.isValid())
+            return 0;
+        const int w = img.getWidth(), h = img.getHeight();
+        int maxRun = 0, tallColumns = 0, connectorColumns = 0;
+        for (int x = 0; x < w; ++x)
+        {
+            int run = 0, longest = 0;
+            for (int y = 0; y < h; ++y)
+            {
+                if (maxChannelDifference (img.getPixelAt (x, y), base) > 2)
+                {
+                    ++run;
+                    longest = juce::jmax (longest, run);
+                }
+                else
+                    run = 0;
+            }
+            maxRun = juce::jmax (maxRun, longest);
+            if (longest > 0)
+                ++connectorColumns;
+            if (longest > tallThreshold)
+                ++tallColumns;
+        }
+        if (tallColumnsOut != nullptr) *tallColumnsOut = tallColumns;
+        if (connectorColumnsOut != nullptr) *connectorColumnsOut = connectorColumns;
+        return maxRun;
+    }
+
     // Minimal mock transport for the processor's getPlayHead path.
     class MockPlayHead : public juce::AudioPlayHead
     {
@@ -6851,6 +6889,126 @@ int main (int argc, char* argv[])
                "release 0.5 + hold 1/16 + Smooth: the drawn dying rows are flat (slope "
                    + juce::String (smoothRow.slopeCents, 3) + " cents) while the live rows ramp ("
                    + juce::String (smoothRow.liveCents, 1) + " cents)");
+        restoreDefaults();
+    }
+
+    // ---- UI: no vertical pillars at a death or a hold/discontinuity ----------------
+    // Release keeps dying lines alive across several columns, and Hold can step a whole
+    // set of lines at one tick. A connector is drawn only across a continuous LIVE
+    // glide: a live<->dying boundary breaks the trace (the dying rows keep their
+    // constant engine pitch), and a row step larger than kMaxConnectRows that is not
+    // part of a continuous coarse glide breaks instead of drawing a near-vertical bar.
+    // The gate rasterises ONLY the connector paths (setConnectorsOnlyForTest) so a
+    // vertical segment is measured without the line's core/glow band, then scans every
+    // column for a vertical pixel run taller than the curve/stroke allowance.
+    {
+        struct PillarRow { int pillars = 0, maxRun = 0, connectorColumns = 0, litColumns = 0; };
+        // A continuous cubic connector can curve a few px inside one column; a
+        // death/discontinuity step is far taller. Leave room for the curve + stroke.
+        const int tallRun = (int) ui_spectro::kMaxConnectRows + 6;
+
+        // hzMode 0 = steady 440 Hz, 1 = 440 -> 660 Hz input glide, 2 = 440 Hz with a
+        // 4 st / 3 Hz pitch vibrato, 3 = a 12 st pitch ramp. Modes 2/3 are moving
+        // partials whose held/death pitch steps at a Hold tick.
+        auto runPillars = [&] (float release, float quant, double seconds, int hzMode,
+                               PillarRow& row)
+        {
+            restoreDefaults();
+            setValue ("speed", 100.0f);
+            setValue ("timeQuant", quant);
+            setValue ("release", release);
+            setValue ("interpolationMode", 0.0f);       // default Hold (per-tick flat pitch)
+            editor->setSize (1120, 640);
+            proc.prepareToPlay (kTestSampleRate, 800);
+            paintToImage (*spec);
+            spec->clearTrail();
+
+            const int tick = 800;
+            juce::AudioBuffer<float> buf (2, tick);
+            juce::MidiBuffer midi;
+            double ph = 0.0;
+            const int blocks = (int) std::lround (seconds * kTestSampleRate / (double) tick);
+            const double toneSeconds = (hzMode == 2 || hzMode == 3) ? 1.05 : 0.5;
+            for (int b = 0; b < blocks; ++b)
+            {
+                const double bt = (double) (b * tick) / kTestSampleRate;
+                if (hzMode == 2)
+                    setValue ("pitch", 4.0f * (float) std::sin (
+                        juce::MathConstants<double>::twoPi * 3.0 * bt));
+                else if (hzMode == 3)
+                    setValue ("pitch", 12.0f * (float) juce::jlimit (0.0, 1.0, bt / 1.05));
+                for (int i = 0; i < tick; ++i)
+                {
+                    const double ct = (double) (b * tick + i) / kTestSampleRate;
+                    float s = 0.0f;
+                    if (ct < toneSeconds)
+                    {
+                        const double u = juce::jlimit (0.0, 1.0, ct / toneSeconds);
+                        const double hz = hzMode == 1 ? 440.0 + 220.0 * u : 440.0;
+                        s = (float) (0.35 * std::sin (ph));
+                        ph += juce::MathConstants<double>::twoPi * hz / kTestSampleRate;
+                    }
+                    buf.setSample (0, i, s);
+                    buf.setSample (1, i, s);
+                }
+                proc.processBlock (buf, midi);
+                spec->onDisplayTick();
+            }
+            paintToImage (*spec);
+
+            row.litColumns = 0;
+            for (int back = 0; back < spec->getHistorySize(); ++back)
+                if (spec->getHistoryLineCount (back) > 0)
+                    ++row.litColumns;
+
+            spec->setConnectorsOnlyForTest (true);
+            spec->repaintTrail();
+            row.maxRun = scanConnectorVerticalRuns (spec->getTrailImage(), baseColour,
+                                                    tallRun, &row.pillars,
+                                                    &row.connectorColumns);
+            spec->setConnectorsOnlyForTest (false);
+            paintToImage (*spec);
+        };
+
+        PillarRow r0, r5_16, r5_4, steady, glide;
+        runPillars (0.0f, 8.0f, 0.9, 2, r0);        // Release 0, Hold 1/16, moving tone
+        runPillars (0.5f, 8.0f, 2.5, 2, r5_16);     // Release 0.5, Hold 1/16, moving tone
+        runPillars (0.5f, 10.0f, 2.5, 3, r5_4);     // Release 0.5, Hold 1/4, pitch ramp
+        runPillars (0.0f, 8.0f, 1.5, 0, steady);    // Release 0, Hold 1/16, steady tone
+        runPillars (0.0f, 0.0f, 2.0, 1, glide);     // continuous glide, Hold off
+
+        auto printPillar = [&] (const char* name, const PillarRow& r)
+        {
+            std::printf ("info : connector pillars %s: %d tall columns (run > %d px), "
+                         "max run %d px, %d connector columns of %d lit\n",
+                         name, r.pillars, tallRun, r.maxRun,
+                         r.connectorColumns, r.litColumns);
+        };
+        printPillar ("release 0   hold 1/16", r0);
+        printPillar ("release 0.5 hold 1/16", r5_16);
+        printPillar ("release 0.5 hold 1/4 ", r5_4);
+        printPillar ("steady release 0 hold 1/16", steady);
+        printPillar ("continuous glide      ", glide);
+
+        check (r0.pillars == 0,
+               "release 0 + hold 1/16 on a moving tone: no vertical connector pillar ("
+                   + juce::String (r0.pillars) + " tall columns, max run "
+                   + juce::String (r0.maxRun) + " px)");
+        check (r5_16.pillars == 0,
+               "release 0.5 + hold 1/16 on a moving tone: no vertical connector pillar ("
+                   + juce::String (r5_16.pillars) + " tall columns, max run "
+                   + juce::String (r5_16.maxRun) + " px)");
+        check (r5_4.pillars == 0,
+               "release 0.5 + hold 1/4 on a moving tone: no vertical connector pillar at a "
+               "hold step (" + juce::String (r5_4.pillars) + " tall columns, max run "
+                   + juce::String (r5_4.maxRun) + " px)");
+        check (steady.pillars == 0,
+               "a sustained tone with release 0 + hold 1/16 has no vertical connector "
+               "pillar (" + juce::String (steady.pillars) + " tall columns)");
+        check (glide.pillars == 0 && glide.connectorColumns >= (glide.litColumns * 8) / 10,
+               "the continuous glide's connectors stay connected ("
+                   + juce::String (glide.connectorColumns) + " connector columns of "
+                   + juce::String (glide.litColumns) + " lit)");
         restoreDefaults();
     }
 
