@@ -377,7 +377,7 @@ no deliberate channel divergence, and the input channels are correlated), the ho
 orchestrated in two passes:
 
 - both channels run steps 1–7 into per-channel staged peak lists;
-- in each pass, a single main-scan line in the first bin above the low cut takes its rendered
+- in each pass, a single main-scan line in the low bass band above the cut takes its rendered
   frequency from the long-window measurement (step 4c) instead of the short frame's noisy
   per-hop estimate, which would otherwise step the free-running rotor every hop; a resolved
   pair there is left alone;
@@ -399,14 +399,19 @@ weaker side must be above a small floor and within 6 dB of the stronger side. Pa
 keep the destination's own measured phase (a pan is not an image); centered and shared pairs
 are locked as before. Test-only counters report the applied/skipped pair counts.
 
-Only the phase **write** is gated: the q one-pole runs for every matched pair every hop, so a
-skipped pair's stored image stays current and re-entry is a small correction rather than a
-stale-q step. The remaining limit is a matched pair whose L reference slot changes: the new
-left rotor has a different absolute phase, so the first write after the change is a one-hop
-correction (up to ~pi at low frequencies). A residual-only slew reaches the click-free level
-on the dense excerpt but slows those corrections enough to fail the stereo-image gates
-(side/mid and bass correlation), so it is not applied; the reference-slot case is the
-documented remaining click.
+Only the phase **correction** is gated: the q one-pole runs for every matched pair every hop,
+so a skipped pair's stored image stays current and re-entry is a small correction rather than
+a stale-q step. The correction is applied as a **phase ramp**, not as a state overwrite: the
+coming hop's per-sample increment is rotated so the rotor reaches the aligned phase
+continuously (phase is C0; only the frequency moves). On the default hold pitch path the
+ramp is front-loaded over the first half of the hop through the sub-block increment table, so
+the image does not lag a whole hop; a ramped pitch path already owns that table and instead
+adds the correction uniformly over the hop. A matched pair whose L reference slot or birth
+identity changes adopts the new reference but skips that one hop's correction, so the new
+absolute phase does not step the rotor; the next hop applies only the small residual.
+The correction is bounded only by the angular range of the measured residual (atan2,
+±π), and the ramp keeps the waveform continuous. The resulting render reaches the
+lock-disabled click level on the dense excerpt while the stereo-image gates stay green.
 
 ### 9. Measured residual layer (`updateNoise`, `Analysis.cpp`)
 
@@ -643,6 +648,19 @@ boundary with the local mean curvature of the same band (a frequency/amplitude s
 a boundary spike; real transients raise both terms). The events file lists the largest per-hop
 frequency/amplitude jumps of partials below 250 Hz.
 
+**Hop-churn statistics / click attribution** (`run_tests --diag-churn <in.wav> <outDir>`)
+renders the whole excerpt at 1.0/0.8/0.5/0.2x with Blur 0 and 100 %, at defaults. The hop-rate
+partial tap follows every slot by its identity key, so a reused slot is a death plus a birth,
+never a jump. Per hop and channel it logs births/deaths with their lifetime (hops), slot reuse,
+the ghost flag, the largest bass (< 250 Hz) frequency/amplitude jumps, and the lowest measured
+line's presence/frequency/amplitude jitter and re-births. The step-8b image phase-correction
+trace is collected too. Every click-detector event is attributed to the nearest
+birth/death/jump/low-line event or image correction within three hops; events with nothing in
+that window are `content`. The table prints the cause counts per channel and the top events;
+`churn.csv` holds the same numbers. This is the measurement mode used to separate tracker
+churn from the image-phase write: the excerpt's tracker births/deaths were not click-causal
+(the lock-off render is clean), while the hard image write was.
+
 Suite sections:
 
 1. **Reconstruction at defaults (golden baseline).** Twelve 4 s signals at 48 kHz, rendered
@@ -673,8 +691,8 @@ Suite sections:
    centered tone and the stereo amen must still be locked (applied pairs > 0, side/mid no wider
    than lock-off), and the dense excerpt's per-channel low/high click counts and the q-warm
    skipped count are reported with the lock both on and off. The strict lock-disabled click
-   target is reported as a KNOWN-ISSUE with the largest remaining phase write (reference-slot
-   change).
+   target is a real gate: R must reach the content/lock-off click level, with the largest
+   correction reported for information.
 1h. **Low band first-class.** Steady 10/20/30/40/45 Hz tones at 1.0/0.8/0.5, Auto and 8192,
    must each be one line with one birth generation and no hop churn, with the same frequency
    (within 1 Hz / 1 %) and level (within 1 dB) as the 1.0 render, on both channels. Panned

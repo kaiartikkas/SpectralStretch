@@ -29,6 +29,12 @@
 //                                      metrics.csv, events.csv and README.txt. The switches are
 //                                      test-only engine fields (all off by default); the suite is
 //                                      unchanged.
+//   run_tests --diag-churn input.wav outDir
+//                                   -> hop-churn statistics / click attribution over a
+//                                      speed (1.0/0.8/0.5/0.2) x blur (0/100 %) matrix: births/
+//                                      deaths with lifetime, slot reuse, bass jumps, the lowest
+//                                      line's jitter, and each click event's nearest cause.
+//                                      Writes churn.csv + README.txt.
 //
 // Build (Windows, Developer Command Prompt):  cl /O2 /std:c++17 /arch:AVX2 /EHsc run_tests.cpp
 // Build (Linux/macOS):                        g++ -O2 -std=c++17 -mavx2 -mfma -pthread run_tests.cpp -o run_tests
@@ -1436,6 +1442,8 @@ namespace
         float speed;
         bool noImage, noCouple, noFix, noLowBand, forceLock;
         int nearCutBins;
+        float blur = 0.0f;           // blurAmount (0 = off, 1 = full cloud)
+        bool fullPlayback = false;   // render the whole excerpt at the requested speed
     };
 
     struct HopJump
@@ -1447,13 +1455,51 @@ namespace
         double cents = 0.0, db = 0.0;
     };
 
+    // One per-hop tracker event, logged from the partial tap. Births/deaths carry the
+    // partial's lifetime (computed at death); jumps carry the measured per-hop change. The
+    // low flag marks a line in the bass/low-mid band (< 80 Hz), where a small hop step is
+    // audible as a click.
+    struct HopEvent
+    {
+        enum Kind { kBirth, kDeath, kFreqJump, kAmpJump };
+        Kind kind = kBirth;
+        double time = 0.0;
+        int channel = 0, slot = 0;
+        uint32_t birth = 0;
+        float hz = 0.0f, amp = 0.0f;
+        double cents = 0.0, db = 0.0;
+        int lifetime = 0;
+        bool ghost = false, low = false, reused = false;
+    };
+
+    struct HopLine { float hz = 0.0f, amp = 0.0f; int ghost = 0; };
+
+    struct TrackInfo
+    {
+        int firstHop = 0;
+        bool ghost = false;
+        int slot = 0;
+    };
+
     struct ChannelHopStats
     {
-        std::map<uint64_t, std::pair<float, float>> prev;   // key -> (rendered Hz, linear amp)
+        std::map<uint64_t, HopLine> prev;
+        std::map<uint64_t, TrackInfo> life;
+        std::map<int, int> slotLastBirth;                    // slot -> hop of its latest birth
         bool started = false;
+        int hop = 0;
         double maxCents = 0.0, maxDb = 0.0;
-        int freqJumps = 0, ampJumps = 0;                     // > 10 cents / > 2 dB
+        int freqJumps = 0, ampJumps = 0;                     // > 10 cents / > 2 dB (bass band)
         int births = 0, deaths = 0;                          // below 250 Hz
+        int totalBirths = 0, totalDeaths = 0;                // all partials (incl. ghosts)
+        int shortBirths1 = 0, shortBirths2 = 0, shortBirths3 = 0, shortBirths7 = 0;  // bass
+        int ghostBirths = 0, reusedBirths = 0;
+        int lowBirths = 0, lowDeaths = 0, lowRebirths = 0, lowGaps = 0, lowJumps = 0;
+        double lowMaxCents = 0.0, lowMaxDb = 0.0;
+        uint64_t lowKey = 0;
+        bool lowValid = false;
+        float lowHz = 0.0f, lowAmp = 0.0f;
+        std::vector<HopEvent> events;
         std::vector<HopJump> top;                            // the largest 20
     };
 
@@ -1475,28 +1521,88 @@ namespace
         if (jumpScore (e) > ws) top[worst] = e;
     }
 
-    // One frame's per-channel partial lists are compared with the previous hop's. A key is
+    // One hop's per-channel partial lists are compared with the previous hop's. A key is
     // (channel, bank slot, birth generation), so a reused slot reads as a death + a birth,
-    // never as a jump. Only the bass band (< 250 Hz) feeds the jump/birth/death metrics.
+    // never as a jump. The jump/birth/death metrics cover the bass band (< 250 Hz); the
+    // lowest measured line (< 80 Hz) is tracked separately for its own jitter/re-birth stats.
     void updateHopStats (ChannelHopStats& st, int channel,
-                         const std::map<uint64_t, std::pair<float, float>>& cur, double t)
+                         const std::map<uint64_t, HopLine>& cur, double t)
     {
-        if (! st.started) { st.prev = cur; st.started = true; return; }
+        if (! st.started)
+        {
+            st.prev = cur;
+            for (const auto& kv : cur)
+                st.life[kv.first] = TrackInfo { 0, kv.second.ghost != 0,
+                                                static_cast<int> ((kv.first >> 32) & 0xFFFFu) };
+            st.started = true;
+            st.hop = 0;
+            return;
+        }
+        ++st.hop;
 
         for (const auto& kv : st.prev)
-            if (cur.find (kv.first) == cur.end() && kv.second.first < 250.0f)
-                ++st.deaths;
+        {
+            if (cur.find (kv.first) != cur.end()) continue;
+            const HopLine& l = kv.second;
+            const auto it = st.life.find (kv.first);
+            const int life = it != st.life.end() ? st.hop - it->second.firstHop : 0;
+            ++st.totalDeaths;
+            if (l.hz < 250.0f) ++st.deaths;
+            if (l.hz < 250.0f)
+            {
+                if (life <= 1) ++st.shortBirths1;
+                if (life <= 2) ++st.shortBirths2;
+                if (life <= 3) ++st.shortBirths3;
+                if (life <= 7) ++st.shortBirths7;
+            }
+            HopEvent e;
+            e.kind = HopEvent::kDeath;
+            e.time = t;
+            e.channel = channel;
+            e.slot = static_cast<int> ((kv.first >> 32) & 0xFFFFu);
+            e.birth = static_cast<uint32_t> (kv.first & 0xFFFFFFFFu);
+            e.hz = l.hz;
+            e.amp = l.amp;
+            e.lifetime = life;
+            e.ghost = it != st.life.end() && it->second.ghost;
+            e.low = l.hz < 80.0f;
+            if (e.low) ++st.lowDeaths;
+            st.events.push_back (e);
+            if (it != st.life.end()) st.life.erase (it);
+        }
 
         for (const auto& kv : cur)
         {
-            const float hz = kv.second.first, amp = kv.second.second;
+            const HopLine& l = kv.second;
             const auto it = st.prev.find (kv.first);
             if (it == st.prev.end())
             {
-                if (hz < 250.0f) ++st.births;
+                const int slot = static_cast<int> ((kv.first >> 32) & 0xFFFFu);
+                const auto sb = st.slotLastBirth.find (slot);
+                const bool reused = sb != st.slotLastBirth.end() && st.hop - sb->second < 4;
+                st.slotLastBirth[slot] = st.hop;
+                st.life[kv.first] = TrackInfo { st.hop, l.ghost != 0, slot };
+                ++st.totalBirths;
+                if (l.hz < 250.0f) ++st.births;
+                if (l.hz < 80.0f) ++st.lowBirths;
+                if (l.ghost != 0) ++st.ghostBirths;
+                if (reused) ++st.reusedBirths;
+                HopEvent e;
+                e.kind = HopEvent::kBirth;
+                e.time = t;
+                e.channel = channel;
+                e.slot = slot;
+                e.birth = static_cast<uint32_t> (kv.first & 0xFFFFFFFFu);
+                e.hz = l.hz;
+                e.amp = l.amp;
+                e.ghost = l.ghost != 0;
+                e.low = l.hz < 80.0f;
+                e.reused = reused;
+                st.events.push_back (e);
                 continue;
             }
-            const float ph = it->second.first, pa = it->second.second;
+            const float hz = l.hz, amp = l.amp;
+            const float ph = it->second.hz, pa = it->second.amp;
             if (hz >= 250.0f && ph >= 250.0f) continue;
             if (! (hz > 0.0f) || ! (ph > 0.0f) || ! (amp > 0.0f) || ! (pa > 0.0f)) continue;
 
@@ -1508,17 +1614,77 @@ namespace
             if (std::fabs (db) > 2.0) ++st.ampJumps;
             if (std::fabs (cents) > 10.0 || std::fabs (db) > 2.0)
             {
-                HopJump e;
+                HopJump j;
+                j.time = t;
+                j.channel = channel;
+                j.slot = static_cast<int> ((kv.first >> 32) & 0xFFFFu);
+                j.birth = static_cast<uint32_t> (kv.first & 0xFFFFFFFFu);
+                j.hz = hz;
+                j.amp = amp;
+                j.cents = cents;
+                j.db = db;
+                pushTopJump (st.top, j);
+
+                HopEvent e;
+                e.kind = std::fabs (cents) / 20.0 >= std::fabs (db) / 3.0
+                       ? HopEvent::kFreqJump : HopEvent::kAmpJump;
                 e.time = t;
                 e.channel = channel;
-                e.slot = static_cast<int> ((kv.first >> 32) & 0xFFFFu);
-                e.birth = static_cast<uint32_t> (kv.first & 0xFFFFFFFFu);
+                e.slot = j.slot;
+                e.birth = j.birth;
                 e.hz = hz;
                 e.amp = amp;
                 e.cents = cents;
                 e.db = db;
-                pushTopJump (st.top, e);
+                e.ghost = l.ghost != 0;
+                e.low = hz < 80.0f;
+                if (e.low) ++st.lowJumps;
+                st.events.push_back (e);
             }
+        }
+
+        // ---- lowest measured line (the sub-cut/low-band tracker's rendered line) ----------
+        uint64_t lowKey = 0;
+        HopLine low;
+        bool haveLow = false;
+        for (const auto& kv : cur)
+        {
+            if (kv.second.ghost != 0 || ! (kv.second.amp > 0.0f) || ! (kv.second.hz > 0.0f))
+                continue;
+            if (! haveLow || kv.second.hz < low.hz)
+            {
+                haveLow = true;
+                lowKey = kv.first;
+                low = kv.second;
+            }
+        }
+        if (haveLow)
+        {
+            if (st.lowValid && lowKey == st.lowKey)
+            {
+                if (st.lowHz > 0.0f && st.lowAmp > 0.0f && low.hz > 0.0f && low.amp > 0.0f)
+                {
+                    const double cents = 1200.0 * std::log2 (double (low.hz) / double (st.lowHz));
+                    const double db = 20.0 * std::log10 (double (low.amp) / double (st.lowAmp));
+                    st.lowMaxCents = std::max (st.lowMaxCents, std::fabs (cents));
+                    st.lowMaxDb = std::max (st.lowMaxDb, std::fabs (db));
+                }
+            }
+            else if (st.lowValid)
+            {
+                // The lowest line changed identity: its slot died and another was born.
+                if (cur.find (st.lowKey) != cur.end()) { /* still present, a lower line was born */ }
+                else ++st.lowRebirths;
+            }
+            st.lowKey = lowKey;
+            st.lowHz = low.hz;
+            st.lowAmp = low.amp;
+            st.lowValid = true;
+        }
+        else
+        {
+            if (st.lowValid) ++st.lowGaps;
+            st.lowValid = false;
         }
         st.prev = cur;
     }
@@ -1558,6 +1724,7 @@ namespace
     }
 
     struct DiagClicks { int events = 0; double maxRatio = 0.0, worstT = 0.0; };
+    struct DiagClickEvent { double time = 0.0, ratio = 0.0; };
 
     // Hop-synchronous discontinuity count for one band. A frequency/amplitude step at an
     // analysis hop is a kink in the waveform, i.e. a spike in the second difference of the
@@ -1565,9 +1732,11 @@ namespace
     // LOCAL mean curvature of the same band over +-2 hops (the surrounding material's own
     // roughness), so a real transient at a random sample raises both terms and does not
     // count. The suite's old metric integrated over 64-sample windows inside drum-driven
-    // blocks, which buried this artifact (0 events).
+    // blocks, which buried this artifact (0 events). When `events` is non-null, every counted
+    // hop event is appended there (time, ratio) for attribution.
     DiagClicks diagHopClicks (const std::vector<float>& x, double fs, int hop, int latency,
-                              double lo, double hi)
+                              double lo, double hi,
+                              std::vector<DiagClickEvent>* events = nullptr)
     {
         DiagClicks r;
         const size_t n = x.size();
@@ -1604,7 +1773,11 @@ namespace
         for (size_t i = 0; i < ratios.size(); ++i)
         {
             if (ratios[i] <= 6.0) continue;
-            if (last < 0 || static_cast<long> (i) - last > 2) ++r.events;
+            if (last < 0 || static_cast<long> (i) - last > 2)
+            {
+                ++r.events;
+                if (events) events->push_back (DiagClickEvent { times[i], ratios[i] });
+            }
             last = static_cast<long> (i);
             if (ratios[i] > r.maxRatio) { r.maxRatio = ratios[i]; r.worstT = times[i]; }
         }
@@ -1619,6 +1792,7 @@ namespace
         uint64_t imageLockApplied = 0, imageLockSkipped = 0, imageLockQWarmSkipped = 0;
         uint64_t imageLockRatioHist[10] = {};
         ss::SpectralEngine::ImageLockTraceEvent imageLockWorst;
+        std::vector<ss::SpectralEngine::ImageLockTraceEvent> imageLockWrites;
         double secs = 0.0;
     };
 
@@ -1636,15 +1810,22 @@ namespace
 
         ss::Params p;
         p.speed = v.speed;   // all other controls stay at their defaults
+        p.blurAmount = v.blur;
 
         const size_t lat = static_cast<size_t> (e.getLatencySamples());
         const int hop = e.getHopSize();
         out.hopSize = hop;
         out.latency = static_cast<int> (lat);
-        const size_t n = in.l.size(), total = n + lat;
+        const size_t n = in.l.size();
+        // A slow render needs more output samples than the input has to traverse the whole
+        // excerpt at that speed (the engine consumes one input sample per output sample).
+        const size_t outN = v.fullPlayback
+            ? static_cast<size_t> (std::llround (double (n) / std::max (0.05, double (std::fabs (v.speed)))))
+            : n;
+        const size_t total = outN + lat;
         out.wet.fs = in.fs;
-        out.wet.l.assign (n, 0.0f);
-        out.wet.r.assign (n, 0.0f);
+        out.wet.l.assign (outN, 0.0f);
+        out.wet.r.assign (outN, 0.0f);
 
         uint64_t cursor = 0;
         std::vector<ss::PartialLineView> frames;
@@ -1662,13 +1843,13 @@ namespace
             e.drainPartialFrames (cursor, frames);
             if (frames.empty()) continue;
             const double t = i >= lat ? double (i - lat) / in.fs : 0.0;
-            std::map<uint64_t, std::pair<float, float>> cur[2];
+            std::map<uint64_t, HopLine> cur[2];
             for (const auto& l : frames)
             {
                 if (l.key == 0) continue;
                 const int c = static_cast<int> ((l.key >> 48) & 0xFFFFu);
                 if (c < 0 || c > 1) continue;
-                cur[c][l.key] = { l.hz, l.amp };
+                cur[c][l.key] = HopLine { l.hz, l.amp, l.ghost };
             }
             for (int c = 0; c < 2; ++c)
                 updateHopStats (out.track[c], c, cur[c], t);
@@ -1678,6 +1859,7 @@ namespace
         out.imageLockQWarmSkipped = e.getImageLockQWarmSkippedForTest();
         e.getImageLockWorstEventForTest (out.imageLockWorst);
         e.getImageLockRatioHistogramForTest (out.imageLockRatioHist);
+        e.getImageLockWriteEventsForTest (out.imageLockWrites);
         return out;
     }
 
@@ -1839,6 +2021,249 @@ namespace
         return 0;
     }
 
+    // =====================================================================================
+    // Hop-churn statistics / click attribution (`--diag-churn`).
+    //
+    // Renders the excerpt over a speed x blur matrix and compares the hop-rate partial tap
+    // with the same click detector. Every tracked slot is followed by its (channel, slot,
+    // birth-generation) key, so a reused slot is a death + a birth (never a jump); births
+    // and deaths carry the measured lifetime. The lowest measured line is tracked separately
+    // (its own frequency/amplitude jitter, gaps and re-births), and the image-lock write
+    // trace is collected so each click event can be attributed to the nearest measured cause.
+    // =====================================================================================
+    struct ClickCause
+    {
+        std::string cause = "content";
+        double dt = 0.0;
+        float hz = 0.0f, amp = 0.0f;
+        bool found = false;
+    };
+
+    std::string hopCauseName (const HopEvent& e)
+    {
+        const char* base = "";
+        switch (e.kind)
+        {
+            case HopEvent::kBirth:    base = "birth"; break;
+            case HopEvent::kDeath:    base = "death"; break;
+            case HopEvent::kFreqJump: base = "freq"; break;
+            case HopEvent::kAmpJump:  base = "amp"; break;
+        }
+        std::string s;
+        if (e.ghost) s = "ghost-";
+        else if (e.low) s = "low-";
+        return s + base;
+    }
+
+    ClickCause attributeClick (double tc, int channel,
+                               const std::vector<HopEvent>& events,
+                               const std::vector<ss::SpectralEngine::ImageLockTraceEvent>& writes,
+                               double win, std::map<std::string, int>& any)
+    {
+        ClickCause best;
+        double bestDt = 1.0e9;
+        int bestPrio = 99;
+        auto consider = [&] (const std::string& name, double dt, float hz, float amp, int prio)
+        {
+            if (std::fabs (dt) > win) return;
+            any[name] += 1;
+            const bool closer = std::fabs (dt) < bestDt - 1.0e-9;
+            const bool tie = std::fabs (dt) <= bestDt + 1.0e-9;
+            if (closer || (tie && prio < bestPrio))
+            {
+                bestDt = std::fabs (dt);
+                bestPrio = prio;
+                best.cause = name;
+                best.dt = dt;
+                best.hz = hz;
+                best.amp = amp;
+                best.found = true;
+            }
+        };
+        for (const auto& e : events)
+        {
+            if (e.channel != channel) continue;
+            const int prio = e.low ? (e.kind == HopEvent::kFreqJump || e.kind == HopEvent::kAmpJump ? 1 : 2)
+                                   : (e.kind == HopEvent::kFreqJump || e.kind == HopEvent::kAmpJump ? 3 : 4);
+            consider (hopCauseName (e), tc - e.time, e.hz, e.amp, prio);
+        }
+        // The image-lock phase write is applied to the right (destination) channel only.
+        if (channel == 1)
+            for (const auto& w : writes)
+                consider ("image-write", tc - w.time, w.freq, w.amp, 0);
+        return best;
+    }
+
+    int runDiagChurn (const std::string& inPath, const std::string& outDir)
+    {
+        Audio in;
+        if (! readWav (inPath, in))
+        {
+            std::printf ("Could not read %s (PCM16/24/32 or float32 WAV expected)\n", inPath.c_str());
+            return 1;
+        }
+        std::error_code ec;
+        std::filesystem::create_directories (outDir, ec);
+        if (ec)
+        {
+            std::printf ("Could not create %s: %s\n", outDir.c_str(), ec.message().c_str());
+            return 1;
+        }
+
+        const float speeds[] = { 1.0f, 0.8f, 0.5f, 0.2f };
+        const float blurs[] = { 0.0f, 1.0f };
+        struct Row
+        {
+            float speed = 1.0f, blur = 0.0f;
+            DiagClicks low[2], high[2];
+            std::string nearest[2];
+            int nearestCount[2] = { 0, 0 }, contentClicks[2] = { 0, 0 };
+            std::map<std::string, int> any[2];
+            std::vector<ClickCause> clickCause[2];
+            std::vector<DiagClickEvent> clicks[2];
+            std::vector<HopEvent> events[2];
+            int imageWrites = 0;
+            double worstStep = 0.0;
+        };
+        FILE* csv = std::fopen ((outDir + "/churn.csv").c_str(), "w");
+        if (! csv) { std::printf ("Could not write %s/churn.csv\n", outDir.c_str()); return 1; }
+        std::fprintf (csv, "speed,blur,channel,low_clicks,high_clicks,max_low_ratio,max_high_ratio,"
+                           "births,total_births,deaths,total_deaths,short1,short2,short3,short7,"
+                           "reused,ghost_births,"
+                           "low_births,low_deaths,low_rebirths,low_jumps,low_gaps,low_max_cents,"
+                           "low_max_db,image_writes,image_worst_step,nearest_cause,nearest_n,content_n\n");
+
+        std::printf ("\n== hop churn / click attribution: %s ==\n", inPath.c_str());
+        std::printf ("All renders: 48 kHz stereo, defaults, bank 512, FFT 2048, full excerpt playback.\n");
+        std::printf ("Window for attribution: 3 analysis hops. Short birth lifetime is in hops.\n\n");
+
+        for (float speed : speeds)
+        {
+            for (float blur : blurs)
+            {
+                const std::string name = "sp" + std::to_string (int (std::lround (speed * 100.0)))
+                                       + (blur > 0.0f ? "-blur" : "-dry");
+                DiagSwitch v { name.c_str(), "", speed, false, false, false, false, false, 0,
+                               blur, true };
+                DiagResult r = diagRender (in, v);
+                Row row;
+                row.speed = speed;
+                row.blur = blur;
+                std::vector<DiagClickEvent> lowEv[2], highEv[2];
+                for (int c = 0; c < 2; ++c)
+                {
+                    const auto& x = c == 0 ? r.wet.l : r.wet.r;
+                    row.low[c]  = diagHopClicks (x, in.fs, r.hopSize, r.latency, 20.0, 250.0, &lowEv[c]);
+                    row.high[c] = diagHopClicks (x, in.fs, r.hopSize, r.latency, 2000.0, 10000.0, &highEv[c]);
+                    row.events[c] = r.track[c].events;
+                    row.clicks[c] = lowEv[c];
+                    row.clicks[c].insert (row.clicks[c].end(), highEv[c].begin(), highEv[c].end());
+                    std::sort (row.clicks[c].begin(), row.clicks[c].end(),
+                               [] (const DiagClickEvent& a, const DiagClickEvent& b)
+                               { return a.ratio > b.ratio; });
+                    const double win = 3.0 * double (r.hopSize) / in.fs;
+                    row.clickCause[c].reserve (row.clicks[c].size());
+                    for (const auto& ce : row.clicks[c])
+                        row.clickCause[c].push_back (attributeClick (ce.time, c, row.events[c],
+                                                                     r.imageLockWrites, win,
+                                                                     row.any[c]));
+                    for (const auto& a : row.clickCause[c])
+                        if (a.found) ++row.nearestCount[c];
+                        else ++row.contentClicks[c];
+                    // The single most common nearest cause is what the row summary prints.
+                    std::map<std::string, int> nearHist;
+                    for (const auto& a : row.clickCause[c]) nearHist[a.cause] += 1;
+                    int bestN = -1;
+                    for (const auto& kv : nearHist)
+                        if (kv.second > bestN) { bestN = kv.second; row.nearest[c] = kv.first; }
+                    if (row.nearest[c].empty()) row.nearest[c] = "content";
+                    row.imageWrites = static_cast<int> (r.imageLockWrites.size());
+                    for (const auto& w : r.imageLockWrites)
+                        row.worstStep = std::max (row.worstStep, std::fabs (w.stepRad));
+                }
+
+                const ChannelHopStats& L = r.track[0];
+                const ChannelHopStats& R = r.track[1];
+                std::printf ("[%.1fx blur %3.0f%%] clicks L low %d/high %d | R low %d/high %d "
+                             "(max %.1fx/%.1fx)\n",
+                             double (speed), 100.0 * double (blur),
+                             row.low[0].events, row.high[0].events,
+                             row.low[1].events, row.high[1].events,
+                             std::max (row.low[1].maxRatio, row.high[1].maxRatio),
+                             std::max (row.low[0].maxRatio, row.high[0].maxRatio));
+                for (int c = 0; c < 2; ++c)
+                {
+                    const ChannelHopStats& st = c == 0 ? L : R;
+                    std::printf ("  ch%c churn: births %d/%d deaths %d/%d | short<=1 %d <=2 %d <=3 %d <=7 %d | "
+                                 "reused %d ghost %d | low births %d deaths %d rebirths %d jumps %d gaps %d "
+                                 "(max %.1f ct / %.1f dB)\n",
+                                 c == 0 ? 'L' : 'R', st.births, st.totalBirths, st.deaths, st.totalDeaths,
+                                 st.shortBirths1, st.shortBirths2, st.shortBirths3, st.shortBirths7,
+                                 st.reusedBirths, st.ghostBirths,
+                                 st.lowBirths, st.lowDeaths, st.lowRebirths, st.lowJumps, st.lowGaps,
+                                 st.lowMaxCents, st.lowMaxDb);
+                    std::printf ("  ch%c nearest cause: %s (%d/%zu) | content %d | co-occurring:",
+                                 c == 0 ? 'L' : 'R', row.nearest[c].c_str(),
+                                 row.nearestCount[c], row.clicks[c].size(), row.contentClicks[c]);
+                    for (const auto& kv : row.any[c])
+                        std::printf (" %s=%d", kv.first.c_str(), kv.second);
+                    std::printf ("\n");
+                    for (size_t k = 0; k < row.clicks[c].size() && k < 8; ++k)
+                    {
+                        const auto& ce = row.clicks[c][k];
+                        const auto& ca = row.clickCause[c][k];
+                        std::printf ("      top %zu: %.4f s %.1fx -> %s%s (dt %+.4f s, %.1f Hz amp %.3f)\n",
+                                     k + 1, ce.time, ce.ratio, ca.cause.c_str(),
+                                     ca.found ? "" : " (no event in window)", ca.dt,
+                                     double (ca.hz), double (ca.amp));
+                    }
+                }
+                std::printf ("  image phase writes: %d (max |step| %.3f rad)\n\n",
+                             row.imageWrites, row.worstStep);
+
+                for (int c = 0; c < 2; ++c)
+                {
+                    const ChannelHopStats& st = c == 0 ? L : R;
+                    std::fprintf (csv, "%.2f,%.0f,%c,%d,%d,%.2f,%.2f,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,"
+                                      "%d,%d,%d,%d,%d,%.1f,%.1f,%d,%.3f,%s,%d,%d\n",
+                                  double (speed), 100.0 * double (blur), c == 0 ? 'L' : 'R',
+                                  row.low[c].events, row.high[c].events,
+                                  row.low[c].maxRatio, row.high[c].maxRatio,
+                                  st.births, st.totalBirths, st.deaths, st.totalDeaths,
+                                  st.shortBirths1, st.shortBirths2,
+                                  st.shortBirths3, st.shortBirths7, st.reusedBirths, st.ghostBirths,
+                                  st.lowBirths, st.lowDeaths, st.lowRebirths, st.lowJumps, st.lowGaps,
+                                  st.lowMaxCents, st.lowMaxDb, row.imageWrites, row.worstStep,
+                                  row.nearest[c].c_str(), row.nearestCount[c], row.contentClicks[c]);
+                }
+            }
+        }
+        std::fclose (csv);
+
+        FILE* rd = std::fopen ((outDir + "/README.txt").c_str(), "w");
+        if (rd)
+        {
+            std::fprintf (rd,
+                "Hop-churn statistics / click attribution\n"
+                "========================================\n"
+                "Input: %s (%.2f s)\n\n"
+                "Renders the whole excerpt at 1.0/0.8/0.5/0.2x with Blur 0 and 100 %%, at engine\n"
+                "defaults, and logs per hop, per channel: births/deaths with lifetime (hops),\n"
+                "slot reuse, ghost flag; the largest bass (< 250 Hz) frequency/amplitude jumps;\n"
+                "the lowest measured line's presence/frequency/amplitude jitter and re-births;\n"
+                "and the step-8b image-lock phase writes. Every click-detector event (second\n"
+                "difference of the band-passed wet at an analysis-hop boundary > 6x the local\n"
+                "mean curvature) is attributed to the nearest birth/death/jump/low-line event or\n"
+                "image write within 3 hops; clicks with no event in that window are 'content'.\n"
+                "churn.csv carries the same numbers per speed/blur/channel.\n",
+                inPath.c_str(), double (in.l.size()) / in.fs);
+            std::fclose (rd);
+        }
+
+        std::printf ("wrote %s/churn.csv, %s/README.txt\n", outDir.c_str(), outDir.c_str());
+        return 0;
+    }
+
 }
 
 int main (int argc, char** argv)
@@ -1846,6 +2271,14 @@ int main (int argc, char** argv)
 #if defined(__SSE__) || defined(_M_X64)
     _mm_setcsr (_mm_getcsr() | 0x8040);   // flush denormals, like the plugin does
 #endif
+
+    if (argc > 1 && std::string (argv[1]) == "--diag-churn")
+    {
+        const std::string inPath = argc > 2 ? argv[2]
+                                            : std::string (TEST_DATA_DIR) + "/prog-bass-5s.wav";
+        const std::string outDir = argc > 3 ? argv[3] : "/tmp/opencode/diag-churn";
+        return runDiagChurn (inPath, outDir);
+    }
 
     if (argc > 1 && std::string (argv[1]) == "--diag-clicks")
     {
@@ -2903,7 +3336,7 @@ int main (int argc, char** argv)
                     std::snprintf (d, sizeof d,
                         "(excerpt 0.8x: L low %d/high %d | gate R low %d/high %d (%.1fx/%.1fx) | "
                         "lock off R low %d/high %d | pairs applied %llu skipped %llu, q warm %llu | "
-                        "worst write %.3fs %.0f Hz amp %.3f step %+.2f rad (raw %+.2f, qerr %+.2f, "
+                        "largest correction %.3fs %.0f Hz amp %.3f %+.2f rad (raw %+.2f, qerr %+.2f, "
                         "ref changed %d, %d since write))",
                         bLlo.events, bLhi.events, bRlo.events, bRhi.events,
                         bRlo.maxRatio, bRhi.maxRatio, nRlo.events, nRhi.events,
@@ -2917,13 +3350,11 @@ int main (int argc, char** argv)
                     check (bRlo.events <= 35 && bRhi.events <= 115 && bLlo.events <= 2
                            && bLhi.events <= 60 && b.imageLockSkipped > 0,
                            "image lock: shared-pair gate cuts the right-channel clicks on the excerpt", d);
-                    // The strict no-image target is the documented residual: the remaining
-                    // clicks are the first write after a matched pair changes its L reference
-                    // slot, which the image gates require to be fast (see the report). The
-                    // q state itself is warm every hop, so this is not a stale-q artifact.
-                    checkKnown (bRlo.events <= 2 && bRhi.events <= 60,
-                                "image lock: excerpt R reaches the lock-disabled click level "
-                                "(residual: L-reference slot change, not stale q)", d);
+                    // The strict no-image target: the image phase correction is spread over
+                    // the coming hop (and the q state is warm every hop), so even a reference
+                    // change no longer steps the rotor. R now matches the lock-disabled level.
+                    check (bRlo.events <= 2 && bRhi.events <= 60,
+                           "image lock: excerpt R reaches the lock-disabled click level", d);
                 }
             }
 

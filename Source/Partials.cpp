@@ -812,6 +812,8 @@ void SpectralEngine::trackPartials (Channel& ch, int np, const Params& p)
             alive[slot] = 1;
             dying[slot] = 0;
             ch.relActive[static_cast<size_t> (slot)] = 0;
+            ch.imgRefSlot[static_cast<size_t> (slot)] = -1;   // new image-reference identity
+            ch.imgRefBirth[static_cast<size_t> (slot)] = 0u;
             ++ch.birthGen[static_cast<size_t> (slot)];   // new UI identity
             amp[slot] = 0.0f;
             step[slot] = 0.0f;
@@ -1030,7 +1032,7 @@ void SpectralEngine::coupleStereoFrequencies (Channel& a, Channel& b, [[maybe_un
 // render is bit-identical; deliberate channel divergence; decorrelated input). Pitch/
 // formant/gate/... act identically on both channels and keep working (q still carries the
 // image).
-void SpectralEngine::lockStereoImage (Channel& ref, Channel& dst, const Params&)
+void SpectralEngine::lockStereoImage (Channel& ref, Channel& dst, const Params& p)
 {
     // Called only from renderSample's two-pass branch (stereoFixApplies is checked
     // there once per hop; the correlation is the expensive part).
@@ -1096,7 +1098,9 @@ void SpectralEngine::lockStereoImage (Channel& ref, Channel& dst, const Params&)
                             : 0.0f;
                         const int since = dst.imgSinceWrite[static_cast<size_t> (sb)];
                         const bool refChanged = dst.imgRefSlot[static_cast<size_t> (sb)] >= 0
-                                             && dst.imgRefSlot[static_cast<size_t> (sb)] != sa;
+                                             && (dst.imgRefSlot[static_cast<size_t> (sb)] != sa
+                                                 || dst.imgRefBirth[static_cast<size_t> (sb)]
+                                                    != ref.birthGen[static_cast<size_t> (sa)]);
 
                         // The q one-pole runs for EVERY matched pair, gated or not. Only the
                         // phase write below is gated. Leaving a skipped pair's stored q
@@ -1136,39 +1140,113 @@ void SpectralEngine::lockStereoImage (Channel& ref, Channel& dst, const Params&)
                         {
                             const float zr0 = lr[static_cast<size_t> (sa)];
                             const float zi0 = li[static_cast<size_t> (sa)];
-                            float nr = zr0 * qr - zi0 * qi;
-                            float ni = zr0 * qi + zi0 * qr;
-                            const float cosStep = nr * zrOld + ni * ziOld;   // both unit rotors
-                            const double rawStep = trace ? std::atan2 (ni * zrOld - nr * ziOld, cosStep)
-                                                         : 0.0;
-                            if (trace)
+                            const float nr = zr0 * qr - zi0 * qi;
+                            const float ni = zr0 * qi + zi0 * qr;
+                            // Desired absolute phase correction for this hop. Rather than
+                            // overwriting the rotor state at the hop boundary (a waveform step),
+                            // the correction is spread over the coming hop by rotating the
+                            // slot's per-sample increment: phase stays continuous and the next
+                            // hop starts from the aligned state.
+                            const double fullStep = std::atan2 (ni * zrOld - nr * ziOld,
+                                                                nr * zrOld + ni * ziOld);
+                            const float corr = static_cast<float> (fullStep);
+                            // A pair whose L reference identity changed has a DIFFERENT absolute
+                            // phase reference (the old slot free-ran since its own birth). Adopt
+                            // the new reference but skip this hop's correction; R keeps its
+                            // continuous rotor, and the next hop (same reference) applies only
+                            // the small per-hop alignment.
+                            const bool holdRef = (dst.stBorn[static_cast<size_t> (j)] == 0) && refChanged;
+                            dst.imgRefSlot[static_cast<size_t> (sb)] = sa;
+                            dst.imgRefBirth[static_cast<size_t> (sb)] = ref.birthGen[static_cast<size_t> (sa)];
+                            if (holdRef)
                             {
-                                const double step = std::atan2 (ni * zrOld - nr * ziOld,
-                                                                 nr * zrOld + ni * ziOld);
-                                // Rank by the waveform step (phase step times amplitude), so a
-                                // quiet high partial's pi flip does not hide the audible event.
-                                const double score = std::fabs (step) * double (aR);
-                                const double worstScore = std::fabs (imageLockWorst.stepRad)
-                                                        * double (imageLockWorst.amp);
-                                if (score > worstScore)
+                                ++dst.imgSinceWrite[static_cast<size_t> (sb)];
+                            }
+                            else
+                            {
+                                if (trace)
                                 {
+                                    // Rank by the waveform-equivalent correction (radians times
+                                    // amplitude), so a quiet high partial's pi flip does not hide
+                                    // the audible event.
+                                    const double score = std::fabs (corr) * double (aR);
+                                    const double worstScore = std::fabs (imageLockWorst.stepRad)
+                                                            * double (imageLockWorst.amp);
                                     double qe = double (qrawA) - double (rotA);
                                     while (qe > kPi)  qe -= kTwoPi;
                                     while (qe < -kPi) qe += kTwoPi;
-                                    imageLockWorst.stepRad = step;
-                                    imageLockWorst.rawStepRad = rawStep;
-                                    imageLockWorst.qErrRad = qe;
-                                    imageLockWorst.time = double (writeCount - latency) / fs;
-                                    imageLockWorst.freq = fa;
-                                    imageLockWorst.amp = aR;
-                                    imageLockWorst.hopsSinceWrite = since;
-                                    imageLockWorst.refChanged = refChanged ? 1 : 0;
+                                    ImageLockTraceEvent ev;
+                                    ev.stepRad = corr;
+                                    ev.rawStepRad = fullStep;
+                                    ev.qErrRad = qe;
+                                    ev.time = double (writeCount - latency) / fs;
+                                    ev.freq = fa;
+                                    ev.amp = aR;
+                                    ev.hopsSinceWrite = since;
+                                    ev.refChanged = refChanged ? 1 : 0;
+                                    imageLockWrites.push_back (ev);
+                                    if (score > worstScore)
+                                        imageLockWorst = ev;
+                                }
+                                dst.imgSinceWrite[static_cast<size_t> (sb)] = 0;
+                                const size_t ssb = static_cast<size_t> (sb);
+                                if (p.timeQuant > 0)
+                                {
+                                    // A frame hold re-installs every increment between frames,
+                                    // so a ramp here would be overwritten. Keep the direct state
+                                    // write for that path (the hold already freezes the motion).
+                                    zr[ssb] = nr;
+                                    zi[ssb] = ni;
+                                }
+                                else if (p.pitchGlide == PitchGlide::hold)
+                                {
+                                    // Spread the correction over the first half of the hop, not
+                                    // the whole hop: the rotor is aligned for the second half,
+                                    // so the image does not lag by a full hop. The base
+                                    // increment is the normal free-run rotation; only the
+                                    // extra phase is front-loaded.
+                                    constexpr int Q = kPitchGlideSegments / 2;
+                                    const float rr0 = dst.bank.rr[ssb], ri0 = dst.bank.ri[ssb];
+                                    const float segLen = static_cast<float> (hop)
+                                                       / static_cast<float> (kPitchGlideSegments);
+                                    for (int k = 0; k < kPitchGlideSegments; ++k)
+                                    {
+                                        const float extra = k < Q ? corr / static_cast<float> (Q) : 0.0f;
+                                        float ss, cc;
+                                        fastSinCos (extra / segLen, ss, cc);
+                                        const size_t at = static_cast<size_t> (sb * kPitchGlideSegments + k);
+                                        dst.glideRr[at] = rr0 * cc - ri0 * ss;
+                                        dst.glideRi[at] = rr0 * ss + ri0 * cc;
+                                    }
+                                    if (dst.glideCount < kMaxPartials)
+                                        dst.glideSlots[static_cast<size_t> (dst.glideCount++)] = sb;
+                                    dst.bank.rr[ssb] = dst.glideRr[ssb * kPitchGlideSegments];
+                                    dst.bank.ri[ssb] = dst.glideRi[ssb * kPitchGlideSegments];
+                                }
+                                else
+                                {
+                                    // A ramped pitch path already owns the sub-block table; keep
+                                    // its increments and add the image correction uniformly over
+                                    // the hop.
+                                    const float ang = corr / static_cast<float> (hop);
+                                    float ss, cc;
+                                    fastSinCos (ang, ss, cc);
+                                    const float rr0 = dst.bank.rr[ssb], ri0 = dst.bank.ri[ssb];
+                                    dst.bank.rr[ssb] = rr0 * cc - ri0 * ss;
+                                    dst.bank.ri[ssb] = rr0 * ss + ri0 * cc;
+                                    for (int gi = 0; gi < dst.glideCount; ++gi)
+                                    {
+                                        if (dst.glideSlots[static_cast<size_t> (gi)] != sb) continue;
+                                        for (int k = 0; k < kPitchGlideSegments; ++k)
+                                        {
+                                            const size_t at = static_cast<size_t> (sb * kPitchGlideSegments + k);
+                                            const float gr = dst.glideRr[at], gii = dst.glideRi[at];
+                                            dst.glideRr[at] = gr * cc - gii * ss;
+                                            dst.glideRi[at] = gr * ss + gii * cc;
+                                        }
+                                    }
                                 }
                             }
-                            dst.imgSinceWrite[static_cast<size_t> (sb)] = 0;
-                            dst.imgRefSlot[static_cast<size_t> (sb)] = sa;
-                            zr[static_cast<size_t> (sb)] = nr;
-                            zi[static_cast<size_t> (sb)] = ni;
                         }
                     }
                 }

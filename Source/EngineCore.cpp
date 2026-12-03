@@ -246,6 +246,7 @@ void SpectralEngine::allocate (int fftSize)
         ch->imgOk.assign (kMaxPartials, 0);
         ch->imgSinceWrite.assign (kMaxPartials, 0);
         ch->imgRefSlot.assign (kMaxPartials, -1);
+        ch->imgRefBirth.assign (kMaxPartials, 0u);
         ch->noise.init (ringSize);
         // Phase-decorrelation stream: seeded from the engine seed AND the channel index so it is
         // deterministic per seed (same seed -> same jitter) yet independent per channel (L != R).
@@ -364,6 +365,7 @@ void SpectralEngine::resetSynth()
     imageLockApplied = imageLockSkipped = 0;
     imageLockQWarmSkipped = 0;
     imageLockWorst = ImageLockTraceEvent();
+    imageLockWrites.clear();
     for (auto& h : imageLockRatioHist) h = 0;
     for (int c = 0; c < nCh; ++c)
     {
@@ -405,6 +407,7 @@ void SpectralEngine::resetSynth()
         std::fill (ch.imgOk.begin(), ch.imgOk.end(), static_cast<uint8_t> (0));
         std::fill (ch.imgSinceWrite.begin(), ch.imgSinceWrite.end(), 0);
         std::fill (ch.imgRefSlot.begin(), ch.imgRefSlot.end(), -1);
+        std::fill (ch.imgRefBirth.begin(), ch.imgRefBirth.end(), 0u);
         // the sub-cut tracker restarts with the synthesis state
         ch.lowValid = false;
         ch.lowTick = 0;
@@ -812,11 +815,11 @@ void SpectralEngine::renderSample (const Params& p, float* wetOut)
     // the hop, while the rotor state itself stays continuous (only the increment changes).
     // `hopCounter - 1` is the sample index inside the hop; updateRotors installed segment 0
     // in bank.rr/ri, so segment k (k >= 1) is installed just before sample index k*hop/S.
-    // hold never touches this path (the default hold render is bit-identical).
+    // The list is empty on the default hold path unless the image lock front-loads its phase
+    // correction there, so the default render is bit-identical.
     // A frame-held hop uses a single interpolated increment, so the per-hop sub-block glide
     // is bypassed while the hold is on.
-    const bool glideOn = p.pitchGlide == PitchGlide::linear || p.pitchGlide == PitchGlide::cubic;
-    if (p.timeQuant == 0 && glideOn && hopCounter > 1)
+    if (p.timeQuant == 0 && hopCounter > 1)
     {
         const int idx = hopCounter - 1;
         if (idx % (hop / kPitchGlideSegments) == 0)
@@ -892,11 +895,15 @@ void SpectralEngine::publishPartialFrame (double center) noexcept
                 continue;
             const float amp = ch.bank.amp[static_cast<size_t> (s)];
             const float hz  = ch.renderFreq[static_cast<size_t> (s)];
-            if (amp <= 1.0e-6f || hz <= 0.0f)
-                continue;
+            if (hz <= 0.0f) continue;
+            // The display tap skips silent slots; the hop-rate diagnostic tap keeps them so an
+            // external per-hop statistics reader sees the real alive/birth/death sequence even
+            // when a slot's amplitude is momentarily at zero.
+            if (amp <= 1.0e-6f && ! diagHopTap) continue;
             f.lines[n++] = PartialFrameLine {
                 partialKey (c, s, ch.birthGen[static_cast<size_t> (s)]), hz, amp,
-                ch.dying[static_cast<size_t> (s)] != 0 };
+                ch.dying[static_cast<size_t> (s)] != 0,
+                static_cast<int> (ch.slotGhost[static_cast<size_t> (s)]) };
         }
     }
     f.count = n;
@@ -930,13 +937,13 @@ void SpectralEngine::drainPartialFrames (uint64_t& cursor,
         // marker carries the time and is ignored by the line builders (amp/hz == 0).
         if (f.count == 0)
         {
-            out.push_back (PartialLineView { f.time, 0, 0.0f, 0.0f, false });
+            out.push_back (PartialLineView { f.time, 0, 0.0f, 0.0f, false, 0 });
             continue;
         }
         for (int j = 0; j < f.count; ++j)
         {
             const auto& l = f.lines[static_cast<size_t> (j)];
-            out.push_back (PartialLineView { f.time, l.key, l.hz, l.amp, l.dying });
+            out.push_back (PartialLineView { f.time, l.key, l.hz, l.amp, l.dying, l.ghost });
         }
     }
     cursor = w;

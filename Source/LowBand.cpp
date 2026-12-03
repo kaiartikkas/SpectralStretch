@@ -27,12 +27,13 @@
 // the step-8 phase lock holds the image.
 //
 // When the step-8 phase lock is released (speed != 1) the rotors free-run, so the short
-// frame's noisy frequency estimate of a line in the first main bin above the cut would step
+// frame's noisy frequency estimate of a line in the low bass band above the cut would step
 // the rendered pitch on every hop. There the long-window measurement supplies that peak's
 // FREQUENCY at the long-update cadence (its presence, amplitude and phase stay the main
-// scan's): the near-cut case adds no partial and removes none. It is only applied when the
-// main scan has a single line in that bin, so a resolved pair is not overwritten. The sub-cut
-// line below the cut is unchanged.
+// scan's): the near-cut case adds no partial and removes none. The measurement covers the
+// first few bins above the cut (the bass fundamentals the short frame cannot resolve) and is
+// only applied when the main scan has a single line in that band, so a resolved pair is not
+// overwritten. The sub-cut line below the cut is unchanged.
 // ----------------------------------------------------------------------------
 
 #include "SpectralEngine.h"
@@ -304,71 +305,71 @@ int SpectralEngine::appendLowPeak (Channel& ch, int np, float& ePart, double cen
                     }
                 };
 
-                if (diagNearCutExtraBins == 0)
+                // The stable line is measured over the first few main bins above the cut, not
+                // just the first one. The short frame cannot resolve the bass fundamentals
+                // living there (one bin is 23 Hz at Auto), so at a released phase lock their
+                // per-hop frequency estimate steps the free-running rotor on every kick/snare;
+                // the long window resolves them and its value is held between updates. The
+                // band only widens the MEASUREMENT: the replacement below still requires that
+                // the main scan has exactly one line in the band, so a resolved pair or a
+                // transient is never overwritten.
+                const int nearExtraBins = std::max (2, diagNearCutExtraBins);
+                const int nearHi = std::min (lowM - 2, static_cast<int> (std::ceil (
+                    (static_cast<double> (mainCut)
+                     + static_cast<double> (1 + nearExtraBins) * binHz) / lowBinHz)));
+                int nb = -1;
+                float nbP = 0.0f;
+                for (int k = std::max (1, lowKLo); k <= nearHi; ++k)
                 {
-                    const bool foundNear = candHz >= mainCut && candHz < mainCut + binHz
-                                        && candAmp >= kLowBandMinAmp;
-                    noteNearCut (foundNear, candHz, candAmp);
+                    const float v = lowMag2[static_cast<size_t> (k)];
+                    if (v > lowMag2[static_cast<size_t> (k - 1)]
+                        && v >= lowMag2[static_cast<size_t> (k + 1)] && v > nbP)
+                    {
+                        nb = k;
+                        nbP = v;
+                    }
                 }
-                else
+                float nHz = 0.0f, nAmp = 0.0f;
+                if (nb > 0)
                 {
-                    const int nearHi = std::min (lowM - 2, static_cast<int> (std::ceil (
-                        (static_cast<double> (mainCut)
-                         + static_cast<double> (1 + diagNearCutExtraBins) * binHz) / lowBinHz)));
-                    int nb = -1;
-                    float nbP = 0.0f;
-                    for (int k = std::max (1, lowKLo); k <= nearHi; ++k)
+                    // Tonal gate only: the widened band can hold several harmonics, so the
+                    // single-line purity share the sub-cut path uses would reject it.
+                    float band[64];
+                    int nfl = 0;
+                    for (int k = lowKLo; k <= nearHi && nfl < 64; ++k)
+                        if (k < nb - 2 || k > nb + 2) band[nfl++] = lowMag2[static_cast<size_t> (k)];
+                    float floorN = 0.0f;
+                    if (nfl > 0)
                     {
-                        const float v = lowMag2[static_cast<size_t> (k)];
-                        if (v > lowMag2[static_cast<size_t> (k - 1)]
-                            && v >= lowMag2[static_cast<size_t> (k + 1)] && v > nbP)
-                        {
-                            nb = k;
-                            nbP = v;
-                        }
+                        std::nth_element (band, band + nfl / 2, band + nfl);
+                        floorN = band[nfl / 2];
                     }
-                    float nHz = 0.0f, nAmp = 0.0f;
-                    if (nb > 0)
+                    if (nbP >= kLowBandPeakToMedian * floorN)
                     {
-                        // Tonal gate only: the widened band can hold several harmonics, so the
-                        // single-line purity share the sub-cut path uses would reject it.
-                        float band[64];
-                        int nfl = 0;
-                        for (int k = lowKLo; k <= nearHi && nfl < 64; ++k)
-                            if (k < nb - 2 || k > nb + 2) band[nfl++] = lowMag2[static_cast<size_t> (k)];
-                        float floorN = 0.0f;
-                        if (nfl > 0)
+                        const float l0 = fastLog (lowMag2[static_cast<size_t> (nb - 1)] + 1.0e-30f);
+                        const float l1 = fastLog (nbP + 1.0e-30f);
+                        const float l2 = fastLog (lowMag2[static_cast<size_t> (nb + 1)] + 1.0e-30f);
+                        const float den = l0 - 2.0f * l1 + l2;
+                        float delta = 0.0f, gain = 1.0f;
+                        if (den < -1.0e-6f)
                         {
-                            std::nth_element (band, band + nfl / 2, band + nfl);
-                            floorN = band[nfl / 2];
+                            const float pb = std::clamp (0.5f * (l0 - l2) / den, -0.5f, 0.5f);
+                            const float pos = (pb + 0.5f) * static_cast<float> (kCalibPoints - 1);
+                            const int i0c = std::min (static_cast<int> (pos), kCalibPoints - 2);
+                            const float tt = pos - static_cast<float> (i0c);
+                            delta = calibDelta[static_cast<size_t> (i0c)] * (1.0f - tt)
+                                  + calibDelta[static_cast<size_t> (i0c + 1)] * tt;
+                            gain = calibGain[static_cast<size_t> (i0c)] * (1.0f - tt)
+                                 + calibGain[static_cast<size_t> (i0c + 1)] * tt;
                         }
-                        if (nbP >= kLowBandPeakToMedian * floorN)
-                        {
-                            const float l0 = fastLog (lowMag2[static_cast<size_t> (nb - 1)] + 1.0e-30f);
-                            const float l1 = fastLog (nbP + 1.0e-30f);
-                            const float l2 = fastLog (lowMag2[static_cast<size_t> (nb + 1)] + 1.0e-30f);
-                            const float den = l0 - 2.0f * l1 + l2;
-                            float delta = 0.0f, gain = 1.0f;
-                            if (den < -1.0e-6f)
-                            {
-                                const float pb = std::clamp (0.5f * (l0 - l2) / den, -0.5f, 0.5f);
-                                const float pos = (pb + 0.5f) * static_cast<float> (kCalibPoints - 1);
-                                const int i0c = std::min (static_cast<int> (pos), kCalibPoints - 2);
-                                const float tt = pos - static_cast<float> (i0c);
-                                delta = calibDelta[static_cast<size_t> (i0c)] * (1.0f - tt)
-                                      + calibDelta[static_cast<size_t> (i0c + 1)] * tt;
-                                gain = calibGain[static_cast<size_t> (i0c)] * (1.0f - tt)
-                                     + calibGain[static_cast<size_t> (i0c + 1)] * tt;
-                            }
-                            nHz = (static_cast<float> (nb) + delta) * lowBinHz;
-                            nAmp = std::sqrt (nbP) * gain * (4.0f / static_cast<float> (lowN));
-                        }
+                        nHz = (static_cast<float> (nb) + delta) * lowBinHz;
+                        nAmp = std::sqrt (nbP) * gain * (4.0f / static_cast<float> (lowN));
                     }
-                    const bool foundNear = nHz >= mainCut
-                        && nHz < mainCut + static_cast<float> (1 + diagNearCutExtraBins) * binHz
-                        && nAmp >= kLowBandMinAmp;
-                    noteNearCut (foundNear, nHz, nAmp);
                 }
+                const bool foundNear = nHz >= mainCut
+                    && nHz < mainCut + static_cast<float> (1 + nearExtraBins) * binHz
+                    && nAmp >= kLowBandMinAmp;
+                noteNearCut (foundNear, nHz, nAmp);
             }
         }
     }
@@ -380,16 +381,17 @@ int SpectralEngine::appendLowPeak (Channel& ch, int np, float& ePart, double cen
 
     // Near-cut line: the main scan's measured presence, amplitude and phase are kept; only
     // its noisy free-running frequency is replaced by the stable long-window value. Apply it
-    // only when the main scan really has ONE line in the first bin above the cut: a resolved
+    // only when the main scan really has ONE line in the stabilised bass band: a resolved
     // pair (or a split pair) has two peaks there, and overwriting one of them with the merged
     // long-window estimate would move a main-tracked partial. A channel that does not carry
     // the peak is untouched (no line is invented or suppressed).
     if (stabiliseNearCut && ch.nearValid)
     {
+        const int nearExtraBins = std::max (2, diagNearCutExtraBins);
         const float nearLo = mainCut;
-        const float nearHi = mainCut + binHz;
+        const float nearHi = mainCut + static_cast<float> (1 + nearExtraBins) * binHz;
         int nearCount = 0, best = -1;
-        float bestD = 0.75f * binHz;
+        float bestD = 1.0f * binHz;
         for (int j = 0; j < np; ++j)
         {
             const size_t sj = static_cast<size_t> (j);

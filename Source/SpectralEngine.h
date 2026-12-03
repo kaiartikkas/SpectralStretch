@@ -169,6 +169,8 @@ struct PartialFrameLine
     // Display metadata: true while the slot is in its dying tail. A dying line's pitch is
     // constant (the engine freezes it at death), so the trail must step rather than ramp it.
     bool dying = false;
+    // Display metadata: 0 measured, 1 clone ghost, 2 blur ghost.
+    int ghost = 0;
 };
 
 struct PartialLineView
@@ -178,6 +180,7 @@ struct PartialLineView
     float hz = 0.0f;
     float amp = 0.0f;
     bool dying = false;
+    int ghost = 0;
 };
 
 // One identity-key packing shared by the engine tap and the UI (the same
@@ -578,11 +581,13 @@ public:
     // Matched pairs whose q one-pole was updated while the amplitude gate skipped their
     // phase write (test-only). A warm count > 0 proves the state stays current through a skip.
     uint64_t getImageLockQWarmSkippedForTest() const noexcept { return imageLockQWarmSkipped; }
-    // The largest single-hop image phase step applied by step 8b, with the state that
-    // produced it (test-only; enabled with setImageLockTraceForTest). `qErrRad` is the
-    // measured relative phase minus the rotor's current relative phase, `hopsSinceWrite`
-    // the hops since this R slot last got a phase write, `refChanged` whether the matched L
-    // slot differed from the last written one.
+    // The largest image phase correction of one hop, with the state that produced it
+    // (test-only; enabled with setImageLockTraceForTest). The correction is applied as a
+    // ramp over the coming hop, so it is not a rotor state step: `stepRad` is the applied
+    // phase correction, `rawStepRad` the measured residual, `qErrRad` the measured relative
+    // phase minus the rotor's current relative phase, `hopsSinceWrite` the hops since this R
+    // slot last got a correction, `refChanged` whether the matched L reference identity
+    // differed from the last one used.
     struct ImageLockTraceEvent
     {
         double stepRad = 0.0, rawStepRad = 0.0, qErrRad = 0.0, time = 0.0;
@@ -590,6 +595,13 @@ public:
         int hopsSinceWrite = -1, refChanged = 0;
     };
     void getImageLockWorstEventForTest (ImageLockTraceEvent& out) const noexcept { out = imageLockWorst; }
+    // Every image phase write applied while the trace is on, in hop order. The offline
+    // churn diagnostic attributes click-detector events to these writes; the audio path only
+    // appends while setImageLockTraceForTest(true) is active.
+    void getImageLockWriteEventsForTest (std::vector<ImageLockTraceEvent>& out) const
+    {
+        out = imageLockWrites;
+    }
     void setImageLockTraceForTest (bool on) noexcept { diagImageLockTrace = on; }
     // Distribution of the matched pairs' weaker/stronger measured amplitude, 10 equal
     // buckets over (0,1]. Test-only.
@@ -797,9 +809,9 @@ private:
         double lowCenter = 0.0;
         float  lowCandHz = 0.0f;
         float  lowCandAmp = 0.0f;
-        // Near-cut line frequency (speed != 1 only). The long window measures the first main
-        // bin above the cut; its stable frequency replaces the short frame's noisy per-hop
-        // estimate on the main-scan peak that is already there. Nothing is injected.
+        // Near-cut line frequency (speed != 1 only). The long window measures the low bass
+        // band just above the cut; its stable frequency replaces the short frame's noisy
+        // per-hop estimate on the main-scan peak that is already there. Nothing is injected.
         bool   nearValid = false;
         int    nearStable = 0;
         int    nearMiss = 0;
@@ -818,10 +830,12 @@ private:
         // smoothed measured relative phasor (L->R) and a valid flag (reset on a birth).
         std::vector<float> imgCr, imgCi;
         std::vector<uint8_t> imgOk;
-        // Step-8b trace state (test-only, read only while diagImageLockTrace is on):
-        // hops since this R slot last received a phase write, and the L slot it was
-        // written from (a change of partner explains a large first-write step).
+        // Identity of the reference partner last used for the image phase write:
+        // slot index and that slot's birth generation. A slot can be reused by a new partial
+        // (same index, new birth), which is a new absolute phase reference exactly like a slot
+        // change; comparing both avoids imposing the new birth's absolute phase in one hop.
         std::vector<int> imgSinceWrite, imgRefSlot;
+        std::vector<uint32_t> imgRefBirth;
         // Per-channel one-pole-smoothed pitch-lock factor lockP (see updateRotors).
         // The first hop that applies a lock seeds it from that hop's target, so a constant
         // pitch setting reproduces the original render exactly.
@@ -999,6 +1013,7 @@ private:
     uint64_t imageLockRatioHist[10] = {};
     bool diagImageLockTrace = false;
     ImageLockTraceEvent imageLockWorst;
+    std::vector<ImageLockTraceEvent> imageLockWrites;
 
     int seed = 42;
     int bankSize = kMaxPartials;

@@ -453,12 +453,42 @@ void SpectralEngine::lockBlurGhostImage (Channel& ref, Channel& dst)
         if (k < 0 || k >= nBlurGhost) continue;
         const int sr = blurKeySlot[static_cast<size_t> (k)];
         if (sr < 0) continue;
+        // Reference continuity: the L ghost slot is the phase reference. If it changed (the
+        // L cloud slot was reborn while this R slot persisted), setting R to the new slot's
+        // absolute phase in one hop rotates it by the accumulated difference. Adopt the new
+        // reference but skip this hop's write; the next hop with the same reference applies
+        // only the small per-hop image correction. A fresh R ghost slot (ref -1) writes now.
+        const int prevRef = dst.imgRefSlot[static_cast<size_t> (s)];
+        const uint32_t prevBirth = dst.imgRefBirth[static_cast<size_t> (s)];
+        const uint32_t curBirth = ref.birthGen[static_cast<size_t> (sr)];
+        if (prevRef >= 0 && (prevRef != sr || prevBirth != curBirth))
+        {
+            dst.imgRefSlot[static_cast<size_t> (s)] = sr;
+            dst.imgRefBirth[static_cast<size_t> (s)] = curBirth;
+            continue;
+        }
+        dst.imgRefSlot[static_cast<size_t> (s)] = sr;
+        dst.imgRefBirth[static_cast<size_t> (s)] = curBirth;
         const float qr = dst.ghostQr[static_cast<size_t> (s)];
         const float qi = dst.ghostQi[static_cast<size_t> (s)];
         const float zr = ref.bank.zr[static_cast<size_t> (sr)];
         const float zi = ref.bank.zi[static_cast<size_t> (sr)];
-        dst.bank.zr[static_cast<size_t> (s)] = zr * qr - zi * qi;
-        dst.bank.zi[static_cast<size_t> (s)] = zr * qi + zi * qr;
+        const float nr = zr * qr - zi * qi;
+        const float ni = zr * qi + zi * qr;
+        const float zrOld = dst.bank.zr[static_cast<size_t> (s)];
+        const float ziOld = dst.bank.zi[static_cast<size_t> (s)];
+        const double fullStep = std::atan2 (ni * zrOld - nr * ziOld, nr * zrOld + ni * ziOld);
+        const float corr = static_cast<float> (fullStep);
+        // Spread the correction over the coming hop: the ghost's per-sample increment is
+        // rotated instead of its state being overwritten, so the image write is
+        // phase-continuous.
+        const float ang = corr / static_cast<float> (hop);
+        float ss, cc;
+        fastSinCos (ang, ss, cc);
+        const size_t ds = static_cast<size_t> (s);
+        const float rr0 = dst.bank.rr[ds], ri0 = dst.bank.ri[ds];
+        dst.bank.rr[ds] = rr0 * cc - ri0 * ss;
+        dst.bank.ri[ds] = rr0 * ss + ri0 * cc;
     }
 }
 
