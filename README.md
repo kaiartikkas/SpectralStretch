@@ -4,7 +4,7 @@ A spectral time-stretcher: freeze, stretch, shift and reshape sound by resynthes
 tones.
 
 > **Beta build.** This fork is published as **v0.2 (beta)** for user testing: features and
-> layout may still change. The earlier `v7.0.0-prealpha` builds remain on the releases page;
+> layout may still change.
 > treat every build from this tree as a preview, not a stable release.
 
 **[Releases page](https://github.com/kaiartikkas/SpectralStretch/releases)** - beta and
