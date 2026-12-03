@@ -34,8 +34,8 @@ class SpectralStretchAudioProcessor;
 //     between the matched partial rows (nearest log-frequency, up to 4
 //     octaves), not by a 0.5-octave-gated vertical segment at one column;
 //   * the connector is always a Catmull-Rom curve through the neighbour points
-// (: the old engine-interpolation choice is now the per-partial
-//     Pitch Glide and is no longer display-facing);
+//     (the per-partial Interpolation is a pitch-motion control and is no longer
+//     display-facing);
 //   * a partial is a thin 1-2 px full-level core plus a soft low-alpha glow
 //     that keeps the absolute-bandwidth low-end thickness, instead of a solid
 //     fat block.

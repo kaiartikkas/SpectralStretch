@@ -11,7 +11,7 @@
 //                                      3b. fractional-speed stationary tone + phase-invariant probes
 //                                      3c. reverse-playback symmetry (1.0x vs -100%, output reversed)
 //                                      3g. pitch modulation: zero-crossing clicks + renderFreq view
-//                                      3h. pitch glide modes: Hold/Glide/Smooth wet frequency
+//                                      3h. Interpolation modes: Hold/Linear/Cubic wet frequency
 //                                      4-6. phase decorrelation / formant / harmonic cloning
 // 7. real-material benchmark: tests/data/prog-amen-8a.wav,
 //                                         residual 0 vs 1 at bank 512 / low bank, plus the CPU/SNR
@@ -300,7 +300,7 @@ namespace
         float residual = 0.0f, speed = 1.0f, pitch = 0.0f, formant = 0.0f, refractor = 0.0f;
         float release = 0.0f, cutoff = 0.0f, balance = 1.0f, spectralTilt = 0.0f;
         float pluckAmount = 0.0f;                              // 0 = off
-        int   pluckCurve = 0;                                  // 0 = Plucked, 1 = Bloom
+        int   pluckCurve = 0;                                  // 0 = 1/h, 1 = Linear
         float phaseDecorrelation = 0.0f, sineLimiter = 1.0f;   // linear amplitude, 1.0 = off
         float cloneAmount = 0.0f, cloneShift = 12.0f, cloneSpread = 0.15f;   // 0 = off
         float combSweep = 0.0f, combRate = 0.0f;               // 0 = off
@@ -3593,8 +3593,8 @@ int main (int argc, char** argv)
     // smoothly to -48 dB over 0.5..0.8 s, so every partial's target falls and the per-partial
     // release ramp is what holds the bank up. At Pluck 0 every rank shares tau = 2.5 s
     // (release 0.5), so
-    // the high/low balance stays put; Plucked shortens the high ranks' tau (they die first),
-    // Bloom lengthens it (they ring).
+    // the high/low balance stays put; 1/h shortens the high ranks' tau (they die first),
+    // Linear lengthens it (they ring).
     const Audio pluckDecay = makeSig (fs, 2.0, [&] (size_t i, float& l, float& r)
     {
         const double t = static_cast<double> (i) / fs;
@@ -4545,7 +4545,7 @@ int main (int argc, char** argv)
         };
 
         const ss::PitchGlide modes[2] = { ss::PitchGlide::linear, ss::PitchGlide::cubic };
-        const char* modeName[2] = { "Glide", "Smooth" };
+        const char* modeName[2] = { "Linear", "Cubic" };
         bool pitchOk = true;
         for (int m = 0; m < 2; ++m)
         {
@@ -5419,17 +5419,17 @@ int main (int argc, char** argv)
 
     // ---- pluck / per-harmonic decay --------------------------------------------
     // tau(h) = release·kReleaseMaxSecs·fs·pluckShape(h), h = the partial's rank in the
-    // ascending-frequency peak list. Plucked shortens the high ranks' release (a struck
-    // string: bright, then dull); Bloom lengthens it (the highs ring). Amount 0 is exact;
+    // ascending-frequency peak list. 1/h shortens the high ranks' release (a struck
+    // string: bright, then dull); Linear lengthens it (the highs ring). Amount 0 is exact;
     // release 0 disables Pluck (it SHAPES an existing release, it does not create one).
     {
         Audio& wRef  = res ().wet;   // release 0.5, pluck 0
-        Audio& wP    = res ().wet;   // release 0.5, pluck 50 %, Plucked
-        Audio& wB    = res ().wet;   // release 0.5, pluck 50 %, Bloom
-        Audio& wPF   = res ().wet;   // forced re-render of Plucked (determinism)
+        Audio& wP    = res ().wet;   // release 0.5, pluck 50 %, 1/h
+        Audio& wB    = res ().wet;   // release 0.5, pluck 50 %, Linear
+        Audio& wPF   = res ().wet;   // forced re-render of 1/h (determinism)
         Audio& wR0   = res ().wet;   // release 0, pluck 0
         Audio& wR0P  = res ().wet;   // release 0, pluck 50 % (documented no-effect)
-        Audio& wOffC = res ().wet;   // release 0.5, amount 0, curve Bloom (inert)
+        Audio& wOffC = res ().wet;   // release 0.5, amount 0, curve Linear (inert)
 
         // decay starts at 0.5 s: "early" = 50..100 ms in, "late" = 200..250 ms in. The
         // release-0.5 tau is ~223 ms, and the source target itself decays with a ~54 ms time
@@ -5448,52 +5448,52 @@ int main (int argc, char** argv)
 
         char pb[320];
         std::snprintf (pb, sizeof pb,
-            "(220/2200 Hz ratio: pluck 0 %+.2f -> %+.2f dB [%+.2f]; Plucked %+.2f -> %+.2f [%+.2f]; "
-            "Bloom %+.2f -> %+.2f [%+.2f])",
+            "(220/2200 Hz ratio: pluck 0 %+.2f -> %+.2f dB [%+.2f]; 1/h %+.2f -> %+.2f [%+.2f]; "
+            "Linear %+.2f -> %+.2f [%+.2f])",
             refEarly, refLate, refLate - refEarly, pEarly, pLate, pLate - pEarly,
             bEarly, bLate, bLate - bEarly);
         check (allFinite (wRef) && std::fabs (refLate - refEarly) < 1.0
                  && (pLate - pEarly) < (refLate - refEarly) - 2.0
                  && (bLate - bEarly) > (refLate - refEarly) + 1.0,
-               "pluck: Plucked drops the high/low ratio >2 dB faster, Bloom makes the highs ring longer", pb);
+               "pluck: 1/h drops the high/low ratio >2 dB faster, Linear makes the highs ring longer", pb);
 
         // Energy: pluck only rescales an existing decay. On every standard (steady) battery
         // signal at release 0.5 there is no sustained decay to shape; on the impulsive ones
-        // (clicks / noise / transients) the death tail now lasts releaseSeconds*shape, so Bloom
-        // can add up to ~2 dB over the render while Plucked (shorter high-rank tails) cannot
+        // (clicks / noise / transients) the death tail now lasts releaseSeconds*shape, so Linear
+        // can add up to ~2 dB over the render while 1/h (shorter high-rank tails) cannot
         // add level. The gate is the "a shape only redistributes or removes" bound.
         double worstP = -1.0e9, worstB = -1.0e9;
         bool finiteAll = true;
         for ([[maybe_unused]] auto& t : tests)
         {
             Audio& rq  = res ().wet;   // release 0.5, pluck 0
-            Audio& rqp = res ().wet;   // ... Plucked 50 %
-            Audio& rqb = res ().wet;   // ... Bloom 50 %
+            Audio& rqp = res ().wet;   // ... 1/h 50 %
+            Audio& rqb = res ().wet;   // ... Linear 50 %
             finiteAll = finiteAll && allFinite (rq) && allFinite (rqp) && allFinite (rqb);
             const double rqDb = rmsDb (rq, from, to);
             worstP = std::max (worstP, rmsDb (rqp, from, to) - rqDb);
             worstB = std::max (worstB, rmsDb (rqb, from, to) - rqDb);
         }
         std::snprintf (pb, sizeof pb,
-            "(battery x%d at release 0.5: worst wet level change Plucked %+.2f dB, Bloom %+.2f dB; gate +0.20/+2.00)",
+            "(battery x%d at release 0.5: worst wet level change 1/h %+.2f dB, Linear %+.2f dB; gate +0.20/+2.00)",
             static_cast<int> (tests.size()), worstP, worstB);
         check (finiteAll && worstP <= 0.2 && worstB <= 2.0,
-               "pluck energy: Plucked never adds level, Bloom's sustained high-rank tail stays within +2 dB", pb);
+               "pluck energy: 1/h never adds level, Linear's sustained high-rank tail stays within +2 dB", pb);
 
         double dPf, ePf, dR0, eR0, dOff, eOff;
         diffStats (wPF, wP, dPf, ePf);
         diffStats (wR0P, wR0, dR0, eR0);
         diffStats (wOffC, wRef, dOff, eOff);
         std::snprintf (pb, sizeof pb,
-            "(max|diff|: fresh Plucked re-render %.3g; release 0 + pluck 50 vs release 0 %.3g; "
-            "amount 0 curve Bloom vs amount 0 %.3g)",
+            "(max|diff|: fresh 1/h re-render %.3g; release 0 + pluck 50 vs release 0 %.3g; "
+            "amount 0 curve Linear vs amount 0 %.3g)",
             dPf, dR0, dOff);
         check (bitIdentical (dPf) && bitIdentical (dR0) && bitIdentical (dOff),
                "pluck: deterministic; release 0 disables it; amount 0 is an exact no-op", pb);
 
         // Pluck shapes the DEATH envelope too. A three-harmonic 220 Hz stack (ranks 0..2)
-        // stops at 0.5 s; release 0.4 (tau 0.154 s), Pluck 80 %. Under Plucked rank 2's shape
-        // is 1/(1+0.8*2)=0.385 and under Bloom it is 1+3*0.8*2/8=1.6, so the top rank's dying
+        // stops at 0.5 s; release 0.4 (tau 0.154 s), Pluck 80 %. Under 1/h rank 2's shape
+        // is 1/(1+0.8*2)=0.385 and under Linear it is 1+3*0.8*2/8=1.6, so the top rank's dying
         // tau must be clearly shorter / longer than the fundamental's. The dying amplitude is
         // read from the engine view (the same state the wet and the tap render).
         {
@@ -5602,14 +5602,14 @@ int main (int argc, char** argv)
             renderDeath (1, bl);
             char qb[320];
             std::snprintf (qb, sizeof qb,
-                "(death tail tau: Plucked low %.3f / high %.3f s; Bloom low %.3f / high %.3f s; "
+                "(death tail tau: 1/h low %.3f / high %.3f s; Linear low %.3f / high %.3f s; "
                 "release 0.4 -> base tau %.3f s; dying samples %d/%d %d/%d)",
                 pl.tau[0], pl.tau[1], bl.tau[0], bl.tau[1],
                 static_cast<double> (ss::releaseSeconds (0.4f)),
                 pl.nDying[0], pl.nDying[1], bl.nDying[0], bl.nDying[1]);
             check (pl.tau[0] > 0.0 && pl.tau[1] > 0.0 && bl.tau[0] > 0.0 && bl.tau[1] > 0.0
                      && pl.tau[1] < 0.7 * pl.tau[0] && bl.tau[1] > 1.2 * bl.tau[0],
-                   "pluck shapes the death envelope: Plucked's top rank dies faster, Bloom's "
+                   "pluck shapes the death envelope: 1/h's top rank dies faster, Linear's "
                    "rings longer than its fundamental", qb);
         }
     }
@@ -6340,14 +6340,14 @@ int main (int argc, char** argv)
                cbuf);
     }
 
-    // ---- 3h.: per-partial pitch glide modes --------------------------------------
-    // A slow vibrato (440 Hz, +/-6 st at 2 Hz) is rendered in each of the three Pitch Glide
+    // ---- 3h.: per-partial Interpolation modes --------------------------------------
+    // A slow vibrato (440 Hz, +/-6 st at 2 Hz) is rendered in each of the three Interpolation
     // modes. The wet's instantaneous frequency is measured at sub-hop resolution from the
     // analytic signal (FFT Hilbert transform, phase unwrap, phase increment over each
-    // 1/8-hop sub-block). Hold is constant inside a hop; Glide ramps, and Smooth
+    // 1/8-hop sub-block). Hold is constant inside a hop; Linear ramps, and Cubic
     // additionally has a continuous slope across hop boundaries. All three integrate to the
     // same mean frequency.
-    std::printf ("\n== 3h. pitch glide modes ==\n");
+    std::printf ("\n== 3h. Interpolation modes ==\n");
     {
         const size_t n = static_cast<size_t> (fs * 4.0);
         Audio vib; vib.fs = fs; vib.l.assign (n, 0.0f); vib.r.assign (n, 0.0f);
@@ -6514,7 +6514,7 @@ int main (int argc, char** argv)
             std::snprintf (d, sizeof d, "(linear slope jump %.3f Hz, cubic slope jump %.3f Hz)",
                            slopeJump[1], slopeJump[2]);
             check (slopeJump[2] < 0.5 * slopeJump[1],
-                   "Smooth (cubic) has a continuous slope at hop boundaries", d);
+                   "Cubic has a continuous slope at hop boundaries", d);
         }
 
         // All three modes integrate to the same mean frequency (same phase path on average).
@@ -6524,7 +6524,7 @@ int main (int argc, char** argv)
             char d[220];
             std::snprintf (d, sizeof d, "(mean hold %.2f / linear %.2f / cubic %.2f Hz)",
                            mean[0], mean[1], mean[2]);
-            check (hi - lo <= 0.5, "all three pitch-glide modes share the same mean frequency", d);
+            check (hi - lo <= 0.5, "all three Interpolation modes share the same mean frequency", d);
         }
 
         // ---- 3i. pitch grid dial + time hold -----------------------------------
@@ -6952,7 +6952,7 @@ int main (int argc, char** argv)
             // instantaneous frequency are recorded. For every frame
             // interval the wet is compared with two shapes built ONLY from the engine's tick
             // values: a flat "staircase" (the tick value) and a "zigzag" ramp (the two ticks
-            // joined). Glide=linear must match the ramp; Hold must match the staircase.
+            // joined). Linear must match the ramp; Hold must match the staircase.
             struct HoldTrace
             {
                 Audio wet;
@@ -7148,7 +7148,7 @@ int main (int argc, char** argv)
                          && stLin.rfRamp < 1.0
                          && stLin.rampErr < 0.6 * stLin.stairErr
                          && stLin.freezeAmp < 1.0e-4 && stLin.freezeCountMismatch == 0,
-                       (std::string ("Hold 1/4 + Glide (linear) at ") + shapeName[si]
+                       (std::string ("Hold 1/4 + Linear at ") + shapeName[si]
                         + " ramps between the tick values (a zigzag), frozen amplitudes").c_str(), d);
             }
 
@@ -7158,7 +7158,7 @@ int main (int argc, char** argv)
             // frames). The wet must be HELD, not the continuous glide: in the first frame
             // (t = 1.5 s, the continuous pitch would be 622 Hz) both modes sit near the first
             // tick (440 Hz). One frame later Hold is flat at that frame's mid-hop value
-            // (~660 Hz, the average of the two bracketing measurements) while Glide(linear)
+            // (~660 Hz, the average of the two bracketing measurements) while Linear
             // ramps from the 440 Hz frame target to the 880 Hz one across the frame (~513 Hz
             // at t = 3.5 s, ~807 Hz at t = 5.5 s). That one-frame delay is the documented
             // ramp.
@@ -9216,7 +9216,7 @@ int main (int argc, char** argv)
         rows.push_back ({ "Blur amount 0", [] (Settings& s) { s.blurAmount = 0.0f; } });
         rows.push_back ({ "Balance 100 % with cutoff 0",
                           [] (Settings& s) { s.balance = 1.0f; s.cutoff = 0.0f; } });
-        rows.push_back ({ "Pitch Glide Hold", [] (Settings& s) { s.glide = ss::PitchGlide::hold; } });
+        rows.push_back ({ "Interpolation Hold", [] (Settings& s) { s.glide = ss::PitchGlide::hold; } });
         rows.push_back ({ "Speed 100 %", [] (Settings& s) { s.speed = 1.0f; } });
         rows.push_back ({ "Pitch 0 st", [] (Settings& s) { s.pitch = 0.0f; } });
         rows.push_back ({ "Formant 0 st", [] (Settings& s) { s.formant = 0.0f; } });
@@ -9224,7 +9224,7 @@ int main (int argc, char** argv)
                           [] (Settings& s) { s.cloneAmount = 0.0f; s.cloneShift = 12.0f; s.cloneSpread = 0.15f; } });
         rows.push_back ({ "Refractor 0 %", [] (Settings& s) { s.refractor = 0.0f; } });
         rows.push_back ({ "Residual 0 %", [] (Settings& s) { s.residual = 0.0f; } });
-        rows.push_back ({ "Pluck 0 % / Plucked", [] (Settings& s) { s.pluckAmount = 0.0f; s.pluckCurve = 0; } });
+        rows.push_back ({ "Pluck 0 % / 1/h", [] (Settings& s) { s.pluckAmount = 0.0f; s.pluckCurve = 0; } });
         rows.push_back ({ "Comb 0 % / Notches 2 / Rate 0",
                           [] (Settings& s) { s.combSweep = 0.0f; s.combNotches = 2; s.combRate = 0.0f; } });
         rows.push_back ({ "Tilt 0 dB/oct", [] (Settings& s) { s.spectralTilt = 0.0f; } });

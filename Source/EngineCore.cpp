@@ -485,7 +485,7 @@ void SpectralEngine::setSeed (int newSeed, bool force)
 // ------------------------------------------------------------------ audio
 // Inter-frame pitch. The tick wrote frameFreq (this frame's rendered target) and
 // frameFreqPrev (the previous tick's target). Between ticks the model is frozen; only the
-// rotor frequency follows the Pitch Glide mode:
+// rotor frequency follows the Interpolation mode:
 //   Hold        : f = frameFreq                 (a zero-order hold -> a flat step per frame)
 //   Glide       : f = lerp(prev, cur, progress) (a one-frame-delayed linear ramp -> a zigzag)
 //   Smooth      : the smoothstep of the same endpoints

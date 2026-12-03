@@ -6,7 +6,7 @@
     1. editor contract (non-null, resizable, 1120x640 default, 800x450 min)
     2. every APVTS parameter has exactly one bound control
     3. control types (Phase Decorrelation / Residual / Release rotary;
-       Bank / FFT / Pitch Glide / Pluck Curve ComboBox)
+       Bank / FFT / Interpolation / Pluck Curve ComboBox)
     4. combo selection sync for every choice value (incl. bank 512 and
        FFT 32768) — the reported highlight bug
     5. tooltips (every interactive control has a one-line ASCII tooltip)
@@ -15,19 +15,19 @@
        >= the hard 48 px floor; exactly three dial sizes; the deltas stay
        obvious; small dials white, large magenta)
     7. unit-bearing values (st / s / % / dB / dB/oct / Off; integer values)
-    8. pluck choice names 'Plucked 1/h' / 'Bloom linear'
+    8. pluck choice names '1/h' / 'Linear'
     9. arcs: `arcFrom` table, inverted Sine Limiter, Seed `noArc`; hero
        style white disc / black marker / magenta arc / no ring
     9b. groups: eight visible cards with exact
-       headers (MOTION/COMB/TONAL/CLONE/BLUR/ENGINE/SPECTRAL/TEXTURE),
+       headers (MOTION/COMB/TONAL/CLONE/BLUR/ENGINE/AMPLITUDE/TEXTURE),
        every control in exactly one group, the four heroes in their groups,
        no card/control overlap or clipping, the four columns keep their
        relative order/membership at 800x450, 1120x640, 1600x900, 900x900 and
        1600x600, and ENGINE is one card holding the engine settings plus the
        output stage (no separate OUTPUT card)
-   10. geometry (spectrograph >=14 % width above the minimum and >=12.5 % at
-       800x450, >=90 % height, right; waveform >=20 % height and
-       >=14 % at the minimum; knobs square, >=48 px at every size; text >=9.5 px;
+   10. geometry (spectrograph >=14 % width above the minimum and >=13 % at
+       800x450, >=90 % height, right; waveform >=20 % height, >=14 % and
+       >=64 px at the minimum; knobs square, >=48 px at every size; text >=9.5 px;
        no overlap / zero-size / out-of-bounds visible child). The dial zone is a
        single bounded, scroll-free region whose size follows the window/content
        (no fixed 658x305, no exact baseline positions, no maximum
@@ -650,8 +650,8 @@ int main (int argc, char* argv[])
     checkText ("blurTension", "+50 %");
     setValue ("blurTension", 0.0f);
 
-    check (textOf ("pluckCurve") == "Plucked 1/h",
-           "pluck curve: default choice text is 'Plucked 1/h'");
+    check (textOf ("pluckCurve") == "1/h",
+           "pluck curve: default choice text is '1/h'");
     check (textOf ("hopSize") == "Normal",
            "hop size: default choice text is 'Normal'");
 
@@ -699,15 +699,16 @@ int main (int argc, char* argv[])
     };
 
     // Three tiers only. The four heroes are unchanged; the three frame dials
-    // (Comb Sweep, Pitch Grid, Hold) are large, and Pitch is the small trim.
+    // (Comb Sweep, Pitch Grid, Hold) are large, and Pitch, Formant and Spectral
+    // Tilt are the small trims.
     const char* heroIDs[]   = { "speed", "refractor", "cutoff", "blurAmount" };
-    const char* largeIDs[]  = { "formantSemis", "residual", "release",
+    const char* largeIDs[]  = { "residual", "release",
                                 "phaseDecorrelation", "balance",
                                 "sineLimiterThreshold", "mix", "gain", "cloneAmount",
                                 "combSweep", "pitchQuant", "timeQuant" };
-    const char* smallIDs[]  = { "pitch", "spectralTilt", "cloneShift", "cloneSpread",
-                                "combNotches", "combRate", "blurWidth", "blurTension",
-                                "pluckAmount", "seed" };
+    const char* smallIDs[]  = { "pitch", "formantSemis", "spectralTilt", "cloneShift",
+                                "cloneSpread", "combNotches", "combRate", "blurWidth",
+                                "blurTension", "pluckAmount", "seed" };
 
     auto checkTiers = [&] (const juce::String& where, int hero, int large, int small)
     {
@@ -977,8 +978,8 @@ int main (int argc, char* argv[])
     if (auto* choice = dynamic_cast<juce::AudioParameterChoice*> (
             proc.apvts.getParameter ("pluckCurve")))
     {
-        check (choice->choices == juce::StringArray { "Plucked 1/h", "Bloom linear" },
-               "pluck: choices are 'Plucked 1/h' / 'Bloom linear'");
+        check (choice->choices == juce::StringArray { "1/h", "Linear" },
+               "pluck: choices are '1/h' / 'Linear'");
     }
     else
     {
@@ -987,13 +988,13 @@ int main (int argc, char* argv[])
     if (auto* combo = dynamic_cast<juce::ComboBox*> (findControl ("pluckCurve")))
     {
         check (combo->getNumItems() == 2
-                   && combo->getItemText (0) == "Plucked 1/h"
-                   && combo->getItemText (1) == "Bloom linear",
-               "pluck: ComboBox items are 'Plucked 1/h' / 'Bloom linear'");
+                   && combo->getItemText (0) == "1/h"
+                   && combo->getItemText (1) == "Linear",
+               "pluck: ComboBox items are '1/h' / 'Linear'");
         check (combo->getTooltip().contains ("tau(h)")
                    && combo->getTooltip().contains ("min(h,8)")
                    && combo->getTooltip().containsIgnoreCase ("exponential"),
-               "pluck: tooltip states the hyperbolic/linear time constants");
+               "pluck: tooltip states the hyperbolic/linear rank shapes of the exponential decay");
     }
     else
     {
@@ -1043,9 +1044,9 @@ int main (int argc, char* argv[])
             check (tip.containsIgnoreCase ("pixelat") && tip.contains ("0 %")
                        && tip.contains ("coarser") && tip.contains ("octaves"),
                    "the dial tooltip explains the pixelation");
-            auto* card = findById (all, "group_motion");
+            auto* card = findById (all, "group_tonal");
             check (card != nullptr && card->isParentOf (slider),
-                   "the dial lives inside the MOTION card");
+                   "the dial lives inside the TONAL card");
             check (slider->getWidth() >= 48 && slider->getHeight() >= 48,
                    "the dial is at least 48 px");
             if (card != nullptr)
@@ -1134,18 +1135,19 @@ int main (int argc, char* argv[])
     };
 
     const std::vector<GroupSpec> groupSpecs {
-        { "group_motion",   "MOTION",   { "speed", "pitch", "pitchQuant", "timeQuant",
-                                          "interpolationMode" } },
-        { "group_comb",     "COMB",     { "combSweep", "combNotches", "combRate" } },
-        { "group_tonal",    "TONAL",    { "formantSemis", "refractor", "release",
-                                          "pluckAmount", "pluckCurve" } },
-        { "group_clone",    "CLONE",    { "cloneAmount", "cloneShift", "cloneSpread" } },
-        { "group_blur",     "BLUR",     { "blurAmount", "blurWidth", "blurTension" } },
-        { "group_engine",   "ENGINE",   { "bankSize", "fftSize", "hopSize", "seed",
-                                          "enabled", "mix", "gain", "freeRunning" } },
-        { "group_spectral", "SPECTRAL", { "cutoff", "balance", "spectralTilt",
-                                          "sineLimiterThreshold" } },
-        { "group_texture",  "TEXTURE",  { "residual", "phaseDecorrelation" } },
+        { "group_motion",   "MOTION",    { "speed", "release", "timeQuant",
+                                           "interpolationMode" } },
+        { "group_comb",     "COMB",      { "combSweep", "combNotches", "combRate" } },
+        { "group_tonal",    "TONAL",     { "pitch", "pitchQuant", "refractor",
+                                           "pluckAmount", "pluckCurve" } },
+        { "group_clone",    "CLONE",     { "cloneAmount", "cloneShift", "cloneSpread" } },
+        { "group_blur",     "BLUR",      { "blurAmount", "blurWidth", "blurTension" } },
+        { "group_engine",   "ENGINE",    { "bankSize", "fftSize", "hopSize", "seed",
+                                           "enabled", "mix", "gain", "freeRunning" } },
+        { "group_spectral", "AMPLITUDE", { "cutoff", "balance", "spectralTilt",
+                                           "sineLimiterThreshold" } },
+        { "group_texture",  "TEXTURE",   { "formantSemis", "residual",
+                                           "phaseDecorrelation" } },
     };
 
     int headersOkCount = 0;
@@ -1249,7 +1251,7 @@ int main (int argc, char* argv[])
         }
     }
     check (heroesInGroups,
-           "group: the four heroes are in MOTION/TONAL/SPECTRAL/BLUR");
+           "group: the four heroes are in MOTION/TONAL/AMPLITUDE/BLUR");
 
     auto checkGroups = [&] (const juce::String& where)
     {
@@ -1489,9 +1491,27 @@ int main (int argc, char* argv[])
             {
                 const float fontH = (float) (double) combo->getProperties()
                                                     .getWithDefault ("fontHeight", 11.0);
+                available = combo->getWidth();
+                // Every choice must fit the closed box, not only the currently
+                // selected one: the control has to read cleanly after switching.
+                bool itemsOk = true;
+                for (int i = 0; i < combo->getNumItems(); ++i)
+                {
+                    const auto item = combo->getItemText (i);
+                    const int itemNeeded = fontTextWidth (
+                        juce::Font (juce::FontOptions (fontH)), item) + 20;
+                    if (itemNeeded > available)
+                    {
+                        check (false, "text fit at " + where + ": '" + c->getComponentID()
+                                          + "' choice '" + item + "' needs "
+                                          + juce::String (itemNeeded) + " px, has "
+                                          + juce::String (available));
+                        itemsOk = false;
+                    }
+                }
                 shown = combo->getText();
                 needed = fontTextWidth (juce::Font (juce::FontOptions (fontH)), shown) + 20;
-                available = combo->getWidth();
+                ok = ok && itemsOk;
             }
             else if (auto* toggle = dynamic_cast<juce::ToggleButton*> (c))
             {
@@ -1516,6 +1536,66 @@ int main (int argc, char* argv[])
         }
         check (ok && checked > 0, "text fit at " + where + ": " + juce::String (checked)
                                       + " combos/toggles show their full text");
+    };
+
+    // The name label above a combo shares the cell column: the control is
+    // inset 8 px inside it, and the label 1 px either side, so the label has
+    // the combo width + 6 px. Interpolation is the longest label.
+    auto checkComboLabels = [&] (const juce::String& where)
+    {
+        const auto checkLabel = [&] (const char* id, const juce::String& text)
+        {
+            auto* combo = findControl (id);
+            if (combo == nullptr)
+            {
+                check (false, "label fit at " + where + ": '" + id + "' combo is missing");
+                return;
+            }
+            const int available = combo->getWidth() + 6;
+            const int needed = fontTextWidth (juce::Font (juce::FontOptions (11.0f)), text);
+            check (needed <= available, "label fit at " + where + ": '" + text
+                                            + "' needs " + juce::String (needed)
+                                            + " px, has " + juce::String (available));
+        };
+        checkLabel ("interpolationMode", "Interpolation");
+        checkLabel ("pluckCurve", "Curve");
+    };
+
+    // Interpolation must sit directly under the Hold dial in MOTION, and Curve
+    // directly under Pluck in TONAL, in the same column.
+    auto checkControlPlacement = [&] (const juce::String& where)
+    {
+        struct Pair { const char* upper; const char* lower; const char* upperGroup; };
+        const Pair pairs[] = {
+            { "timeQuant", "interpolationMode", "group_motion" },
+            { "pluckAmount", "pluckCurve", "group_tonal" },
+        };
+        for (const auto& pair : pairs)
+        {
+            auto* upper = dynamic_cast<juce::Slider*> (findControl (pair.upper));
+            auto* lower = findControl (pair.lower);
+            auto* card = findById (all, pair.upperGroup);
+            const bool present = upper != nullptr && lower != nullptr && card != nullptr;
+            check (present, "placement at " + where + ": '" + pair.upper + "' and '"
+                                + pair.lower + "' exist");
+            if (! present)
+                continue;
+            const auto ub = upper->getScreenBounds();
+            const auto lb = lower->getScreenBounds();
+            check (card->isParentOf (lower)
+                       && card->isParentOf (upper),
+                   "placement at " + where + ": both '" + pair.upper + "' and '"
+                       + pair.lower + "' are in " + pair.upperGroup);
+            check (lb.getY() >= ub.getBottom(),
+                   "placement at " + where + ": '" + pair.lower + "' sits below '"
+                       + pair.upper + "' (top " + juce::String (lb.getY())
+                       + " vs bottom " + juce::String (ub.getBottom()) + ")");
+            check (std::abs (lb.getCentreX() - ub.getCentreX()) <= 1,
+                   "placement at " + where + ": '" + pair.lower + "' shares '"
+                       + pair.upper + "'s column (centres "
+                       + juce::String (lb.getCentreX()) + " / "
+                       + juce::String (ub.getCentreX()) + ")");
+        }
     };
 
     auto printLayout = [&] (const juce::String& where)
@@ -1563,6 +1643,8 @@ int main (int argc, char* argv[])
         checkKnobMinimums (where);
         checkTextMinimums (where);
         checkTextFits (where);
+        checkComboLabels (where);
+        checkControlPlacement (where);
         checkFrameDials (where);
         checkHeroAlignment (where);
         printLayout (where);
@@ -1591,16 +1673,18 @@ int main (int argc, char* argv[])
         {
             // The approved 800x450 baseline: waveform 22 % tall, spectrograph
             // 15 % wide. Above the minimum the displays absorb all extra space.
-            // (R26) At the minimum the dial zone grows with its cards (the
-            // relaxed layout). The waveform keeps its 64 px floor; the dial gives MOTION a
-            // third control column, so the room comes from the spectrograph minimum instead
-            // (120 -> 104 px, 13 % at 800x450; every larger window keeps >= 14%).
-            check (waveHpct >= 14.0f && waveHpct <= 23.0f,
+            // At the minimum the dial zone grows with its cards (the relaxed
+            // layout). The waveform keeps its 64 px floor; the room comes from
+            // the spectrograph minimum instead (104 px, 13 % at 800x450; every
+            // larger window keeps >= 14%).
+            check (waveHpct >= 14.0f && waveHpct <= 23.0f
+                       && waveform->getHeight() >= 64,
                    "displays at " + where + ": waveform height " + juce::String (waveHpct, 2)
-                       + " % of editor (22 % baseline, >=14 at the minimum)");
-            check (specWpct >= 12.5f && specWpct <= 18.0f,
+                       + " % of editor, " + juce::String (waveform->getHeight())
+                       + " px (22 % baseline, >=14 % and >=64 px at the minimum)");
+            check (specWpct >= 13.0f && specWpct <= 18.0f,
                    "displays at " + where + ": spectrograph width " + juce::String (specWpct, 2)
-                       + " % of editor (15 % baseline, >=12.5 at the minimum)");
+                       + " % of editor (15 % baseline, >=13 at the minimum)");
         }
         else
         {
@@ -2027,6 +2111,9 @@ int main (int argc, char* argv[])
                    + " vs " + juce::String (centre) + " px)");
         followButton->onClick();   // back to full buffer for the snapshots
         paintToImage (*wave);
+        check (wave->getModeText().isEmpty(),
+               "waveform: the whole-buffer footer keeps only the time (no mode text, got '"
+                   + wave->getModeText() + "')");
     }
 
     // Spectrograph: non-blank colour display + display-only tilt.
@@ -3815,7 +3902,7 @@ int main (int argc, char* argv[])
     // 9c. — spectrograph trace continuity (Harmor-style traces).
     //     Display only: a fast swept vibrato must be one connected thin trace
     // that follows renderFreq, the trace is always cubic (: the old
-    //     interpolation choice is the audio Pitch Glide now), and nothing here
+    //     interpolation choice is the audio Interpolation now), and nothing here
     //     writes an audio parameter.
     restoreDefaults();
     editor->setSize (1120, 640);
@@ -4604,9 +4691,9 @@ int main (int argc, char* argv[])
     // A steady 440 Hz tone is pitch-modulated so the RENDERED pitch sweeps 60 Hz <-> 4 kHz at
     // 1.25 Hz while Hold = 1/4 (0.5 s at 120 BPM). (Not 1 Hz: at exactly two frames per cycle
     // the tick samples sit on the same two extremes and Hold's mid-hop average is constant.)
-    // With Pitch Glide = Hold the drawn row is
-    // flat within each frame and jumps at the frame boundaries (a staircase); with Glide =
-    // Linear it ramps across the whole frame (a zigzag). The newest drawn row must equal
+    // With Interpolation = Hold the drawn row is
+    // flat within each frame and jumps at the frame boundaries (a staircase); with Linear
+    // it ramps across the whole frame (a zigzag). The newest drawn row must equal
     // rowForHz(engine renderFreq) at every display tick - the UI only reads the tap's
     // renderFreq, it does not smooth it.
     // The vibrato is driven through Pitch (not an input-frequency sweep) so the partial keeps
@@ -5019,7 +5106,7 @@ int main (int argc, char* argv[])
         restoreDefaults();
     }
 
-    // ---- 45: "Interpolation" is now Pitch Glide (per-partial pitch motion).
+    // ---- 45: Interpolation is the per-partial pitch motion.
     //      The spectrograph connector no longer follows it: it is always cubic.
     //      Synthetic display ticks (no engine leakage) make the trace shape the gate. ----
     auto pushSineVibrato = [&] (int glideIndex, int ticks, double baseHz,
@@ -5059,26 +5146,28 @@ int main (int argc, char* argv[])
         {
             check (combo->getNumItems() == 3
                        && combo->getItemText (0) == "Hold"
-                       && combo->getItemText (1) == "Glide"
-                       && combo->getItemText (2) == "Smooth",
-                   "Pitch Glide offers Hold / Glide / Smooth in that order (no Step)");
+                       && combo->getItemText (1) == "Linear"
+                       && combo->getItemText (2) == "Cubic",
+                   "Interpolation offers Hold / Linear / Cubic in that order (no Step)");
+            check (UiControlSpec::shortName ("interpolationMode") == "Interpolation",
+                   "the Interpolation control label is 'Interpolation'");
             restoreDefaults();
             pump();
             check (combo->getSelectedItemIndex() == 0,
-                   "Pitch Glide defaults to Hold, today's partial motion");
+                   "Interpolation defaults to Hold (the flat per-frame motion)");
             const auto help = UiHelpText::forParameter ("interpolationMode");
-            check (help.contains ("Hold") && help.contains ("Glide") && help.contains ("Smooth")
+            check (help.contains ("Hold") && help.contains ("Linear") && help.contains ("Cubic")
                        && help.contains ("flat step per frame")
                        && help.contains ("per hop")
                        && help.contains ("linear ramp") && help.contains ("smoothstep"),
                    "the help text describes the three modes technically");
-            check (isAscii (help), "the Pitch Glide help text is ASCII-only");
+            check (isAscii (help), "the Interpolation help text is ASCII-only");
         }
     }
 
     // Preset migration: a state saved with the old four-item Pitch Glide list must land on
-    // the three-item list without silently becoming Glide or Smooth. The old indices are
-    // 0 Step, 1 Hold, 2 Glide, 3 Smooth; the new list is 0 Hold, 1 Glide, 2 Smooth.
+    // the three-item list without silently becoming Linear or Cubic. The old indices are
+    // 0 Step, 1 Hold, 2 Glide, 3 Smooth; the new list is 0 Hold, 1 Linear, 2 Cubic.
     {
         auto* choice = dynamic_cast<juce::AudioParameterChoice*> (
             proc.apvts.getParameter ("interpolationMode"));
@@ -5106,7 +5195,7 @@ int main (int argc, char* argv[])
                 pump();
                 check (choice->getIndex() == expected[oldIndex],
                        "old Pitch Glide index " + juce::String (oldIndex) + " migrates to "
-                           + juce::String (expected[oldIndex]) + " (actual "
+                           + juce::String (expected[oldIndex]) + " (Hold/Linear/Cubic) (actual "
                            + juce::String (choice->getIndex()) + ")");
             }
             restoreDefaults();
@@ -5125,7 +5214,7 @@ int main (int argc, char* argv[])
                 proc.setStateInformation (state.getData(), (int) state.getSize());
                 pump();
                 check (choice->getIndex() == newIndex,
-                       "current Pitch Glide index " + juce::String (newIndex)
+                       "current Interpolation index " + juce::String (newIndex)
                            + " round-trips unchanged (actual "
                            + juce::String (choice->getIndex()) + ")");
             }
@@ -5170,9 +5259,9 @@ int main (int argc, char* argv[])
                && stepSeparatedHold == 0 && stepSeparatedGlide == 0
                && stepSeparatedSmooth == 0,
            "the always-cubic trace stays connected through the fast vibrato and a "
-           "one-octave jump (0 separated columns in every Pitch Glide setting)");
+           "one-octave jump (0 separated columns in every Interpolation setting)");
     check (diffHoldGlide == 0 && diffGlideSmooth == 0 && diffHoldSmooth == 0,
-           "the Pitch Glide choice does NOT change the spectrograph trace ("
+           "the Interpolation choice does NOT change the spectrograph trace ("
                + juce::String (diffHoldSmooth) + " differing pixels)");
 
     {
@@ -5184,14 +5273,14 @@ int main (int argc, char* argv[])
         paintToImage (*spec);
         const auto audioAfter = audioParamSignature();
         check (spec->getTraceInterpolation() == 1,
-               "the trail is always cubic regardless of the Pitch Glide choice ("
+               "the trail is always cubic regardless of the Interpolation choice ("
                    + juce::String (spec->getTraceInterpolation()) + ")");
         check (sameSignature (audioBefore, audioAfter),
                "drawing / advancing the trail does NOT write any audio parameter");
         setInterpTo (1);
         paintToImage (*spec);
         check (spec->getTraceInterpolation() == 1,
-               "switching Pitch Glide still leaves the cubic trace unchanged ("
+               "switching Interpolation still leaves the cubic trace unchanged ("
                    + juce::String (spec->getTraceInterpolation()) + ")");
     }
 
@@ -6735,7 +6824,7 @@ int main (int argc, char* argv[])
     }
 
     // ---- UI: a dying row is flat, no release ramp ------------------------------------
-    // Reported case: release 0.01, hold 1/16, Pitch Glide = Glide, with a modulated tone.
+    // Reported case: release 0.01, hold 1/16, Interpolation = Linear, with a modulated tone.
     // The dying slots now carry a constant engine frequency, so the trail must step at the
     // live->dying boundary and draw a flat row, while the live rows still follow the glide.
     // A longer release is run too so the tail spans enough display columns to measure.
@@ -6821,7 +6910,7 @@ int main (int argc, char* argv[])
         auto run = [&] (float release, int glide, double seconds, UiRow& r)
         {
             setValue ("release", release);
-            setValue ("interpolationMode", static_cast<float> (glide));   // 1 Glide, 2 Smooth
+            setValue ("interpolationMode", static_cast<float> (glide));   // 1 Linear, 2 Cubic
             proc.prepareToPlay (kTestSampleRate, 800);
             paintToImage (*spec);
             spec->clearTrail();
@@ -6864,9 +6953,9 @@ int main (int argc, char* argv[])
                          name, r.dyingCols, r.slopeCents, r.rangeCents, r.liveCents,
                          r.end, r.line, r.step, r.newer);
         };
-        printRow ("release 0.01 hold 1/16 Glide", shortRow);
-        printRow ("release 0.5 hold 1/16 Glide", glideRow);
-        printRow ("release 0.5 hold 1/16 Smooth", smoothRow);
+        printRow ("release 0.01 hold 1/16 Linear", shortRow);
+        printRow ("release 0.5 hold 1/16 Linear", glideRow);
+        printRow ("release 0.5 hold 1/16 Cubic", smoothRow);
 
         auto endsAtEngine = [&] (const UiRow& r)
         {
@@ -6874,19 +6963,19 @@ int main (int argc, char* argv[])
                 && std::abs (r.end - r.line) <= 1.5 * r.step;
         };
         check (endsAtEngine (shortRow) && shortRow.dyingCols > 0 && shortRow.dyingCols <= 8,
-               "release 0.01 + hold 1/16 + Glide: the dying tail is short ("
+               "release 0.01 + hold 1/16 + Linear: the dying tail is short ("
                    + juce::String (shortRow.dyingCols) + " dying columns, not the hold-stretched "
                      "tail) and the trace ends at the engine's last line");
         check (endsAtEngine (glideRow) && glideRow.dyingCols >= 8
                  && glideRow.slopeCents < 0.5 && glideRow.rangeCents < 1.0
                  && glideRow.liveCents > 40.0,
-               "release 0.5 + hold 1/16 + Glide: the drawn dying rows are flat (slope "
+               "release 0.5 + hold 1/16 + Linear: the drawn dying rows are flat (slope "
                    + juce::String (glideRow.slopeCents, 3) + " cents) while the live rows ramp ("
                    + juce::String (glideRow.liveCents, 1) + " cents)");
         check (endsAtEngine (smoothRow) && smoothRow.dyingCols >= 8
                  && smoothRow.slopeCents < 0.5 && smoothRow.rangeCents < 1.0
                  && smoothRow.liveCents > 40.0,
-               "release 0.5 + hold 1/16 + Smooth: the drawn dying rows are flat (slope "
+               "release 0.5 + hold 1/16 + Cubic: the drawn dying rows are flat (slope "
                    + juce::String (smoothRow.slopeCents, 3) + " cents) while the live rows ramp ("
                    + juce::String (smoothRow.liveCents, 1) + " cents)");
         restoreDefaults();

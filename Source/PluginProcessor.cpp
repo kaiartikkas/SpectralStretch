@@ -259,20 +259,20 @@ juce::AudioProcessorValueTreeState::ParameterLayout SpectralStretchAudioProcesso
         juce::StringArray { "Fine", "Normal", "Coarse" }, 1));
 
     // The ID stays `interpolationMode` for preset compatibility, but the control is
-    // now the per-partial PITCH GLIDE. Hold (index 0) is the original behaviour ("each hop
-    // holds the average of the two bracketing measurements"). Older presets stored a
+    // the per-partial pitch INTERPOLATION. Hold (index 0) is the original behaviour ("each
+    // hop holds the average of the two bracketing measurements"). Older presets stored a
     // four-item list (0 Step, 1 Hold, 2 Glide, 3 Smooth); setStateInformation remaps that
-    // index to this three-item list. The analysis-frame resampling is no longer
-    // user-facing: processBlock always passes Interp::cubic to the engine.
+    // index to this three-item list (0 Hold, 1 Linear, 2 Cubic). The analysis-frame
+    // resampling is not user-facing: processBlock always passes Interp::cubic to the engine.
     params.push_back (std::make_unique<juce::AudioParameterChoice> (
-        juce::ParameterID { "interpolationMode", 1 }, "Pitch Glide",
-        juce::StringArray { "Hold", "Glide", "Smooth" }, 0));
+        juce::ParameterID { "interpolationMode", 1 }, "Interpolation",
+        juce::StringArray { "Hold", "Linear", "Cubic" }, 0));
 
     // Pitch grid: a 0..100 % EXPONENTIAL dial that pixelates the
     // rendered pitch onto a grid anchored at A4 (440 Hz). 0 % is the exact no-op default (the
     // grid block is skipped). Higher = coarser: divisions per octave fall from ~240 (5-cent
     // pixels) to 1 (octaves) at 100 %; the engine mapping lives in pitchQuantDivisions()
-    // (SpectralEngine.h). Together with the time hold it makes Pitch Glide audible. A preset
+    // (SpectralEngine.h). Together with the time hold it makes Interpolation audible. A preset
     // saved before stores the old choice index (0..4) as the dial's value, i.e. 0..4 %
     // (effectively off): reset the dial after loading an old preset (beta migration, documented).
     params.push_back (std::make_unique<juce::AudioParameterFloat> (
@@ -301,8 +301,9 @@ juce::AudioProcessorValueTreeState::ParameterLayout SpectralStretchAudioProcesso
             .withStringFromValueFunction ([] (float v, int) { return releaseText (v); })));
 
     // Pluck / per-harmonic decay (report §2.7): the partial release time becomes a
-    // function of the partial's rank. Plucked makes the high partials decay first ("bright
-    // then dull", a struck string); Bloom lets them ring longer. It SHAPES an existing
+    // function of the partial's rank. 1/h (tau = release/(1+a*h)) makes the high partials
+    // decay first ("bright then dull", a struck string); Linear
+    // (tau = release*(1+3a*min(h,8)/8)) lets them ring longer. It SHAPES an existing
     // release (release 0 = the v4 one-hop ramp = no effect). Amount 0 = exact no-op;
     // Curve is inert while Amount is 0.
     params.push_back (std::make_unique<juce::AudioParameterFloat> (
@@ -312,7 +313,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout SpectralStretchAudioProcesso
             .withStringFromValueFunction ([] (float v, int) { return percentText (v); })));
     params.push_back (std::make_unique<juce::AudioParameterChoice> (
         juce::ParameterID { "pluckCurve", 1 }, "Pluck Curve",
-        juce::StringArray { "Plucked 1/h", "Bloom linear" }, 0));
+        juce::StringArray { "1/h", "Linear" }, 0));
 
     // Spectral gate (SpectralSuite-style): replaces the old floor + loudness
     // gates. Cutoff 0 = OFF (exact no-op; the reference's 0.6 is deliberately not used so the
@@ -419,7 +420,7 @@ juce::String SpectralStretchAudioProcessor::getParameterTooltip (const juce::Str
     if (parameterID == "refractor")              return "Per-partial frequency refraction amount (%).";
     if (parameterID == "release")                return "Exponential decay time constant in seconds (0 = off, 1 s at the top, exponential curve). It also delays a partial's death after its measured peak disappears.";
     if (parameterID == "pluckAmount")            return "Pluck depth: rank-dependent partial decay (%).";
-    if (parameterID == "pluckCurve")             return "Pluck curve: tau(h)=release/(1+a*h) (Plucked 1/h) or release*(1+3a*min(h,8)/8) (Bloom linear); it shapes the tracked decay and the death tail, both exponential.";
+    if (parameterID == "pluckCurve")             return "Curve: the rank shape of an exponential decay. 1/h: tau(h)=release/(1+a*h), higher ranks decay faster. Linear: tau(h)=release*(1+3a*min(h,8)/8), higher ranks ring longer. It shapes the tracked decay and the death tail.";
     if (parameterID == "residual")               return "Measured residual noise layer level (%).";
     if (parameterID == "phaseDecorrelation")     return "Randomise partial phases across the stereo field (%).";
     if (parameterID == "cloneAmount")            return "Harmonic clone level (%).";
@@ -438,9 +439,9 @@ juce::String SpectralStretchAudioProcessor::getParameterTooltip (const juce::Str
     if (parameterID == "bankSize")               return "Number of sine partials (bank size).";
     if (parameterID == "fftSize")                return "Analysis FFT size (Auto follows the sample rate).";
     if (parameterID == "hopSize")                return "Analysis hop divisor: Fine N/64 (smoothest motion, shortest PDC, most CPU), Normal N/32 (default), Coarse N/16 (longest PDC, lightest CPU).";
-    if (parameterID == "interpolationMode")      return "Pitch glide between analysis hops: Hold = one flat value per frame (the mid-hop average; a flat value per hop when the frame hold is off); Glide (linear) = a linear ramp between frames (within the hop when the frame hold is off); Smooth (cubic) = a smoothstep between frames (a C1 cubic through the last three measurements when the frame hold is off).";
+    if (parameterID == "interpolationMode")      return "Interpolation between analysis hops: Hold = one flat value per frame (the mid-hop average; a flat value per hop when the frame hold is off); Linear = a linear ramp between frames (within the hop when the frame hold is off); Cubic = a smoothstep between frames (a C1 cubic through the last three measurements when the frame hold is off).";
     if (parameterID == "pitchQuant")             return "Pixelates the pitch: 0 % = off, higher = coarser grid, 100 % = octaves. Snaps every measured partial onto a grid anchored at A4 = 440 Hz before Pitch, Refractor, Clone and Blur (divisions per octave fall exponentially from ~240 at the bottom to 1 at the top; 25/50/75 % are about 20/80/300-cent steps).";
-    if (parameterID == "timeQuant")              return "Frame hold as a musical division of the host tempo: once per division the whole analysis update runs (partials, tracking, levels, phases), and between updates the model is frozen while the rendered pitch follows Pitch Glide (Hold = one flat value per frame, Glide = a ramp, Smooth = a smooth ramp). 1/2048..1/1 are binary note values (1/1 = a whole note); Off is the per-hop path. Independent of the FFT/hop divisor; works with Pitch Grid.";
+    if (parameterID == "timeQuant")              return "Frame hold as a musical division of the host tempo: once per division the whole analysis update runs (partials, tracking, levels, phases), and between updates the model is frozen while the rendered pitch follows Interpolation (Hold = one flat value per frame, Linear = a ramp, Cubic = a smooth ramp). 1/2048..1/1 are binary note values (1/1 = a whole note); Off is the per-hop path. Independent of the FFT/hop divisor; works with Pitch Grid.";
     if (parameterID == "seed")                   return "Determinism seed for clone spread and decorrelation.";
     if (parameterID == "freeRunning")            return "Ignore the host transport and free-run through the input history (default off).";
     if (parameterID == "mix")                    return "Dry/wet mix (%).";
@@ -757,7 +758,7 @@ void SpectralStretchAudioProcessor::processBlock (juce::AudioBuffer<float>& buff
     engine.setBankSize (2 << juce::jlimit (0, 8, static_cast<int> (bankSizeParam->load() + 0.5f)));
     engine.setResidual (residualParam->load() * 0.01f);
 
-    // The visible combo is the per-partial Pitch Glide; the analysis-frame
+    // The visible combo is the per-partial Interpolation; the analysis-frame
     // resampling is an internal detail and is always cubic (the engine API keeps Interp for
     // the offline tests).
     const int glideIndex = juce::jlimit (0, 2, static_cast<int> (interpolationModeParam->load() + 0.5f));
@@ -934,7 +935,7 @@ int SpectralStretchAudioProcessor::getBankSize() const
 int SpectralStretchAudioProcessor::getInterpolationModeIndex() const
 {
     // Read-only view of the choice parameter. Despite the
-    // historical name it is now the Pitch Glide index (0 Hold, 1 Glide, 2 Smooth);
+    // historical ID it is the Interpolation index (0 Hold, 1 Linear, 2 Cubic);
     // the spectrograph no longer reads it. Never writes the parameter.
     if (interpolationModeParam == nullptr)
         return 0;
@@ -1096,7 +1097,7 @@ juce::AudioProcessorEditor* SpectralStretchAudioProcessor::createEditor()
 
 namespace
 {
-    // Serialised state version. 1 is the current three-item Pitch Glide list. A state with
+    // Serialised state version. 1 is the current three-item Interpolation list. A state with
     // no marker (or with a marker we do not recognise) predates that list and still carries
     // the old four-item index, so it is remapped on load.
     constexpr int kStateVersion = 1;
@@ -1108,9 +1109,9 @@ namespace
         if (auto* param = state.getChildByAttribute ("id", "interpolationMode"))
         {
             // Old list: 0 Step, 1 Hold, 2 Glide, 3 Smooth.
-            // New list: 0 Hold, 1 Glide, 2 Smooth.
+            // New list: 0 Hold, 1 Linear, 2 Cubic.
             // Both old flat modes become Hold, so a saved staircase never silently turns
-            // into Glide or Smooth.
+            // into Linear or Cubic.
             const int oldIndex = juce::jlimit (0, 3, static_cast<int> (
                 std::lround (param->getDoubleAttribute ("value", 0.0))));
             static constexpr int remap[4] = { 0, 0, 1, 2 };

@@ -10,6 +10,9 @@ namespace
     constexpr int kComboDefault = 22, kComboMin = 16;
 
     constexpr int kPad          = 8;
+    // Horizontal side margin. It is slightly tighter than the vertical pad so
+    // the four card columns fit the 800 px minimum without shrinking any tier.
+    constexpr int kPadX         = 4;
     constexpr int kGap          = 6;
     constexpr int kCardPadH     = 0;
     constexpr int kCardPadV     = 0;
@@ -81,20 +84,19 @@ namespace
     // column with BLUR instead of stacking MOTION, ENGINE and COMB in one. The
     // cards stay content-sized and are stacked vertically inside each column.
     const std::array<GroupDef, 8> kGroupDefs {{
-        // Speed and Pitch share a column so the two 62 px frame dials (Grid,
-        // Hold) can stack beside them; Pitch Glide sits at the bottom of the
-        // wide Speed column so "Pitch Glide" keeps its full text at 800x450.
+        // Speed is the hero; Release shares its column. The Hold dial carries
+        // Interpolation directly below it, in the same column.
         { "group_motion", "MOTION",
-          { { "speed", "pitch", "interpolationMode" },
-            { "pitchQuant", "timeQuant" } } },
+          { { "speed", "release" },
+            { "timeQuant", "interpolationMode" } } },
         { "group_comb", "COMB",
           { { "combSweep" }, { "combNotches" }, { "combRate" } } },
 
-        // Curve sits in the hero column so its "Plucked 1/h" selection has the
-        // full combo width even when the card is compressed at 800x450.
+        // Refractor is the hero; Pitch is the small trim beside it. The frame
+        // dials (Grid, Hold) stay large, and Curve sits directly under Pluck.
         { "group_tonal", "TONAL",
-          { { "refractor", "formantSemis", "pluckCurve" },
-            { "release", "pluckAmount" } } },
+          { { "refractor", "pitch" },
+            { "pitchQuant", "pluckAmount", "pluckCurve" } } },
         { "group_clone", "CLONE",
           { { "cloneAmount" }, { "cloneShift" }, { "cloneSpread" } } },
 
@@ -109,14 +111,18 @@ namespace
           { { "bankSize", "fftSize", "hopSize", "mix" },
             { "seed", "enabled", "gain", "freeRunning" } } },
 
-        { "group_spectral", "SPECTRAL",
+        // The id stays group_spectral; the header is AMPLITUDE because the card
+        // is the spectral gate, balance and tilt. Cutoff is the hero.
+        { "group_spectral", "AMPLITUDE",
           { { "cutoff", "balance" }, { "spectralTilt", "sineLimiterThreshold" } } },
+        // Three columns keep the tallest control (Formant, small now) from
+        // stacking into a card too tall for the 800x450 zone.
         { "group_texture", "TEXTURE",
-          { { "residual" }, { "phaseDecorrelation" } } },
+          { { "formantSemis" }, { "residual" }, { "phaseDecorrelation" } } },
     }};
 
     // Column 0: motion/comb, column 1: tonal/clone, column 2: blur/engine,
-    // column 3: spectral/texture.
+    // column 3: amplitude/texture.
     constexpr int kColumnStart[] = { 0, 2, 4, 6, 8 };
 
     bool isHeroGroup (const juce::String& id)
@@ -240,9 +246,9 @@ int SpectralStretchEditor::cellWidthFor (const Cell& cell) const
     {
         // Keep the selected text readable at the 800x450 minimum; the popup
         // always shows the full choice list, so a long non-selected item can
-        // be ellipsised in the closed box. Pluck Curve's default 'Plucked
-        // 1/h' is visible in the closed box at both sizes.
-        if (cell.id == "pluckCurve")
+        // be ellipsised in the closed box. Interpolation carries the longest
+        // label and choice names, and the label above it shares this column.
+        if (cell.id == "interpolationMode")
             return compactNames ? 88 : 100;
         return compactNames ? 72 : 88;
     }
@@ -405,11 +411,10 @@ void SpectralStretchEditor::prepareCellMetrics()
         }
 }
 
-// MOTION carries five cells (Speed, Pitch, Pitch Glide, Grid, Hold) in two
-// fixed columns: Speed shares a column with the small Pitch trim and the Pitch
-// Glide combo, and the two large frame dials (Grid, Hold) share the other. The
-// card is 158 px wide and 215 px tall at every size, so it never needs a
-// size-dependent repack.
+// MOTION carries four cells (Speed, Release, Hold, Interpolation) in two
+// columns: Speed shares its column with Release, and Hold carries Interpolation
+// directly below it. The cards are content-sized and the four hero cards stay
+// the first card of their column, so the hero dials align at every size.
 void SpectralStretchEditor::resized()
 {
     // The dial zone takes the space the window gives it. Its width
@@ -422,7 +427,7 @@ void SpectralStretchEditor::resized()
 
     const int W = getWidth();
     const int H = getHeight();
-    const int leftX = kPad;
+    const int leftX = kPadX;
 
     const int maxZoneH = H - 2 * kPad - kHeaderH - kGap - kWaveAbsMinH;
 
@@ -440,8 +445,8 @@ void SpectralStretchEditor::resized()
             naturalW += columnW;
         }
 
-    const int specW = juce::jmax (kSpecMinW, W - 2 * kPad - kGap - naturalW);
-    const int zoneW = juce::jmax (1, W - 2 * kPad - kGap - specW);
+    const int specW = juce::jmax (kSpecMinW, W - 2 * kPadX - kGap - naturalW);
+    const int zoneW = juce::jmax (1, W - 2 * kPadX - kGap - specW);
 
     // Content-driven height: the tallest card column. Preferred is the region
     // left below the 22 % waveform; the waveform may shrink towards its
@@ -485,7 +490,7 @@ void SpectralStretchEditor::resized()
 
     // Spectrograph: full-height right strip (at least kSpecMinW wide).
     const int specX = leftX + zoneW + kGap;
-    spectrograph.setBounds (specX, kPad, juce::jmax (1, W - kPad - specX),
+    spectrograph.setBounds (specX, kPad, juce::jmax (1, W - kPadX - specX),
                             juce::jmax (1, H - 2 * kPad));
 
     // The help overlay covers the editor (it paints in editor

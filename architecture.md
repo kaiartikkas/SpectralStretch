@@ -306,12 +306,13 @@ Per kept peak:
   pitch, and at nonzero refractor. The pitch factor is one-poled over 15 ms so a pitch sweep
   through zero cannot produce a one-hop phase blip. Ghosts have no measured phase of their
   own and free-run at their shifted rate.
-- **Pitch glide.** `Params::pitchGlide` selects the motion: **Hold** (the default) is flat, at
-  the midpoint of the two bracketing measurements per hop and at one frame target per held
-  frame; **Glide** ramps linearly; **Smooth** follows a causal cubic through the last three
-  measurements, which becomes a smoothstep between held frames. Linear and cubic split the hop
-  into eight sub-blocks and install constant increments; the rotor state stays continuous and
-  the increments sum to the hop's integral, so there is no per-hop phase creep.
+- **Interpolation (pitch motion).** `Params::pitchGlide` (the `interpolationMode` control)
+  selects the motion: **Hold** (the default) is flat, at the midpoint of the two bracketing
+  measurements per hop and at one frame target per held frame; **Linear** ramps linearly;
+  **Cubic** follows a causal cubic through the last three measurements, which becomes a
+  smoothstep between held frames. Linear and cubic split the hop into eight sub-blocks and
+  install constant increments; the rotor state stays continuous and the increments sum to the
+  hop's integral, so there is no per-hop phase creep.
 - **Pitch Grid.** `pitchQuant` (0…100 %, exponential) selects
   `d = round(2^(log2(240)*(1-u)))` divisions per octave. Step 6p (`applyPitchGrid`) snaps the
   measured source to `440 * 2^(round(log2(f/440)*d)/d)` and stores the signed offset; step 8
@@ -324,8 +325,8 @@ Per kept peak:
   `max(1, round(T * fs / hop))` hops, recomputed every hop. A tempo change is honoured on the
   next hop, and a period shorter than the elapsed hops ticks immediately. Every period one tick
   runs the full pipeline; the hops in between freeze the model (no analysis, amplitude targets
-  held) and move only the rendered pitch (Pitch Glide interpolation of the last two frame
-  targets) and the release envelope (`applyReleaseStage`). The phase lock is released during a
+  held) and move only the rendered pitch (Interpolation of the last two frame targets) and
+  the release envelope (`applyReleaseStage`). The phase lock is released during a
   hold. The clock runs in output time, so it is independent of the hop divisor. The finest
   divisions at a fast tempo are shorter than one hop and clamp to it (they behave like the
   per-hop path); `0` is the ordinary per-hop path.
@@ -350,8 +351,10 @@ Per kept peak:
   exponential from 0 to 1 s (`releaseSeconds`, shared with the value text):
   0.25/0.5/0.75/1 map to ~78/223/494/1000 ms. `release = 0` is the one-hop ramp
   (bit-identical default). Pluck makes the time constant a function of the partial's rank:
-  Plucked `1/(1 + amount*h)` (highs die first), Bloom `1 + 3*amount*min(h,8)/8` (highs ring).
-  Pluck shapes the tracked decay and the death tail; it has no effect at `release = 0`.
+  `1/h` gives `1/(1 + amount*h)` (highs die first), `Linear` gives
+  `1 + 3*amount*min(h,8)/8` (highs ring). The amplitude decay itself is exponential in both;
+  the choice names the rank shape. Pluck shapes the tracked decay and the death tail; it has
+  no effect at `release = 0`.
 - **Phase decorrelation.** `phaseDecorrelation > 0` rotates each partial's unit rotor by a
   seeded uniform angle in `[-0.8*depth, +0.8*depth]` rad. Phase-only; the cap keeps the energy
   loss within about 1 dB.
@@ -443,14 +446,14 @@ control's default is an exact no-op.
 | `cloneAmount` / `cloneShift` / `cloneSpread` | 0 / +12 st / 15 % | `appendClonePeaks` (6b) and the ghost detune in `updateRotors` (8) |
 | `refractor` | 0.0 | seeded per-slot detune in `updateRotors` (8) |
 | `release` | 0.0 | amplitude target in `updateRotors` (8), advanced by the per-hop `applyReleaseStage` (EngineCore, after the hold); the dying tail uses the same state; `releaseSeconds` is 0..1 s exponential (0.5 = 223 ms) |
-| `pluckAmount` / `pluckCurve` | 0 / Plucked | release time constant scaled by partial rank, for both the tracked decay and the death tail (7/8) |
+| `pluckAmount` / `pluckCurve` | 0 / 1/h | release time constant scaled by partial rank, for both the tracked decay and the death tail (7/8) |
 | `cutoff` / `balance` | 0 / 1.0 | target in `applySpectralGate` (5), applied in `updateRotors` (8), residual gated per bin (9) |
 | `spectralTilt` | 0.0 | `refinePeaks` (4) |
 | `phaseDecorrelation` | 0.0 | `updateRotors` (8) |
 | `combSweep` / `combNotches` / `combRate` | 0 / 2 / 0 Hz | amplitude comb in `updateRotors` (8); phase advanced in `renderSample` |
 | `blurAmount` / `blurWidth` / `blurTension` | 0 / 2 / 0 | `appendBlurGhosts` (6a); width even 2..8; tension +1 absorbs the cloud into the source |
 | `sineLimiterThreshold` | 1.0 (off) | `refinePeaks` (4) via `softLimit`, depth blend, global makeup; compensation exemption in step 5 |
-| `pitchGlide` | Hold | `updateRotors` (8) and sub-block increments in `renderSample` |
+| `pitchGlide` (`interpolationMode`) | Hold | `updateRotors` (8) and sub-block increments in `renderSample` |
 | `hopSize` | Normal (N/32) | `prepare` / `allocate` (hop and latency) |
 | `pitchQuant` | 0 % | source snap in `applyPitchGrid` (before 6a); offset releases the lock in `updateRotors` (8) |
 | `timeQuant` | Off (0) | musical division -> period in `renderSample`; the tick gates `updateRotors` (8) and the whole analysis |
@@ -472,25 +475,28 @@ engine code.
 
 - **Layout.** Horizontal, default 1120x640, minimum 800x450, resizable. Eight group cards live
   in one bounded, scroll-free dial zone, stacked in four columns:
-  `[MOTION, COMB] [TONAL, CLONE] [BLUR, ENGINE] [SPECTRAL, TEXTURE]`. The zone width
-  follows the four columns' natural content width and its height fills the region below the
-  waveform; the layout is re-packed on every resize, and paint never reflows. Each column's
-  first card starts at the top of the zone, so the four hero cards put the Speed, Refractor,
-  Blur Amount and Cutoff dials on one horizontal line at every size. Extra window width goes
-  to the full-height spectrograph. The waveform keeps a 22 % height baseline and
-  may shrink towards a 64 px floor when the cards need the height. Each card is a bordered
+  `[MOTION, COMB] [TONAL, CLONE] [BLUR, ENGINE] [AMPLITUDE, TEXTURE]` (the amplitude card keeps
+  the `group_spectral` id). The zone width follows the four columns' natural content width and
+  its height fills the region below the waveform; the layout is re-packed on every resize, and
+  paint never reflows. Each column's first card starts at the top of the zone, so the four
+  hero cards put the Speed, Refractor, Cutoff and Blur Amount dials on one horizontal line at
+  every size. Extra window width goes to the full-height spectrograph. The waveform keeps a
+  22 % height baseline and may shrink towards a 64 px floor when the cards need the height;
+  the spectrograph keeps at least 104 px (13 % at 800x450). Each card is a bordered
   `UiGroupCard` with its group name in the header strip.
 - **Controls.** Every APVTS parameter has exactly one bound control with
   `setComponentID(paramID)`. Continuous parameters are rotary `Slider`s with no text box;
   choice parameters are `ComboBox`es; `enabled` and `freeRunning` are `ToggleButton`s in
   ENGINE. All knobs stay circular and never shrink below 48 px; the three tiers are 96 (hero),
   62 (large) and 48 (small). The four heroes are Speed, Refractor, Cutoff and Blur Amount; the
-  three frame dials (Comb Sweep, Pitch Grid, Hold) are large, and Pitch and Spectral Tilt are
-  the small trims.
+  three frame dials (Comb Sweep, Pitch Grid, Hold) are large, and Pitch, Formant and Spectral
+  Tilt are the small trims.
   Visible labels are group-relative (the group header supplies context); tooltips carry the
-  full parameter name. All visible text is ASCII-only. MOTION holds Speed, Pitch, Pitch Glide,
-  Grid and Hold; the ENGINE card is the engine settings and the output stage in one card:
-  Bank, FFT, Hop, Seed, Enabled, Mix, Gain and FREE RUN.
+  full parameter name. All visible text is ASCII-only. MOTION holds Speed, Release, Hold and
+  Interpolation; TONAL holds Pitch, Grid, Refractor, Pluck and Curve; TEXTURE holds Formant,
+  Residual and Phase Decorr; AMPLITUDE holds Cutoff, Balance, Tilt and Limiter. The ENGINE
+  card is the engine settings and the output stage in one card: Bank, FFT, Hop, Seed, Enabled,
+  Mix, Gain and FREE RUN.
 - **Value display.** The value line uses the parameter's own `getCurrentValueAsText()`:
   semitones are `st`, Release is seconds, Cutoff and the Limiter read `Off` at 0 and dB
   otherwise, Hold reads `Off` or its division (`1/8`, `1/1`), Spectral Tilt reads `dB/oct`,
@@ -511,8 +517,9 @@ engine code.
   width; there is no zoom. It is **mono** (the processor pushes the mono mix). The trace is an
   antialiased filled envelope sampled at every column boundary. Dry A is magenta, wet B is
   blue, and the true row overlap is a third colour (`|A-B|`, labelled Difference). The full
-  buffer is fill-only; Follow keeps a thin 1 px core. The footer shows
-  `t <pos> s / <capacity> s` relative to the buffer. Follow is one adaptive live window
+  buffer is fill-only; Follow keeps a thin 1 px core. The footer shows the
+  `t <pos> s / <capacity> s` time readout (the whole-buffer view has no mode caption; Follow
+  adds its span, e.g. `FOLLOW 33 ms`). Follow is one adaptive live window
   (10–150 ms, at least two display frames of playhead motion) centred on the playhead; its A
   trace is read from the engine's real history around the playhead, and B from the live wet
   ring. The playhead is always white.
@@ -704,8 +711,8 @@ Suite sections:
    non-unit speed must stay close to the unit-speed render.
 3g. **Pitch modulation.** A pitch sweep through zero must not create a click; the rendered
    frequency view must follow the pitch while the measured frequency stays put.
-3h. **Pitch glide modes.** Instantaneous-frequency plateaus, continuity and equal means across
-   Hold / Glide / Smooth.
+3h. **Interpolation modes.** Instantaneous-frequency plateaus, continuity and equal means across
+   Hold / Linear / Cubic.
 3i. **Pitch grid, Hold and combinations.** Grid snap, the audible staircase or ramp between
    held frames, and the Hold tick clock itself: every division (1/2048 … 1/1) is measured from
    the tick counter at 120 and 90 BPM against `round((240/bpm)/2^(12 - index)*fs/hop)`, the first
@@ -739,7 +746,7 @@ Suite sections:
    DC, finite/determinism counts and the worst channel/time/value; the section takes ~4 s.
 9. **Default no-op table.** The untouched engine and each control explicitly at its default
    (Hold Off, Pitch Grid 0, Release 0, Blur width 2 / tension 0 / amount 0, Balance 100 % with
-   cutoff 0, Pitch Glide Hold, bank/FFT/hop/seed and every other default) must be bit-identical
+   cutoff 0, Interpolation Hold, bank/FFT/hop/seed and every other default) must be bit-identical
    at 1x, 0.8x and 0.5x (the low band is on at every speed). A changed struct default or a
    control whose 0 % is not the identity fails here.
 10. **Transition gates.** Release, Cutoff, Blur, Pitch Grid and Hold are toggled at a block

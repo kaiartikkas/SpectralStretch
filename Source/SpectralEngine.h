@@ -214,7 +214,7 @@ struct SpectrumView
 enum class Interp { off, linear, cubic };
 // Per-partial pitch motion *within* an analysis hop. The analysis-frame resampling
 // (Interp, above) is a separate, offline/test-only concern: the plugin always renders cubic
-// frames and exposes this enum as the visible "Pitch Glide" control instead.
+// frames and exposes this enum as the visible "Interpolation" control instead.
 //   hold   - constant per hop at the midpoint of the two bracketing measurements (the default,
 //            and the original behaviour)
 //   linear - the rendered frequency ramps linearly across the hop from the previous measurement
@@ -236,12 +236,12 @@ struct Params
     // release and is used by both the tracked decay and the dying tail, so release == 0 keeps
     // the exact v4 linear ramp and Pluck has no effect there (documented composition rule):
     //     tau(h) = releaseSeconds(release) · fs · pluckShape(h)
-    // Plucked (curve 0): pluckShape = 1 / (1 + amount·h)            -> highs decay faster
-    // Bloom   (curve 1): pluckShape = 1 + 3·amount·min(h, span)/span -> highs ring longer
+    // 1/h    (curve 0): pluckShape = 1 / (1 + amount·h)            -> highs decay faster
+    // Linear (curve 1): pluckShape = 1 + 3·amount·min(h, span)/span -> highs ring longer
     //                    (span = kPluckBloomRankSpan, capped at 1 + 3 = 4 at amount 1)
     // pluckAmount == 0 is the exact no-op path (shape is not evaluated; tau unchanged).
     float pluckAmount = 0.0f;      // 0..1 (plugin % · 0.01); 0 = off
-    int   pluckCurve = 0;          // 0 = Plucked (bright -> dull), 1 = Bloom (highs ring)
+    int   pluckCurve = 0;          // 0 = 1/h (bright -> dull), 1 = Linear (highs ring)
     // Spectral gate (SpectralSuite-style). cutoff 0 = OFF and an exact no-op (the
     // gain law is not evaluated at all; the raw formula would give gate_high = 0 and still
     // multiply everything by balance^3). For cutoff > 0 the gate is a per-partial gain:
@@ -305,7 +305,7 @@ struct Params
     // period one "tick" runs the whole analysis/synthesis update (peaks, close pairs, bank
     // cap/fold, gate/tilt/blur, tracking incl. births/deaths, amplitudes, phases, grid snap,
     // frame targets). Between ticks the model is frozen; the only thing that moves is the
-    // rendered PITCH, which follows the Pitch Glide mode between the last two frame targets
+    // rendered PITCH, which follows the Interpolation mode between the last two frame targets
     // over the frame interval: Hold = one flat value per frame, Glide = a linear ramp,
     // Smooth = a smoothstep ramp. The clock runs in OUTPUT time, so it is independent of the
     // hop divisor.
@@ -382,7 +382,7 @@ public:
     // peaks (applyBankFold), so the energy stays in the sines the bank actually emits. A hop
     // that fits the bank is untouched (exact no-op).
     static constexpr int    kQuotaBands  = 16;   // >= ceil(log2(Nyquist / 5 Hz)) = 14 at 192 kHz
-    // Bloom curve: the per-rank release multiplier reaches its maximum at this
+    // Linear curve: the per-rank release multiplier reaches its maximum at this
     // rank (all higher partials get `1 + kPluckBloomGain·amount`), capped at 4 at amount 1.
     static constexpr float  kPluckBloomRankSpan = 8.0f;
     static constexpr float  kPluckBloomGain = 3.0f;
@@ -721,7 +721,7 @@ private:
         int                glideCount = 0;
         // Global frame hold: the rendered frequency target at the current tick
         // (frameFreq) and at the previous tick (frameFreqPrev). Between ticks these two are
-        // the endpoints of the Pitch Glide interpolation; renderFreq is the interpolated
+        // the endpoints of the Interpolation; renderFreq is the interpolated
         // value the rotor actually plays. Cleared by resetSynth.
         std::vector<float> frameFreq, frameFreqPrev;
         std::vector<uint8_t> alive, matched;
@@ -833,7 +833,7 @@ private:
     void allocate (int fftSize);   // (re)creates all N-dependent state; leaves history/playhead alone
     void advancePlayhead (double speed) noexcept;
     // Between ticks: set every live rotor's increment and renderFreq from the
-    // Pitch Glide interpolation between the last two frame targets. Dying slots are skipped
+    // Interpolation between the last two frame targets. Dying slots are skipped
     // (they keep the increment and frequency frozen at death). `progress` is the elapsed
     // fraction of the current frame interval (0 at a tick, ->1 just before the next one).
     // freezeAmp also zeroes bank.step so the amplitudes hold between ticks.

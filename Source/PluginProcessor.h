@@ -57,8 +57,8 @@ public:
     // the engine is currently prepared with. Message-thread readout/seam, like appliedFftIndex.
     int getAppliedHopIndex() const noexcept { return appliedHopIndex; }
 
-    // Read-only view of the `interpolationMode` choice, now the
-    // per-partial Pitch Glide: 0 = Hold (default), 1 = Glide, 2 = Smooth. The
+    // Read-only view of the `interpolationMode` choice, the per-partial
+    // Interpolation: 0 = Hold (default), 1 = Linear, 2 = Cubic. The
     // spectrograph always draws cubic and no longer reads this; nothing writes the parameter.
     int getInterpolationModeIndex() const;
 
@@ -175,7 +175,7 @@ private:
     std::atomic<float>* timeQuantParam   = nullptr;   // hold division index 0..12 (0 = Off)
     std::atomic<float>* releaseParam     = nullptr;
     std::atomic<float>* pluckAmountParam = nullptr;   // pluck depth
-    std::atomic<float>* pluckCurveParam  = nullptr;   // 0 = Plucked, 1 = Bloom
+    std::atomic<float>* pluckCurveParam  = nullptr;   // 0 = 1/h, 1 = Linear
     std::atomic<float>* cutoffParam      = nullptr;   // spectral gate
     std::atomic<float>* balanceParam     = nullptr;   // weak/strong crossfade
     std::atomic<float>* combSweepParam   = nullptr;   // spectral comb

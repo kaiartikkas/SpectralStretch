@@ -353,7 +353,7 @@ void UiSpectrograph::nudgeSpeed (int delta)
 void UiSpectrograph::syncTraceInterpolation()
 {
     // The connector is always cubic (Catmull-Rom through the neighbouring
-    // points). The `interpolationMode` APVTS entry is now the per-partial Pitch Glide and
+    // points). The `interpolationMode` APVTS entry is the per-partial Interpolation and
     // must not touch the display, so this no longer reads any parameter and never
     // re-renders. Kept as a named invariant for the tests and the call sites.
     traceInterp = 1;

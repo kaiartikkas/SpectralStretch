@@ -318,7 +318,7 @@ void UiWaveform::updateModeText()
 {
     if (! followPlayhead)
     {
-        modeText = "FULL BUFFER";
+        modeText.clear();   // the time readout alone identifies the whole-buffer view
         return;
     }
     const double fs = snap.sampleRate > 0.0 ? snap.sampleRate : 48000.0;
@@ -428,7 +428,8 @@ void UiWaveform::drawTextRows (juce::Graphics& g)
     auto footer = getLocalBounds().reduced (6, 3).removeFromBottom (14);
     g.setFont (juce::Font (juce::FontOptions (9.5f)));
     g.setColour (UiTheme::muted);
-    g.drawText (modeText, footer, juce::Justification::centredLeft, false);
+    if (modeText.isNotEmpty())
+        g.drawText (modeText, footer, juce::Justification::centredLeft, false);
     g.drawText (timeText, footer, juce::Justification::centredRight, false);
 }
 

@@ -23,17 +23,17 @@ class SpectralStretchAudioProcessor;
 // header (name + live engine status), the waveform, then EIGHT visible group
 // cards:
 //
-//   MOTION   Speed (hero), Pitch, Pitch Glide, Grid, Hold
+//   MOTION   Speed (hero), Release, Hold, Interpolation
 //   COMB     Comb Sweep, Comb Notches, Comb Rate
-//   TONAL    Formant, Refractor (hero), Release, Pluck, Pluck Curve
+//   TONAL    Pitch, Grid, Refractor (hero), Pluck, Curve
 //   CLONE    Clone, Clone Shift, Clone Spread
 //   BLUR     Blur (hero), Blur Width, Blur Tension
 //   ENGINE   Bank Size, FFT Size, Hop Size, Seed, Enabled, Mix, Gain, Free Run
-//   SPECTRAL Cutoff (hero), Weak/Strong, Spectral Tilt, Sine Limiter
-//   TEXTURE  Residual, Phase Decorrelation
+//   AMPLITUDE Cutoff (hero), Weak/Strong, Spectral Tilt, Sine Limiter
+//   TEXTURE  Formant, Residual, Phase Decorrelation
 //
 // The cards keep their four grouped columns (left -> right):
-//   [MOTION, COMB] [TONAL, CLONE] [BLUR, ENGINE] [SPECTRAL, TEXTURE]
+//   [MOTION, COMB] [TONAL, CLONE] [BLUR, ENGINE] [AMPLITUDE, TEXTURE]
 // so each control sits inside exactly one labelled card. Every APVTS
 // parameter has exactly one bound control; each control's component ID is its
 // parameter ID. The spectrograph and waveform carry the stable IDs

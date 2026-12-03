@@ -754,7 +754,7 @@ void SpectralEngine::trackPartials (Channel& ch, int np, const Params& p)
         if (rf > 0.0f)
         {
             ch.renderFreq[static_cast<size_t> (s)] = rf;   // the tap/display keep the real pitch
-            // Freeze the frame-hold endpoints too: between ticks only Pitch Glide reads them,
+            // Freeze the frame-hold endpoints too: between ticks only Interpolation reads them,
             // and a dying slot must not ramp between stale live targets. applyHeldPitch skips
             // dying slots; these keep every other path on the same constant value.
             ch.frameFreq[static_cast<size_t> (s)] = rf;
@@ -1645,8 +1645,8 @@ void SpectralEngine::updateRotors (Channel& ch, int np, const Params& p)
         if (target < ampStart && p.release > 0.0f)
         {
             // Pluck shapes an existing release by the partial's RANK h = j (the peak list is
-            // ascending in frequency). Plucked shortens the high partials' tau (they die
-            // first); Bloom lengthens it (highs ring). The same shape is applied to the dying
+            // ascending in frequency). 1/h shortens the high partials' tau (they die
+            // first); Linear lengthens it (highs ring). The same shape is applied to the dying
             // tail when the peak disappears (step 7), so a partial's death continues the
             // decay it was already following. pluckAmount == 0 keeps shape exactly 1.0.
             const float pluckShape = pluckRankShape (p, j);

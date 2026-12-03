@@ -48,7 +48,7 @@ namespace UiControlSpec
         if (id == "bankSize")            return "Bank";
         if (id == "fftSize")             return "FFT";
         if (id == "hopSize")             return "Hop";
-        if (id == "interpolationMode")   return "Pitch Glide";
+        if (id == "interpolationMode")   return "Interpolation";
         if (id == "pitchQuant")          return "Grid";
         if (id == "timeQuant")           return "Hold";
         if (id == "seed")                return "Seed";
@@ -70,12 +70,12 @@ namespace UiControlSpec
         // Three tiers only: four heroes, then the large effects (the
         // former medium main controls now live here too), then the white
         // small/niche tier. The three frame dials (Sweep, Grid, Hold) sit in
-        // the large tier because they define the effect; Pitch and Spectral
-        // Tilt are fine trims and sit in the small tier.
+        // the large tier because they define the effect; Pitch, Formant and
+        // Spectral Tilt are fine trims and sit in the small tier.
         if (id == "speed" || id == "refractor" || id == "cutoff" || id == "blurAmount")
             return Tier::hero;
 
-        if (id == "formantSemis" || id == "residual" || id == "release"
+        if (id == "residual" || id == "release"
             || id == "phaseDecorrelation" || id == "balance"
             || id == "sineLimiterThreshold" || id == "mix" || id == "gain"
             || id == "cloneAmount" || id == "combSweep" || id == "pitchQuant"
