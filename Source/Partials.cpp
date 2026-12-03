@@ -892,7 +892,16 @@ void SpectralEngine::trackPartials (Channel& ch, int np, const Params& p)
 // stays ~0.99, independent notes ~0, and even a 10 ms delayed copy of this break is -0.48
 // (the delay is longer than the material's correlation time) - i.e. already decorrelated
 // stereo, which the fix deliberately leaves alone.
-bool SpectralEngine::stereoFixApplies (const Params& p) const noexcept
+//
+// The verdict is taken from the content the renderer is reading, not from the newest input.
+// In free run at speed < 100 % the playhead is far behind the write head; a DAW pause writes
+// silence at the head, and a write-head correlation would switch the fix off while the
+// playhead is still in correlated material (the field would widen mid-playback). The window
+// therefore ends at the playhead (readPos), clamped to the retained history, and uses the
+// number of samples actually available there for its short-window threshold. The decision is
+// latched: once on it stays on down to a much lower correlation, so a window straddling the
+// edge of the content cannot flap the coupling on and off.
+bool SpectralEngine::stereoFixApplies (const Params& p) noexcept
 {
     if (diagNoStereoFix) return false;
     if (std::fabs (std::fabs (effSpeed) - 1.0) < 0.01) return false;
@@ -907,28 +916,38 @@ bool SpectralEngine::stereoFixApplies (const Params& p) const noexcept
 #if defined(__GNUC__)
 #pragma GCC diagnostic pop
 #endif
-    if (diverges) return false;
-    // A full 4096-sample verdict needs 2048 samples of history; on a shorter window the
+    if (diverges) { stereoFixLatched = false; return false; }
+    // A full 4096-sample verdict needs 2048 samples at the playhead; on a shorter window the
     // estimate is noisier (and the stereo-chord probe's short windows reach ~0.54), so the
-    // first ~45 ms of a render demand a much tighter 0.8 before switching the fix on.
+    // first ~45 ms of content demand a much tighter 0.8 before switching the fix on. Off is
+    // the same 0.8/0.5 gate; on releases at 0.35, below any short-window correlated material.
+    const int64_t avail = std::min<int64_t> (std::max<int64_t> (0, static_cast<int64_t> (std::floor (readPos)) + 1), 4096);
     const float corr = lrCorrelation();
-    return corr > (writeCount >= 2048 ? 0.5f : 0.8f);
+    const float onThreshold = avail >= 2048 ? 0.5f : 0.8f;
+    stereoFixLatched = stereoFixLatched ? (corr >= 0.35f) : (corr > onThreshold);
+    return stereoFixLatched;
 }
 
-// Normalised broadband L/R correlation over the last 4096 input samples (the
-// history is already there; ~8 Mflop/s, i.e. ~0.1 % of one core). Identical channels give
-// exactly 1.0 (the same samples), so a mono input always passes. 4096 samples (~85 ms) is
-// long enough that two different note sets (the suite's stereo-chord probe, notes 20-43 Hz
-// apart) measure below ~0.1, while a tiny image of the drum break stays above 0.98; a 1024
-// window is too short (the chord's windows reach +-0.54).
+// Normalised broadband L/R correlation over the 4096 input samples ending at the playhead
+// (the history is already there; ~8 Mflop/s, i.e. ~0.1 % of one core). Identical channels
+// give exactly 1.0 (the same samples), so a mono input always passes. 4096 samples (~85 ms)
+// is long enough that two different note sets (the suite's stereo-chord probe, notes
+// 20-43 Hz apart) measure below ~0.1, while a tiny image of the drum break stays above 0.98;
+// a 1024 window is too short (the chord's windows reach +-0.54). The end is clamped to the
+// newest written sample and to non-negative history, so before the first analysis frame the
+// estimate is 0 (no verdict) instead of reading the future or the ring's uninitialised past.
 float SpectralEngine::lrCorrelation() const noexcept
 {
     if (nCh < 2 || writeCount < 256) return 0.0f;   // no verdict from a tiny window
-    const int64_t avail = std::min<int64_t> (writeCount, 4096);
+    int64_t end = static_cast<int64_t> (std::floor (readPos));
+    end = std::min<int64_t> (end, writeCount - 1);
+    if (end < 0) return 0.0f;
+    const int64_t avail = std::min<int64_t> (end + 1, 4096);
+    if (avail < 256) return 0.0f;
     double lr = 0.0, ll = 0.0, rr = 0.0;
-    for (int64_t i = 1; i <= avail; ++i)
+    for (int64_t i = 0; i < avail; ++i)
     {
-        const size_t idx = static_cast<size_t> ((writeCount - i) & mask);
+        const size_t idx = static_cast<size_t> ((end - i) & mask);
         const double l = chan[0]->buf[idx];
         const double r = chan[1]->buf[idx];
         lr += l * r; ll += l * l; rr += r * r;

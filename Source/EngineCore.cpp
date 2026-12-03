@@ -427,6 +427,7 @@ void SpectralEngine::resetSynth()
         ch.loopCount = roundUp8 (bankSize);
     }
     foldActive = false;   // no fold until the next hop's step 3 drops a peak
+    stereoFixLatched = false;
     sharedLowValid = false;
     sharedLowHz = 0.0f;
     readPos = static_cast<double> (writeCount - 1 - latency);
@@ -650,10 +651,11 @@ void SpectralEngine::renderSample (const Params& p, float* wetOut)
 
         // Default speed and unit-speed-like hops keep the original per-channel
         // order (steps 1-7 -> 8 -> 9), so the default render is bit-identical and costs the
-        // same. Only a non-unit speed (and no deliberate channel divergence) takes the
-        // two-pass order below: both channels' analyses first (each peak list staged in its
-        // Channel, shared scratch), then the common-frequency coupling (step 7b), then each
-        // rotor update (step 8) and finally the relative-phase image lock (step 8b).
+        // same. Only a non-unit speed with correlated playhead content (and no deliberate
+        // channel divergence) takes the two-pass order below: both channels' analyses first
+        // (each peak list staged in its Channel, shared scratch), then the common-frequency
+        // coupling (step 7b), then each rotor update (step 8) and finally the relative-phase
+        // image lock (step 8b).
         //
         // The frame hold gates the WHOLE update: every hold period is a tick
         // that runs this block unchanged; the hops in between skip it and only re-install the

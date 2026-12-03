@@ -872,9 +872,14 @@ private:
     // each channel's updateRotors runs from its staged list, and lockStereoImage() (step 8b)
     // restores the measured L/R relative phase.
     void analyseFrame (Channel& ch, double center, const Params& p, bool stage);
-    bool stereoFixApplies (const Params& p) const noexcept;
-    // broadband normalised L/R correlation of the most recent input history: ~1 for
-    // a shared-content (tiny-image) pair, ~0 for genuinely different channel content.
+    // The stereo fix is a non-unit-speed path (the step-8 phase lock already holds the image
+    // at unit speed). It applies only while the content at the playhead is correlated and no
+    // control deliberately diverges the channels. The verdict uses lrCorrelation() and is
+    // latched with hysteresis, so a DAW pause (silence at the write head) cannot toggle it.
+    bool stereoFixApplies (const Params& p) noexcept;
+    // broadband normalised L/R correlation of the 4096 input samples ending at the playhead
+    // (readPos, clamped to the retained history): ~1 for a shared-content (tiny-image) pair,
+    // ~0 for genuinely different channel content or when the playhead has no content yet.
     float lrCorrelation() const noexcept;
     void stagePeaks (Channel& ch, int np);
     void restorePeaks (Channel& ch);
@@ -1023,6 +1028,9 @@ private:
     bool diagNoImageLock = false;
     bool diagNoStereoCouple = false;
     bool diagNoStereoFix = false;
+    // Latch of stereoFixApplies(): hysteresis around the playhead correlation so the fix
+    // cannot flap at the edge of the content. Reset with the synthesis state.
+    bool stereoFixLatched = false;
     bool diagNoLowBand = false;
     bool diagForceLock = false;
     int  diagNearCutExtraBins = 0;

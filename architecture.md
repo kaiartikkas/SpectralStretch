@@ -373,7 +373,7 @@ Per kept peak:
 At any speed other than unit the hard phase lock is released, so each channel free-runs from
 its own measured phase and one hop of birth-timing difference can inject an arbitrary
 relative phase step between L and R. When `stereoFixApplies()` is true (speed differs from 1,
-no deliberate channel divergence, and the input channels are correlated), the hop is
+no deliberate channel divergence, and the content at the playhead is correlated), the hop is
 orchestrated in two passes:
 
 - both channels run steps 1–7 into per-channel staged peak lists;
@@ -390,6 +390,18 @@ Amplitudes, the common rotor rate and L's absolute phase are untouched. A mono i
 skipped bit-exactly. At unit speed the original single-pass order is used. Step 4c's sub-cut
 line is already stereo-coherent before 7b: each channel measured its own level and phase, and
 the follower adopted the master's frequency.
+
+**The correlation source is the playhead.** `lrCorrelation()` averages the 4096 input samples
+ending at `readPos` (clamped to the retained history and to the newest written sample), not
+the newest input at the write head. In free run at speed < 100 % the playhead is far behind
+the write head; a DAW pause writes silence at the head while the playhead is still reading
+correlated material, so a write-head correlation would switch the fix off mid-playback and
+widen the field. The decision is latched with hysteresis: it switches on above 0.5 (0.8 while
+fewer than 2048 playhead samples exist, where the estimate is noisier) and stays on until the
+playhead correlation falls below 0.35. A pause/resume at the write head is therefore
+field-neutral; when the playhead itself reaches silent or genuinely decorrelated material the
+fix releases. The same playhead correlation gates the close-pair follower's shared-content
+adoption. The reset clears the latch with the rest of the synthesis state.
 
 The relative phase is only meaningful for a **shared** partial. A hard-panned line leaves a
 weak leakage/estimate in the other channel, whose phasor is noise; imposing it would step the
@@ -412,6 +424,29 @@ absolute phase does not step the rotor; the next hop applies only the small resi
 The correction is bounded only by the angular range of the measured residual (atan2,
 ±π), and the ramp keeps the waveform continuous. The resulting render reaches the
 lock-disabled click level on the dense excerpt while the stereo-image gates stay green.
+
+### Speed-conditioned paths
+
+Every branch that reads `effSpeed` (or takes a different path at unit speed) and why it is
+part of the model rather than a setting-specific shortcut:
+
+| Path | At unit speed | At non-unit speed | Why |
+|---|---|---|---|
+| `stereoFixApplies` / two-pass pipeline | off: one pass per channel, no staging | on when the playhead content is correlated and no control diverges the channels | the step-8 hard phase lock (`lockS` = 1) already puts each rotor on its own measured phase every hop, so the image is right and the unit render stays bit-identical; a free-running rotor cannot do that |
+| `lockS` (step-8 phase lock) | 1 | fades to 0 within 1 % of unit | the analysis phase advances at `speed*f` while the rotor must advance at `f`; keeping the lock off unit speed would pitch-shift by the speed factor |
+| near-cut long-window frequency stabilisation (step 4c) | off | on | the short frame cannot resolve the first bin above the cut; with a released lock its per-hop estimate steps the free-running rotor. It replaces only the frequency of a single main-scan line, never injects one |
+| low-band follower frequency adoption (step 4c) | off | on for correlated content | at unit speed each channel renders its own measured line and the lock holds the image; a free-running follower adopts the master's frequency so the L/R low line cannot drift apart |
+| close-pair split (step 4d) | master decides; follower follows if content is correlated | same, on the staged two-pass path | content-based; the follower's own long spectrum supplies its amplitude/phase, and a decorrelated input only splits where that channel agrees |
+| blur ghost image lock (`lockBlurGhostImage`) | on for qOk ghosts | the staged `lockStereoImage` pairs ghosts by plan key; no separate speed gate | ghosts carry no measured phase of their own, so their relative L/R phase is imposed explicitly in both orders |
+| image-lock phase ramp (8b) | n/a (path off) | correction spread over the hop | keeps the rotor phase continuous (C0); no state overwrite |
+| reverse playback rotor conjugation | forward only | `effSpeed < 0` mirrors the rotor and keeps the lock at `|speed|` = 1 | a backward walk traverses the same analysis frames in reverse time; the analysis centre is re-phased onto the forward frame grid |
+| pitch glide / frame hold | same | same | driven by `pitchGlide`, `timeQuant` and host tempo, not by speed; a frame hold bypasses the per-hop sub-block glide because it owns the inter-frame interpolation |
+| transport-follow hold clock | same | same | keyed to host PPQ/sample time; free run uses the reset-anchored clock. No speed term |
+| playhead advance / analysis centre | same | same | `readPos += speed` and the centre/next-frame offsets are the time mapping itself; only negative speed re-phases the grid |
+
+No DSP decision reads the input write head. The write head only bounds legal playhead
+positions and feeds the read-only UI taps (waveform/spectrograph), which must show the newest
+input even while the audio playhead is elsewhere.
 
 ### 9. Measured residual layer (`updateNoise`, `Analysis.cpp`)
 

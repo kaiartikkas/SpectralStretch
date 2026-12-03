@@ -6649,6 +6649,112 @@ int main (int argc, char** argv)
         }
     }
 
+    // ---- 3f-bis. free-run pause: the field follows the playhead, not the write head -----
+    // A DAW pause writes silence at the input write head. In free run at speed < 100 % the
+    // playhead is far behind that head, so the stereo-fix decision must be made from the
+    // content the renderer is actually reading (the analysis playhead window), not from the
+    // newest input. Each case renders the same correlated stereo excerpt to the same output
+    // length three ways: continuously, with silence written from the end of the excerpt (a
+    // pause), and with a pause followed by the resumed input. The playhead trajectory is
+    // identical in all three (it depends only on writeCount and speed), so while the playhead
+    // stays inside the excerpt the wet output must not change at all.
+    std::printf ("\n== 3f-bis. free-run pause: stereo field follows the playhead ==\n");
+    {
+        Audio amen;
+        const std::string wav = std::string (TEST_DATA_DIR) + "/prog-amen-8a.wav";
+        if (! readWav (wav, amen) || amen.l.size() < static_cast<size_t> (amen.fs * 5.6))
+        {
+            std::snprintf (buf, sizeof buf, "(could not read %s, or it is shorter than 5.6 s)", wav.c_str());
+            check (false, "free-run pause: sample readable", buf);
+        }
+        else
+        {
+            const double afs = amen.fs;
+            const size_t content = static_cast<size_t> (std::llround (afs * 5.5));
+            Audio seg; seg.fs = afs;
+            seg.l.assign (amen.l.begin(), amen.l.begin() + static_cast<long> (content));
+            seg.r.assign (amen.r.begin(), amen.r.begin() + static_cast<long> (content));
+            const size_t C = seg.l.size();
+
+            struct FieldRow { double sideDb, corr; };
+            auto fieldOf = [&] (const Audio& a, size_t b, size_t e)
+            {
+                double es = 0.0, em = 0.0, el = 0.0, er = 0.0, elr = 0.0;
+                for (size_t i = b; i < e && i < a.l.size(); ++i)
+                {
+                    const double m = 0.5 * (a.l[i] + a.r[i]);
+                    const double sd = 0.5 * (a.l[i] - a.r[i]);
+                    em += m * m; es += sd * sd;
+                    el += static_cast<double> (a.l[i]) * a.l[i];
+                    er += static_cast<double> (a.r[i]) * a.r[i];
+                    elr += static_cast<double> (a.l[i]) * a.r[i];
+                }
+                return FieldRow { 10.0 * std::log10 ((es + 1e-30) / (em + 1e-30)),
+                                  elr / std::sqrt (el * er + 1e-30) };
+            };
+            auto maxDiff = [] (const Audio& a, const Audio& b)
+            {
+                double m = 0.0;
+                for (size_t i = 0; i < a.l.size() && i < b.l.size(); ++i)
+                    m = std::max ({ m, static_cast<double> (std::fabs (a.l[i] - b.l[i])),
+                                    static_cast<double> (std::fabs (a.r[i] - b.r[i])) });
+                return m;
+            };
+
+            std::printf ("  %-6s %-10s %9s %8s %9s %8s %9s %8s %10s %10s\n",
+                         "speed", "case", "side/mid", "corr", "side/mid", "corr",
+                         "side/mid", "corr", "max|diff|", "max|diff|");
+            std::printf ("  %-6s %-10s %9s %8s %9s %8s %9s %8s %10s %10s\n",
+                         "", "", "control", "", "pause", "", "resume", "", "pause", "resume");
+            struct PauseCase { float speed; double pauseSec; };
+            const PauseCase cases[] = { { 0.5f, 2.0 }, { 0.8f, 1.0 }, { 0.2f, 3.0 } };
+            for (const auto& pc : cases)
+            {
+                const size_t P = static_cast<size_t> (std::llround (afs * pc.pauseSec));
+                const size_t total = C + P;
+                Audio control; control.fs = afs; control.l.resize (total); control.r.resize (total);
+                for (size_t i = 0; i < total; ++i)
+                {
+                    control.l[i] = seg.l[i % C];
+                    control.r[i] = seg.r[i % C];
+                }
+                Audio paused = control;                       // silence written at the head
+                for (size_t i = C; i < total; ++i) { paused.l[i] = 0.0f; paused.r[i] = 0.0f; }
+                Audio resumed = control;                      // pause, then the input resumes
+                const size_t back = C + P / 2;
+                for (size_t i = C; i < back; ++i) { resumed.l[i] = 0.0f; resumed.r[i] = 0.0f; }
+
+                Settings s; s.speed = pc.speed;
+                Audio wc, wp, wr;
+                renderNew (control, s, wc);
+                renderNew (paused, s, wp);
+                renderNew (resumed, s, wr);
+
+                const size_t b = C + static_cast<size_t> (0.1 * afs);   // just after the pause
+                const FieldRow cc = fieldOf (wc, b, wc.l.size());
+                const FieldRow cp = fieldOf (wp, b, wp.l.size());
+                const FieldRow cr = fieldOf (wr, b, wr.l.size());
+                const double dP = maxDiff (wc, wp), dR = maxDiff (wc, wr);
+
+                std::printf ("  %-6.1f %-10s %+9.2f %8.3f %+9.2f %8.3f %+9.2f %8.3f %10.3g %10.3g\n",
+                             double (pc.speed), "", cc.sideDb, cc.corr,
+                             cp.sideDb, cp.corr, cr.sideDb, cr.corr, dP, dR);
+
+                std::snprintf (buf, sizeof buf,
+                    "(speed %.1f, pause %.1f s: control %+.2f dB/%.3f, pause %+.2f dB/%.3f, resume %+.2f dB/%.3f; "
+                    "max|diff| pause %.3g, resume %.3g)",
+                    double (pc.speed), pc.pauseSec, cc.sideDb, cc.corr, cp.sideDb, cp.corr,
+                    cr.sideDb, cr.corr, dP, dR);
+                check (dP <= 1.0e-6 && dR <= 1.0e-6
+                       && std::fabs (cp.sideDb - cc.sideDb) <= 0.5
+                       && std::fabs (cp.corr - cc.corr) <= 0.01
+                       && std::fabs (cr.sideDb - cc.sideDb) <= 0.5
+                       && std::fabs (cr.corr - cc.corr) <= 0.01,
+                       "free-run pause at the write head is field-neutral while the playhead is in correlated content", buf);
+            }
+        }
+    }
+
     // ---- 3g. pitch modulation: zero-crossing clicks + rendered frequency -------
     // Bug 1 (user report): a steady sine with the plugin's PITCH control modulated by a slow
     // LFO clicks each time the pitch value crosses 0.
