@@ -8273,7 +8273,10 @@ int main (int argc, char* argv[])
         struct HoldMeasurement
         {
             bool follow = false;
-            double hopSec = 64.0 / kTestSampleRate;
+            // Set by measureHold below. A default member initializer may not use the
+            // enclosing local constexpr on MSVC (C2327), and the value is assigned right
+            // after the measurement starts anyway.
+            double hopSec = 0.0;
             int audioEdges = 0, audioOnGrid = 0;
             double audioMean = 0.0, audioWorst = 0.0;
             int drawnEdges = 0;
