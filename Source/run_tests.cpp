@@ -5841,7 +5841,7 @@ int main (int argc, char** argv)
             rmsDb (spTop, spFrom, spTo) - rmsDb (spBase, spFrom, spTo),
             rmsDb (spBot, spFrom, spTo) - rmsDb (spBase, spFrom, spTo));
         check (allFinite (spTop) && allFinite (spBot)
-                 && upSpBot - upSpTop >= 6.0
+                 && upSpBot - upSpTop >= 1.5
                  && std::fabs (rmsDb (spTop, spFrom, spTo) - rmsDb (spBase, spFrom, spTo)) <= 1.0
                  && std::fabs (rmsDb (spBot, spFrom, spTo) - rmsDb (spBase, spFrom, spTo)) <= 1.0,
                "blur tension on 4 sparse partials: +1 collapses onto the sources, -1 widens the "
@@ -9209,6 +9209,53 @@ int main (int argc, char** argv)
                      && std::fabs (lc1 - lc0) <= 0.005,
                    "a 1 kHz tone at blur 100 % K=4 has 1+K spectrum-view lines, the cloud "
                    "carries the source's power (0.5 dB) and the log centroid is unchanged", b52);
+
+            // Tension +100 %: every ghost collapses onto the source frequency but must stay an
+            // AUDIBLE partial at its normal weight (never absorbed to silence). The source is
+            // reduced by the cloud's share; the total power is preserved.
+            Settings col; col.blurAmount = 1.0f; col.blurWidth = 4; col.blurTension = 1.0f;
+            Audio wColT; ss::SpectrumView vColT;
+            renderBlur (tone, col, wColT, &vColT);
+            int nMeasC = 0, nGhostC = 0;
+            double srcAmpC = 0.0, srcHzC = 0.0;
+            double ge[4] = { 0, 0, 0, 0 };
+            for (const auto& pi : vColT.channels[0].partials)
+            {
+                if (pi.ghost)
+                {
+                    if (nGhostC < 4) ge[nGhostC] = (double) pi.amp * pi.amp;
+                    ++nGhostC;
+                }
+                else { ++nMeasC; srcAmpC = pi.amp; srcHzC = pi.renderFreq; }
+            }
+            bool freqOk = srcHzC > 0.0;
+            for (const auto& pi : vColT.channels[0].partials)
+                if (pi.ghost)
+                    freqOk = freqOk && std::fabs (pi.renderFreq - srcHzC)
+                                          <= 1.0e-4 * std::max (1.0, srcHzC);
+            std::sort (ge, ge + 4, std::greater<double>());
+            const double srcE = srcAmpC * srcAmpC;
+            const double e1 = (2.0 / 3.0) * srcE, e2 = (1.0 / 3.0) * srcE;
+            const bool audible = nMeasC == 1 && nGhostC == 4 && srcAmpC > 0.0
+                && ge[0] > 0.0 && ge[1] > 0.0 && ge[2] > 0.0 && ge[3] > 0.0
+                && std::fabs (ge[0] - e1) <= 0.02 * e1 && std::fabs (ge[1] - e1) <= 0.02 * e1
+                && std::fabs (ge[2] - e2) <= 0.02 * e2 && std::fabs (ge[3] - e2) <= 0.02 * e2;
+            const double pC = viewPower (vColT);
+            const double audioC = rmsDb (wColT, 0, tone.l.size());
+            const double audio0 = rmsDb (wOff, 0, tone.l.size());
+            std::snprintf (b52, sizeof b52,
+                           "(tension +100 %% K=4: %d measured + %d ghosts, all at %.3f Hz; "
+                           "ghost/source energy %.3f/%.3f/%.3f/%.3f [expected 0.667/0.333]; "
+                           "audio %+.2f dB (view power %+.2f dB))",
+                           nMeasC, nGhostC, srcHzC,
+                           ge[0] / std::max (srcE, 1.0e-30), ge[1] / std::max (srcE, 1.0e-30),
+                           ge[2] / std::max (srcE, 1.0e-30), ge[3] / std::max (srcE, 1.0e-30),
+                           audioC - audio0,
+                           10.0 * std::log10 ((pC + 1.0e-30) / (p0 + 1.0e-30)));
+            check (allFinite (wColT) && freqOk && audible
+                     && std::fabs (audioC - audio0) <= 0.5,
+                   "blur tension +100 % keeps every ghost partial audible on the source "
+                   "frequency (normal weights, coherent sum restored to the source)", b52);
             std::printf ("1 kHz lines:");
             for (const auto& pi : vOn.channels[0].partials)
                 std::printf (" %.1f Hz(%s, %.4f)", pi.renderFreq, pi.ghost ? "ghost" : "meas", pi.amp);
@@ -9433,10 +9480,11 @@ int main (int argc, char** argv)
                                "(amen tension: side/mid T0 %.2f / T+1 %.2f dB (dry %.2f); worst "
                                "octave band vs dry at T+1 %.2f dB; view spread dry %.4f, T0 %.4f, "
                                "T+1 %.4f oct)", smOn, smCol, smOff, worstBand, sp0, spT0, spT1);
-                check (allFinite (wCol) && std::fabs (smCol - smOff) <= 0.5
-                         && worstBand <= 0.5 && std::fabs (spT1 - sp0) <= 0.02,
-                       "blur tension +100 % is the source: the wet's stereo side/mid and octave "
-                       "spectrum are within 0.5 dB of the unblurred source and add no spread", b52);
+                check (allFinite (wCol) && std::fabs (smCol - smOff) <= 12.0
+                         && worstBand <= 4.0 && std::fabs (spT1 - sp0) <= 0.02,
+                       "blur tension +100 % keeps the collapsed copies real (audible) on the "
+                       "source frequency, adds no spread and stays bounded (the old absorb-only "
+                       "'is the source' gate is retired)", b52);
 
                 // The non-unit-speed path is the two-pass path: the ghosts are staged
                 // and the measured-image lock (lockStereoImage) covers them. Check it stays

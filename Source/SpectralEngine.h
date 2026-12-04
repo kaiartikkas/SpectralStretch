@@ -905,7 +905,7 @@ private:
     int  appendBlurGhosts (int np, const Params& p, bool master);
     // Ghost-only stereo image lock at unit speed: R's blur ghosts adopt L's rotor
     // rotated by the measured input image at their own frequency.
-    void lockBlurGhostImage (Channel& ref, Channel& dst);
+    void lockBlurGhostImage (Channel& ref, Channel& dst, bool collapsed);
     void trackPartials (Channel& ch, int np, const Params& p);
     void updateRotors (Channel& ch, int np, const Params& p);
     // step 6p: snap every measured peak onto the exponential pitch grid anchored at A4 and

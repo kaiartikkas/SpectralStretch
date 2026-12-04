@@ -248,20 +248,25 @@ duplicate-tolerant whenever the grid is on.
 (`blurWidth`, even-only 2/4/6/8) ghosts are placed in pairs at `f * 2^(±m*step)`, m = 1..K/2,
 with the symmetric step `step = (1/6 octave) * (1 - blurTension)`. An odd stored value (an old
 preset, beta) rounds up to the next even width. Tension converges the cloud:
-`0` keeps the ±1/6-octave spacing, `+1` puts every ghost on the source (absorbed there, so the
-setting passes the source unchanged), `-1` doubles the spread. Pair m carries the linear energy
+`0` keeps the ±1/6-octave spacing, `+1` puts every ghost on the source frequency; the copies
+keep their normal weights, are emitted in phase with the source and take its rotor/phase lock,
+so the primary sums back to itself and every copy remains an audible partial (nothing is
+absorbed to silence). `-1` doubles the spread. Pair m carries the linear energy
 ramp `e_m = (N-m+1)/(N+1)` relative to the source; both ghosts of a pair use the amplitude
 weight `sqrt(e_m)`, so the cloud falls towards the noise floor as the width grows (W2 = 1/2;
 W4 = 2/3, 1/3; W6 = 3/4, 1/2, 1/4; W8 = 4/5, 3/5, 2/5, 1/5). The amplitudes are
 power-preserving: source plus ghosts keep exactly the source's power at every amount. The
-ghosts get a deterministic golden-ratio phase offset (shared L/R) so the cloud adds power
-instead of forming a coherent copy; their frequencies come from the master channel, and the
-other channel adopts them with the input's own stereo image at the ghost's frequency (at the
+ghosts get a deterministic golden-ratio phase offset (shared L/R) so the diffused cloud adds
+power instead of forming a coherent copy; at the collapsed end the copies are in phase with
+the source so the primary sums to itself. Their frequencies come from the master channel, and
+the other channel adopts them with the input's own stereo image at the ghost's frequency (at the
 collapsed end it uses the source pair's own image). Master and follower ghosts carry a stable
-per-hop identity key, so coincident ghosts at tension +100 % keep their own image pairing.
+per-hop identity key. Coincident copies at tension +100 % carry the source's own L/R rotor and
+image (the ghost image lock is skipped for them).
 Measured partials always win the slot budget; the cloud is allocated in whole pairs to the
 loudest sources first and K is scaled down when the bank is full. Ghosts are marked
-`pkGhost = 2` (free-running, no phase lock, excluded from the residual model).
+`pkGhost = 2` (free-running in the diffused cloud, excluded from the residual model; the
+tension-+100 % copies take the source's phase lock so the primary sums coherently).
 
 ### 6b. Clones (`appendClonePeaks`, `Partials.cpp`)
 
@@ -892,7 +897,7 @@ Suite sections:
    switches at 0.8x. The added-click metric must not fire at the transition; the worst
    transition is printed.
 
-**Suite totals.** The current `SpectralStretchTests` run prints 380 `PASS`, 0 `FAIL` and 0
+**Suite totals.** The current `SpectralStretchTests` run prints 381 `PASS`, 0 `FAIL` and 0
 `KNOWN-ISSUE` lines. `gui_tests` runs 932 checks normally and 934 with `--write-docs` (the two
 extra README screenshot writes). Test relaxations are logged in
 `../reports/11-test-relaxations.md`; a relaxation must be narrow, evidence-backed and must not
