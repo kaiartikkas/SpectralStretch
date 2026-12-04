@@ -6,9 +6,9 @@ engine has a scalar fallback. The offline tests (`engine_tests`, `vst3smoke`, `g
 a **hard gate** on every platform.
 
 The canonical repository is **https://github.com/kaiartikkas/SpectralStretch**, branch
-`main`. This tree builds version **1.0.0**; the **v1.0** release is public, and the earlier
-`v0.1`/`v0.2` betas and the `v7.0.0-prealpha` tag are historical. Prebuilt unsigned
-downloads are attached to the **v1.0 GitHub Release** at
+`main`. This tree builds version **1.0.1**; the **v1.0.1** release is public, and the earlier
+`v1.0` release plus the `v0.1`/`v0.2` betas and the `v7.0.0-prealpha` tag are historical.
+Prebuilt unsigned downloads are attached to the **v1.0.1 GitHub Release** at
 <https://github.com/kaiartikkas/SpectralStretch/releases> (`v*` tags). The normal workflow only
 publishes when the maintainer explicitly pushes a `v*` tag.
 
@@ -86,12 +86,12 @@ ctest --test-dir build -C Release --output-on-failure
 Package (zip + unsigned Inno Setup installer; requires Inno Setup 6):
 
 ```powershell
-.\packaging\windows\package.ps1 -BuildDir build -Config Release -OutDir dist -Version 1.0.0
+.\packaging\windows\package.ps1 -BuildDir build -Config Release -OutDir dist -Version 1.0.1
 ```
 
 Outputs:
-- `dist\SpectralStretch-1.0.0-windows-x64.zip` — the `.vst3` bundle and the standalone `.exe`
-- `dist\SpectralStretch-1.0.0-windows-x64-setup.exe` — unsigned installer
+- `dist\SpectralStretch-1.0.1-windows-x64.zip` — the `.vst3` bundle and the standalone `.exe`
+- `dist\SpectralStretch-1.0.1-windows-x64-setup.exe` — unsigned installer
   (`{commonpf}\VST3\SpectralStretch.vst3`, `{autopf}\SpectralStretch\SpectralStretch.exe`)
 
 ### macOS universal (arm64 + x86_64)
@@ -107,10 +107,10 @@ ctest --test-dir build --output-on-failure
 Package (unsigned universal `.pkg`):
 
 ```bash
-bash packaging/macos/package.sh build dist 1.0.0
+bash packaging/macos/package.sh build dist 1.0.1
 ```
 
-Output: `dist/SpectralStretch-1.0.0-macos-universal.pkg`, containing
+Output: `dist/SpectralStretch-1.0.1-macos-universal.pkg`, containing
 `/Applications/SpectralStretch.app` and
 `/Library/Audio/Plug-Ins/VST3/SpectralStretch.vst3`. The script runs `lipo -archs` on both
 binaries and fails if either slice is missing.
@@ -181,11 +181,11 @@ artifacts.
 **Tag releases.** The `release` job runs only when the maintainer explicitly creates and
 pushes a `v*` tag (after the Linux and Windows jobs pass; the macOS universal job runs on
 demand). It downloads the artifacts and creates/updates a GitHub Release with
-`softprops/action-gh-release` using the built-in `GITHUB_TOKEN`; the v1.0 release is public
+`softprops/action-gh-release` using the built-in `GITHUB_TOKEN`; the v1.0.1 release is public
 (`prerelease: false`). The historical `v7.0.0-prealpha` tag published the Linux tarball, the
-Windows zip/installer and the macOS universal `.pkg`; the current release is **`v1.0`**
-(product version 1.0.0). Normal work on this tree never tags or publishes anything: the
-public build is **v1.0**. No signing secrets are used and no artifact is signed.
+Windows zip/installer and the macOS universal `.pkg`; the current release is **`v1.0.1`**
+(product version 1.0.1). Normal work on this tree never tags or publishes anything: the
+public build is **v1.0.1**. No signing secrets are used and no artifact is signed.
 
 ---
 
@@ -198,7 +198,7 @@ number of users). Everything published is unsigned:
   double-click. Either right-click the `.pkg` (or the installed app) → **Open**, or clear
   the quarantine attribute:
   ```bash
-  xattr -dr com.apple.quarantine ~/Downloads/SpectralStretch-1.0.0-macos-universal.pkg
+  xattr -dr com.apple.quarantine ~/Downloads/SpectralStretch-1.0.1-macos-universal.pkg
   # after installing, if the app is still quarantined:
   xattr -dr com.apple.quarantine /Applications/SpectralStretch.app
   ```
@@ -229,8 +229,8 @@ To cut a release (example: the next beta):
 ctest --test-dir build --output-on-failure
 git push github main
 # 2. Wait for Linux/Windows to pass (run the macOS universal job on demand), then tag that commit.
-git tag -a v1.0 -m "SpectralStretch v1.0 (unsigned)"
-git push github v1.0
+git tag -a v1.0.1 -m "SpectralStretch v1.0.1 (unsigned)"
+git push github v1.0.1
 ```
 
 The tag push triggers the `release` job, which rebuilds Linux and Windows from the tag, runs

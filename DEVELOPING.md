@@ -5,7 +5,7 @@ sine-partial + residual time-stretcher/resynthesiser with a fresh horizontal edi
 (`Source/Ui*.{h,cpp}`). The DSP lives in `Source/`; [architecture.md](architecture.md) is
 the engine reference, and `tests/reconstruction-baseline.txt` holds the golden wet-vs-dry
 floors. Plugin identity: product `SpectralStretch`, manufacturer `Cust`, plugin code `SpS7`,
-version 1.0.0 — so it coexists with `SpectralStretch5` (`SpSt`, frozen prototype) and
+version 1.0.1 — so it coexists with `SpectralStretch5` (`SpSt`, frozen prototype) and
 `SpectralStretch6` (`SpS6`, engine-only reference).
 
 **Just want to use the plugin?** See the user guide in [README.md](README.md): what it

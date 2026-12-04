@@ -23,7 +23,7 @@ concurrency:
 
 env:
   JUCE_VERSION: "8.0.4"
-  SST_VERSION: "1.0.0"
+  SST_VERSION: "1.0.1"
   # CI packages from the artefacts tree only; never write into the runner's home.
   SST_CMAKE_OPTIONS: "-DSPECTRALSTRETCH_BUILD_TESTS=ON -DSPECTRALSTRETCH_COPY_PLUGIN_AFTER_BUILD=OFF"
 
@@ -169,4 +169,4 @@ jobs:
           files: artifacts/*
           generate_release_notes: true
           fail_on_unmatched_files: true
-          prerelease: false  # v1.0 is the public release
+          prerelease: false  # releases are public
