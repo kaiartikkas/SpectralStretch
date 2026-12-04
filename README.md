@@ -102,7 +102,7 @@ Three things worth knowing before you touch anything:
   are joined into **continuously connected traces** only for the **same partial**: a birth
   starts a new line and a death ends it, so a partial starting or stopping (an amen break at
   2 % speed) is an honest gap, never a vertical bar. The connection is always a smooth
-  Catmull-Rom curve, independent of the audio **Pitch Glide** setting. The frequency axis
+  Catmull-Rom curve, independent of the audio **Interpolation** setting. The frequency axis
   starts at
   **5 Hz** (was 20 Hz), so sub-20 Hz content is visible; a steady 10 Hz tone is a steady line
   just above the floor, not an intermittent block at the bottom edge. The engine tracks such
@@ -157,26 +157,31 @@ suites, which is why the quick blocks above do not use them.
 The editor is laid out as eight cards, and the dials come in exactly three sizes: **hero**
 (96 px), **large** (62 px) and **small** (48 px). Four controls are deliberately large
 white discs - **Speed**, **Refractor**, **Cutoff** and **Blur Amount** - because they are
-the ones you reach for most; the main effect and mix controls are **large**, and so are the
-three frame dials (**Sweep**, **Grid** and **Hold**); the niche controls, the **Pitch** trim
-and **Tilt** are **small**. The dial sizes never change: the cards reflow to use the space
-the window gives them, the extra room goes to the waveform and the spectrograph, and no knob
-shrinks below 48 px. The ranges below are what the knobs show on screen.
+the ones you reach for most. Eleven are **large**: Release, Residual, Phase Decorr, Balance,
+Limiter, Mix, Gain, Clone Amount, Comb Sweep, Grid and Hold. The remaining eleven are
+**small**: Pitch, Formant, Tilt, Clone Shift and Spread, Comb Notches and Rate, Blur Width
+and Tension, Pluck and Seed. The eight cards form a fixed **688 x 336** dial zone at every
+window size; the extra room goes to the waveform and the spectrograph, and the dials never
+change size or drop below 48 px. The ranges below are what the knobs show on screen.
 
 ### MOTION
 
 | Control | What it does | Range | Default |
 |---|---|---|---|
 | **Speed** | How fast the playhead moves through the captured audio. 100 % is the original speed; lower is slower and longer; 0 holds a single moment frozen; negative plays backwards. | -400 ... 400 % | 100 % |
-| **Pitch** | Transposes the partials in semitones without changing the speed. | -24 ... +24 st | 0 st |
-| **Pitch Glide** | How the partials move in pitch *inside* each analysis hop, and between tick frames when **Hold** is on. **Hold** (the default) is flat: the average of the two bracketing measurements per hop, or one flat step per frame; **Glide** ramps linearly; **Smooth** follows a smoothstep (a continuous cubic through the last three measurements inside a hop). | Hold / Glide / Smooth | Hold |
-| **Pitch Grid** | Pixelates the pitch onto a grid anchored at A4 = 440 Hz. The dial is exponential: 0 % is off (the exact unquantized reconstruction), higher is coarser, and 100 % snaps to octave steps. 25 / 50 / 75 / 100 % are about 20 / 80 / 300 / 1200-cent steps. | 0 ... 100 % | 0 % |
-| **Hold** | Freezes the whole analysis update at a musical time division of the host tempo: once per division the partials, levels and phases refresh, and in between the model holds while Pitch Glide moves the rendered pitch. 1/1 is a whole note, 1/8 an eighth; short divisions stutter, long ones hold a frame. Off runs the analysis every hop. | Off, 1/2048 ... 1/1 | Off |
+| **Release** | Adds a decay tail: after a partial disappears it is held and faded out instead of dying in one hop. | 0 ... 1 s (exponential curve) | 0 s |
+| **Hold** | Freezes the whole analysis update at a musical time division of the host tempo: once per division the partials, levels and phases refresh, and in between the model holds while **Interpolation** moves the rendered pitch. 1/1 is a whole note, 1/8 an eighth; short divisions stutter, long ones hold a frame. Off runs the analysis every hop. | Off, 1/2048 ... 1/1 | Off |
+| **Interpolation** | How the partials move in pitch between analysis frames and inside each hop. **Hold** (the default) is a flat step per frame, and a flat step per hop when the frame hold is off; **Linear** ramps linearly between frames, and inside each hop when the frame hold is off; **Cubic** follows a smoothstep between frames, or a C1 cubic through the last three measurements inside a hop. | Hold / Linear / Cubic | Hold |
+| **Pluck** | Shapes Release by harmonic rank, so with Fade the high partials die first and with Linger they ring longer, including the death tail. | 0 ... 100 % | 0 % |
+| **Highs** | Which harmonics decay first when Pluck is up: **Fade** shortens each higher partial's decay time in proportion to its rank (bright, then dull); **Linger** lengthens it with rank so the highs ring longest. Both decays stay exponential. | Fade / Linger | Fade |
 
-*Try it:* set Speed to 0 on a sustained chord, then sweep Pitch. You are now playing the
-harmonics of a frozen moment.
+*Try it:* set Speed to 0 on a sustained chord to freeze its partials, then shape how they die
+away with Release, Pluck and Highs.
 
-**Preset note (Pitch Grid):** before the 0.2 dial this was a 5-item choice (Off / Octave /
+> Release is one exponential dial from 0 to 1 s; its seconds read `releaseSeconds(value)`
+> (0.5 = 0.22 s, 0.75 = 0.49 s, 1.0 = 1 s).
+
+**Preset note (Grid):** before the 0.2 dial this was a 5-item choice (Off / Octave /
 Tritone / Major third / Minor third). A preset saved then stores the old choice index as the
 dial's value, so it loads as 0-4 % (effectively off). This is a one-time reset for presets saved by the older beta: set the dial again
 after loading an old preset.
@@ -190,23 +195,18 @@ dial again after loading an old preset.
 
 | Control | What it does | Range | Default |
 |---|---|---|---|
-| **Formant** | Warps the spectral envelope (the resonances and body of the sound) while every partial keeps its own frequency, so the pitch does not move. | -12 ... +12 st | 0 st |
 | **Refractor** | A seeded random detune spread across the partials: a smeared, shimmering, less "locked" version of the tone. | 0 ... 100 % | 0 % |
-| **Release** | Adds a decay tail: after a partial disappears it is held and faded out instead of dying in one hop. | 0 ... 1 s (exponential curve) | 0 s |
-| **Pluck** | Shapes Release by harmonic rank, so with Fade the high partials die first and with Linger they ring longer, including the death tail. | 0 ... 100 % | 0 % |
-| **Highs** | Which harmonics decay first when Pluck is up: **Fade** shortens each higher partial's decay time in proportion to its rank (bright, then dull); **Linger** lengthens it with rank so the highs ring longest. Both decays stay exponential. | Fade / Linger | Fade |
+| **Pitch** | Transposes the partials in semitones without changing the speed. | -24 ... +24 st | 0 st |
+| **Grid** | Pixelates the pitch onto a grid anchored at A4 = 440 Hz. The dial is exponential: 0 % is off (the exact unquantized reconstruction), higher is coarser, and 100 % snaps to octave steps. 25 / 50 / 75 / 100 % are about 20 / 80 / 300 / 1200-cent steps. | 0 ... 100 % | 0 % |
 
 *Try it:* 10-30 % Refractor on a pad gives a wide, drifting halo that still follows the
-input. A short Release plus Pluck 60 % turns a held note into a plucked one. Long Release
-times (0.5-1 s) deliberately overlap new notes, so transients smear into a wash.
-
-> Release is one exponential dial from 0 to 1 s; its seconds read `releaseSeconds(value)`
-> (0.5 = 0.22 s, 0.75 = 0.49 s, 1.0 = 1 s).
+input. Sweep Pitch on a frozen chord (Speed 0) to play its harmonics.
 
 ### TEXTURE
 
 | Control | What it does | Range | Default |
 |---|---|---|---|
+| **Formant** | Warps the spectral envelope (the resonances and body of the sound) while every partial keeps its own frequency, so the pitch does not move. | -12 ... +12 st | 0 st |
 | **Residual** | Blends the measured non-sine layer - noise, breath, room, grit - back into the resynthesis. Without it, stretched material can sound like a synth playing the notes. | 0 ... 100 % | 0 % |
 | **Phase Decorr** | Randomises partial phase (seeded), softening attacks and spreading the image. | 0 ... 100 % | 0 % |
 
@@ -245,7 +245,7 @@ cannot make, because it moves the notches per partial rather than in time.
 *Try it:* 40 % Amount, Width 6, Tension 0 % on a single note to turn it into a soft,
 shimmering cloud without adding reverb.
 
-### SPECTRAL
+### AMPLITUDE
 
 | Control | What it does | Range | Default |
 |---|---|---|---|
@@ -275,8 +275,9 @@ The ENGINE card holds the engine settings and the output stage; there is no sepa
 card.
 
 The editor resizes; at the minimum size (800 x 450) it keeps the same cards, dials and
-control order. At larger sizes the cards reflow to use the extra room while the dials keep
-their sizes, and the displays grow:
+control order. The eight cards form the fixed 688 x 336 dial zone at every window size, so
+the dials keep their sizes while the extra room goes to the taller waveform and the wider
+spectrograph on the right:
 
 ![The same editor at its minimum 800 x 450 size](docs/screenshot-800x450.png)
 
