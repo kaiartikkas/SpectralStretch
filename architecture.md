@@ -516,15 +516,19 @@ engine code.
 
 - **Layout.** Horizontal, default 1120x640, minimum 800x450, resizable. Eight group cards live
   in one bounded, scroll-free dial zone, stacked in four columns:
-  `[MOTION, COMB] [TONAL, CLONE] [BLUR, ENGINE] [AMPLITUDE, TEXTURE]` (the amplitude card keeps
-  the `group_spectral` id). The zone width follows the four columns' natural content width and
-  its height fills the region below the waveform; the layout is re-packed on every resize, and
-  paint never reflows. Each column's first card starts at the top of the zone, so the four
-  hero cards put the Speed, Refractor, Cutoff and Blur Amount dials on one horizontal line at
-  every size. Extra window width goes to the full-height spectrograph. The waveform keeps a
-  22 % height baseline and may shrink towards a 64 px floor when the cards need the height;
-  the spectrograph keeps at least 104 px (13 % at 800x450). Each card is a bordered
-  `UiGroupCard` with its group name in the header strip.
+  `[MOTION, COMB] [TONAL, TEXTURE] [BLUR, ENGINE] [AMPLITUDE, CLONE]` (the amplitude card keeps
+  the `group_spectral` id). The zone is a fixed rectangle: its width and height are the cards'
+  natural size at the standard cell metrics (the size they take at 800x450), and that size is
+  identical at every window resolution. The four columns fill the zone width and the two cards
+  in a column tile its height, so card borders touch (0 px gap) and the cards leave no dead
+  space inside the zone. Each column's first card is a hero card, so the Speed, Refractor,
+  Cutoff and Blur Amount dials sit on one horizontal line at every size. The waveform above and
+  the full-height spectrograph on the right absorb the extra window space: the waveform grows
+  in height (64 px floor at 800x450) and the spectrograph takes the extra width (at least
+  104 px, 13 % at 800x450). The waveform, spectrograph and dial zone borders are 5 px apart.
+  Each card is a bordered `UiGroupCard` with its group name in the header strip and 5 px
+  padding inside the border; adjacent control columns are 5 px apart, so every dial, combo and
+  toggle keeps at least 5 px from the card border and from every other control.
 - **Controls.** Every APVTS parameter has exactly one bound control with
   `setComponentID(paramID)`. Continuous parameters are rotary `Slider`s with no text box;
   choice parameters are `ComboBox`es; `enabled` and `freeRunning` are `ToggleButton`s in

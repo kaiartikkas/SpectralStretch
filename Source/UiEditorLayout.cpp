@@ -9,28 +9,23 @@ namespace
     constexpr int kHeaderDefault = 12, kHeaderMin = 10;
     constexpr int kComboDefault = 22, kComboMin = 16;
 
-    constexpr int kPad          = 8;
-    // Horizontal side margin. It is slightly tighter than the vertical pad so
-    // the four card columns fit the 800 px minimum without shrinking any tier.
-    constexpr int kPadX         = 4;
-    constexpr int kGap          = 6;
-    constexpr int kCardPadH     = 0;
-    constexpr int kCardPadV     = 0;
-    constexpr int kToggleHeight = 22;
-    constexpr int kComboMax     = 24;
+    // Outer margin. The width budget is deliberately tight: the fixed dial
+    // zone and the spectrograph minimum (104 px = 13 % at 800x450) leave only
+    // one pixel a side at the minimum window.
+    constexpr int kPadX          = 1;
+    constexpr int kPadV          = 7;
+    // Gap between the waveform, the spectrograph and the dial zone. The same
+    // value is the minimum spacing between adjacent controls inside a card.
+    constexpr int kGap           = 5;
+    constexpr int kCardPadH      = 5;   // card border to the first/last control column
+    constexpr int kCardPadBottom = 5;   // card border below the last cell
+    constexpr int kCtrlGap       = 5;   // between adjacent control columns
+    constexpr int kToggleHeight  = 22;
+    constexpr int kComboMax      = 24;
 
-    // The dial zone is no longer a fixed pixel rectangle derived from
-    // the 800x450 baseline. It takes the space the window gives it: its width
-    // follows the content (the four card columns) and the height fills the
-    // region below the waveform. The waveform and spectrograph keep sensible
-    // minima so both displays stay usable at the minimum window size.
     constexpr int kHeaderH      = 24;
-    constexpr int kSpecMinW     = 104;   // spectrograph minimum at 800x450 (13 %; /R26)
-    constexpr int kWaveMinH     = 90;    // 20 % of 450
-    // (restored by) The waveform keeps its 64 px absolute minimum at 800x450;
-    // the dial made the MOTION card wider instead, so the extra room comes from the
-    // spectrograph minimum (R26), not from the waveform.
-    constexpr int kWaveAbsMinH  = 64;
+    constexpr int kSpecMinW     = 104;   // spectrograph minimum at 800x450 (13 %)
+    constexpr int kWaveAbsMinH  = 64;    // waveform floor at 800x450
 
     // Standard tier
     // diameters 96 / 62 / 48 (small = hero / 2 exactly). They are the minimum
@@ -79,10 +74,12 @@ namespace
         std::vector<std::vector<const char*>> columns;
     };
 
-    // Four logical card columns. The merged ENGINE card (engine settings plus
-    // the output stage) is taller than either of its old cards, so it shares a
-    // column with BLUR instead of stacking MOTION, ENGINE and COMB in one. The
-    // cards stay content-sized and are stacked vertically inside each column.
+    // Four columns of two cards. Every column starts with one of the four hero
+    // cards so the hero dials share one baseline. The cards are packed edge to
+    // edge: there is no gap between two cards in a column or between columns.
+    //
+    // Each card's inner control columns are stacked to keep the fixed dial
+    // zone inside the 800x450 width without shrinking a dial below its tier.
     const std::array<GroupDef, 8> kGroupDefs {{
         // Speed is the hero; Release shares its column. The next column
         // carries the Hold dial with Interpolation directly below it, then the
@@ -94,37 +91,37 @@ namespace
         { "group_comb", "COMB",
           { { "combSweep" }, { "combNotches" }, { "combRate" } } },
 
-        // Refractor is the hero; Pitch is the small trim beside it. The Grid
-        // dial is large and stays the only other control in the card.
+        // Refractor is the hero and owns the first column; Pitch and the Grid
+        // dial share the second column, so the card stays short enough to pair
+        // with TEXTURE.
         { "group_tonal", "TONAL",
-          { { "refractor", "pitch" },
-            { "pitchQuant" } } },
-        { "group_clone", "CLONE",
-          { { "cloneAmount" }, { "cloneShift" }, { "cloneSpread" } } },
+          { { "refractor" }, { "pitch", "pitchQuant" } } },
+        // Formant and Residual share a column; Phase Decorr keeps its own. The
+        // three controls stay one row shorter than three side-by-side columns.
+        { "group_texture", "TEXTURE",
+          { { "formantSemis", "residual" }, { "phaseDecorrelation" } } },
 
-        // Three columns keep BLUR short; the merged ENGINE card next to it is
-        // the tallest card in the zone.
+        // The hero Blur Amount owns one column; Width and Tension stack beside
+        // it. ENGINE (below) is the tallest card, so BLUR is the shorter one.
         { "group_blur", "BLUR",
-          { { "blurAmount" }, { "blurWidth" }, { "blurTension" } } },
-        // Two columns: the engine settings (Bank, FFT, Hop) and Mix, then Seed
-        // and the output stage. The columns are wide enough for "FREE RUN" at
-        // 800x450.
+          { { "blurAmount" }, { "blurWidth", "blurTension" } } },
+        // Engine settings and the output stage share one card. Enabled is the
+        // first cell (a toggle needs a header/label gap above it); the remaining
+        // controls balance the two columns so the card is not taller than needed.
         { "group_engine", "ENGINE",
-          { { "bankSize", "fftSize", "hopSize", "mix" },
-            { "seed", "enabled", "gain", "freeRunning" } } },
+          { { "enabled", "bankSize", "fftSize", "mix", "freeRunning" },
+            { "hopSize", "seed", "gain" } } },
 
         // The id stays group_spectral; the header is AMPLITUDE because the card
         // is the spectral gate, balance and tilt. Cutoff is the hero.
         { "group_spectral", "AMPLITUDE",
           { { "cutoff", "balance" }, { "spectralTilt", "sineLimiterThreshold" } } },
-        // Three columns keep the tallest control (Formant, small now) from
-        // stacking into a card too tall for the 800x450 zone.
-        { "group_texture", "TEXTURE",
-          { { "formantSemis" }, { "residual" }, { "phaseDecorrelation" } } },
+        { "group_clone", "CLONE",
+          { { "cloneAmount" }, { "cloneShift" }, { "cloneSpread" } } },
     }};
 
-    // Column 0: motion/comb, column 1: tonal/clone, column 2: blur/engine,
-    // column 3: amplitude/texture.
+    // Column 0: motion/comb, column 1: tonal/texture, column 2: blur/engine,
+    // column 3: amplitude/clone.
     constexpr int kColumnStart[] = { 0, 2, 4, 6, 8 };
 
     bool isHeroGroup (const juce::String& id)
@@ -246,13 +243,10 @@ int SpectralStretchEditor::cellWidthFor (const Cell& cell) const
 
     if (dynamic_cast<juce::ComboBox*> (cell.control) != nullptr)
     {
-        // Keep the selected text readable at the 800x450 minimum; the popup
-        // always shows the full choice list, so a long non-selected item can
-        // be ellipsised in the closed box. Interpolation carries the longest
-        // label and choice names, and the label above it shares this column.
-        if (cell.id == "interpolationMode")
-            return compactNames ? 88 : 100;
-        return compactNames ? 72 : 88;
+        // The fixed dial zone uses the compact closed-box width: every choice
+        // fits ("Normal", "32768", "Linear", "Linger") while the box stays
+        // narrow enough for the four columns at 800x450.
+        return 64;
     }
 
     if (auto* toggle = dynamic_cast<juce::ToggleButton*> (cell.control))
@@ -313,12 +307,22 @@ int SpectralStretchEditor::groupContentHeight (const Group& group) const
     return h;
 }
 
-int SpectralStretchEditor::groupCardHeight (const Group& group) const
+int SpectralStretchEditor::groupCardWidth (const Group& group) const
 {
-    return headerHeight() + kCardPadV * 2 + groupContentHeight (group);
+    const int numColumns = (int) group.columns.size();
+    return 2 * kCardPadH + juce::jmax (0, numColumns - 1) * kCtrlGap
+         + groupContentWidth (group);
 }
 
-void SpectralStretchEditor::layoutGroup (Group& group, juce::Rectangle<int> cardBounds)
+int SpectralStretchEditor::groupCardHeight (const Group& group) const
+{
+    // The header owns the top of the card; the bottom pad keeps a toggle or a
+    // combo on the last row at least kCardPadBottom from the card border.
+    return headerHeight() + kCardPadBottom + groupContentHeight (group);
+}
+
+void SpectralStretchEditor::layoutGroup (Group& group, juce::Rectangle<int> cardBounds,
+                                         bool topAlign)
 {
     auto* card = group.card;
     card->setHeaderHeight (headerHeight());
@@ -326,7 +330,7 @@ void SpectralStretchEditor::layoutGroup (Group& group, juce::Rectangle<int> card
 
     auto content = card->getLocalBounds()
                        .withTrimmedTop (headerHeight())
-                       .withTrimmedBottom (kCardPadV)
+                       .withTrimmedBottom (kCardPadBottom)
                        .reduced (kCardPadH, 0);
     if (content.getWidth() <= 0 || content.getHeight() <= 0)
         return;
@@ -334,6 +338,8 @@ void SpectralStretchEditor::layoutGroup (Group& group, juce::Rectangle<int> card
     const int numColumns = (int) group.columns.size();
     if (numColumns <= 0)
         return;
+
+    const int gaps = juce::jmax (0, numColumns - 1) * kCtrlGap;
 
     std::vector<int> widths ((size_t) numColumns, 0);
     std::vector<int> minWidths ((size_t) numColumns, 0);
@@ -345,14 +351,17 @@ void SpectralStretchEditor::layoutGroup (Group& group, juce::Rectangle<int> card
         natural += widths[(size_t) c];
     }
 
-    // Cards get the full column width: distribute extra space between the
-    // internal control columns (controls stay centred in their share).
-    int extra = content.getWidth() - natural;
+    // The card owns its full column width: distribute extra space between the
+    // internal control columns (controls stay centred in their share). The
+    // kCtrlGap between columns is reserved first, so no two controls can ever
+    // be closer than that gap.
+    int extra = content.getWidth() - gaps - natural;
     if (extra >= 0)
     {
         const int each = extra / numColumns;
         for (auto& w : widths)
             w += each;
+        widths.back() += extra - each * numColumns;
     }
     else
     {
@@ -382,10 +391,14 @@ void SpectralStretchEditor::layoutGroup (Group& group, juce::Rectangle<int> card
         auto& column = group.columns[(size_t) c];
         const int colW = juce::jmax (1, widths[(size_t) c]);
 
+        // The hero row is top-aligned, so all four hero dials share one
+        // baseline; a card below it centres its cells in the stretched space,
+        // which reads as deliberate padding rather than a dead strip.
         const int contentH = columnContentHeight (column);
         const int spare = juce::jmax (0, content.getHeight() - contentH);
-        const int gapV = (int) column.size() > 0 ? spare / ((int) column.size() + 1) : 0;
-        int y = content.getY() + gapV;
+        const int n = (int) column.size();
+        const int gapV = n > 0 ? spare / (topAlign ? n : n + 1) : 0;
+        int y = content.getY() + (topAlign ? 0 : gapV);
 
         for (auto& cell : column)
         {
@@ -393,18 +406,17 @@ void SpectralStretchEditor::layoutGroup (Group& group, juce::Rectangle<int> card
             layoutCell (cell, { x, y, colW, h });
             y += h + gapV;
         }
-        x += colW;
+        x += colW + kCtrlGap;
     }
 }
 
 //==============================================================================
 void SpectralStretchEditor::prepareCellMetrics()
 {
-    // Standard cell metrics at every window size: compact text and
-    // the three dial tiers. The zone may grow, but the cell text stays at the
-    // same readable minimum (>= 9.5 px).
+    // Standard cell metrics at every window size: the three dial tiers and the
+    // readable minimum text size. The dial zone itself is sized from these
+    // metrics once, so the same compact layout is used at every resolution.
     knobScale = 0.0f;
-    compactNames = true;
     for (auto* combo : combos)
         if (combo != nullptr)
         {
@@ -413,88 +425,82 @@ void SpectralStretchEditor::prepareCellMetrics()
         }
 }
 
-// MOTION carries six cells (Speed, Release, Hold, Interpolation, Pluck, Curve)
-// in two columns: Speed shares its column with Release, and the other column
-// holds Hold, Interpolation, Pluck and Curve. The cards are content-sized and
-// the four hero cards stay the first card of their column, so the hero dials
-// align at every size.
+int SpectralStretchEditor::dialZoneNaturalWidth() const
+{
+    if (groups.empty())
+        return 0;
+
+    constexpr int kNumColumns = 4;
+    int total = 0;
+    for (int c = 0; c < kNumColumns; ++c)
+    {
+        int columnW = 0;
+        for (int g = kColumnStart[c]; g < kColumnStart[c + 1]; ++g)
+            columnW = juce::jmax (columnW, groupCardWidth (groups[(size_t) g]));
+        total += columnW;
+    }
+    return total;
+}
+
+int SpectralStretchEditor::dialZoneNaturalHeight() const
+{
+    if (groups.empty())
+        return 0;
+
+    constexpr int kNumColumns = 4;
+    int total = 0;
+    for (int c = 0; c < kNumColumns; ++c)
+    {
+        int columnH = 0;
+        for (int g = kColumnStart[c]; g < kColumnStart[c + 1]; ++g)
+            columnH += groupCardHeight (groups[(size_t) g]);
+        total = juce::jmax (total, columnH);
+    }
+    return total;
+}
+
+// The dial zone is a fixed rectangle: its width and height are the natural
+// size of the four card columns, measured from the current cell metrics. That
+// size is what the cards need at the 800x450 minimum, and it does not change
+// when the window grows. The waveform (above) and the spectrograph (right)
+// take the extra space.
 void SpectralStretchEditor::resized()
 {
-    // The dial zone takes the space the window gives it. Its width
-    // follows the four card columns' natural content width (so adding controls
-    // widens it instead of clipping); any remaining width goes to the
-    // spectrograph. Its height fills the region left below the waveform; the
-    // waveform keeps a 22 % baseline that may shrink to its minimum only when
-    // the cards need the space. No fixed 658x305 baseline is assumed.
     prepareCellMetrics();
 
     const int W = getWidth();
     const int H = getHeight();
     const int leftX = kPadX;
 
-    const int maxZoneH = H - 2 * kPad - kHeaderH - kGap - kWaveAbsMinH;
+    const int zoneW = juce::jmax (1, dialZoneNaturalWidth());
+    const int zoneH = juce::jmax (1, dialZoneNaturalHeight());
 
-    // Content-driven width: the four card columns' natural widths, bounded by
-    // the room the spectrograph minimum leaves.
-    int naturalW = 0;
-    constexpr int kNumColumns = 4;
-    if (! groups.empty())
-        for (int c = 0; c < kNumColumns; ++c)
-        {
-            int columnW = 0;
-            for (int g = kColumnStart[c]; g < kColumnStart[c + 1]; ++g)
-                columnW = juce::jmax (columnW,
-                                      groupContentWidth (groups[(size_t) g]) + 2 * kCardPadH);
-            naturalW += columnW;
-        }
-
-    const int specW = juce::jmax (kSpecMinW, W - 2 * kPadX - kGap - naturalW);
-    const int zoneW = juce::jmax (1, W - 2 * kPadX - kGap - specW);
-
-    // Content-driven height: the tallest card column. Preferred is the region
-    // left below the 22 % waveform; the waveform may shrink towards its
-    // absolute minimum if the cards need more than that.
-    int contentH = 0;
-    if (! groups.empty())
-        for (int c = 0; c < kNumColumns; ++c)
-        {
-            int columnH = 0;
-            for (int g = kColumnStart[c]; g < kColumnStart[c + 1]; ++g)
-                columnH += groupCardHeight (groups[(size_t) g]);
-            contentH = juce::jmax (contentH, columnH);
-        }
-
-    const int preferredWaveH = juce::jmax (kWaveMinH,
-                                           juce::roundToInt (0.22f * (float) H));
-    const int preferredZoneH = H - 2 * kPad - kHeaderH - kGap - preferredWaveH;
-    // When the cards themselves set the zone height, leave one kGap for the
-    // inter-card spacing, otherwise the cards touch and the layout's ordering breaks. The
-    // waveform then shrinks towards kWaveAbsMinH (allows that: the cards need the
-    // space), and only at the minimum window size.
-    const int zoneH = juce::jlimit (1, juce::jmax (1, maxZoneH),
-                                    juce::jmax (preferredZoneH, contentH + kGap));
-    const int waveH = juce::jmax (1, H - 2 * kPad - kHeaderH - kGap - zoneH);
-
-    // Header: product name + live engine status above the displays.
-    // The compact HELP toggle sits at the right end of the header;
-    // the status readout keeps the remaining width and stays right-aligned.
-    auto header = juce::Rectangle<int> (leftX, kPad, zoneW, kHeaderH);
+    // Header: product name + live engine status above the waveform. The
+    // compact HELP toggle sits at the right end of the header.
+    auto header = juce::Rectangle<int> (leftX, kPadV, zoneW, kHeaderH);
     titleLabel.setBounds (header.removeFromLeft (juce::jmin (320, header.getWidth() / 2)));
     helpButton.setBounds (header.removeFromRight (56).reduced (0, 1));
     statusLabel.setBounds (header);
 
-    // Waveform above the dial zone (the whole-buffer display).
-    const int waveY = kPad + kHeaderH;
+    // Waveform above the dial zone (the whole-buffer display). It is the same
+    // width as the zone (both keep their 5 px distance to the spectrograph) and
+    // grows in height as the window grows.
+    const int waveY = kPadV + kHeaderH;
+    const int waveH = juce::jmax (1, H - kPadV - waveY - kGap - zoneH);
+    jassert (waveH >= kWaveAbsMinH || H < 450);
     waveform.setBounds (leftX, waveY, zoneW, waveH);
 
     // The single bounded, scroll-free control region below the waveform.
     dialZone.setBounds (leftX, waveY + waveH + kGap, zoneW, zoneH);
     controlsArea = dialZone.getBounds();
 
-    // Spectrograph: full-height right strip (at least kSpecMinW wide).
+    // Spectrograph: full-height right strip. All extra window width goes here,
+    // so the waveform and zone keep their fixed left column.
     const int specX = leftX + zoneW + kGap;
-    spectrograph.setBounds (specX, kPad, juce::jmax (1, W - kPadX - specX),
-                            juce::jmax (1, H - 2 * kPad));
+    const int specW = W - kPadX - specX;
+    jassert (specW >= kSpecMinW || W < 800);
+    spectrograph.setBounds (specX, kPadV, juce::jmax (1, specW),
+                            juce::jmax (1, H - 2 * kPadV));
 
     // The help overlay covers the editor (it paints in editor
     // coordinates); a resize dismisses any open nearby dialog.
@@ -518,107 +524,54 @@ void SpectralStretchEditor::layoutDialZone()
     if (groups.empty())
         return;
 
-    // Lay the cards out in dial-zone-local coordinates; the zone may be any
-    // size the window gives it.
+    // The zone is exactly the cards' natural rectangle. Every column keeps its
+    // natural width and the four columns sum to the zone width; the cards in a
+    // column tile the full zone height, so the cards' union fills the zone and
+    // adjacent card borders touch (0 px gap).
     const juce::Rectangle<int> area = dialZone.getLocalBounds();
 
-    // Four grouped columns of cards. Natural widths come from the card
-    // contents; the leftover width is shared equally between the columns.
     constexpr int kNumColumns = 4;
-    int naturalWidth[kNumColumns] = { 0, 0, 0, 0 };
-    int minimumWidth[kNumColumns] = { 0, 0, 0, 0 };
-    for (int c = 0; c < kNumColumns; ++c)
-    {
-        for (int g = kColumnStart[c]; g < kColumnStart[c + 1]; ++g)
-        {
-            const auto& group = groups[(size_t) g];
-            int minW = 2 * kCardPadH;
-            for (const auto& column : group.columns)
-                minW += columnMinWidth (column);
-            naturalWidth[c] = juce::jmax (naturalWidth[c],
-                                          groupContentWidth (group) + 2 * kCardPadH);
-            minimumWidth[c] = juce::jmax (minimumWidth[c], minW);
-        }
-    }
-
-    int totalWidth = 0;
-    for (int w : naturalWidth)
-        totalWidth += w;
-
     int columnX[kNumColumns] = { 0, 0, 0, 0 };
     int columnW[kNumColumns] = { 0, 0, 0, 0 };
-    if (totalWidth <= area.getWidth())
-    {
-        const int slack = area.getWidth() - totalWidth;
-        for (int c = 0; c < kNumColumns; ++c)
-            columnW[c] = naturalWidth[c] + slack / kNumColumns;
-    }
-    else
-    {
-        // Content wider than the zone: keep each control column at its knob
-        // width and shrink proportionally, so no control is clipped.
-        const float factor = (float) area.getWidth() / (float) totalWidth;
-        int sum = 0;
-        for (int c = 0; c < kNumColumns; ++c)
-        {
-            columnW[c] = juce::jmax (minimumWidth[c],
-                                     juce::roundToInt ((float) naturalWidth[c] * factor));
-            sum += columnW[c];
-        }
-        int deficit = sum - area.getWidth();
-        while (deficit > 0)
-        {
-            bool progress = false;
-            for (int c = 0; c < kNumColumns && deficit > 0; ++c)
-                if (columnW[c] > minimumWidth[c])
-                {
-                    --columnW[c];
-                    --deficit;
-                    progress = true;
-                }
-            if (! progress)
-                break;
-        }
-    }
-
-    // The right-most column absorbs the integer division remainder.
     int x = area.getX();
     for (int c = 0; c < kNumColumns; ++c)
     {
+        int naturalW = 0;
+        for (int g = kColumnStart[c]; g < kColumnStart[c + 1]; ++g)
+            naturalW = juce::jmax (naturalW, groupCardWidth (groups[(size_t) g]));
+
         columnX[c] = x;
-        if (c == kNumColumns - 1)
-            columnW[c] = juce::jmax (1, area.getRight() - x);
+        columnW[c] = c == kNumColumns - 1 ? juce::jmax (1, area.getRight() - x)
+                                          : naturalW;
         x += columnW[c];
     }
 
     for (int c = 0; c < kNumColumns; ++c)
     {
         std::vector<Group*> columnGroups;
-        for (int g = kColumnStart[c]; g < kColumnStart[c + 1]; ++g)
-            columnGroups.push_back (&groups[(size_t) g]);
-
-        const int n = (int) columnGroups.size();
-        std::vector<int> heights ((size_t) n, 0);
         int totalHeight = 0;
-        for (int i = 0; i < n; ++i)
+        for (int g = kColumnStart[c]; g < kColumnStart[c + 1]; ++g)
         {
-            heights[(size_t) i] = groupCardHeight (*columnGroups[(size_t) i]);
-            totalHeight += heights[(size_t) i];
+            columnGroups.push_back (&groups[(size_t) g]);
+            totalHeight += groupCardHeight (groups[(size_t) g]);
         }
 
-        // The first card in every column starts at the top of the zone, so the
-        // four hero cards (always the first card of their column) put their
-        // hero dials on one horizontal line. The remaining slack is shared by
-        // the gaps between the cards and below the last one.
-        const int slack = juce::jmax (0, area.getHeight() - totalHeight);
-        const int gap = n > 0 ? slack / n : 0;
+        const int n = (int) columnGroups.size();
+        if (n <= 0)
+            continue;
 
+        // The first card of every column starts at the top of the zone, so the
+        // four hero cards (always first) put the hero dials on one line. The
+        // spare height goes to the last card, never to the hero card, so the
+        // hero's own top-aligned cell keeps the same y at every size.
+        const int extra = juce::jmax (0, area.getHeight() - totalHeight);
         int y = area.getY();
         for (int i = 0; i < n; ++i)
         {
-            const int h = heights[(size_t) i];
-            layoutGroup (*columnGroups[(size_t) i], { columnX[c], y, columnW[c], h });
-            y += h + gap;
+            const int naturalH = groupCardHeight (*columnGroups[(size_t) i]);
+            const int h = i == n - 1 ? naturalH + extra : naturalH;
+            layoutGroup (*columnGroups[(size_t) i], { columnX[c], y, columnW[c], h }, i == 0);
+            y += h;
         }
     }
 

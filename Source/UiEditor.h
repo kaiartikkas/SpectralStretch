@@ -10,34 +10,35 @@
 
 class SpectralStretchAudioProcessor;
 
-// SpectralStretchEditor — fresh horizontal editor (19, 20, 21, 54).
+// SpectralStretchEditor — fresh horizontal editor.
 //
-// Layout: the 800x450 editor is the minimum. The eight group cards
-// live in ONE bounded, scroll-free dial zone anchored at the bottom-left. The
-// zone is no longer a fixed 658x305 px rectangle: its width follows the four
-// card columns' natural content width (extra width goes to the spectrograph,
-// which keeps its full-height strip) and its height fills the region below the
-// waveform. The waveform keeps a 22 % baseline that may shrink to a sensible
-// minimum when the cards need the space. At 800x450 the spectrograph keeps at
-// least ~13 % of the editor width and the waveform ~14 % of its height. The left region is a
-// header (name + live engine status), the waveform, then EIGHT visible group
-// cards:
+// Layout: the 800x450 editor is the minimum. The eight group cards live in ONE
+// bounded, scroll-free dial zone anchored at the bottom-left. The zone is a
+// fixed rectangle: its width and height are the natural size of the four card
+// columns at the standard cell metrics, so the size is the same at every window
+// resolution. The cards tile that rectangle with touching borders and equal
+// inner spacing. The waveform sits above the zone and grows in height as the
+// window grows; the full-height spectrograph on the right takes the extra
+// width. The waveform floor is 64 px and the spectrograph keeps at least 13 %
+// of the width at 800x450. The left region is a header (name + live engine
+// status), the waveform, then EIGHT visible group cards:
 //
 //   MOTION   Speed (hero), Release, Hold, Interpolation, Pluck, Curve
 //   COMB     Comb Sweep, Comb Notches, Comb Rate
-//   TONAL    Pitch, Grid, Refractor (hero)
+//   TONAL    Refractor (hero), Pitch, Grid
 //   CLONE    Clone, Clone Shift, Clone Spread
 //   BLUR     Blur (hero), Blur Width, Blur Tension
-//   ENGINE   Bank Size, FFT Size, Hop Size, Seed, Enabled, Mix, Gain, Free Run
-//   AMPLITUDE Cutoff (hero), Weak/Strong, Spectral Tilt, Sine Limiter
+//   ENGINE   Enabled, Bank Size, FFT Size, Mix, Free Run, Hop Size, Seed, Gain
+//   AMPLITUDE Cutoff (hero), Balance, Spectral Tilt, Sine Limiter
 //   TEXTURE  Formant, Residual, Phase Decorrelation
 //
-// The cards keep their four grouped columns (left -> right):
-//   [MOTION, COMB] [TONAL, CLONE] [BLUR, ENGINE] [AMPLITUDE, TEXTURE]
-// so each control sits inside exactly one labelled card. Every APVTS
-// parameter has exactly one bound control; each control's component ID is its
-// parameter ID. The spectrograph and waveform carry the stable IDs
-// "spectrograph"/"waveform"; the zone has ID "dial_zone".
+// The cards keep their four columns (left -> right):
+//   [MOTION, COMB] [TONAL, TEXTURE] [BLUR, ENGINE] [AMPLITUDE, CLONE]
+// so each control sits inside exactly one labelled card and every column
+// starts with a hero card. Every APVTS parameter has exactly one bound control;
+// each control's component ID is its parameter ID. The spectrograph and
+// waveform carry the stable IDs "spectrograph"/"waveform"; the zone has ID
+// "dial_zone".
 //
 // Tiers: hero / large / small, standard diameters 96 / 62 / 48 px
 // (small = hero / 2 exactly). The small tier is the hard 48 px minimum. Normal
@@ -118,7 +119,7 @@ private:
     void layoutDialZone();              // reflow from the live zone bounds
     Cell buildControl (const juce::String& paramID, juce::Component& parent);
     void layoutCell (Cell&, juce::Rectangle<int>);
-    void layoutGroup (Group&, juce::Rectangle<int> cardBounds);
+    void layoutGroup (Group&, juce::Rectangle<int> cardBounds, bool topAlign);
 
     int nameHeight() const;
     int valueHeight() const;
@@ -131,7 +132,10 @@ private:
     int columnContentHeight (const CellColumn&) const;
     int groupContentWidth (const Group&) const;
     int groupContentHeight (const Group&) const;
+    int groupCardWidth (const Group&) const;
     int groupCardHeight (const Group&) const;
+    int dialZoneNaturalWidth() const;
+    int dialZoneNaturalHeight() const;
 
     // Split so paint can refresh the parameter value labels without
     // taking the engine lock; the header status line stays on the 20 Hz data phase.
@@ -194,8 +198,7 @@ private:
     std::vector<std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment>> buttonAttachments;
 
     juce::Rectangle<int> controlsArea;
-    float knobScale = 1.0f;   // 0 = the 800x450 tier sizes, 1 = the 1120x640 sizes
-    bool compactNames = false;
+    float knobScale = 1.0f;   // 0 = the standard tier sizes
 
     // 60 Hz display tick, data sampling every third tick (20 Hz).
     long long displayTickCount = 0;
