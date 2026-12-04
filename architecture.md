@@ -47,12 +47,12 @@ exception.
 
 | File | Role | Key functions |
 |---|---|---|
-| `SpectralEngine.h` | API surface, `Params`, per-channel state, tuning constants | `prepare` / `reprepare`, `buildFftChange` / `commitFftChange`, `renderSample`, `setSeed` / `setBankSize` / `setResidual`, `autoFFTSize`, `resetSynth`, `loadFrameN`, `getLatencySamples`, the read-only UI snapshots (`SpectrumView`, `WaveSnapshot`, partial tap) |
+| `SpectralEngine.h` | API surface, `Params`, per-channel state, tuning constants | `prepare` / `reprepare`, `buildFftChange` / `commitFftChange`, `renderSample`, `setSeed` / `setBankSize` / `setResidual`, `autoFFTSize`, `resetSynth`, `loadFrameN`, `getLatencySamples`, the read-only UI snapshots (`SpectrumView` and the hop-rate `PartialFrame` tap) |
 | `SpectralMath.h` | Fast trig/log, real FFT, soft limiter | `fastSinCos`, `fastAtan2`, `fastLog`, `fastExpSmall`, `softLimit`, `RealFFT` (radix-2 + split; AVX2 fast path, scalar fallback) |
 | `PartialBank.h` | Per-channel synthesis voices | `PartialBank::render` (AVX2/FMA or scalar; renders only the live/fading slot prefix), `NoiseLayer` (residual overlap-add ring) |
 | `EngineCore.cpp` | Setup, reset, per-sample render, playhead, frame loading | `allocate`, `prepare`, `reprepare`, `buildFftChange` / `commitFftChange`, `autoFFTSize`, `resetSynth`, `renderSample`, `advancePlayhead`, `copyRange`, `loadFrameN` |
 | `Analysis.cpp` | Short-window and measured-residual analysis | `prepareShortAnalysis`, `prepareNoise`, `hannKernelLut`, `shortBandPower`, `subtractSinusoid`, `updateNoise` (step 9) |
-| `Partials.cpp` | Per-hop orchestrator, peak picking, tracking, rotor updates, clones | `analyseAndPrepare` (orchestrator), `pickPeaks` (steps 1–3), `selectBankPeaks`, `applyBankFold`, `applyPitchGrid` (source snap, before 6a), `appendClonePeaks` (6b), `trackPartials` (7), `updateRotors` (8), stereo coupling |
+| `Partials.cpp` | Per-channel analysis orchestration and partial synthesis updates | `analyseFrame` (steps 1–7 for one channel; optionally stages the peak list), `pickPeaks` (steps 1–3), `selectBankPeaks`, `applyBankFold`, `applyPitchGrid` (source snap, before 6a), `appendClonePeaks` (6b), `trackPartials` (7), `coupleStereoFrequencies` (7b), `updateRotors` (8), `lockStereoImage` (8b) |
 | `Shaping.cpp` | Sub-bin calibration and the artistic stages | `buildCalibration`, `refinePeaks` (step 4: sub-bin estimate, formant warp, tilt, sine limiter), `applySpectralGate` (5), `envelopeLock` (6) |
 | `Leakage.cpp` | Step-4 pass 1b: joint leakage-corrected re-estimation | `buildLongKernel`, `leakageCorrect` |
 | `LowBand.cpp` | Step 4c: dedicated sub-cut low-band tracker | `prepareLowBand`, `appendLowPeak` |
@@ -60,8 +60,8 @@ exception.
 | `ClosePairFit.{h,cpp}` | Fit helpers for step 4d | periodic-Hann `W(d)` table, two-line least-squares fit, `linePhase`, `hannW2` |
 | `Blur.cpp` | Step 6a: blur as ghost diffusion | `appendBlurGhosts`, `lockBlurGhostImage` |
 | `PluginProcessor.{h,cpp}` | JUCE processor glue | APVTS layout + smoothing, `prepareToPlay`, state save/load, the 50 ms FFT/hop swap timer, `processBlock`, host transport follow, `createEditor()` |
-| `Ui*.{h,cpp}` | Fresh editor (look, layout, cards, displays) | `UiLookAndFeel`, `UiEditor` + `UiEditorLayout`, `UiGroupCard`, `UiHistory`, `UiWaveform` / `UiWaveformEnvelope`, `UiSpectrograph` / `UiSpectroTrail` / `UiSpectroTrailDraw` / `UiSpectroTrace` |
-| `run_tests.cpp` | Offline engine oracle and CLI WAV renderer (no JUCE) | render helpers, `compare`, `toneDb` / `tonePhase`, `bandSnr`, `compareHarmonics`, `loadBaseline` / `writeBaseline`, `check` / `checkKnown`, sections 1–7 |
+| `Ui*.{h,cpp}` | Fresh editor (look, layout, cards, displays) | `UiLookAndFeel`, `UiEditor` + `UiEditorLayout`, `UiGroupCard`, `UiControlSpec`, `UiHistory`, `UiWaveform` / `UiWaveformEnvelope`, `UiSpectrograph` / `UiSpectroTrail` / `UiSpectroTrailDraw` / `UiSpectroTrace` |
+| `run_tests.cpp` | Offline engine oracle and CLI WAV renderer (no JUCE) | render helpers, `compare`, `toneDb` / `tonePhase`, `bandSnr`, `compareHarmonics`, `loadBaseline` / `writeBaseline`, `check` / `checkKnown`, sections 1–10 |
 | `vst3smoke.cpp` | Headless in-process VST3 host harness | discover → instantiate → prepare → render 1 s → `hasEditor()` → create/size/paint the real editor |
 | `gui_tests.cpp` | Headless GUI contract and snapshot harness | editor/parameter/geometry/display gates, advisory PNG snapshots |
 
@@ -78,17 +78,19 @@ Each hop is `hop = max(16, N/hopDivisor)` samples, where `hopDivisor` is 64 (Fin
 `M + hop` = 1088 samples; Fine gives hop 32 / latency 1056, Coarse gives hop 128 / latency
 1152.
 
-All steps run once per hop from `analyseAndPrepare` (`Partials.cpp`). The step functions are
-kept one-per-method; the header comment in `Partials.cpp` is canonical.
+All steps run once per hop. `renderSample` (`EngineCore.cpp`) orchestrates the tick (the
+step-8/9 updates, the stereo two-pass order, the hold clock, the release stage and the tap);
+`analyseFrame` (`Partials.cpp`) runs one channel's steps 1–7. The step functions are kept
+one-per-method; the header comment in `Partials.cpp` is canonical.
 
 The output render order inside `renderSample` (`EngineCore.cpp`) is:
 
 1. **Time quantization (`timeQuant`).** The hold period decides whether this hop is a tick.
-   A tick runs the analysis and pitch grid (steps 1–8); a non-tick hop freezes the analysis
-   model, births/deaths and amplitude targets and only re-installs the interpolated frame
-   pitch (`applyHeldPitch`). The clock is output time, independent of the hop divisor; when the
-   host transport is followed it is referenced to the host musical division grid, so a
-   loop/locate re-anchors it immediately.
+   A tick runs the analysis and synthesis updates (steps 1–9, including the stereo stages);
+   a non-tick hop freezes the analysis model, births/deaths and amplitude targets and only
+   re-installs the interpolated frame pitch (`applyHeldPitch`). The clock is output time,
+   independent of the hop divisor; when the host transport is followed it is referenced to
+   the host musical division grid, so a loop/locate re-anchors it immediately.
 2. **Release envelope (`applyReleaseStage`).** Runs every hop, after the hold stage and before
    the bank renders. A dying slot advances its exponential decay one output hop at a time; a
    live releasing slot moves toward the target frozen at the tick. This is the one continuous
@@ -104,10 +106,12 @@ held model.
 
 - Load a centred periodic-Hann frame of length N (`loadFrameN`), run `RealFFT::forward`, and
   form the power spectrum. The analysis centre is `readPos + (hop-1)*effSpeed` (the playhead
-  at the end of the hop), capped at the latest written sample.
-- Local maxima are searched from `kLo` (**about 5 Hz**, after the low-band work) to Nyquist,
-  above a built-in gate (about -90 dBFS). There is no user floor gate: quiet peaks are kept
-  and shaped by the spectral gate (steps 5 and 8), so content fades instead of vanishing.
+  at the end of the hop), capped so the frame's M-sample future lies inside the written
+  history.
+- Local maxima are searched from `kLo = ceil(5 Hz / binHz)` (the first bin at or above 5 Hz;
+  about 23 Hz at the Auto 2048 / 48 kHz frame) to Nyquist, above a built-in gate (about
+  -90 dBFS). There is no user floor gate: quiet peaks are kept and shaped by the spectral
+  gate (steps 5 and 8), so content fades instead of vanishing.
 - Sidelobes of much stronger neighbours are rejected.
 - The `bankSize` cap is a **spectral distribution**, not a global ranking. The peak list is
   split into octave bands, each non-empty band gets an equal share of the bank, the remainder
@@ -165,10 +169,10 @@ held model.
   frame's centre and extrapolated to the main frame centre at the measured frequency; it is
   held between updates with the normal partial ramps and release.
   The measurement runs at every speed and each channel measures its own presence,
-  frequency, amplitude and phase. When the rotors free-run (speed != 1) a follower channel
+  frequency, amplitude and phase. When the rotors free-run (`|speed| != 1`) a follower channel
   adopts the master's frequency for a shared line (both channels measured it within
   `kLowBandSharedHz`) while keeping its own amplitude and phase; a line only one channel
-  carries stays in that channel and is never invented in the other. At unit speed each
+  carries stays in that channel and is never invented in the other. At unit magnitude each
   channel renders its own measurement and the step-8 lock holds the image.
   The same long window also supplies the **frequency** of a single main-scan line in the
   first bin above the cut when the phase lock is released (the short frame cannot resolve
@@ -180,9 +184,11 @@ held model.
   two steady sines less than about half a bin apart; they merge into one local maximum whose
   amplitude and frequency beat. The same long window used by 4c contains both lines, so 4d
   fits two periodic-Hann lines to it, confirms the pair over two consecutive updates, and
-  applies the split every hop. Channel 0 is the master and publishes the frequency pair; the
-  other channel adopts it and measures its own amplitude and phase, so the stereo image is
-  preserved. This runs on the two-pass speed path too. Limitations are listed in §9.
+  applies the split every hop. Channel 0 is the master and publishes the frequency pair; when
+  the playhead content is correlated the other channel adopts it and measures its own
+  amplitude and phase, so the stereo image is preserved (decorrelated channels only split
+  where each channel's own spectrum agrees). This runs on the two-pass speed path too.
+  Limitations are listed in §9.
 
 ### 5. Spectral gate and compensation (`applySpectralGate`)
 
@@ -302,10 +308,10 @@ Per kept peak:
   `fEff = f * 2^((pitchSemis + detune*refractor*36)/12)` (plus the ghost spread term for
   clones). Formant is not in `fEff`; it is the step-4 amplitude warp, so pitch and formant
   stay independent. The hop's rotation step is corrected by a fraction of the phase error,
-  and the correction (`lockW = lockS*lockP*lockR`) fades out at non-unit speed, at nonzero
-  pitch, and at nonzero refractor. The pitch factor is one-poled over 15 ms so a pitch sweep
-  through zero cannot produce a one-hop phase blip. Ghosts have no measured phase of their
-  own and free-run at their shifted rate.
+  and the correction (`lockW = lockS*lockP*lockR`) fades out when `|speed|` differs from 1,
+  at nonzero pitch, and at nonzero refractor. The pitch factor is one-poled over 15 ms so a
+  pitch sweep through zero cannot produce a one-hop phase blip. Ghosts have no measured phase
+  of their own and free-run at their shifted rate.
 - **Interpolation (pitch motion).** `Params::pitchGlide` (the `interpolationMode` control)
   selects the motion: **Hold** (the default) is flat, at the midpoint of the two bracketing
   measurements per hop and at one frame target per held frame; **Linear** ramps linearly;
@@ -342,9 +348,11 @@ Per kept peak:
   A preset that stored the old seconds value loads that number as the integer index, so reset
   the dial after loading one.
 - **Amplitude ramp and release.** The target is
-  `pkAmp * ch.comp * envGain[band] * gateGain[slot]`; the band is the measured (original)
-  frequency's band, because pitch and formant move the rotor or the amplitude envelope, not
-  the band. Attacks reach the target within one hop. Decays follow an exponential release
+  `pkAmp * (pkLow ? 1 : ch.comp) * envGain[band] * gateGain[slot] * combGain[slot]`; the band
+  is the measured (original) frequency's band, because pitch and formant move the rotor or the
+  amplitude envelope, not the band. A sub-cut low line has no envelope band (`band = -1`, gain
+  1) and uses its measured amplitude directly (no output compensation). Attacks reach the
+  target within one hop. Decays follow an exponential release
   when `release > 0`: `tau = releaseSeconds(release)`. The tick stores the target and the
   per-hop time constant; `applyReleaseStage` then advances `amp` toward that frozen target
   once per output hop, so the tail is the dial's time at any hold division. The dial is one
@@ -370,13 +378,14 @@ Per kept peak:
 
 ### 7b/8b. Stereo image at non-unit speed
 
-At any speed other than unit the hard phase lock is released, so each channel free-runs from
-its own measured phase and one hop of birth-timing difference can inject an arbitrary
-relative phase step between L and R. When `stereoFixApplies()` is true (speed differs from 1,
-no deliberate channel divergence, and the content at the playhead is correlated), the hop is
-orchestrated in two passes:
+At a speed magnitude other than 1 the hard phase lock is released, so each channel free-runs
+from its own measured phase and one hop of birth-timing difference can inject an arbitrary
+relative phase step between L and R. When `stereoFixApplies()` is true (`|speed|` differs from
+1 by more than 1 %, no deliberate channel divergence, and the content at the playhead is
+correlated), the hop is orchestrated in two passes:
 
-- both channels run steps 1–7 into per-channel staged peak lists;
+- both channels run steps 1–7 into per-channel staged peak lists (step 9 also runs here, from
+  the staged list);
 - in each pass, a single main-scan line in the low bass band above the cut takes its rendered
   frequency from the long-window measurement (step 4c) instead of the short frame's noisy
   per-hop estimate, which would otherwise step the free-running rotor every hop; a resolved
@@ -400,8 +409,9 @@ widen the field. The decision is latched with hysteresis: it switches on above 0
 fewer than 2048 playhead samples exist, where the estimate is noisier) and stays on until the
 playhead correlation falls below 0.35. A pause/resume at the write head is therefore
 field-neutral; when the playhead itself reaches silent or genuinely decorrelated material the
-fix releases. The same playhead correlation gates the close-pair follower's shared-content
-adoption. The reset clears the latch with the rest of the synthesis state.
+fix releases. The same playhead correlation (threshold 0.5) also gates the close-pair
+follower's shared-content adoption. The reset clears the latch with the rest of the synthesis
+state.
 
 The relative phase is only meaningful for a **shared** partial. A hard-panned line leaves a
 weak leakage/estimate in the other channel, whose phasor is noise; imposing it would step the
@@ -418,7 +428,9 @@ coming hop's per-sample increment is rotated so the rotor reaches the aligned ph
 continuously (phase is C0; only the frequency moves). On the default hold pitch path the
 ramp is front-loaded over the first half of the hop through the sub-block increment table, so
 the image does not lag a whole hop; a ramped pitch path already owns that table and instead
-adds the correction uniformly over the hop. A matched pair whose L reference slot or birth
+adds the correction uniformly over the hop. With an active **frame hold** (`timeQuant > 0`)
+the hold re-installs every increment between frames, so the correction is written directly to
+the rotor state at the frame boundary instead. A matched pair whose L reference slot or birth
 identity changes adopts the new reference but skips that one hop's correction, so the new
 absolute phase does not step the rotor; the next hop applies only the small residual.
 The correction is bounded only by the angular range of the measured residual (atan2,
@@ -430,7 +442,7 @@ lock-disabled click level on the dense excerpt while the stereo-image gates stay
 Every branch that reads `effSpeed` (or takes a different path at unit speed) and why it is
 part of the model rather than a setting-specific shortcut:
 
-| Path | At unit speed | At non-unit speed | Why |
+| Path | At unit magnitude | At non-unit magnitude | Why |
 |---|---|---|---|
 | `stereoFixApplies` / two-pass pipeline | off: one pass per channel, no staging | on when the playhead content is correlated and no control diverges the channels | the step-8 hard phase lock (`lockS` = 1) already puts each rotor on its own measured phase every hop, so the image is right and the unit render stays bit-identical; a free-running rotor cannot do that |
 | `lockS` (step-8 phase lock) | 1 | fades to 0 within 1 % of unit | the analysis phase advances at `speed*f` while the rotor must advance at `f`; keeping the lock off unit speed would pitch-shift by the speed factor |
@@ -438,9 +450,9 @@ part of the model rather than a setting-specific shortcut:
 | low-band follower frequency adoption (step 4c) | off | on for correlated content | at unit speed each channel renders its own measured line and the lock holds the image; a free-running follower adopts the master's frequency so the L/R low line cannot drift apart |
 | close-pair split (step 4d) | master decides; follower follows if content is correlated | same, on the staged two-pass path | content-based; the follower's own long spectrum supplies its amplitude/phase, and a decorrelated input only splits where that channel agrees |
 | blur ghost image lock (`lockBlurGhostImage`) | on for qOk ghosts | the staged `lockStereoImage` pairs ghosts by plan key; no separate speed gate | ghosts carry no measured phase of their own, so their relative L/R phase is imposed explicitly in both orders |
-| image-lock phase ramp (8b) | n/a (path off) | correction spread over the hop | keeps the rotor phase continuous (C0); no state overwrite |
-| reverse playback rotor conjugation | forward only | `effSpeed < 0` mirrors the rotor and keeps the lock at `|speed|` = 1 | a backward walk traverses the same analysis frames in reverse time; the analysis centre is re-phased onto the forward frame grid |
-| pitch glide / frame hold | same | same | driven by `pitchGlide`, `timeQuant` and host tempo, not by speed; a frame hold bypasses the per-hop sub-block glide because it owns the inter-frame interpolation |
+| image-lock phase ramp (8b) | n/a (path off) | correction spread over the hop (front-loaded on the hold pitch path; a direct state write only under a frame hold) | keeps the rotor phase continuous (C0); no state overwrite |
+| reverse playback rotor conjugation | forward only | `effSpeed < 0` mirrors the rotor and keeps the lock at speed magnitude 1 | a backward walk traverses the same analysis frames in reverse time; the analysis centre is re-phased onto the forward frame grid |
+| Interpolation / frame hold | same | same | driven by `pitchGlide`, `timeQuant` and host tempo, not by speed; a frame hold bypasses the per-hop sub-block glide because it owns the inter-frame interpolation |
 | transport-follow hold clock | same | same | keyed to host PPQ/sample time; free run uses the reset-anchored clock. No speed term |
 | playhead advance / analysis centre | same | same | `readPos += speed` and the centre/next-frame offsets are the time mapping itself; only negative speed re-phases the grid |
 
@@ -474,39 +486,61 @@ hop-rate work scales with the peak count and the FFT size.
 
 ## 4. Controls
 
-`Params` (in `SpectralEngine.h`) is passed to `renderSample` every sample. The engine-level
-setters (`setBankSize`, `setResidual`, `setSeed`) are set by the plugin per block. Every
-control's default is an exact no-op.
+`Params` (in `SpectralEngine.h`) is passed to `renderSample` every sample. The plugin builds
+the APVTS layout in `PluginProcessor.cpp::createParameterLayout()`; `getParameterTooltip()`
+there holds the one-line help for each control. The engine-level setters (`setBankSize`,
+`setResidual`, `setSeed`) are set by the plugin per block. Every control's default is an exact
+no-op.
 
-| Control | Default | Implemented in |
-|---|---|---|
-| `speed` | 1.0 | playhead advance and analysis centre (`EngineCore.cpp`), rotor mirror for reverse (`Partials.cpp`) |
-| `pitchSemis` | 0.0 | `updateRotors` `fEff` (step 8); the lock factor is one-poled over 15 ms |
-| `formantSemis` | 0.0 | amplitude-envelope warp in `refinePeaks` (step 4); residual follows in `updateNoise` |
-| `cloneAmount` / `cloneShift` / `cloneSpread` | 0 / +12 st / 15 % | `appendClonePeaks` (6b) and the ghost detune in `updateRotors` (8) |
-| `refractor` | 0.0 | seeded per-slot detune in `updateRotors` (8) |
-| `release` | 0.0 | amplitude target in `updateRotors` (8), advanced by the per-hop `applyReleaseStage` (EngineCore, after the hold); the dying tail uses the same state; `releaseSeconds` is 0..1 s exponential (0.5 = 223 ms) |
-| `pluckAmount` / `pluckCurve` | 0 / Fade | release time constant scaled by partial rank, for both the tracked decay and the death tail (7/8) |
-| `cutoff` / `balance` | 0 / 1.0 | target in `applySpectralGate` (5), applied in `updateRotors` (8), residual gated per bin (9) |
-| `spectralTilt` | 0.0 | `refinePeaks` (4) |
-| `phaseDecorrelation` | 0.0 | `updateRotors` (8) |
-| `combSweep` / `combNotches` / `combRate` | 0 / 2 / 0 Hz | amplitude comb in `updateRotors` (8); phase advanced in `renderSample` |
-| `blurAmount` / `blurWidth` / `blurTension` | 0 / 2 / 0 | `appendBlurGhosts` (6a); width even 2..8; tension +1 absorbs the cloud into the source |
-| `sineLimiterThreshold` | 1.0 (off) | `refinePeaks` (4) via `softLimit`, depth blend, global makeup; compensation exemption in step 5 |
-| `pitchGlide` (`interpolationMode`) | Hold | `updateRotors` (8) and sub-block increments in `renderSample` |
-| `hopSize` | Normal (N/32) | `prepare` / `allocate` (hop and latency) |
-| `pitchQuant` | 0 % | source snap in `applyPitchGrid` (before 6a); offset releases the lock in `updateRotors` (8) |
-| `timeQuant` | Off (0) | musical division -> period in `renderSample`; the tick gates `updateRotors` (8) and the whole analysis |
-| `freeRunning` (plugin-only) | false | host transport handling in `processBlock` |
-| `resetPlayhead` (plugin-only) | false | edge-triggered `engine.seekToLatest()` in `processBlock` (0.5 crossing in either direction) |
-| engine `setBankSize` | 512 | step 3 selection and slot limit in step 7 |
-| engine `setResidual` | 0.0 | `updateNoise` (9) and the step-5 `(1-residual)` split |
-| engine `setSeed` | 42 | detune table and per-channel phase RNG |
+The visible label is group-relative (`UiControlSpec::shortName`): the group header carries the
+context, so e.g. `timeQuant` reads **Hold**, `pitchQuant` reads **Grid**, `sineLimiterThreshold`
+reads **Limiter**. The tooltip keeps the full parameter name.
+
+| Parameter | APVTS label | Range | Default | Behaviour |
+|---|---|---|---|---|
+| `enabled` | Enabled | on / off | on | Master enable. Off bypasses the partial bank and passes the dry signal (plugin only). |
+| `speed` | Speed (%) | -400…+400 %, step 0.1 | 100 % | Playhead speed: moves through the input history; every partial follows. Negative walks backward and mirrors the rotor. |
+| `pitchSemis` | Pitch | -24…+24 st, step 0.01 | 0 st | Shifts every tracked partial by `2^(st/12)`; the phase lock fades over 15 ms so a sweep through zero cannot blip. |
+| `formantSemis` | Formant | -12…+12 st, step 0.01 | 0 st | Amplitude-envelope warp sampled at `f / 2^(st/12)`; frequencies stay put, so pitch and formant are independent. Energy-neutral. |
+| `cloneAmount` | Clone (%) | 0…100 %, step 0.1 | 0 % | Appends one ghost per live peak at `f * 2^(shift/12)` with amplitude `pkAmp * amount`. 0 is an exact no-op. |
+| `cloneShift` | Clone Shift (st) | -24…+24 st, step 0.1 | +12 st | Clone transpose; inert while Clone is 0. |
+| `cloneSpread` | Clone Spread (%) | 0…100 %, step 1 | 15 % | Seeded per-clone detune (up to ±0.5 st at 100 %), mirrored per channel; inert while Clone is 0. |
+| `refractor` | Refractor | 0…100 %, step 0.1 | 0 % | Seeded per-slot detune, up to ±36 st at 100 %; releases the hard phase lock. |
+| `release` | Partial Release | 0…1 s, step 0.01 | 0 s | One exponential time constant for the tracked decay and the dying tail. `releaseSeconds` maps 0.25/0.5/0.75/1 to ~77.6/222.7/493.6/1000 ms. 0 keeps the one-hop ramp. |
+| `pluckAmount` | Pluck (%) | 0…100 %, step 1 | 0 % | Rank-dependent multiplier on the release time constant, for both the tracked decay and the death tail; inert at Release 0. |
+| `pluckCurve` | Highs | Fade / Linger | Fade | Fade: `1/(1 + amount*h)` (highs die first). Linger: `1 + 3*amount*min(h,8)/8` (highs ring). The decay is exponential in both; this names the rank shape. |
+| `cutoff` | Cutoff | 0…1 linear, skew 2; shown Off/dB | 0 (Off) | Spectral gate on the partials: `cutoff^10` / `0.6*cutoff` thresholds, `balance^3` / `(1-balance)^4` sides, narrow middle zone. The target is smeared per slot in step 8. |
+| `balance` | Weak/Strong Balance | 0…1, shown % | 1.0 (100 %) | Weak/strong crossfade of the gated partials; 100 % passes the strong side only, i.e. a hard spectral cutoff. Inert while Cutoff is 0. |
+| `spectralTilt` | Spectral Tilt | -2…+2, shown dB/oct (6.02×) | 0 | `Gain(f) = (f/1 kHz)^tilt` before the limiter, i.e. up to ±12 dB/oct. |
+| `phaseDecorrelation` | Phase Decorrelation | 0…100 %, step 0.1 | 0 % | Seeded per-partial per-channel phase rotation in `[-0.8*depth, +0.8*depth]` rad; phase only, capped near 1 dB energy loss. |
+| `combSweep` | Comb Sweep (%) | 0…100 %, step 1 | 0 % | Depth of the frequency-dependent amplitude comb; 0 is an exact no-op (Notches/Rate inert). |
+| `combNotches` | Comb Notches | 1…16 | 2 | Comb cycles per octave. |
+| `combRate` | Comb Rate (Hz) | 0…10 Hz, step 0.05 | 0 Hz | Advances the shared comb phase once per hop; 0 is static. |
+| `blurAmount` | Blur (%) | 0…100 %, step 1 | 0 % | Energy crossfade into the ghost-diffusion cloud; 0 is an exact no-op. |
+| `blurWidth` | Blur Width (harmonics) | 2…8, step 2 (2/4/6/8) | 2 | Ghosts per source, spawned in pairs with the linear energy ramp; an odd stored value rounds up to the next even width. |
+| `blurTension` | Blur Tension | -1…+1, shown ±100 % | 0 | Converges the cloud symmetrically: 0 = ±1/6-octave steps, +1 = all ghosts on the source (source passes unchanged), -1 = widest. |
+| `sineLimiterThreshold` | Sine Limiter (dB) | -96…0 dB, step 0.1 | 0 dB (Off) | Per-partial hard-knee ceiling at `0.1*threshold` with a depth blend; one global makeup restores total partial energy. |
+| `pitchQuant` | Pitch Grid (%) | 0…100 %, step 0.1 | 0 % | Source snap onto the A4 exponential grid, `d = round(2^(log2(240)*(1-u)))` divisions/octave. Runs first, before Blur/Clone/Tracking; 0 is an exact no-op. |
+| `timeQuant` | Hold | 0…12 | 0 (Off) | Global frame hold as a musical division of host tempo (1..12 = 1/2048…1/1). Every period one tick runs the full update; between ticks only the interpolated pitch and the release move. |
+| `interpolationMode` | Interpolation | Hold / Linear / Cubic | Hold | Per-partial pitch motion between frames. The old four-item list (Step/Hold/Glide/Smooth) is remapped on load; the removed **Step** no longer exists. |
+| `bankSize` | Bank Size | 2, 4, 8, … 512 | 512 | Partial-bank cap; step 3 distributes it over octave bands, step 4b folds dropped band power, step 7 limits births. |
+| `fftSize` | FFT Size | 1024…32768, or Auto | Auto | Analysis window. Auto keeps ~42.6 ms (2048 at 48 kHz); 16384/32768 are effect/analysis sizes. |
+| `hopSize` | Hop Size | Fine / Normal / Coarse | Normal | Hop divisor N/64, N/32, N/16; changes the analysis rate and the reported latency (`M + hop`). |
+| `seed` | Seed | 0…999999 | 42 | Detune-table seed for Refractor and Clone Spread; the per-channel phase RNG is seeded at `allocate`. |
+| `residual` | Residual (%) | 0…100 %, step 0.1 | 0 % | Blends the measured residual layer by amplitude `sqrt(residual)`; 0 is an exact no-op. |
+| `mix` | Mix | 0…100 %, step 0.1 | 100 % | Dry/wet blend (plugin only). |
+| `gain` | Gain | -24…+24 dB, step 0.1 | 0 dB | Output gain after the partial bank and residual (plugin only). |
+| `freeRunning` | Free Running | on / off | off | Ignores the host transport and keeps the playhead free-running through the input history. |
+| `resetPlayhead` | Reset Playhead | on / off (momentary) | off | Momentary seek: any 0.5 crossing calls `engine.seekToLatest()` under the engine lock. The waveform's RESET button is its bound control. |
+
+Engine-only `Params` fields not exposed as controls: `interpolation` (analysis-frame
+resampling; the plugin always passes cubic), `bpm` and the `transport*` host-position fields,
+and the `pitchGlide` value that mirrors `interpolationMode`.
 
 Parameter smoothing in the plugin is 20 ms (`kSmoothSeconds`), except `enabled` (15 ms).
 The discrete Hold division is read once per block (no smoothing: it switches the frame clock,
-it is not a level). `mix`, `gain` and `enabled` live only in the plugin; the dry path is
-`engine.delayedDry`, delayed by exactly the engine latency and soft-limited at knee 0.95.
+it is not a level). The dry path is `engine.delayedDry`, delayed by exactly the engine latency
+and soft-limited at knee 0.95.
 
 ## 5. User interface
 
@@ -517,9 +551,10 @@ engine code.
 - **Layout.** Horizontal, default 1120x640, minimum 800x450, resizable. Eight group cards live
   in one bounded, scroll-free dial zone, stacked in four columns:
   `[MOTION, COMB] [TONAL, TEXTURE] [BLUR, ENGINE] [AMPLITUDE, CLONE]` (the amplitude card keeps
-  the `group_spectral` id). The zone is a fixed rectangle: its width and height are the cards'
-  natural size at the standard cell metrics (the size they take at 800x450), and that size is
-  identical at every window resolution. The four columns fill the zone width and the two cards
+  the `group_spectral` id). The zone is a fixed 688x336 px rectangle: its width and height are
+  the cards' natural size at the standard cell metrics (the size they take at 800x450), and
+  that size is identical at every window resolution. The four columns fill the zone width and
+  the two cards
   in a column tile its height, so card borders touch (0 px gap) and the cards leave no dead
   space inside the zone. Each column's first card is a hero card, so the Speed, Refractor,
   Cutoff and Blur Amount dials sit on one horizontal line at every size. The
@@ -540,8 +575,10 @@ engine code.
   ENGINE. The waveform header's `RESET` `TextButton` is the bound control for the momentary
   `resetPlayhead` parameter. All knobs stay circular and never shrink below 48 px; the three
   tiers are 96 (hero), 62 (large) and 48 (small). The four heroes are Speed, Refractor,
-  Cutoff and Blur Amount; the three frame dials (Comb Sweep, Pitch Grid, Hold) are large, and
-  Pitch, Formant and Spectral Tilt are the small trims.
+  Cutoff and Blur Amount. The large tier is Release, Residual, Phase Decorr, Balance, Limiter,
+  Mix, Gain, Clone Amount, Comb Sweep, Pitch Grid and Hold. The small tier is every other
+  dial (Pitch, Formant, Tilt, Pluck, Clone Shift/Spread, Blur Width/Tension, Comb
+  Notches/Rate and Seed); combos and toggles use fixed cells, not a knob tier.
   Visible labels are group-relative (the group header supplies context); tooltips carry the
   full parameter name. All visible text is ASCII-only. MOTION holds Speed, Release, Hold and
   Interpolation, plus Pluck and Highs in the column beside Release; TONAL holds Pitch, Grid
@@ -558,7 +595,8 @@ engine code.
   parameter strings in `getParameterTooltip()` are one concise ASCII line each and say how
   the control acts on the tracked sine partials. The spectrograph carries a longer wrapped tip
   that defines a sine partial and explains its frequency/amplitude/phase analysis and the
-  frequency/brightness/time display.
+  frequency/brightness/time display. There is no separate HELP overlay or help mode: the
+  per-control tooltip and the spectrograph tip are the help surface.
 - **Display tick.** One `juce::Timer` runs at 60 Hz. Every third tick (20 Hz) the waveform does
   its expensive work (`sampleData()`: one snapshot copy and envelope rebuild). The
   spectrograph runs on every tick, draining the engine's hop-rate partial tap and advancing
@@ -570,7 +608,8 @@ engine code.
 - **Waveform.** `UiWaveform` draws the whole used input history (up to 30 s) mapped to the
   width; there is no zoom. It is **mono** (the processor pushes the mono mix). The trace is an
   antialiased filled envelope sampled at every column boundary. Dry A is magenta, wet B is
-  blue, and the true row overlap is a third colour (`|A-B|`, labelled Difference). The full
+  blue, and the A+B blend layer uses a third colour (the per-channel `|A-B|` of the two source
+  colours, labelled A+B). The full
   buffer is fill-only; Follow keeps a thin 1 px core. The footer shows the
   `t <pos> s / <capacity> s` time readout (the whole-buffer view has no mode caption; Follow
   adds its span, e.g. `FOLLOW 33 ms`). Follow is one adaptive live window
@@ -670,7 +709,8 @@ engine code.
   are seeded once in `allocate`, so a mid-session Seed change does not re-randomise a running
   decorrelation stream until the next prepare. Determinism checks (`same seed -> bit-identical
   wet`) are unaffected.
-- A render is a pure function of (input, settings, seed, sample rate, FFT size). Two renders
+- A render is a pure function of (input, settings, seed, sample rate, FFT size, hop divisor).
+  Two renders
   of the same setup are bit-identical, and independent renders are thread-safe, which is what
   the test render pool relies on.
 - In the plugin the engine is shared with the message thread. `processBlock` holds
@@ -707,9 +747,10 @@ engine code.
 
 ## 8. Test harness (`run_tests.cpp`)
 
-Three modes: the synthetic suite (no arguments), a CLI WAV renderer
-(`run_tests <in.wav> [bank] [residual%] [speed%] [pitch_st] [refractor%]`) and an offline
-click-localisation renderer. The CLI mode renders the file through the current engine, writes
+Four modes: the synthetic suite (no arguments), a CLI WAV renderer
+(`run_tests <in.wav> [bank] [residual%] [speed%] [pitch_st] [refractor%] [formant_st]`), the
+offline click-localisation renderer (`--diag-clicks`) and the hop-churn/click-attribution
+renderer (`--diag-churn`). The CLI mode renders the file through the current engine, writes
 `<in>_resynth.wav` time-aligned to the latency, also renders the frozen v4, and prints both
 SNRs, CPU and the maximum difference.
 
@@ -733,9 +774,9 @@ line's presence/frequency/amplitude jitter and re-births. The step-8b image phas
 trace is collected too. Every click-detector event is attributed to the nearest
 birth/death/jump/low-line event or image correction within three hops; events with nothing in
 that window are `content`. The table prints the cause counts per channel and the top events;
-`churn.csv` holds the same numbers. This is the measurement mode used to separate tracker
-churn from the image-phase write: the excerpt's tracker births/deaths were not click-causal
-(the lock-off render is clean), while the hard image write was.
+`churn.csv` holds the same numbers. It is the measurement mode used to separate tracker churn
+from the image phase correction, by attributing each detected click to a tracker event or to
+an image write.
 
 Suite sections:
 
@@ -748,8 +789,8 @@ Suite sections:
    baseline rule under `fft/<n>/<sig>` keys.
 1c. **Multi-rate defaults (Auto).** 44.1/96/192 kHz must be finite, with SNR above 20 dB and
    `|level| < 1.5 dB`.
-1d. **Low-frequency support.** 10/15/20 Hz at Auto are real gates, plus a per-FFT tracked-flag
-   and SNR table separating the tracker from the large-N pure-tone plateau.
+1d. **Low-frequency support.** 10/15/20/30 Hz at Auto are real gates, plus a per-FFT
+   tracked-flag and SNR table separating the tracker from the large-N pure-tone plateau.
 1e. **Close partials.** 120+140, 120+130 and 120+160 Hz must resolve into two live partials
    with a clean wet-vs-dry SNR and no difference-frequency modulation.
 1f. **Close-pair stereo coherence.** A stereo amen break rendered with the resolver on and off
@@ -782,9 +823,10 @@ Suite sections:
 2. **Quality table (informational).** SNR, level and CPU at defaults, served from the cache.
    CPU is "% of one core" through the render pool and is only comparable at the same build
    flags.
-3. **Artistic controls.** Auto-size mapping, mid-playback reprepare, the spectral-gate law,
-   the two-phase FFT-change stall, the sine limiter (off, depth and global makeup), tilt,
-   release, pitch, refractor and an all-controls-extreme run. Release also has its own
+3. **Artistic controls.** Auto-size mapping, mid-playback reprepare, the interpolation modes,
+   the spectral-gate law, the two-phase FFT-change stall, the sine limiter (off, depth and
+   global makeup), tilt, release, pluck/Highs, comb, blur no-op/determinism, pitch, refractor
+   and an all-controls-extreme run. Release also has its own
    dying-tail battery: the wet's -60 dB tail is ~6.9*tau for release 0.1/0.5/1.0 (and release
    0 keeps the one-hop fade), the tap's last line lands on the wet's -60 dB end, the tone-off
    second difference stays within 1.6x the steady median, and the dense amen keeps its measured
@@ -803,6 +845,9 @@ Suite sections:
    intermodulation cleanliness.
 3f. **Stereo image under speed.** The side/mid and L/R correlation of the amen break at
    non-unit speed must stay close to the unit-speed render.
+3f-bis. **Free-run pause.** The stereo field follows the playhead, not the write head: a
+   write-head pause while the playhead is still in correlated content must leave the wet and
+   its side/mid and correlation unchanged, at 0.5/0.8/0.2x.
 3g. **Pitch modulation.** A pitch sweep through zero must not create a click; the rendered
    frequency view must follow the pitch while the measured frequency stays put.
 3h. **Interpolation modes.** Instantaneous-frequency plateaus, continuity and equal means across
@@ -818,18 +863,15 @@ Suite sections:
    non-cancellation case, level neutrality, and determinism.
 6. **Harmonic cloning.** No-op equivalence, clone frequency and level, L/R spread, the
    duplicate-frequency matcher, slot budget, level ceiling, and determinism.
-6b. **Blur as ghost diffusion.** Even widths and ghost count, the linear energy ramp, power
-   preservation, tension convergence, the dense amen's bank cap and image, and CPU.
-6c. **Pluck.** High-rank decay vs bloom, the same per-rank shape on the death tail, the
-   energy bound, and bit-identical no-effect paths.
 7. **Real-material benchmark.** A 2 s segment of `tests/data/prog-amen-8a.wav`: the bank-512 /
    residual-0 render is in the golden baseline, plus bank/residual trade-off checks, the CPU
    crossover, and the residual-follows-transform checks.
 7b. **Bank cap.** The same break at several FFT sizes: the high band, octave-band balance,
    spectral centroid, `np <= bankSize`, a lowered bank, and a bank-2 probe proving the dropped
    power is folded, not hidden.
-7c. **Blur on real material.** Ghost count, bank cap, stereo image, tension audible-as-source,
-   and CPU on the amen break.
+7c. **Blur as ghost diffusion.** The 1+K spectrum-view lines, even widths (2/4/6/8) and
+   ghost count, the linear energy ramp and power preservation, tension convergence
+   (collapsed/wide), the dense amen's bank cap and stereo image, and CPU on the amen break.
 8. **Parameter stress sweep.** Every engine-facing control at its minimum, a quarter, default,
    three quarters and maximum (choices at every index) on a 440 Hz tone, white noise and a 1 s
    amen excerpt, at 1x and 0.8x for the stereo path. Each cell asserts finite output with
@@ -841,13 +883,20 @@ Suite sections:
 9. **Default no-op table.** The untouched engine and each control explicitly at its default
    (Hold Off, Pitch Grid 0, Release 0, Blur width 2 / tension 0 / amount 0, Balance 100 % with
    cutoff 0, Interpolation Hold, bank/FFT/hop/seed and every other default) must be bit-identical
-   at 1x, 0.8x and 0.5x (the low band is on at every speed). A changed struct default or a
-   control whose 0 % is not the identity fails here.
+   at 1x, 0.8x and 0.5x (the low band is on at every speed). The table currently has 23
+   explicit defaults and reports 0 differences. A changed struct default or a control whose
+   0 % is not the identity fails here.
 10. **Transition gates.** Release, Cutoff, Blur, Pitch Grid and Hold are toggled at a block
    boundary in both directions while the 20 ms APVTS-style parameter ramp runs; the 0.8x
    stereo path, the per-pair image lock and the low band are toggled through their test
    switches at 0.8x. The added-click metric must not fire at the transition; the worst
    transition is printed.
+
+**Suite totals.** The current `SpectralStretchTests` run prints 380 `PASS`, 0 `FAIL` and 0
+`KNOWN-ISSUE` lines. `gui_tests` runs 932 checks normally and 934 with `--write-docs` (the two
+extra README screenshot writes). Test relaxations are logged in
+`../reports/11-test-relaxations.md`; a relaxation must be narrow, evidence-backed and must not
+hide a real regression.
 
 **Regression table.** Each fixed defect is protected by a gate, not by a one-off run:
 
@@ -855,7 +904,7 @@ Suite sections:
 |---|---|
 | Hold was a seconds value, not a tempo division | §3i tick period at 120/90 BPM and the mid-render tempo change |
 | Pitch Grid snapped after Pitch/Clone/Blur | §3i clone/blur/Hold+Pitch "built from the snapped source" gates |
-| Blur width/tension did not converge | §6b/§7c even widths, linear energy ramp, tension convergence |
+| Blur width/tension did not converge | §7c even widths, linear energy ramp, tension convergence |
 | 0.8x image lock stepped a hard-panned rotor | §1g image-lock 0.8x per-channel click gate |
 | Release ran on the analysis clock / dying pitch moved | §3 output-clock tail at every hold division, dying-pitch flatness |
 | The drawn trace drifted from the engine | `gui_tests` UI==engine trace gate (1120x640 and 800x450) |
@@ -890,21 +939,26 @@ when its limitation is fixed.
 suite-wide, dedupes within a batch, and runs fresh renders on a work-stealing pool of
 `min(hardware_concurrency, 16)` threads. Determinism checks use `force` to bypass the cache.
 
-## 9. Known limitations and design notes
+## 9. Limitations and design notes
 
 - **Model floor.** The sine + measured-residual model cannot reach dry == wet on dense noise
   and impulsive material. The golden baseline is the practical quality contract; the target is
   to keep raising it, not to reach 0 dB.
 - **Low band (4c).** One line only; no 5 Hz support (below the first long-window bin); does not
-  follow sub-0.17 s low transients; bypasses the formant/blur/tilt/limiter shaping (the
-  spectral gate still applies); a mixed low + higher-content signal can slightly
-  over-compensate the higher partials. The follower's frequency adoption and the near-cut
-  frequency stabilisation apply when the phase lock is released (speed != 1); at unit speed
-  each channel renders its own measured line and the step-8 lock holds the image.
+  follow sub-0.17 s low transients. It is measured after the step-4 shaping, so the formant
+  warp, tilt and sine limiter do not shape it; the pitch grid, spectral gate, comb, the
+  blur/clone spawners and the amplitude ramp do apply. It uses its measured amplitude directly
+  (no output compensation) and the envelope lock leaves its band gain at 1. A mixed low +
+  higher-content signal can slightly over-compensate the higher partials. The follower's
+  frequency adoption and the near-cut frequency stabilisation apply when the phase lock is
+  released (speed magnitude != 1); at unit magnitude each channel renders its own measured
+  line and the step-8 lock holds the image.
 - **Close pairs (4d).** Steady pairs only (the window is past-only); a pair with another main
   peak within ±4 bins is left alone; detection is master-channel based, so a hard-panned-right
-  pair whose left channel has no energy is not split; a 10 Hz pair at 0.17 s is near the fit's
-  resolution limit; the pair bypasses the step-4 shaping (it inherits the merged peak's gain).
+  pair whose left channel has no energy is not split; a follower only adopts the master's pair
+  when the playhead content is correlated; a 10 Hz pair at 0.17 s is near the fit's resolution
+  limit; the two lines inherit the merged peak's step-4 shaping gain, then pass through the
+  gate, comb and spawners like any measured partial.
 - **Reverse playback.** The amplitude ramp needs the next frame's target, so the backward
   direction's envelope leads by one hop.
 - **Large FFT sizes.** A 32768 window is 683 ms with 363 ms latency; its time smearing is the
@@ -940,8 +994,9 @@ cmake --build build --target SpectralStretch_All -j    # JUCE plugin (VST3 + Sta
   into the user plugin folder; CI turns it off and packages from the artefacts tree.
 - Test binaries: `build/SpectralStretchTests` (ctest `engine_tests`), `build/vst3smoke`
   (ctest `vst3smoke`) and `build/gui_tests` (ctest `gui_tests`, advisory PNGs under
-  `build/gui-snapshots/`). The engine tool prints the full PASS/FAIL transcript and accepts a
-  WAV for A/B renders.
+  `build/gui-snapshots/`; `--write-docs` also writes the README shots to `docs/`, adding the
+  two screenshot checks). The engine tool prints the full PASS/FAIL transcript and
+  accepts a WAV for A/B renders.
 - The installed Linux bundle is `~/.vst3/SpectralStretch.vst3` (a directory). Compare its
   `Contents/x86_64-linux/SpectralStretch.so` with the one under
   `build/SpectralStretch_artefacts/Release/` after a build.
