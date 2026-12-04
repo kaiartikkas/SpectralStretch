@@ -3,7 +3,6 @@
 #include <juce_audio_processors/juce_audio_processors.h>
 #include "UiControlSpec.h"
 #include "UiGroupCard.h"
-#include "UiHelp.h"
 #include "UiLookAndFeel.h"
 #include "UiSpectrograph.h"
 #include "UiWaveform.h"
@@ -25,7 +24,7 @@ class SpectralStretchAudioProcessor;
 // right takes the extra width. The waveform floor is 64 px at 800x450. The left region is a header (name + live engine
 // status), the waveform, then EIGHT visible group cards:
 //
-//   MOTION   Speed (hero), Release, Hold, Interpolation, Pluck, Curve
+//   MOTION   Speed (hero), Release, Hold, Interpolation, Pluck, Highs
 //   COMB     Comb Sweep, Comb Notches, Comb Rate
 //   TONAL    Refractor (hero), Pitch, Grid
 //   CLONE    Clone, Clone Shift, Clone Spread
@@ -57,17 +56,6 @@ public:
     void paint (juce::Graphics&) override;
     void resized() override;
 
-    // MouseListener overrides: the editor listens to its whole tree,
-    // so these fire while the pointer is over any card, label, control or
-    // display. They only do work in help mode.
-    void mouseMove (const juce::MouseEvent&) override;
-    void mouseExit (const juce::MouseEvent&) override;
-    void mouseDown (const juce::MouseEvent&) override;
-
-    // Help mode: a UI toggle only, never an APVTS parameter.
-    bool isHelpMode() const noexcept { return helpMode; }
-    void setHelpMode (bool shouldBeOn);
-
     // Display tick architecture, exposed for the objective gates:
     // ONE editor timer at 60 Hz drives both displays. The expensive engine data
     // sampling (waveform snapshot / spectrum view) runs every third tick (20 Hz);
@@ -78,12 +66,6 @@ public:
     int getDisplayTimerIntervalMs() const noexcept { return getTimerInterval(); }
     long long getDisplayTickCount() const noexcept { return displayTickCount; }
     long long getDataTickCount() const noexcept    { return dataTickCount; }
-
-    // Test/driver hooks: the same paths the mouse handlers use.
-    void showHelpFor (const juce::String& parameterID);
-    void hideHelpDialog();
-    bool isHelpHighlightActive() const { return helpOverlay.isActive(); }
-    bool isControlHelpHighlighted (const juce::String& parameterID) const;
 
     // The string actually painted in a slider parameter's value label.
     // paint() refreshes the readouts, so this is correct even in a headless paint
@@ -153,13 +135,6 @@ private:
     void updateReadouts();
     void timerCallback() override;
 
-    // Help-mode helpers.
-    juce::Rectangle<int> cellBoundsInEditor (const Cell&) const;
-    const Cell* findCellAt (juce::Point<int> positionInEditor) const;
-    juce::Rectangle<int> helpDialogBounds (juce::Rectangle<int> hoveredCell) const;
-    void refreshHelpHighlights();
-    void setHelpTooltipsSuppressed (bool suppressed);
-
     int knobSizeFor (Tier) const;   // tier diameter at the current knobScale
 
     SpectralStretchAudioProcessor& processor;
@@ -167,7 +142,6 @@ private:
 
     juce::Label titleLabel;
     juce::Label statusLabel;
-    juce::ToggleButton helpButton;   // header "HELP" toggle (ID "helpMode")
 
     juce::Component dialZone;        // bounded control region (ID "dial_zone")
     UiWaveform waveform;
@@ -176,10 +150,6 @@ private:
     // not need to provide one, and it uses the editor's LookAndFeel (which
     // wraps a tip at kTooltipMaxWidth instead of the JUCE default 400 px).
     juce::TooltipWindow tooltipWindow;
-
-    UiHelpOverlay helpOverlay;       // highlight rings (ID "helpOverlay")
-    UiHelpPanel helpDialog;          // nearby dialog (ID "helpDialog")
-    bool helpMode = false;
 
     std::vector<Group> groups;      // in column order: motion, texture, comb, tonal, ...
     juce::OwnedArray<UiGroupCard> groupCards;

@@ -244,11 +244,9 @@ host (or its plugin host process) before replacing the `.so`.
 | `Source/PluginProcessor.{h,cpp}` | JUCE processor, parameter layout, real editor factory |
 | `Source/UiControlSpec.h` | display metadata: hero tiers, labels, arc floors |
 | `Source/UiLookAndFeel.{h,cpp}` | dark flat theme, circular rotary knobs, arc floors + hero style |
-| `Source/UiEditor.{h,cpp}` | horizontal editor (header + waveform + spectrograph + bounded responsive dial zone), one HELP toggle and one bound control per APVTS parameter |
+| `Source/UiEditor.{h,cpp}` | horizontal editor (header + waveform + spectrograph + bounded responsive dial zone), one bound control per APVTS parameter |
 | `Source/UiEditorLayout.cpp` | responsive dial-zone packing: content-driven zone size, four card columns, standard dial tiers 96/62/48 (all >= 48 px) |
-| `Source/UiEditorHelp.cpp` | help-mode behaviour: hover hit-testing, ring refresh, nearby dialog placement |
 | `Source/UiGroupCard.{h,cpp}` | one bordered functional-group card + header strip |
-| `Source/UiHelp.{h,cpp}`, `UiHelpText.h` | help overlay + dialog components and the per-parameter musician text map |
 | `Source/UiHistory.h` | UI-only lock-free input/wet history: decimated 30 s envelope + live adaptive Follow copy |
 | `Source/UiWaveform.{h,cpp}` | full-buffer waveform, antialiased envelope, always-white playhead, buffer-relative readout, adaptive live Follow, A/B overlay + Difference legend, WARMING UP, 60 Hz playhead remap, FREE RUN-only hover/seek |
 | `Source/UiWaveformEnvelope.cpp` | sub-column envelope sampling, dry/wet/Difference-overlap region split, filled envelope Paths (fill-only full buffer, 1 px Follow core) |

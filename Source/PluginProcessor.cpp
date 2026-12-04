@@ -306,14 +306,14 @@ juce::AudioProcessorValueTreeState::ParameterLayout SpectralStretchAudioProcesso
     // partials decay first ("bright then dull", a struck string); Linger
     // (tau = release*(1+3a*min(h,8)/8)) lets them ring longer. It SHAPES an existing
     // release (release 0 = the v4 one-hop ramp = no effect). Amount 0 = exact no-op;
-    // Curve is inert while Amount is 0.
+    // Highs is inert while Amount is 0.
     params.push_back (std::make_unique<juce::AudioParameterFloat> (
         juce::ParameterID { "pluckAmount", 1 }, "Pluck (%)",
         juce::NormalisableRange<float> (0.0f, 100.0f, 1.0f), 0.0f,
         juce::AudioParameterFloatAttributes().withLabel ("%")
             .withStringFromValueFunction ([] (float v, int) { return percentText (v); })));
     params.push_back (std::make_unique<juce::AudioParameterChoice> (
-        juce::ParameterID { "pluckCurve", 1 }, "Pluck Curve",
+        juce::ParameterID { "pluckCurve", 1 }, "Highs",
         juce::StringArray { "Fade", "Linger" }, 0));
 
     // Spectral gate (SpectralSuite-style): replaces the old floor + loudness
@@ -429,7 +429,7 @@ juce::String SpectralStretchAudioProcessor::getParameterTooltip (const juce::Str
     if (parameterID == "refractor")              return "Refractor: detunes partials by a seeded per-slot amount (%).";
     if (parameterID == "release")                return "Release: exponential decay time; it also holds a partial after its peak disappears.";
     if (parameterID == "pluckAmount")            return "Pluck: rank-dependent extra decay; higher partials fade faster as depth rises.";
-    if (parameterID == "pluckCurve")             return "Curve: rank-dependent exponential decay per partial. Fade: highs die first. Linger: highs ring longer.";
+    if (parameterID == "pluckCurve")             return "Highs: rank-dependent exponential decay per partial. Fade: highs die first. Linger: highs ring longer.";
     if (parameterID == "residual")               return "Residual: the measured noise left after the sine partials are removed (%).";
     if (parameterID == "phaseDecorrelation")     return "Phase Decorr: randomises each partial's phase across the stereo field (%).";
     if (parameterID == "cloneAmount")            return "Clone: adds harmonic copies of each partial at the set level (%).";

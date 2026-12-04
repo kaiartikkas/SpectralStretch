@@ -196,7 +196,7 @@ dial again after loading an old preset.
 | **Refractor** | A seeded random detune spread across the partials: a smeared, shimmering, less "locked" version of the tone. | 0 ... 100 % | 0 % |
 | **Release** | Adds a decay tail: after a partial disappears it is held and faded out instead of dying in one hop. | 0 ... 1 s (exponential curve) | 0 s |
 | **Pluck** | Shapes Release by harmonic rank, so with Fade the high partials die first and with Linger they ring longer, including the death tail. | 0 ... 100 % | 0 % |
-| **Curve** | Which harmonics decay first when Pluck is up: **Fade** shortens each higher partial's decay time in proportion to its rank (bright, then dull); **Linger** lengthens it with rank so the highs ring longest. Both decays stay exponential. | Fade / Linger | Fade |
+| **Highs** | Which harmonics decay first when Pluck is up: **Fade** shortens each higher partial's decay time in proportion to its rank (bright, then dull); **Linger** lengthens it with rank so the highs ring longest. Both decays stay exponential. | Fade / Linger | Fade |
 
 *Try it:* 10-30 % Refractor on a pad gives a wide, drifting halo that still follows the
 input. A short Release plus Pluck 60 % turns a held note into a plucked one. Long Release
@@ -275,14 +275,6 @@ saturated spectral tone that still holds its pitch.
 
 The ENGINE card holds the engine settings and the output stage; there is no separate OUTPUT
 card.
-
-**HELP mode.** The **HELP** toggle at the right of the header is a UI-only switch: it is not
-an audio parameter, so it is never automated and never changes the sound. With it on, every
-control gets a magenta outline and hovering a control opens a small plain-language dialog
-next to it, written for playing rather than for reading the manual (Speed explains 100 % /
-0 / negative, Cutoff calls itself a gate that pulls down quiet partials, and so on for all
-30 controls). Move the pointer off the control, click anywhere, or turn HELP off to dismiss
-it; the usual tooltips return when the mode is off.
 
 The editor resizes; at the minimum size (800 x 450) it keeps the same cards, dials and
 control order. At larger sizes the cards reflow to use the extra room while the dials keep

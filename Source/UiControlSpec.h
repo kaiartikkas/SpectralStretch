@@ -29,7 +29,7 @@ namespace UiControlSpec
         if (id == "refractor")           return "Refractor";
         if (id == "release")             return "Release";
         if (id == "pluckAmount")         return "Pluck";
-        if (id == "pluckCurve")          return "Curve";
+        if (id == "pluckCurve")          return "Highs";
         if (id == "residual")            return "Residual";
         if (id == "phaseDecorrelation")  return "Phase Decorr";
         if (id == "cloneAmount")         return "Amount";

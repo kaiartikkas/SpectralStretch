@@ -6,7 +6,7 @@
     1. editor contract (non-null, resizable, 1120x640 default, 800x450 min)
     2. every APVTS parameter has exactly one bound control
     3. control types (Phase Decorrelation / Residual / Release rotary;
-       Bank / FFT / Interpolation / Pluck Curve ComboBox)
+       Bank / FFT / Interpolation / Highs ComboBox)
     4. combo selection sync for every choice value (incl. bank 512 and
        FFT 32768) — the reported highlight bug
     5. tooltips (every interactive control has a one-line ASCII tooltip, the
@@ -73,30 +73,23 @@
        end (release 0 included), and the first post-resume frame re-anchors the
        grid so a lit column is at the new content time within one display tick;
        the no-refresh state matches a refreshed one; FREE RUN is unchanged
-    16. help mode: the header helpMode toggle (not an APVTS parameter,
-       default off, no APVTS change), the highlight property on every bound
-       control, a nearby dialog with the exact mapped musician text for
-       Speed/Pitch/Cutoff/Mix/Seed (inside the editor, beside and never over
-       the control, checked for every parameter at 800x450), dismissal on
-       mouse exit / click elsewhere / mode off, and normal-mode restoration
-       (no highlight/dialog, standard tooltips back)
-    17. frame rate + white playhead: one 60 Hz editor display timer (no
+    16. frame rate + white playhead: one 60 Hz editor display timer (no
        per-component timers), measured 55-65 Hz display / ~20 Hz engine data /
        ~40 columns/s at 2x over a real second, the waveform envelope cache
        counter unchanged on a no-change repaint, an < 16 ms (60 fps) editor paint
        budget, unchanged 0.25x/2x/10x spectrograph spans, and a white playhead
        over a bright fill at 800x450 / 1120x640 / 1600x900
-    18. spectrograph trace interpolation: the 60 Hz -> 1 kHz + 1 Hz vibrato
+    17. spectrograph trace interpolation: the 60 Hz -> 1 kHz + 1 Hz vibrato
         at 0.25x / 2x / 10x with a large (4096-sample) host block has no flat treads
         (no 3+ identical per-column drawn rows), no vertical cliff (max dy <= 4 x p90)
         and tracks the analytic frequency within 1 px.
-    19. instant seek: through the real processor + editor at N = 8192 and
+    18. instant seek: through the real processor + editor at N = 8192 and
         32768, requestSeekToSample() plus the next display tick stay under 5 ms (16 ms
         frame), the 916-column spectrograph history survives a seek (old stored columns
         and their content times unchanged), and the newest columns contain the NEW
         position's data (the pre-seek position is silent, the target is a tone; a second
         seek into the silent region still re-anchors the grid).
-    20. AXIS/TILT re-render: the full history is recoloured in colour buckets
+    19. AXIS/TILT re-render: the full history is recoloured in colour buckets
         (measured total/ms-per-column at 1120x640 and 1600x900, 16 and 64 lines/column),
         on-screen the pass is sliced over the 60 Hz ticks (a burst of AXIS changes
         coalesces into one pending pass; worst slice <= 6 ms and worst editor paint
@@ -113,7 +106,6 @@
 
 #include "PluginProcessor.h"
 #include "UiEditor.h"
-#include "UiHelpText.h"
 #include "UiLookAndFeel.h"
 #include "UiSpectrograph.h"
 #include "UiSpectroTrace.h"
@@ -416,7 +408,7 @@ int main (int argc, char* argv[])
     collect (*editor, all);
 
     // The waveform header holds display controls (FOLLOW, A/B WET, RESET); RESET is
-    // bound to a parameter but is not a card control, so the group/help contracts
+    // bound to a parameter but is not a card control, so the group contracts
     // below treat it as a display control rather than a dial-zone cell.
     auto* waveformRoot = findById (all, "waveform");
     auto inWaveformHeader = [waveformRoot] (juce::Component* c)
@@ -665,21 +657,13 @@ int main (int argc, char* argv[])
             checkText ("blurWidth", "2");
         }
     }
-    {
-        const auto wHelp = UiHelpText::forParameter ("blurWidth");
-        const auto tHelp = UiHelpText::forParameter ("blurTension");
-        check (wHelp.contains ("2, 4, 6 or 8") && tHelp.contains ("+100")
-                 && tHelp.contains ("collapses") && tHelp.contains ("widest"),
-               "the Blur help text describes the even widths and the tension collapse");
-        check (isAscii (wHelp) && isAscii (tHelp), "the Blur help text is ASCII");
-    }
     checkText ("blurTension", "0 %");
     setValue ("blurTension", 0.5f);
     checkText ("blurTension", "+50 %");
     setValue ("blurTension", 0.0f);
 
     check (textOf ("pluckCurve") == "Fade",
-           "pluck curve: default choice text is 'Fade'");
+           "pluck highs: default choice text is 'Fade'");
     check (textOf ("hopSize") == "Normal",
            "hop size: default choice text is 'Normal'");
 
@@ -1130,13 +1114,14 @@ int main (int argc, char* argv[])
                    && combo->getTooltip().containsIgnoreCase ("die first")
                    && combo->getTooltip().containsIgnoreCase ("ring longer"),
                "pluck: tooltip names the rank shape in words (no '1/h'; exponential in both)");
-        const auto help = UiHelpText::forParameter ("pluckCurve");
-        check (! help.contains ("1/h")
-                   && help.containsIgnoreCase ("rank")
-                   && help.containsIgnoreCase ("exponential")
-                   && help.containsIgnoreCase ("die first")
-                   && help.containsIgnoreCase ("ring longer"),
-               "pluck: help explains Fade/Linger by rank without '1/h' (exponential in both)");
+        check (UiControlSpec::shortName ("pluckCurve") == "Highs",
+               "pluck: the visible label is 'Highs'");
+        check (combo->getTooltip().startsWith ("Highs:"),
+               "pluck: the tooltip starts with 'Highs:'");
+        if (auto* param = dynamic_cast<juce::RangedAudioParameter*> (
+                proc.apvts.getParameter ("pluckCurve")))
+            check (param->getName (64) == "Highs",
+                   "pluck: the parameter display name is 'Highs'");
     }
     else
     {
@@ -1195,11 +1180,6 @@ int main (int argc, char* argv[])
                 check (card->getLocalBounds().contains (slider->getBounds()),
                        "the dial stays inside its card's bounds");
         }
-        const auto help = UiHelpText::forParameter ("pitchQuant");
-        check (help.containsIgnoreCase ("Pixelates") && help.contains ("0 = off")
-                   && help.contains ("100 % = octaves"),
-               "the technical help text describes the exponential pixelation");
-        check (isAscii (help), "the help text is ASCII");
     }
 
     //======================================================================
@@ -1258,11 +1238,6 @@ int main (int argc, char* argv[])
                        && tip.contains ("1/1") && tip.containsIgnoreCase ("whole note"),
                    "the Hold tooltip explains the tempo-synced divisions");
         }
-        const auto help = UiHelpText::forParameter ("timeQuant");
-        check (help.contains ("whole note") && help.contains ("1/8")
-                   && help.containsIgnoreCase ("host tempo"),
-               "the Hold help text describes the musical divisions at the host tempo");
-        check (isAscii (help), "the Hold help text is ASCII");
     }
 
     //======================================================================
@@ -1703,10 +1678,10 @@ int main (int argc, char* argv[])
                                             + " px, has " + juce::String (available));
         };
         checkLabel ("interpolationMode", "Interpolation");
-        checkLabel ("pluckCurve", "Curve");
+        checkLabel ("pluckCurve", "Highs");
     };
 
-    // Interpolation must sit directly under the Hold dial in MOTION, and Curve
+    // Interpolation must sit directly under the Hold dial in MOTION, and Highs
     // directly under Pluck in MOTION, in the same column.
     auto checkControlPlacement = [&] (const juce::String& where)
     {
@@ -5525,7 +5500,7 @@ int main (int argc, char* argv[])
         imageOut = spec->getTrailImage().createCopy();
     };
 
-    // Control shape: three items, default Hold (today's behaviour), technical help.
+    // Control shape: three items, default Hold (today's behaviour), technical tooltip.
     {
         auto* combo = dynamic_cast<juce::ComboBox*> (findControl ("interpolationMode"));
         auto* choice = dynamic_cast<juce::AudioParameterChoice*> (
@@ -5545,13 +5520,6 @@ int main (int argc, char* argv[])
             pump();
             check (combo->getSelectedItemIndex() == 0,
                    "Interpolation defaults to Hold (the flat per-frame motion)");
-            const auto help = UiHelpText::forParameter ("interpolationMode");
-            check (help.contains ("Hold") && help.contains ("Linear") && help.contains ("Cubic")
-                       && help.contains ("flat step per frame")
-                       && help.contains ("per hop")
-                       && help.contains ("linear ramp") && help.contains ("smoothstep"),
-                   "the help text describes the three modes technically");
-            check (isAscii (help), "the Interpolation help text is ASCII-only");
         }
     }
 
@@ -9812,282 +9780,7 @@ int main (int argc, char* argv[])
     }
 
     //======================================================================
-    // 12. — GUI help mode. A header HELP toggle (not an APVTS
-    //     parameter) highlights every bound control and shows a nearby,
-    //     musician-friendly dialog on hover. Normal mode is unchanged.
-    {
-        auto* sse = dynamic_cast<SpectralStretchEditor*> (editor.get());
-        check (sse != nullptr, "editor is the fresh SpectralStretchEditor");
-
-        auto* helpButton = dynamic_cast<juce::ToggleButton*> (findById (all, "helpMode"));
-        check (helpButton != nullptr && helpButton->isVisible(),
-               "'helpMode' header button exists and is visible");
-        check (proc.apvts.getParameter ("helpMode") == nullptr,
-               "help mode is NOT an APVTS/audio parameter");
-
-        if (sse != nullptr && helpButton != nullptr)
-        {
-            check (! helpButton->getToggleState() && ! sse->isHelpMode(),
-                   "help mode defaults off");
-            check (helpButton->getTooltip() == "Show parameter help on hover",
-                   "help button tooltip is 'Show parameter help on hover'");
-
-            auto* dialog = dynamic_cast<UiHelpPanel*> (findById (all, "helpDialog"));
-            auto* overlay = findById (all, "helpOverlay");
-            check (dialog != nullptr && overlay != nullptr,
-                   "help dialog and highlight overlay exist");
-            check (dialog != nullptr && ! dialog->isVisible(),
-                   "the nearby dialog starts hidden");
-            check (overlay != nullptr && ! overlay->isVisible(),
-                   "the highlight overlay starts hidden");
-
-            // Snapshot the APVTS text so the toggle/hover can be proven audio-neutral.
-            // (Comparing the displayed text avoids a float-equality gate here; an
-            // unchanged value always formats identically.)
-            std::vector<juce::String> apvtsBefore;
-            for (auto* p : proc.getParameters())
-                if (auto* ranged = dynamic_cast<juce::RangedAudioParameter*> (p))
-                    apvtsBefore.push_back (ranged->getCurrentValueAsText());
-
-            editor->setSize (1120, 640);
-            helpButton->setToggleState (true, juce::dontSendNotification);
-            helpButton->onClick();
-            check (sse->isHelpMode() && helpButton->getToggleState() == true,
-                   "toggling the header button turns help mode on");
-
-            bool apvtsSame = true;
-            size_t index = 0;
-            for (auto* p : proc.getParameters())
-                if (auto* ranged = dynamic_cast<juce::RangedAudioParameter*> (p))
-                {
-                    if (index >= apvtsBefore.size()
-                        || ranged->getCurrentValueAsText() != apvtsBefore[index])
-                        apvtsSame = false;
-                    ++index;
-                }
-            check (apvtsSame, "turning help mode on changes no APVTS value");
-
-            // Every parameter control in the dial zone reports the highlight
-            // property. The waveform-header RESET is a display control, not a card.
-            int highlighted = 0;
-            int highlightExpected = 0;
-            bool highlightsOk = true;
-            for (auto* p : proc.getParameters())
-            {
-                auto* ranged = dynamic_cast<juce::RangedAudioParameter*> (p);
-                if (ranged == nullptr)
-                    continue;
-                if (inWaveformHeader (findControl (ranged->getParameterID())))
-                    continue;
-                ++highlightExpected;
-                if (sse->isControlHelpHighlighted (ranged->getParameterID()))
-                    ++highlighted;
-                else
-                {
-                    check (false, "control '" + ranged->getParameterID()
-                                      + "' is not highlighted in help mode");
-                    highlightsOk = false;
-                }
-            }
-            check (highlightsOk && highlighted == highlightExpected,
-                   "all " + juce::String (highlighted)
-                       + " bound card controls are highlighted in help mode");
-            check (sse->isHelpHighlightActive() && overlay->isVisible()
-                       && overlay->getBounds() == editor->getLocalBounds(),
-                   "the highlight overlay is active and covers the editor");
-
-            auto* speedControl = findControl ("speed");
-            auto* speedTip = dynamic_cast<juce::SettableTooltipClient*> (speedControl);
-            check (speedTip != nullptr && speedTip->getTooltip().isEmpty(),
-                   "standard tooltips are suppressed while help mode is on");
-
-            auto makeMove = [&] (juce::Component& target)
-            {
-                const auto position = target.getLocalBounds().getCentre().toFloat();
-                return juce::MouseEvent (juce::Desktop::getInstance().getMainMouseSource(),
-                                         position, juce::ModifierKeys(),
-                                         0.0f, 0.0f, 0.0f, 0.0f, 0.0f,
-                                         &target, &target, juce::Time::getCurrentTime(),
-                                         position, juce::Time::getCurrentTime(), 0, false);
-            };
-            auto makeEvent = [&] (juce::Component& target, juce::Point<float> position)
-            {
-                return juce::MouseEvent (juce::Desktop::getInstance().getMainMouseSource(),
-                                         position, juce::ModifierKeys(),
-                                         0.0f, 0.0f, 0.0f, 0.0f, 0.0f,
-                                         &target, &target, juce::Time::getCurrentTime(),
-                                         position, juce::Time::getCurrentTime(), 1, false);
-            };
-
-            // Hover representative controls at the minimum size, where the
-            // dialog has the least room: Speed, Pitch, Cutoff, Mix, Seed.
-            editor->setSize (800, 450);
-            const char* reps[] = { "speed", "pitch", "cutoff", "mix", "seed" };
-            bool hoverOk = true;
-            for (const char* id : reps)
-            {
-                auto* control = findControl (id);
-                if (control == nullptr)
-                {
-                    check (false, juce::String ("representative control '") + id
-                                      + "' is missing");
-                    hoverOk = false;
-                    continue;
-                }
-
-                sse->mouseMove (makeMove (*control));
-                check (dialog->isVisible(),
-                       juce::String ("hovering '") + id + "' shows the help dialog");
-                check (dialog->getParameterID() == id,
-                       juce::String ("the dialog belongs to '") + id + "' (got '"
-                           + dialog->getParameterID() + "')");
-                check (dialog->getHelpText() == UiHelpText::forParameter (id)
-                           && dialog->getDisplayedText() == UiHelpText::forParameter (id),
-                       juce::String ("the dialog text for '") + id
-                           + "' matches the help-text map");
-
-                const auto dialogBounds = dialog->getBounds();   // parent is the editor
-                const auto controlBounds = editor->getLocalArea (control,
-                                                                 control->getLocalBounds());
-                check (editor->getLocalBounds().contains (dialogBounds),
-                       juce::String ("the '") + id
-                           + "' dialog is fully inside the editor");
-                check (! dialogBounds.intersects (controlBounds),
-                       juce::String ("the '") + id
-                           + "' dialog does not cover its control");
-
-                const int dx = juce::jmax (controlBounds.getX() - dialogBounds.getRight(),
-                                           dialogBounds.getX() - controlBounds.getRight(), 0);
-                const int dy = juce::jmax (controlBounds.getY() - dialogBounds.getBottom(),
-                                           dialogBounds.getY() - controlBounds.getBottom(), 0);
-                check (juce::jmin (dx, dy) <= 12,
-                       juce::String ("the '") + id
-                           + "' dialog sits next to its control (gap "
-                           + juce::String (juce::jmin (dx, dy)) + " px)");
-                if (! dialog->isVisible() || dialog->getHelpText().isEmpty())
-                    hoverOk = false;
-            }
-            check (hoverOk, "all representative controls show mapped help text");
-
-            // Every APVTS parameter has a musician help text, and at 800x450 its
-            // dialog always fits the editor without covering the control.
-            editor->setSize (800, 450);
-            bool mapOk = true, placementOk = true;
-            for (auto* p : proc.getParameters())
-            {
-                auto* ranged = dynamic_cast<juce::RangedAudioParameter*> (p);
-                if (ranged == nullptr)
-                    continue;
-                const auto id = ranged->getParameterID();
-                if (UiHelpText::forParameter (id).isEmpty())
-                {
-                    check (false, "no help text mapped for '" + id + "'");
-                    mapOk = false;
-                }
-                auto* control = findControl (id);
-                // The waveform-header RESET is a display control outside the help
-                // overlay's card cells; it has help text but no dialog placement gate.
-                if (control == nullptr || inWaveformHeader (control))
-                    continue;
-                sse->mouseMove (makeMove (*control));
-                const auto dialogBounds = dialog->getBounds();
-                const auto controlBounds = editor->getLocalArea (control,
-                                                                 control->getLocalBounds());
-                if (! dialog->isVisible()
-                    || ! editor->getLocalBounds().contains (dialogBounds)
-                    || dialogBounds.intersects (controlBounds))
-                {
-                    check (false, "the dialog for '" + id
-                                      + "' is hidden, outside the editor or over its control");
-                    placementOk = false;
-                }
-            }
-            check (mapOk, "every APVTS parameter has a musician help text");
-            check (placementOk,
-                   "at 800x450 every dialog fits the editor and avoids its control");
-
-            // Mouse exit hides the dialog.
-            sse->mouseExit (makeEvent (*editor, { -5.0f, -5.0f }));
-            check (! dialog->isVisible(), "leaving the control hides the dialog");
-
-            // Clicking elsewhere (the dialog is open again) hides it.
-            sse->mouseMove (makeMove (*findControl ("speed")));
-            check (dialog->isVisible(), "the dialog is back before the click test");
-            sse->mouseDown (makeEvent (*editor, { 4.0f, 4.0f }));
-            check (! dialog->isVisible(), "clicking elsewhere hides the dialog");
-
-            // Turning the mode off restores normal mode.
-            helpButton->setToggleState (false, juce::dontSendNotification);
-            helpButton->onClick();
-            check (! sse->isHelpMode() && ! sse->isHelpHighlightActive()
-                       && ! dialog->isVisible(),
-                   "turning help mode off removes the highlight and dialog");
-            check (! sse->isControlHelpHighlighted ("speed")
-                       && ! sse->isControlHelpHighlighted ("cutoff"),
-                   "normal mode reports no highlighted controls");
-            check (speedTip != nullptr
-                       && speedTip->getTooltip()
-                              == SpectralStretchAudioProcessor::getParameterTooltip ("speed"),
-                   "the standard tooltip is restored when help mode is off");
-
-            apvtsSame = true;
-            index = 0;
-            for (auto* p : proc.getParameters())
-                if (auto* ranged = dynamic_cast<juce::RangedAudioParameter*> (p))
-                {
-                    if (index >= apvtsBefore.size()
-                        || ranged->getCurrentValueAsText() != apvtsBefore[index])
-                        apvtsSame = false;
-                    ++index;
-                }
-            check (apvtsSame, "leaving help mode changes no APVTS value");
-
-            // Snapshots: help mode on with Speed hovered, at 800x450 and 1120x640.
-            juce::File helpDir (GUI_SNAPSHOT_DIR);
-            helpDir.createDirectory();
-            auto writeHelpSnapshot = [&] (const juce::String& name)
-            {
-                const auto img = paintToImage (*editor);
-                const auto file = helpDir.getChildFile (name);
-                file.deleteFile();
-                auto stream = file.createOutputStream();
-                juce::PNGImageFormat png;
-                const bool written = stream != nullptr && png.writeImageToStream (img, *stream);
-                check (written, "wrote help-mode snapshot " + file.getFullPathName());
-                if (written)
-                    std::printf ("info : snapshot %s\n", file.getFullPathName().toRawUTF8());
-                return nonBackgroundPixels (img);
-            };
-
-            helpButton->setToggleState (true, juce::dontSendNotification);
-            helpButton->onClick();
-            const struct { int w, h; } helpSizes[] = { { 800, 450 }, { 1120, 640 } };
-            for (const auto& size : helpSizes)
-            {
-                editor->setSize (size.w, size.h);
-                auto* speed = findControl ("speed");
-                sse->mouseMove (makeMove (*speed));
-                check (dialog->isVisible(),
-                       "help snapshot at " + juce::String (size.w) + "x"
-                           + juce::String (size.h) + " has the dialog open");
-                const int painted = writeHelpSnapshot ("editor_" + juce::String (size.w)
-                                                       + "x" + juce::String (size.h)
-                                                       + "_help.png");
-                check (painted > 100,
-                       "help snapshot at " + juce::String (size.w) + "x"
-                           + juce::String (size.h) + " is non-blank");
-            }
-
-            // Leave normal mode for the end of the harness.
-            helpButton->setToggleState (false, juce::dontSendNotification);
-            helpButton->onClick();
-            restoreDefaults();
-            editor->setSize (1120, 640);
-        }
-    }
-
-    //======================================================================
-    // 17. — steady 60 Hz display tick, 20 Hz engine data, a cached
+    // 16. — steady 60 Hz display tick, 20 Hz engine data, a cached
     //     waveform envelope (no rebuild on an unchanged repaint), a feasible
     //     paint budget, and unchanged spectrograph time spans / scroll rates.
     {
@@ -10427,7 +10120,7 @@ int main (int argc, char* argv[])
     }
 
     //======================================================================
-    // 20. — AXIS / TILT re-render without a freeze. The stored history is
+    // 19. — AXIS / TILT re-render without a freeze. The stored history is
     //     recoloured in colour-bucket batches (core 16 / glow 6 / connector 8
     //     levels), and on screen the pass is time-sliced over the 60 Hz ticks:
     //     the newest columns update first, the rest keep the old image, and a

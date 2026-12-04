@@ -58,7 +58,7 @@ namespace
     const std::array<GroupDef, 8> kGroupDefs {{
         // Speed is the hero; Release shares its column. The next column
         // carries the Hold dial with Interpolation directly below it, then the
-        // Pluck dial and its Curve choice: they sit beside Release (their rows
+        // Pluck dial and its Highs choice: they sit beside Release (their rows
         // overlap) without adding a fifth control column to the card.
         { "group_motion", "MOTION",
           { { "speed", "release" },
@@ -542,11 +542,10 @@ void SpectralStretchEditor::resized()
     const int zoneW = juce::jmax (1, juce::jmin (naturalZoneW, zoneCap));
     const int zoneH = juce::jmax (1, dialZoneNaturalHeight());
 
-    // Header: product name + live engine status above the waveform. The
-    // compact HELP toggle sits at the right end of the header.
+    // Header: product name on the left and the live engine status on the
+    // right, spanning the waveform width.
     auto header = juce::Rectangle<int> (leftX, kPadV, zoneW, kHeaderH);
     titleLabel.setBounds (header.removeFromLeft (juce::jmin (320, header.getWidth() / 2)));
-    helpButton.setBounds (header.removeFromRight (56).reduced (0, 1));
     statusLabel.setBounds (header);
 
     // Waveform above the dial zone (the whole-buffer display). It is the same
@@ -569,12 +568,6 @@ void SpectralStretchEditor::resized()
     spectrograph.setBounds (specX, kPadV, juce::jmax (1, specW),
                             juce::jmax (1, H - 2 * kPadV));
 
-    // The help overlay covers the editor (it paints in editor
-    // coordinates); a resize dismisses any open nearby dialog.
-    helpOverlay.setBounds (getLocalBounds());
-    if (helpMode)
-        hideHelpDialog();
-
     if (groups.empty())
         return;
 
@@ -582,8 +575,6 @@ void SpectralStretchEditor::resized()
     // current bounds; it is a handful of rectangles per group (cheap, and the
     // paint path stays lock-free).
     layoutDialZone();
-    if (helpMode)
-        refreshHelpHighlights();
 }
 
 void SpectralStretchEditor::layoutDialZone()
@@ -641,8 +632,4 @@ void SpectralStretchEditor::layoutDialZone()
             y += h;
         }
     }
-
-    // The cell/control bounds moved: refresh the highlight rings.
-    if (helpMode)
-        refreshHelpHighlights();
 }

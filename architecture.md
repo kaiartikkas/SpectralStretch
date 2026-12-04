@@ -60,7 +60,7 @@ exception.
 | `ClosePairFit.{h,cpp}` | Fit helpers for step 4d | periodic-Hann `W(d)` table, two-line least-squares fit, `linePhase`, `hannW2` |
 | `Blur.cpp` | Step 6a: blur as ghost diffusion | `appendBlurGhosts`, `lockBlurGhostImage` |
 | `PluginProcessor.{h,cpp}` | JUCE processor glue | APVTS layout + smoothing, `prepareToPlay`, state save/load, the 50 ms FFT/hop swap timer, `processBlock`, host transport follow, `createEditor()` |
-| `Ui*.{h,cpp}` | Fresh editor (look, layout, cards, displays, help) | `UiLookAndFeel`, `UiEditor` + `UiEditorLayout` + `UiEditorHelp`, `UiGroupCard`, `UiHelp` / `UiHelpText`, `UiHistory`, `UiWaveform` / `UiWaveformEnvelope`, `UiSpectrograph` / `UiSpectroTrail` / `UiSpectroTrailDraw` / `UiSpectroTrace` |
+| `Ui*.{h,cpp}` | Fresh editor (look, layout, cards, displays) | `UiLookAndFeel`, `UiEditor` + `UiEditorLayout`, `UiGroupCard`, `UiHistory`, `UiWaveform` / `UiWaveformEnvelope`, `UiSpectrograph` / `UiSpectroTrail` / `UiSpectroTrailDraw` / `UiSpectroTrace` |
 | `run_tests.cpp` | Offline engine oracle and CLI WAV renderer (no JUCE) | render helpers, `compare`, `toneDb` / `tonePhase`, `bandSnr`, `compareHarmonics`, `loadBaseline` / `writeBaseline`, `check` / `checkKnown`, sections 1–7 |
 | `vst3smoke.cpp` | Headless in-process VST3 host harness | discover → instantiate → prepare → render 1 s → `hasEditor()` → create/size/paint the real editor |
 | `gui_tests.cpp` | Headless GUI contract and snapshot harness | editor/parameter/geometry/display gates, advisory PNG snapshots |
@@ -544,7 +544,7 @@ engine code.
   Pitch, Formant and Spectral Tilt are the small trims.
   Visible labels are group-relative (the group header supplies context); tooltips carry the
   full parameter name. All visible text is ASCII-only. MOTION holds Speed, Release, Hold and
-  Interpolation, plus Pluck and Curve in the column beside Release; TONAL holds Pitch, Grid
+  Interpolation, plus Pluck and Highs in the column beside Release; TONAL holds Pitch, Grid
   and Refractor; TEXTURE holds Formant, Residual and Phase Decorr; AMPLITUDE holds Cutoff,
   Balance, Tilt and Limiter. The ENGINE card is the engine settings and the output stage in
   one card: Bank, FFT, Hop, Seed, Enabled, Mix, Gain and FREE RUN.
@@ -552,10 +552,6 @@ engine code.
   semitones are `st`, Release is seconds, Cutoff and the Limiter read `Off` at 0 and dB
   otherwise, Hold reads `Off` or its division (`1/8`, `1/1`), Spectral Tilt reads `dB/oct`,
   and percentages read `%`.
-- **Help mode.** A header `HELP` toggle (not an APVTS parameter) turns on magenta outlines
-  around every bound control and opens a nearby plain-language dialog on hover, using the
-  per-parameter musician text in `UiHelpText.h`. Moving off the control, clicking, resizing or
-  turning the mode off dismisses it. Standard tooltips return when the mode is off.
 - **Tooltips.** The editor owns a `juce::TooltipWindow` (parented to the editor, so it works
   in the VST3 host) and uses the editor LookAndFeel's wrap: a tip is laid out with balanced
   line lengths inside 420 px including padding, never cut at the JUCE 400 px default. The
