@@ -242,7 +242,7 @@ cannot make, because it moves the notches per partial rather than in time.
 |---|---|---|---|
 | **Amount** | Smears each partial's energy across its neighbouring harmonics, widening a tone into a haze. | 0 ... 100 % | 0 % |
 | **Width** | How many neighbouring harmonics take part in the smear; the outer pairs fade out. | 2, 4, 6 or 8 harmonics | 2 |
-| **Tension** | Pulls the cloud towards the source: +100 % collapses it onto the source, -100 % is the widest. | -100 ... +100 % | 0 % |
+| **Tension** | Pulls the cloud towards the source: +100 % (capped at 99.99 %, displayed as 100 %) collapses it onto the source, -100 % is the widest. | -100 ... +100 % | 0 % |
 
 *Try it:* 40 % Amount, Width 6, Tension 0 % on a single note to turn it into a soft,
 shimmering cloud without adding reverb.

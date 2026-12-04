@@ -1375,13 +1375,8 @@ void SpectralEngine::updateRotors (Channel& ch, int np, const Params& p)
 
         // A ghost peak has no measured phase of its own (it is a synthesised
         // copy), so its rotor free-runs at its own frequency: the phase lock is disabled
-        // below. This applies to blur-diffusion ghosts too, hence anyGhost. The exception is
-        // a COLLAPSED blur copy (tension +100 %): it sits on the source frequency and is
-        // emitted in phase with the source, so it must take the same phase lock - otherwise
-        // the coherent sum is lost and the collapsed cloud cancels part of the primary.
-        const bool collapsedBlurCopy = blurOn && p.blurTension >= 1.0f
-                                       && pkGhost[sj] == 2;
-        const bool ghost = anyGhost && pkGhost[sj] != 0 && ! collapsedBlurCopy;
+        // below. This applies to blur-diffusion ghosts too, hence anyGhost.
+        const bool ghost = anyGhost && pkGhost[sj] != 0;
 
         const float f = pkFreq[sj];
         float fEff = f;
@@ -1398,7 +1393,7 @@ void SpectralEngine::updateRotors (Channel& ch, int np, const Params& p)
             fEff *= std::exp2 (semis * (1.0f / 12.0f));
         }
 
-        const bool born = pkBorn[sj] != 0 && ! collapsedBlurCopy;
+        const bool born = pkBorn[sj] != 0;
         // The pitch grid already snapped the measured source (step 6p, applyPitchGrid).
         // The stored per-peak offset only releases the hard phase lock by exactly the amount
         // the snap moved the partial: a locked partial would otherwise be pulled straight back
@@ -1640,13 +1635,7 @@ void SpectralEngine::updateRotors (Channel& ch, int np, const Params& p)
         if (s < 0) continue;
 
         const bool ghost = anyGhost && pkGhost[sj] != 0;
-        // A collapsed blur copy (tension +100 %) is a real, audible partial on the primary:
-        // it keeps the ghost metadata for the display but takes the source's rotor state and
-        // phase lock, so the primary sums back to itself instead of being partially cancelled.
-        const bool collapsedBlurCopy = blurOn && p.blurTension >= 1.0f
-                                       && pkGhost[sj] == 2;
-        const bool ghostFree = ghost && ! collapsedBlurCopy;
-        const bool born = pkBorn[sj] != 0 && ! collapsedBlurCopy;
+        const bool born = pkBorn[sj] != 0;
         ch.slotRank[static_cast<size_t> (s)] = j;   // last rank: the dying tail's Pluck shape
         // Display metadata for takeSpectrumView (never read by the audio path).
         ch.slotGhost[static_cast<size_t> (s)] = ghost ? pkGhost[sj] : static_cast<uint8_t> (0);
@@ -1665,22 +1654,6 @@ void SpectralEngine::updateRotors (Channel& ch, int np, const Params& p)
         const float ci = pkCi[sj];
 
         const bool seedPhase = born;   // blur ghosts free-run like clones; the image lock fixes only R
-        if (collapsedBlurCopy)
-        {
-            // Start the copy at the primary's current rotor state (the source peak is the
-            // measured peak at this same frequency), so the source and its copies advance in
-            // phase; they are then phase-locked like the source below.
-            for (int q = 0; q < np; ++q)
-                if (pkGhost[static_cast<size_t> (q)] == 0 && pkSlot[static_cast<size_t> (q)] >= 0
-                    && std::fabs (pkFreq[static_cast<size_t> (q)] - pkFreq[sj])
-                           <= 1.0e-6f * std::max (1.0f, pkFreq[sj]))
-                {
-                    const int ss = pkSlot[static_cast<size_t> (q)];
-                    bank.zr[static_cast<size_t> (s)] = bank.zr[static_cast<size_t> (ss)];
-                    bank.zi[static_cast<size_t> (s)] = bank.zi[static_cast<size_t> (ss)];
-                    break;
-                }
-        }
         float rr, ri;
         float delta = 0.0f;
         if (seedPhase)
@@ -1699,13 +1672,13 @@ void SpectralEngine::updateRotors (Channel& ch, int np, const Params& p)
             // a blur ghost is re-anchored above, so its phase is not corrected here.
             // rotLock releases the lock for a grid detune / fades it across a hold;
             // it is exactly 1.0 on the default path, so the arithmetic is unchanged there.
-            delta = ghostFree ? 0.0f : lockW * rotLock[sj] * e * invHop;
+            delta = ghost ? 0.0f : lockW * rotLock[sj] * e * invHop;
             const float cd = 1.0f - 0.5f * delta * delta;
             const float sd = delta * (1.0f - delta * delta * (1.0f / 6.0f));
             rr = cw * cd - sw * sd;
             ri = cw * sd + sw * cd;
         }
-        if (glideOn && ! ghostFree)
+        if (glideOn && ! ghost)
         {
             // One unit increment per sub-block. The phase-lock correction is the
             // same constant per-sample delta as the hold path, so its total over the hop

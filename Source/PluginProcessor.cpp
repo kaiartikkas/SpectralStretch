@@ -372,7 +372,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout SpectralStretchAudioProcesso
             .withStringFromValueFunction ([] (float v, int) { return juce::String (juce::roundToInt (v)); })));
     params.push_back (std::make_unique<juce::AudioParameterFloat> (
         juce::ParameterID { "blurTension", 1 }, "Blur Tension",
-        juce::NormalisableRange<float> (-1.0f, 1.0f, 0.01f), 0.0f,
+        juce::NormalisableRange<float> (-1.0f, 0.9999f, 0.01f), 0.0f,
         juce::AudioParameterFloatAttributes().withLabel ("%")
             .withStringFromValueFunction ([] (float v, int) { return signedPercentText (v * 100.0f); })));
 
@@ -440,7 +440,7 @@ juce::String SpectralStretchAudioProcessor::getParameterTooltip (const juce::Str
     if (parameterID == "combRate")               return "Comb Rate: moves the notch pattern across the partials in Hz (0 = static).";
     if (parameterID == "blurAmount")             return "Blur: spawns detuned ghost partials around each source (%).";
     if (parameterID == "blurWidth")              return "Blur Width: 2, 4, 6 or 8 ghost partials per source; higher ghosts are quieter.";
-    if (parameterID == "blurTension")            return "Tension: pulls the ghost partials toward the source; 0 = symmetric, +100 = collapsed.";
+    if (parameterID == "blurTension")            return "Tension: pulls the ghost partials toward the source; 0 = symmetric, +100 = collapsed (capped at 99.99 % so the cloud stays musical).";
     if (parameterID == "cutoff")                 return "Cutoff: spectral gate on the partials; Off at 0, otherwise dB.";
     if (parameterID == "balance")                return "Balance: weak/strong split of the gated partials; 100 % passes the strong side only.";
     if (parameterID == "spectralTilt")           return "Tilt: tilts partial level by dB per octave.";

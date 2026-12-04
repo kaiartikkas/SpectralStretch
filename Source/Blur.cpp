@@ -37,9 +37,10 @@ namespace ss
 //     wsum = sum(weight^2), ghost = A*a*weight/sqrt(1+wsum),
 //     source *= sqrt(1 - a^2*wsum/(1+wsum)).
 // So every source's total power is preserved for every amount; 0 is the exact no-op path (no
-// ghost is spawned, nothing is touched), 100 % is full diffusion. At tension +100 % the step is
-// zero: every ghost sits on its source frequency with its normal weight, so the collapsed
-// setting is the source plus the cloud exactly on it - all partials remain audible.
+// ghost is spawned, nothing is touched). The tension dial is capped at 99.99 % (displayed as
+// 100 %): the ghosts sit on the source frequency to within a few hundredths of a cent, but the
+// exact step-0 collapse is deliberately unreachable, so the coherent-copy phase/level
+// pathologies cannot occur while every copy remains an audible partial.
 //
 // Phase / stereo: each ghost starts at its source's phase plus a deterministic golden-ratio
 // offset indexed by the master source and the slot (never the channel), so the cloud adds
@@ -68,7 +69,7 @@ int SpectralEngine::appendBlurGhosts (int np, const Params& p, bool master)
     // parameter exposes only 2/4/6/8; this also keeps old odd presets sane).
     int K = std::clamp (p.blurWidth, 2, kBlurMaxGhosts);
     if (K & 1) K = std::min (K + 1, kBlurMaxGhosts);
-    const float tension = std::clamp (p.blurTension, -1.0f, 1.0f);
+    const float tension = std::clamp (p.blurTension, -1.0f, 0.9999f);
     const float fMin = static_cast<float> (kLo) * binHz;
     const float fMax = static_cast<float> (kHi) * binHz;
     const int cap = std::min (bankSize, static_cast<int> (mergePeaks.size()));
@@ -247,44 +248,32 @@ int SpectralEngine::appendBlurGhosts (int np, const Params& p, bool master)
         if (! (A > 0.0f)) return;
         int c = std::min (count, room - ng);
         if (c <= 0) return;
-        float wsum = 0.0f, sumw = 0.0f;
+        float wsum = 0.0f;
         for (int s = 0; s < c; ++s)
         {
             const float w = blurGhost[static_cast<size_t> (first + s)].weight;
             wsum += w * w;
-            sumw += w;
         }
-        // At tension +100 % the step is zero: every ghost lands on the source frequency, keeps
-        // its normal weight, and is emitted IN PHASE with the source. The source and the
-        // ghosts are scaled so their coherent sum is the primary's own amplitude; the cloud is
-        // present as real (audible) partials on the primary, never absorbed to silence, and the
-        // collapsed sound is still exactly the source. Otherwise the usual incoherent cloud
-        // (decorrelated phases) preserves the power by the sum of squares.
-        const bool collapsed = ! (step > 0.0f);
+        // Tension is capped at 99.99 % (displayed 100 %): the ghosts sit on the source
+        // frequency to within a few hundredths of a cent, and the normal incoherent power
+        // normalisation keeps every copy an audible partial (the exact step-0 collapse is
+        // deliberately unreachable, so its coherent-copy phase/level pathologies cannot occur).
         const float norm = std::sqrt (1.0f + wsum);
-        const float ghostScale = collapsed ? amount / (1.0f + sumw) : amount / norm;
-        const float srcGain = collapsed
-            ? 1.0f - amount * sumw / (1.0f + sumw)
-            : std::sqrt (std::max (0.0f, 1.0f - amount * amount * wsum / (1.0f + wsum)));
+        const float ghostScale = amount / norm;
+        const float srcGain = std::sqrt (std::max (0.0f,
+                                 1.0f - amount * amount * wsum / (1.0f + wsum)));
         for (int s = 0; s < c; ++s)
         {
             const BlurGhost& g = blurGhost[static_cast<size_t> (first + s)];
-            // Non-collapsed: decorrelated absolute phase (deterministic, shared L/R) so the
-            // cloud adds power, not a coherent copy (the coherent input-phase rule measured
-            // +2.5 dB on the dense amen). Collapsed: the ghost is in phase with the source so
-            // the primary's components sum back to the source. The stereo image is imposed
-            // separately by the ghost image lock, using the input's own image at f_g.
-            float sn = 0.0f, cs = 1.0f;
-            if (! collapsed)
-                fastSinCos (g.phi, sn, cs);
+            // Decorrelated absolute phase (deterministic, shared L/R) so the cloud adds power,
+            // not a coherent copy. The stereo image is imposed separately by the ghost image
+            // lock, using the input's own image at f_g.
+            float sn, cs;
+            fastSinCos (g.phi, sn, cs);
             const float cr = pkCr[static_cast<size_t> (j)];
             const float ci = pkCi[static_cast<size_t> (j)];
             MergePeak& m = blurCloud[static_cast<size_t> (ng++)];
-            // At collapse the ghost sits on this channel's own measured source frequency
-            // (not the master's): the two differ by a fraction of a bin, and if the follower's
-            // ghost were a hair below its source the merge would place the ghost first and the
-            // tracker would swap the source into a ghost slot, rotating the source's image.
-            const float ghostFreq = collapsed ? pkFreq[static_cast<size_t> (j)] : g.freq;
+            const float ghostFreq = g.freq;
             m.freq = ghostFreq;
             m.amp = A * ghostScale * g.weight;
             m.cr = cr * cs - ci * sn;
@@ -299,7 +288,7 @@ int SpectralEngine::appendBlurGhosts (int np, const Params& p, bool master)
                 // bin value includes neighbouring-leakage that would rotate the collapsed
                 // cloud away from the source's own pan.
                 float qr = 0.0f, qi = 0.0f;
-                const bool onSource = std::fabs (ghostFreq - srcFreq)
+                const bool onSource = std::fabs (g.freq - srcFreq)
                                       <= 1.0e-6f * std::max (1.0f, srcFreq);
                 if (onSource)
                 {
@@ -311,7 +300,7 @@ int SpectralEngine::appendBlurGhosts (int np, const Params& p, bool master)
                 else
                 {
                     float sr = 0.0f, si = 0.0f;
-                    specAt (ghostFreq, sr, si);
+                    specAt (g.freq, sr, si);
                     qr = sr * g.sre + si * g.sim;
                     qi = si * g.sre - sr * g.sim;
                 }
@@ -433,7 +422,7 @@ int SpectralEngine::appendBlurGhosts (int np, const Params& p, bool master)
 // The pair is identified by the ghost's stable plan key, not by frequency: at tension +100 %
 // all ghosts of a source sit on the source frequency (and several sources can share it), so a
 // frequency walk would pair a ghost with a different one and give its image the wrong L phase.
-void SpectralEngine::lockBlurGhostImage (Channel& ref, Channel& dst, bool collapsed)
+void SpectralEngine::lockBlurGhostImage (Channel& ref, Channel& dst)
 {
     if (nBlurGhost <= 0) return;
     if (static_cast<int> (blurKeySlot.size()) < nBlurGhost)
@@ -448,10 +437,6 @@ void SpectralEngine::lockBlurGhostImage (Channel& ref, Channel& dst, bool collap
     for (int j = 0; j < dst.orderCount; ++j)
     {
         const int s = dst.order[static_cast<size_t> (j)];
-        // Collapsed copies (tension +100 %) are on the source frequency and already carry the
-        // source's own L/R rotor state; the master/follower image write would rotate their R
-        // phase away from the source and widen the primary. Leave their copied image intact.
-        if (collapsed && dst.slotGhost[static_cast<size_t> (s)] == 2) continue;
         if (dst.ghostQOk[static_cast<size_t> (s)] == 0) continue;
         const int k = dst.slotGhostKey[static_cast<size_t> (s)];
         if (k < 0 || k >= nBlurGhost) continue;

@@ -747,7 +747,7 @@ void SpectralEngine::renderSample (const Params& p, float* wetOut)
                 // The measured partials are phase-locked at unit speed, so their image
                 // is already right; the free-running blur ghosts need the explicit ghost image lock.
                 if (nCh == 2 && p.blurAmount > 0.0f)
-                    lockBlurGhostImage (*chan[0], *chan[1], p.blurTension >= 1.0f);
+                    lockBlurGhostImage (*chan[0], *chan[1]);
             }
             else
             {
