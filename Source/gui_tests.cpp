@@ -4965,6 +4965,7 @@ int main (int argc, char* argv[])
         std::vector<int> pixRows;      // brightest row, height above the bottom
         std::vector<float> refRows;    // rowForHz(renderFreq of the strongest partial)
         std::vector<float> hz;         // renderFreq of the strongest partial
+        std::vector<long long> pushed; // trail columns pushed so far (0.25x pushes 1 per 4)
     };
     auto runStress = [&] (int mode, int interpIndex, int ticks, double seconds) -> StressResult
     {
@@ -4997,6 +4998,7 @@ int main (int argc, char* argv[])
                                      ? (float) (h - 1 - spec->rowForHz ((double) bestHz))
                                      : -1.0f);
             r.hz.push_back (bestHz);
+            r.pushed.push_back (spec->getPushedColumnCount());
         }
         return r;
     };
@@ -5019,9 +5021,21 @@ int main (int argc, char* argv[])
         // Skip the acquisition tick: the sweep starts at 20 Hz, below the
         // analysis resolution, so the first frame is a transient (tick 0's
         // "strongest" partial is a weak 256 Hz startup artefact, not the tone).
-        const std::vector<float> pix (stress.pixRows.begin() + 1, stress.pixRows.end());
-        const std::vector<float> ref (stress.refRows.begin() + 1, stress.refRows.end());
+        // At 0.25x the trail pushes one column every four ticks; on the other ticks the
+        // newest column is intentionally the last pushed one, so comparing it with the
+        // current renderFreq measures the scroll quantisation, not the trace (the taller
+        // layout made one such stale tick fail by 16 px on Windows). Compare only on
+        // ticks that actually pushed a column.
+        std::vector<float> pix, ref;
+        for (int i = 1; i < ticks; ++i)
+            if (i < (int) stress.pushed.size()
+                && stress.pushed[(size_t) i] > stress.pushed[(size_t) i - 1])
+            {
+                pix.push_back (stress.pixRows[(size_t) i]);
+                ref.push_back (stress.refRows[(size_t) i]);
+            }
         const float corr = correlation (pix, ref, used, maxErr);
+        const int expectedTicks = speed < 1.0 ? juce::jmin (pushed, ticks) : ticks;
         const int empty = countEmptyColumns (nSweepCols);
         int tracked = 0;
         for (float hz : stress.hz) tracked += hz > 0.0f ? 1 : 0;
@@ -5036,7 +5050,7 @@ int main (int argc, char* argv[])
                "the 20 Hz -> 20 kHz vibrato sweep is gap-free at "
                    + juce::String (speed) + "x (" + juce::String (empty)
                    + " empty columns of " + juce::String (nSweepCols) + ")");
-        check (used >= ticks - 3 && corr >= 0.95f && maxErr <= 3.0f,
+        check (used >= expectedTicks - 2 && corr >= 0.95f && maxErr <= 3.0f,
                "the drawn row follows renderFreq at " + juce::String (speed)
                    + "x (correlation " + juce::String (corr, 3) + ", max row error "
                    + juce::String (maxErr, 1) + " px over " + juce::String (used) + " ticks)");
