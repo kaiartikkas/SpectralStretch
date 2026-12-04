@@ -522,10 +522,15 @@ engine code.
   identical at every window resolution. The four columns fill the zone width and the two cards
   in a column tile its height, so card borders touch (0 px gap) and the cards leave no dead
   space inside the zone. Each column's first card is a hero card, so the Speed, Refractor,
-  Cutoff and Blur Amount dials sit on one horizontal line at every size. The waveform above and
-  the full-height spectrograph on the right absorb the extra window space: the waveform grows
-  in height (64 px floor at 800x450) and the spectrograph takes the extra width (at least
-  104 px, 13 % at 800x450). The waveform, spectrograph and dial zone borders are 5 px apart.
+  Cutoff and Blur Amount dials sit on one horizontal line at every size. The
+  card widths use fixed combo/toggle cells and knob-bound slider columns
+  (labels may condense), so a different host font cannot widen the zone; the
+  width is also capped by the reserved spectrograph floor before the zone is
+  sized. The waveform above and the full-height spectrograph on the right absorb
+  the extra window space: the waveform grows in height (64 px floor at
+  800x450) and the spectrograph takes the extra width (at least 13 % of the
+  editor width plus a few px of headroom; 107 px at 800x450). The waveform,
+  spectrograph and dial zone borders are 5 px apart.
   Each card is a bordered `UiGroupCard` with its group name in the header strip and 5 px
   padding inside the border; adjacent control columns are 5 px apart, so every dial, combo and
   toggle keeps at least 5 px from the card border and from every other control.

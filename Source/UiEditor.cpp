@@ -87,6 +87,7 @@ SpectralStretchEditor::Cell SpectralStretchEditor::buildControl (const juce::Str
         cell.name = nameLabels.add (new juce::Label());
         cell.name->setText (UiControlSpec::shortName (paramID), juce::dontSendNotification);
         cell.name->setFont (juce::Font (juce::FontOptions (11.0f)));
+        cell.name->setMinimumHorizontalScale (0.82f);
         cell.name->setColour (juce::Label::textColourId, UiTheme::text);
         cell.name->setJustificationType (juce::Justification::centred);
         cell.name->setTooltip (tooltip);
@@ -149,6 +150,7 @@ SpectralStretchEditor::Cell SpectralStretchEditor::buildControl (const juce::Str
 
         cell.value = valueLabels.add (new juce::Label());
         cell.value->setFont (juce::Font (juce::FontOptions (10.0f)));
+        cell.value->setMinimumHorizontalScale (0.82f);
         cell.value->setColour (juce::Label::textColourId, isSmall ? UiTheme::accentWhite : UiTheme::accent);
         cell.value->setJustificationType (juce::Justification::centred);
         cell.value->setTooltip (tooltip);

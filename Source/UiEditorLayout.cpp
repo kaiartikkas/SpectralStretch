@@ -9,22 +9,21 @@ namespace
     constexpr int kHeaderDefault = 12, kHeaderMin = 10;
     constexpr int kComboDefault = 22, kComboMin = 16;
 
-    // Outer margin. The width budget is deliberately tight: the fixed dial
-    // zone and the spectrograph minimum (104 px = 13 % at 800x450) leave only
-    // one pixel a side at the minimum window.
-    constexpr int kPadX          = 1;
+    // Outer margin. At 800x450 the fixed dial zone and the spectrograph floor
+    // use the full width, so there is no horizontal margin to give away.
+    constexpr int kPadX          = 0;
     constexpr int kPadV          = 7;
-    // Gap between the waveform, the spectrograph and the dial zone. The same
-    // value is the minimum spacing between adjacent controls inside a card.
+    // Gap between the waveform, the spectrograph and the dial zone.
     constexpr int kGap           = 5;
-    constexpr int kCardPadH      = 5;   // card border to the first/last control column
-    constexpr int kCardPadBottom = 5;   // card border below the last cell
-    constexpr int kCtrlGap       = 5;   // between adjacent control columns
-    constexpr int kToggleHeight  = 22;
-    constexpr int kComboMax      = 24;
+    // Minimum distance from every control to its card border and to every
+    // other control.
+    constexpr int kControlSpacing = 5;
+    constexpr int kCardPadBottom  = 5;   // card border below the last cell
+    constexpr int kSpecSafety     = 3;   // extra px above the 13 % floor
+    constexpr int kToggleHeight   = 22;
+    constexpr int kComboMax       = 24;
 
     constexpr int kHeaderH      = 24;
-    constexpr int kSpecMinW     = 104;   // spectrograph minimum at 800x450 (13 %)
     constexpr int kWaveAbsMinH  = 64;    // waveform floor at 800x450
 
     // Standard tier
@@ -38,30 +37,6 @@ namespace
     int lerpSize (int lo, int hi, float t)
     {
         return juce::roundToInt ((float) lo + ((float) hi - (float) lo) * t);
-    }
-
-    int textWidth (const juce::Font& font, const juce::String& text)
-    {
-        // Font::getStringWidth is deprecated in JUCE 8 in favour of the text
-        // layout classes. Replacing it with GlyphArrangement would change this
-        // display-only fit metric (and therefore the compact card cells), and
-        // this cleanup pass must not change the layout, so keep the simple
-        // metric. The deprecation is scoped to this one call on every compiler
-        // that warns about it (GCC/Clang -Wdeprecated-declarations, MSVC
-        // C4996), like the -Wfloat-equal guards.
-#if defined (__GNUC__)
-   #pragma GCC diagnostic push
-   #pragma GCC diagnostic ignored "-Wdeprecated-declarations"
-#elif defined (_MSC_VER)
-   #pragma warning (push)
-   #pragma warning (disable: 4996)
-#endif
-        return juce::roundToInt (font.getStringWidth (text));
-#if defined (__GNUC__)
-   #pragma GCC diagnostic pop
-#elif defined (_MSC_VER)
-   #pragma warning (pop)
-#endif
     }
 
     // The eight visible functional groups, in column order:
@@ -239,23 +214,100 @@ int SpectralStretchEditor::cellHeightFor (const Cell& cell) const
 
 int SpectralStretchEditor::cellWidthFor (const Cell& cell) const
 {
-    const auto font = juce::Font (juce::FontOptions (11.0f));
-
     if (dynamic_cast<juce::ComboBox*> (cell.control) != nullptr)
     {
-        // The fixed dial zone uses the compact closed-box width: every choice
-        // fits ("Normal", "32768", "Linear", "Linger") while the box stays
-        // narrow enough for the four columns at 800x450.
-        return 64;
+        // Fixed compact closed-box widths keep the card grid independent of
+        // the host font metrics, so the fixed dial zone cannot grow on a
+        // different Linux font. Interpolation carries the longest label.
+        return cell.id == "interpolationMode" ? 68 : 64;
     }
 
-    if (auto* toggle = dynamic_cast<juce::ToggleButton*> (cell.control))
-        return juce::jmax (72, textWidth (font, toggle->getButtonText()) + 32);
+    if (dynamic_cast<juce::ToggleButton*> (cell.control) != nullptr)
+        return 84;   // fixed cell: the tick box + "FREE RUN" always fit
 
-    int width = knobSizeFor (cell.tier);
-    if (cell.name != nullptr)
-        width = juce::jmax (width, textWidth (font, cell.name->getText()) + 4);
-    return width;
+    // Slider columns are knob-bound. The name label may be condensed to fit
+    // (see minimumHorizontalScale in buildControl), so a wide system font
+    // cannot widen the zone.
+    return knobSizeFor (cell.tier);
+}
+
+int SpectralStretchEditor::cellInsetLeft (const Cell& cell, int columnWidth) const
+{
+    if (cell.control == nullptr)
+        return 0;
+
+    if (dynamic_cast<juce::ToggleButton*> (cell.control) != nullptr)
+        return 2;   // layoutCell: x + 2, width - 4
+
+    const int controlWidth = dynamic_cast<juce::Slider*> (cell.control) != nullptr
+                           ? knobSizeFor (cell.tier)
+                           : juce::jmax (20, columnWidth - 8);
+    return juce::jmax (0, columnWidth / 2 - controlWidth / 2);
+}
+
+int SpectralStretchEditor::cellInsetRight (const Cell& cell, int columnWidth) const
+{
+    if (cell.control == nullptr)
+        return 0;
+
+    const int controlWidth = dynamic_cast<juce::ToggleButton*> (cell.control) != nullptr
+                           ? juce::jmax (20, columnWidth - 4)
+                           : dynamic_cast<juce::Slider*> (cell.control) != nullptr
+                               ? knobSizeFor (cell.tier)
+                               : juce::jmax (20, columnWidth - 8);
+    return juce::jmax (0, columnWidth - cellInsetLeft (cell, columnWidth) - controlWidth);
+}
+
+int SpectralStretchEditor::columnInsetLeft (const CellColumn& column, int columnWidth) const
+{
+    int inset = 1000000;
+    for (const auto& cell : column)
+        inset = juce::jmin (inset, cellInsetLeft (cell, columnWidth));
+    return inset == 1000000 ? 0 : inset;
+}
+
+int SpectralStretchEditor::columnInsetRight (const CellColumn& column, int columnWidth) const
+{
+    int inset = 1000000;
+    for (const auto& cell : column)
+        inset = juce::jmin (inset, cellInsetRight (cell, columnWidth));
+    return inset == 1000000 ? 0 : inset;
+}
+
+int SpectralStretchEditor::groupPadLeft (const Group& group) const
+{
+    if (group.columns.empty())
+        return kControlSpacing;
+    const auto& first = group.columns.front();
+    return juce::jmax (0, kControlSpacing
+                             - columnInsetLeft (first, columnWidth (first)));
+}
+
+int SpectralStretchEditor::groupPadRight (const Group& group) const
+{
+    if (group.columns.empty())
+        return kControlSpacing;
+    const auto& last = group.columns.back();
+    return juce::jmax (0, kControlSpacing
+                             - columnInsetRight (last, columnWidth (last)));
+}
+
+int SpectralStretchEditor::groupColumnGap (const Group& group) const
+{
+    if (group.columns.size() < 2)
+        return 0;
+
+    int gap = 0;
+    for (size_t c = 1; c < group.columns.size(); ++c)
+    {
+        const auto& left = group.columns[c - 1];
+        const auto& right = group.columns[c];
+        gap = juce::jmax (gap,
+                          kControlSpacing
+                              - columnInsetRight (left, columnWidth (left))
+                              - columnInsetLeft (right, columnWidth (right)));
+    }
+    return juce::jmax (0, gap);
 }
 
 int SpectralStretchEditor::columnWidth (const CellColumn& column) const
@@ -310,7 +362,8 @@ int SpectralStretchEditor::groupContentHeight (const Group& group) const
 int SpectralStretchEditor::groupCardWidth (const Group& group) const
 {
     const int numColumns = (int) group.columns.size();
-    return 2 * kCardPadH + juce::jmax (0, numColumns - 1) * kCtrlGap
+    return groupPadLeft (group) + groupPadRight (group)
+         + juce::jmax (0, numColumns - 1) * groupColumnGap (group)
          + groupContentWidth (group);
 }
 
@@ -330,8 +383,9 @@ void SpectralStretchEditor::layoutGroup (Group& group, juce::Rectangle<int> card
 
     auto content = card->getLocalBounds()
                        .withTrimmedTop (headerHeight())
-                       .withTrimmedBottom (kCardPadBottom)
-                       .reduced (kCardPadH, 0);
+                       .withTrimmedBottom (kCardPadBottom);
+    content = content.withTrimmedLeft (groupPadLeft (group))
+                     .withTrimmedRight (groupPadRight (group));
     if (content.getWidth() <= 0 || content.getHeight() <= 0)
         return;
 
@@ -339,7 +393,8 @@ void SpectralStretchEditor::layoutGroup (Group& group, juce::Rectangle<int> card
     if (numColumns <= 0)
         return;
 
-    const int gaps = juce::jmax (0, numColumns - 1) * kCtrlGap;
+    const int columnGap = groupColumnGap (group);
+    const int gaps = juce::jmax (0, numColumns - 1) * columnGap;
 
     std::vector<int> widths ((size_t) numColumns, 0);
     std::vector<int> minWidths ((size_t) numColumns, 0);
@@ -353,8 +408,8 @@ void SpectralStretchEditor::layoutGroup (Group& group, juce::Rectangle<int> card
 
     // The card owns its full column width: distribute extra space between the
     // internal control columns (controls stay centred in their share). The
-    // kCtrlGap between columns is reserved first, so no two controls can ever
-    // be closer than that gap.
+    // per-card column gap is reserved first, so no two controls can ever be
+    // closer than kControlSpacing.
     int extra = content.getWidth() - gaps - natural;
     if (extra >= 0)
     {
@@ -406,7 +461,7 @@ void SpectralStretchEditor::layoutGroup (Group& group, juce::Rectangle<int> card
             layoutCell (cell, { x, y, colW, h });
             y += h + gapV;
         }
-        x += colW + kCtrlGap;
+        x += colW + columnGap;
     }
 }
 
@@ -460,10 +515,13 @@ int SpectralStretchEditor::dialZoneNaturalHeight() const
 }
 
 // The dial zone is a fixed rectangle: its width and height are the natural
-// size of the four card columns, measured from the current cell metrics. That
-// size is what the cards need at the 800x450 minimum, and it does not change
-// when the window grows. The waveform (above) and the spectrograph (right)
-// take the extra space.
+// size of the four card columns, measured from the standard cell metrics. The
+// card widths use fixed combo/toggle cells and knob-bound slider columns, so
+// they do not depend on the host font. The width is additionally capped by the
+// reserved spectrograph floor (13 % of the width plus a few px of headroom),
+// which keeps the right display above its floor even if a future cell metric
+// grows. The waveform (above) and the spectrograph (right) take the extra
+// space; the zone size does not change with the window.
 void SpectralStretchEditor::resized()
 {
     prepareCellMetrics();
@@ -472,7 +530,16 @@ void SpectralStretchEditor::resized()
     const int H = getHeight();
     const int leftX = kPadX;
 
-    const int zoneW = juce::jmax (1, dialZoneNaturalWidth());
+    // Reserve the spectrograph floor (13 % of the editor width) plus a small
+    // safety margin BEFORE sizing the dial zone. The zone is capped to the
+    // width that is left over, so a wider host font can never push the
+    // spectrograph under the floor. The cards' own widths are font-independent
+    // (fixed combo/toggle cells, knob-bound slider columns), so the natural
+    // zone fits the cap exactly at 800x450.
+    const int specFloor = (13 * W + 99) / 100 + kSpecSafety;
+    const int zoneCap = W - 2 * kPadX - kGap - specFloor;
+    const int naturalZoneW = dialZoneNaturalWidth();
+    const int zoneW = juce::jmax (1, juce::jmin (naturalZoneW, zoneCap));
     const int zoneH = juce::jmax (1, dialZoneNaturalHeight());
 
     // Header: product name + live engine status above the waveform. The
@@ -498,7 +565,7 @@ void SpectralStretchEditor::resized()
     // so the waveform and zone keep their fixed left column.
     const int specX = leftX + zoneW + kGap;
     const int specW = W - kPadX - specX;
-    jassert (specW >= kSpecMinW || W < 800);
+    jassert (specW >= specFloor);
     spectrograph.setBounds (specX, kPadV, juce::jmax (1, specW),
                             juce::jmax (1, H - 2 * kPadV));
 

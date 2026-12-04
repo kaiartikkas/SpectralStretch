@@ -32,11 +32,13 @@
        every size; text >=9.5 px; no overlap / zero-size / out-of-bounds
        visible child). The dial zone is ONE bounded, scroll-free rectangle:
        its size is the cards' natural 800x450 size and is identical at every
-       tested window size; the cards tile it with touching borders and no
-       dead space; every control is >=5 px from its card border and from every
-       other control; the waveform/zone/spectrograph borders are 5 px apart;
-       the waveform and spectrograph grow with the window; two paints at one
-       size are identical, and a resize pass is measured and cheap.
+       tested window size; the card widths are font-independent and the zone
+       width is capped by the reserved 13 % + headroom spectrograph floor;
+       the cards tile it with touching borders and no dead space; every
+       control is >=5 px from its card border and from every other control;
+       the waveform/zone/spectrograph borders are 5 px apart; the waveform and
+       spectrograph grow with the window; two paints at one size are identical,
+       and a resize pass is measured and cheap.
    11. no zoom control/component in the waveform area
    12. ASCII-only visible Label/Button/Combo text
    13. snapshots at 800x450 / 1120x640 / 1600x900 (non-blank; advisory PNGs)
@@ -2183,6 +2185,7 @@ int main (int argc, char* argv[])
         // 5 px display gaps: waveform -> zone (vertical) and zone/waveform ->
         // spectrograph (horizontal).
         bool gapsOk = true;
+        bool specFloorOk = true;
         for (const auto& sample : samples)
         {
             const int bottomGap = sample.zone.getY() - sample.wave.getBottom();
@@ -2196,10 +2199,27 @@ int main (int argc, char* argv[])
                                   + " / " + juce::String (waveSpecGap) + " px (expected 5)");
                 gapsOk = false;
             }
+
+            // The 13 % floor is reserved before the dial zone is sized, with
+            // 3 px of headroom, so a wider host font cannot push it under.
+            const int floor = (13 * sample.w + 99) / 100;
+            if (sample.spec.getWidth() < floor + 2)
+            {
+                check (false, "layout at " + juce::String (sample.w) + "x"
+                                  + juce::String (sample.h) + ": spectrograph is "
+                                  + juce::String (sample.spec.getWidth()) + " px, floor "
+                                  + juce::String (floor) + " px + 2 headroom");
+                specFloorOk = false;
+            }
         }
         check (gapsOk, "layout: waveform/zone/spectrograph borders are 5 px apart at every size");
+        check (specFloorOk, "layout: the spectrograph keeps the 13 % floor plus 2 px at every size");
         std::printf ("info : display gaps: waveform-zone 5 px, zone-spectrograph 5 px, "
                      "waveform-spectrograph 5 px at every size\n");
+        std::printf ("info : 800x450 spectrograph %d px (%.2f %%), dial zone %dx%d\n",
+                     natural.spec.getWidth(),
+                     100.0 * natural.spec.getWidth() / 800.0,
+                     natural.zone.getWidth(), natural.zone.getHeight());
 
         // The displays grow with the window; the zone does not.
         bool displaysGrow = true;

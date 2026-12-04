@@ -16,11 +16,13 @@ class SpectralStretchAudioProcessor;
 // bounded, scroll-free dial zone anchored at the bottom-left. The zone is a
 // fixed rectangle: its width and height are the natural size of the four card
 // columns at the standard cell metrics, so the size is the same at every window
-// resolution. The cards tile that rectangle with touching borders and equal
-// inner spacing. The waveform sits above the zone and grows in height as the
-// window grows; the full-height spectrograph on the right takes the extra
-// width. The waveform floor is 64 px and the spectrograph keeps at least 13 %
-// of the width at 800x450. The left region is a header (name + live engine
+// resolution. The card widths use fixed combo/toggle cells and knob-bound
+// slider columns (labels may condense), so a different host font cannot change
+// the zone size; the width is also capped by the reserved spectrograph floor
+// (13 % of the editor width plus headroom). The cards tile that rectangle with
+// touching borders and equal inner spacing. The waveform sits above the zone
+// and grows in height as the window grows; the full-height spectrograph on the
+// right takes the extra width. The waveform floor is 64 px at 800x450. The left region is a header (name + live engine
 // status), the waveform, then EIGHT visible group cards:
 //
 //   MOTION   Speed (hero), Release, Hold, Interpolation, Pluck, Curve
@@ -127,7 +129,14 @@ private:
     int comboTallHeight() const;
     int cellHeightFor (const Cell&) const;
     int cellWidthFor (const Cell&) const;
+    int cellInsetLeft (const Cell&, int columnWidth) const;
+    int cellInsetRight (const Cell&, int columnWidth) const;
     int columnWidth (const CellColumn&) const;
+    int columnInsetLeft (const CellColumn&, int columnWidth) const;
+    int columnInsetRight (const CellColumn&, int columnWidth) const;
+    int groupPadLeft (const Group&) const;
+    int groupPadRight (const Group&) const;
+    int groupColumnGap (const Group&) const;
     int columnMinWidth (const CellColumn&) const;
     int columnContentHeight (const CellColumn&) const;
     int groupContentWidth (const Group&) const;
