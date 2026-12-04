@@ -6,11 +6,10 @@ engine has a scalar fallback. The offline tests (`engine_tests`, `vst3smoke`, `g
 a **hard gate** on every platform.
 
 The canonical repository is **https://github.com/kaiartikkas/SpectralStretch**, branch
-`main`. This tree builds version **0.2.0 (beta)**; the **public build remains v1**, and the
-earlier `v7.0.0-prealpha` tag is historical. Prebuilt unsigned downloads are attached to the
-**`v0.2` (beta) GitHub pre-release** at
-<https://github.com/kaiartikkas/SpectralStretch/releases> (`v*` tags). The pre-release flag
-keeps a preview tag out of GitHub's "latest stable release" slot; the normal workflow only
+`main`. This tree builds version **1.0.0**; the **v1.0** release is public, and the earlier
+`v0.1`/`v0.2` betas and the `v7.0.0-prealpha` tag are historical. Prebuilt unsigned
+downloads are attached to the **v1.0 GitHub Release** at
+<https://github.com/kaiartikkas/SpectralStretch/releases> (`v*` tags). The normal workflow only
 publishes when the maintainer explicitly pushes a `v*` tag.
 
 > **This fork's engine diverges from `specfreeze6`** (pitch-lock smoothing, the exposed
@@ -87,12 +86,12 @@ ctest --test-dir build -C Release --output-on-failure
 Package (zip + unsigned Inno Setup installer; requires Inno Setup 6):
 
 ```powershell
-.\packaging\windows\package.ps1 -BuildDir build -Config Release -OutDir dist -Version 0.2.0
+.\packaging\windows\package.ps1 -BuildDir build -Config Release -OutDir dist -Version 1.0.0
 ```
 
 Outputs:
-- `dist\SpectralStretch-0.2.0-windows-x64.zip` — the `.vst3` bundle and the standalone `.exe`
-- `dist\SpectralStretch-0.2.0-windows-x64-setup.exe` — unsigned installer
+- `dist\SpectralStretch-1.0.0-windows-x64.zip` — the `.vst3` bundle and the standalone `.exe`
+- `dist\SpectralStretch-1.0.0-windows-x64-setup.exe` — unsigned installer
   (`{commonpf}\VST3\SpectralStretch.vst3`, `{autopf}\SpectralStretch\SpectralStretch.exe`)
 
 ### macOS universal (arm64 + x86_64)
@@ -108,10 +107,10 @@ ctest --test-dir build --output-on-failure
 Package (unsigned universal `.pkg`):
 
 ```bash
-bash packaging/macos/package.sh build dist 0.2.0
+bash packaging/macos/package.sh build dist 1.0.0
 ```
 
-Output: `dist/SpectralStretch-0.2.0-macos-universal.pkg`, containing
+Output: `dist/SpectralStretch-1.0.0-macos-universal.pkg`, containing
 `/Applications/SpectralStretch.app` and
 `/Library/Audio/Plug-Ins/VST3/SpectralStretch.vst3`. The script runs `lipo -archs` on both
 binaries and fails if either slice is missing.
@@ -172,7 +171,7 @@ is a failure, not a baseline update.
 |---|---|---|---|
 | `linux` | `ubuntu-latest` | GCC, Ninja, Release, AVX2 | `SpectralStretch-<v>-linux-x86_64.tar.gz` (VST3 + standalone) |
 | `windows` | `windows-latest` | MSVC x64 (VS 2022), Release, `/arch:AVX2` | zip + unsigned Inno Setup `setup.exe` |
-| `macos` | `macos-14` | AppleClang, Release, `arm64;x86_64` universal | unsigned universal `.pkg` |
+| `macos` | `macos-latest` | AppleClang, Release, `arm64;x86_64` universal | unsigned universal `.pkg` |
 
 Steps per job: checkout → install host dependencies → cache JUCE (`build/_deps`, keyed on
 the pinned 8.0.4) → configure with `-DSPECTRALSTRETCH_BUILD_TESTS=ON` and
@@ -180,13 +179,13 @@ the pinned 8.0.4) → configure with `-DSPECTRALSTRETCH_BUILD_TESTS=ON` and
 artifacts.
 
 **Tag releases.** The `release` job runs only when the maintainer explicitly creates and
-pushes a `v*` tag (after the three platform jobs pass). It downloads all artifacts and
-creates/updates a GitHub Release with `softprops/action-gh-release` using the built-in
-`GITHUB_TOKEN`, with `prerelease: true` so preview builds never claim the stable "latest"
-slot. The historical `v7.0.0-prealpha` tag published the Linux tarball, the Windows
-zip/installer and the macOS universal `.pkg`; the current beta release is **`v0.2`**
-(product version 0.2.0). Normal work on this tree never tags or publishes anything: the
-public build remains **v1**. No signing secrets are used and no artifact is signed.
+pushes a `v*` tag (after the Linux and Windows jobs pass; the macOS universal job runs on
+demand). It downloads the artifacts and creates/updates a GitHub Release with
+`softprops/action-gh-release` using the built-in `GITHUB_TOKEN`; the v1.0 release is public
+(`prerelease: false`). The historical `v7.0.0-prealpha` tag published the Linux tarball, the
+Windows zip/installer and the macOS universal `.pkg`; the current release is **`v1.0`**
+(product version 1.0.0). Normal work on this tree never tags or publishes anything: the
+public build is **v1.0**. No signing secrets are used and no artifact is signed.
 
 ---
 
@@ -199,7 +198,7 @@ number of users). Everything published is unsigned:
   double-click. Either right-click the `.pkg` (or the installed app) → **Open**, or clear
   the quarantine attribute:
   ```bash
-  xattr -dr com.apple.quarantine ~/Downloads/SpectralStretch-0.2.0-macos-universal.pkg
+  xattr -dr com.apple.quarantine ~/Downloads/SpectralStretch-1.0.0-macos-universal.pkg
   # after installing, if the app is still quarantined:
   xattr -dr com.apple.quarantine /Applications/SpectralStretch.app
   ```
@@ -229,16 +228,15 @@ To cut a release (example: the next beta):
 # 1. Validate locally and push the exact tree you want to release.
 ctest --test-dir build --output-on-failure
 git push github main
-# 2. Wait for the Linux/Windows/macOS matrix to pass, then tag that commit.
-git tag -a v0.3.0 -m "SpectralStretch v0.3.0 (unsigned)"
-git push github v0.3.0
+# 2. Wait for Linux/Windows to pass (run the macOS universal job on demand), then tag that commit.
+git tag -a v1.0 -m "SpectralStretch v1.0 (unsigned)"
+git push github v1.0
 ```
 
-The tag push triggers the `release` job, which rebuilds all three platforms from the tag,
-runs the tests again, packages the unsigned artifacts and publishes them as a **GitHub
-pre-release** (the README's "Releases page" link). The public build remains **v1**, so the
-`prerelease: true` flag is deliberate: preview builds stay out of GitHub's stable "latest
-release" slot. Force-pushing `main` after a local rebase would drop GitHub history; do it
+The tag push triggers the `release` job, which rebuilds Linux and Windows from the tag, runs
+the tests again, packages the unsigned artifacts and publishes them as a regular **GitHub
+release** (the README's "Releases page" link); the macOS universal job runs on demand and its
+`.pkg` can be attached to the same release. Force-pushing `main` after a local rebase would drop GitHub history; do it
 deliberately and re-point any existing tag if you rewrite a released commit.
 
 ---

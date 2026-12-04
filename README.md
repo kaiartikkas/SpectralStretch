@@ -3,12 +3,11 @@
 A spectral time-stretcher: freeze, stretch, shift and reshape sound by resynthesising its
 tones.
 
-> **Beta build.** This fork is published as **v0.2 (beta)** for user testing: features and
-> layout may still change.
-> treat every build from this tree as a preview, not a stable release.
+> **v1.0 release.** This fork is published as **v1.0** for Linux, Windows and macOS.
+> Downloads are unsigned; see the install notes below.
 
-**[Releases page](https://github.com/kaiartikkas/SpectralStretch/releases)** - beta and
-earlier pre-alpha builds for Linux, Windows and macOS, when they have been tagged.
+**[Releases page](https://github.com/kaiartikkas/SpectralStretch/releases)** - release builds
+and earlier beta/pre-alpha builds for Linux, Windows and macOS.
 
 ![The SpectralStretch editor at its default 1120 x 640 size](docs/screenshot-1120x640.png)
 
@@ -38,13 +37,12 @@ It ships as a VST3 plugin and as a standalone application for Linux, Windows and
 
 ## Download and install
 
-**[Releases page](https://github.com/kaiartikkas/SpectralStretch/releases)** - beta and
-earlier pre-alpha builds, when tagged: the Linux tarball, the Windows zip/installer and the
-macOS package.
+**[Releases page](https://github.com/kaiartikkas/SpectralStretch/releases)** - release builds:
+the Linux tarball, the Windows zip/installer and the macOS package.
 
-> This fork is currently a **beta (v0.2)** for user testing, published on the releases page
-> as a **GitHub pre-release**, so it is a preview, not a stable release. To build the current tree yourself, use the
-> commands in the next section (they take about as long as a coffee).
+> This is the **v1.0** release, published on the releases page as a regular GitHub release.
+> To build the current tree yourself, use the commands in the next section (they take about
+> as long as a coffee).
 
 Downloads are **unsigned** (no signing or notarization). On macOS, right-click the package
 and choose **Open** the first time (if needed, see the Gatekeeper note in
@@ -180,12 +178,12 @@ harmonics of a frozen moment.
 
 **Preset note (Pitch Grid):** before the 0.2 dial this was a 5-item choice (Off / Octave /
 Tritone / Major third / Minor third). A preset saved then stores the old choice index as the
-dial's value, so it loads as 0-4 % (effectively off). This is a beta reset: set the dial again
+dial's value, so it loads as 0-4 % (effectively off). This is a one-time reset for presets saved by the older beta: set the dial again
 after loading an old preset.
 
 **Preset note (Hold):** the Hold used to be a time in seconds (0 ... 3 s). It is now a musical
 division, and an old preset's seconds value loads as that integer index - for example 1.0 s
-becomes position 1 (1/2048), effectively a per-hop hold. This is a beta reset: set the Hold
+becomes position 1 (1/2048), effectively a per-hop hold. This is a one-time reset for presets saved by the older beta: set the Hold
 dial again after loading an old preset.
 
 ### TONAL
@@ -338,8 +336,8 @@ are documented in [architecture.md](architecture.md).
 
 ## Links
 
-- [Releases page (beta and earlier pre-alpha builds)](https://github.com/kaiartikkas/SpectralStretch/releases)
-  - the public build is still v1; this tree is the v0.2 beta preview
+- [Releases page (release builds and earlier betas/pre-alphas)](https://github.com/kaiartikkas/SpectralStretch/releases)
+  - this tree is the v1.0 release
 - [GitHub repository](https://github.com/kaiartikkas/SpectralStretch)
 - [DEVELOPING.md](DEVELOPING.md) - build, test and hack on the engine (Linux walkthrough,
   options, troubleshooting)
