@@ -197,6 +197,8 @@ void SpectralEngine::allocate (int fftSize)
         ch->renderFreq.assign (kMaxPartials, 0.0f);   // rendered Hz view field
         ch->frameFreq.assign (kMaxPartials, 0.0f);     // frame-hold endpoints
         ch->frameFreqPrev.assign (kMaxPartials, 0.0f);
+        ch->imgCorr.assign (kMaxPartials, 0.0f);       // pending held phase correction
+        ch->imgCorrHopsLeft = 0;
         ch->prevEffC.assign (kMaxPartials, 0.0f);
         ch->prevEffC2.assign (kMaxPartials, 0.0f);   // cubic glide history
         ch->glideAng.assign (static_cast<size_t> (kMaxPartials * kPitchGlideSegments), 0.0f);
@@ -430,6 +432,8 @@ void SpectralEngine::resetSynth()
         std::fill (ch.imgSinceWrite.begin(), ch.imgSinceWrite.end(), 0);
         std::fill (ch.imgRefSlot.begin(), ch.imgRefSlot.end(), -1);
         std::fill (ch.imgRefBirth.begin(), ch.imgRefBirth.end(), 0u);
+        std::fill (ch.imgCorr.begin(), ch.imgCorr.end(), 0.0f);
+        ch.imgCorrHopsLeft = 0;
         // the sub-cut tracker restarts with the synthesis state
         ch.lowValid = false;
         ch.lowTick = 0;
@@ -552,7 +556,23 @@ void SpectralEngine::applyHeldPitch (Channel& ch, const Params& p, float progres
         ch.bank.rr[ss] = cs;
         ch.bank.ri[ss] = sn * dirWeight;   // reverse keeps the increment conjugated
         ch.renderFreq[ss] = f;
+        // A tick's measured phase/image correction is spread over the held hops: rotate this
+        // hop's increment by the remaining slice instead of stepping the rotor state, so the
+        // waveform is continuous and the correction lands by the end of the frame.
+        const float corrLeft = ch.imgCorr[ss];
+        if (ch.imgCorrHopsLeft > 0 && (corrLeft > 0.0f || corrLeft < 0.0f))
+        {
+            const float slice = corrLeft / static_cast<float> (std::max (1, ch.imgCorrHopsLeft));
+            float sn2, cs2;
+            fastSinCos (slice / static_cast<float> (hop), sn2, cs2);
+            const float rr0 = ch.bank.rr[ss], ri0 = ch.bank.ri[ss];
+            ch.bank.rr[ss] = rr0 * cs2 - ri0 * sn2;
+            ch.bank.ri[ss] = rr0 * sn2 + ri0 * cs2;
+            ch.imgCorr[ss] = corrLeft - slice;
+        }
     }
+    if (ch.imgCorrHopsLeft > 0)
+        --ch.imgCorrHopsLeft;
 }
 
 // Per-hop release envelope (the output clock). The frame hold freezes the analysis model,
@@ -787,6 +807,18 @@ void SpectralEngine::renderSample (const Params& p, float* wetOut)
 
         if (tick)
         {
+            // A tick replaces the held model; any pending phase correction from the previous
+            // frame is superseded (the fresh measurement provides the new target). The new
+            // correction will be spread over the coming held hops.
+            if (holdOn)
+            {
+                for (int c = 0; c < nCh; ++c)
+                {
+                    auto& ch = *chan[static_cast<size_t> (c)];
+                    std::fill (ch.imgCorr.begin(), ch.imgCorr.end(), 0.0f);
+                    ch.imgCorrHopsLeft = std::min (holdPeriodHops, kHoldImageSpreadHops);
+                }
+            }
             const bool stereoFix = (nCh == 2) && stereoFixApplies (p);
             if (!stereoFix)
             {

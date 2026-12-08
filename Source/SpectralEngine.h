@@ -457,6 +457,10 @@ public:
     // per-hop phase-estimate noise of the two channels' independent peak measurements and
     // short enough to follow a moving image on drum loops (a slower average measured worse).
     static constexpr float  kImageSmearSeconds = 0.005f;
+    // A held tick's measured phase/image correction is applied through the rotor increment
+    // over at most this many held hops (fewer when the hold period is shorter). Two hops is
+    // enough to keep the waveform continuous while still landing the correction promptly.
+    static constexpr int    kHoldImageSpreadHops = 2;
     // Shared-pair amplitude gate for the step-8b image lock. The lock imposes the measured
     // L/R relative phase, which is meaningful only when both channels really carry the same
     // partial. A hard-panned line leaves a weak leakage/estimate in the other channel, and
@@ -755,6 +759,12 @@ private:
         // the endpoints of the Interpolation; renderFreq is the interpolated
         // value the rotor actually plays. Cleared by resetSynth.
         std::vector<float> frameFreq, frameFreqPrev;
+        // Pending phase correction (radians) per slot for the frame-hold path. A tick's
+        // measured phase/image correction is applied through the rotor increment over the
+        // held hops that follow (imgCorrHopsLeft slices), not as a rotor-state write, so the
+        // rendered waveform stays continuous while the model steps.
+        std::vector<float> imgCorr;
+        int imgCorrHopsLeft = 0;
         std::vector<uint8_t> alive, matched;
         // Dying slots: a tracked partial that lost its measured peak while release > 0. It
         // stays alive/rendered/tapped, keeps its rotor phase and its last reliable rendered

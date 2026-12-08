@@ -906,7 +906,12 @@ void SpectralEngine::trackPartials (Channel& ch, int np, const Params& p)
 bool SpectralEngine::stereoFixApplies (const Params& p) noexcept
 {
     if (diagNoStereoFix) return false;
-    if (std::fabs (std::fabs (effSpeed) - 1.0) < 0.01) return false;
+    // At unit speed the every-hop step-8 phase lock already holds the image and the render
+    // must stay bit-identical - except under a frame hold: there the lock is off (the model
+    // is frozen between ticks), so the two channels' partials free-run independently and the
+    // image drifts until the next tick. A held unit-speed render therefore takes the coupling
+    // and image lock at its ticks, gated by the same correlation test.
+    if (std::fabs (std::fabs (effSpeed) - 1.0) < 0.01 && p.timeQuant == 0) return false;
 #if defined(__GNUC__)
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wfloat-equal"
@@ -1057,8 +1062,15 @@ void SpectralEngine::lockStereoImage (Channel& ref, Channel& dst, const Params& 
 {
     // Called only from renderSample's two-pass branch (stereoFixApplies is checked
     // there once per hop; the correlation is the expensive part).
-    const float smear = 1.0f - std::exp (-static_cast<float> (hop)
-                                        / (kImageSmearSeconds * static_cast<float> (fs)));
+    // The q one-pole is a time constant, not a call count: with a frame hold it runs once
+    // per tick, so the per-hop coefficient would stretch 5 ms to most of a second. Use the
+    // tick interval (the intended 5 ms is then effectively instant) so a held frame applies
+    // the image it measured at its own tick.
+    const float dtSec = p.timeQuant > 0
+        ? static_cast<float> (holdPeriodHopsFor (p.timeQuant, p.bpm, fs, hop)) * static_cast<float> (hop)
+              / static_cast<float> (fs)
+        : static_cast<float> (hop) / static_cast<float> (fs);
+    const float smear = 1.0f - std::exp (-dtSec / kImageSmearSeconds);
     auto& zr = dst.bank.zr;
     auto& zi = dst.bank.zi;
     auto& lr = ref.bank.zr;
@@ -1213,11 +1225,13 @@ void SpectralEngine::lockStereoImage (Channel& ref, Channel& dst, const Params& 
                                 const size_t ssb = static_cast<size_t> (sb);
                                 if (p.timeQuant > 0)
                                 {
-                                    // A frame hold re-installs every increment between frames,
-                                    // so a ramp here would be overwritten. Keep the direct state
-                                    // write for that path (the hold already freezes the motion).
-                                    zr[ssb] = nr;
-                                    zi[ssb] = ni;
+                                    // A frame hold spreads the correction over the coming held
+                                    // hops through the rotor increment (applyHeldPitch); a
+                                    // state write here would step the waveform at the tick.
+                                    // The reference's own pending correction is added so the
+                                    // pair's relative motion is exactly the image correction
+                                    // while both channels still follow their measured phase.
+                                    dst.imgCorr[ssb] = ref.imgCorr[static_cast<size_t> (sa)] + corr;
                                 }
                                 else if (p.pitchGlide == PitchGlide::hold)
                                 {
@@ -1570,7 +1584,7 @@ void SpectralEngine::updateRotors (Channel& ch, int np, const Params& p)
     }
     else
         ch.lockSSmooth += lockSmear * (lockS - ch.lockSSmooth);
-    const float lockW = holdOn ? 0.0f : (ch.lockSSmooth * ch.lockPSmooth * lockR);
+    const float lockW = ch.lockSSmooth * ch.lockPSmooth * lockR;
 
     // ---- B. trig batches -------------------------------------------------------------------
 #if defined(__AVX2__)
@@ -1697,10 +1711,23 @@ void SpectralEngine::updateRotors (Channel& ch, int np, const Params& p)
                 const float maxDelta = kLockMaxRateHz * kTwoPi * invFs;
                 delta = std::clamp (delta, -maxDelta, maxDelta);
             }
-            const float cd = 1.0f - 0.5f * delta * delta;
-            const float sd = delta * (1.0f - delta * delta * (1.0f / 6.0f));
-            rr = cw * cd - sw * sd;
-            ri = cw * sd + sw * cd;
+            if (holdOn)
+            {
+                // A frame hold freezes the model between ticks, so the correction accumulated
+                // since the last tick is large; applying it over the tick hop would be a
+                // frequency blip and writing the state would step the waveform. Store the
+                // whole correction and let applyHeldPitch spread it over the coming held hops
+                // (a continuous phase advance), so the tick is phase-continuous.
+                ch.imgCorr[static_cast<size_t> (s)] = delta * static_cast<float> (hop);
+                rr = cw; ri = sw;
+            }
+            else
+            {
+                const float cd = 1.0f - 0.5f * delta * delta;
+                const float sd = delta * (1.0f - delta * delta * (1.0f / 6.0f));
+                rr = cw * cd - sw * sd;
+                ri = cw * sd + sw * cd;
+            }
         }
         if (glideOn && ! ghost)
         {

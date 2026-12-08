@@ -34,7 +34,8 @@ change the default render.
 **ctest is the oracle.** Green means 0 `FAIL` lines. `KNOWN-ISSUE` lines (printed through
 `checkKnown` in `run_tests.cpp`) are documented, accepted limitations: they never fail the
 suite. A limitation that is fixed must be promoted to a real `check` that passes. The suite
-currently has no `KNOWN-ISSUE` lines. Section 3c-bis drives the playback speed through 0 %,
+currently has one documented `KNOWN-ISSUE` line (the slow-speed deep-bass width, below).
+Section 3c-bis drives the playback speed through 0 %,
 +/-100 % and the end-of-history 1.0x clamp on a pure tone and a two-tone probe, and gates both
 the suite's second-difference click energy and the wet tone's instantaneous frequency.
 
@@ -411,9 +412,11 @@ correlated), the hop is orchestrated in two passes:
   free-running rotors (`z_R = z_L * normalize(m_R/m_L)`), smoothed over about 5 ms.
 
 Amplitudes, the common rotor rate and L's absolute phase are untouched. A mono input is
-skipped bit-exactly. At unit speed the original single-pass order is used. Step 4c's sub-cut
-line is already stereo-coherent before 7b: each channel measured its own level and phase, and
-the follower adopted the master's frequency.
+skipped bit-exactly. At unit speed the original single-pass order is used, except under a
+frame hold: between its ticks the every-hop step-8 lock is off, so a held unit-speed render
+takes the two-pass order at each tick (coupling and image lock) to keep the two channels
+from free-running apart. Step 4c's sub-cut line is already stereo-coherent before 7b: each
+channel measured its own level and phase, and the follower adopted the master's frequency.
 
 **The correlation source is the playhead.** `lrCorrelation()` averages the 4096 input samples
 ending at `readPos` (clamped to the retained history and to the newest written sample), not
@@ -444,8 +447,13 @@ continuously (phase is C0; only the frequency moves). On the default hold pitch 
 ramp is front-loaded over the first half of the hop through the sub-block increment table, so
 the image does not lag a whole hop; a ramped pitch path already owns that table and instead
 adds the correction uniformly over the hop. With an active **frame hold** (`timeQuant > 0`)
-the hold re-installs every increment between frames, so the correction is written directly to
-the rotor state at the frame boundary instead. A matched pair whose L reference slot or birth
+the hold re-installs every increment between frames, so the tick's correction is stored per
+slot and applied through the coming held hops' rotor increments (`kHoldImageSpreadHops`, at
+most two hops and never more than the hold period), and the reference's own pending
+correction is added so the relative motion is exactly the image correction while both channels
+follow their measured phase. The q one-pole is a time constant, not a call count: under a
+hold it runs once per tick, so its coefficient is derived from the tick interval and the
+intended 5 ms is effectively instant at a tick. A matched pair whose L reference slot or birth
 identity changes adopts the new reference but skips that one hop's correction, so the new
 absolute phase does not step the rotor; the next hop applies only the small residual.
 The correction is bounded only by the angular range of the measured residual (atan2,
@@ -459,13 +467,14 @@ part of the model rather than a setting-specific shortcut:
 
 | Path | At unit magnitude | At non-unit magnitude | Why |
 |---|---|---|---|
-| `stereoFixApplies` / two-pass pipeline | off: one pass per channel, no staging | on when the playhead content is correlated and no control diverges the channels | the step-8 hard phase lock (`lockS` = 1) already puts each rotor on its own measured phase every hop, so the image is right and the unit render stays bit-identical; a free-running rotor cannot do that |
+| `stereoFixApplies` / two-pass pipeline | off without a frame hold: one pass per channel, no staging | on when the playhead content is correlated and no control diverges the channels | without a hold the step-8 hard phase lock (`lockS` = 1) already puts each rotor on its own measured phase every hop, so the image is right and the unit render stays bit-identical. Under a frame hold the lock only runs at ticks, so the held unit-speed render takes the two-pass order at each tick; a free-running rotor cannot keep the image between ticks |
 | `lockS` (step-8 phase lock) | 1 | fades to 0 within 1 % of unit; the factor is one-poled and the correction rate capped while it ramps | the analysis phase advances at `speed*f` while the rotor must advance at `f`; keeping the lock off unit speed would pitch-shift by the speed factor, and switching it in one hop at a crossing would be a click |
 | near-cut long-window frequency stabilisation (step 4c) | off | on | the short frame cannot resolve the first bin above the cut; with a released lock its per-hop estimate steps the free-running rotor. It replaces only the frequency of a single main-scan line, never injects one |
 | low-band follower frequency adoption (step 4c) | off | on for correlated content | at unit speed each channel renders its own measured line and the lock holds the image; a free-running follower adopts the master's frequency so the L/R low line cannot drift apart |
 | close-pair split (step 4d) | master decides; follower follows if content is correlated | same, on the staged two-pass path | content-based; the follower's own long spectrum supplies its amplitude/phase, and a decorrelated input only splits where that channel agrees |
 | blur ghost image lock (`lockBlurGhostImage`) | on for qOk ghosts | the staged `lockStereoImage` pairs ghosts by plan key; no separate speed gate | ghosts carry no measured phase of their own, so their relative L/R phase is imposed explicitly in both orders |
-| image-lock phase ramp (8b) | n/a (path off) | correction spread over the hop (front-loaded on the hold pitch path; a direct state write only under a frame hold) | keeps the rotor phase continuous (C0); no state overwrite |
+| image-lock phase ramp (8b) | n/a without a hold (path off); at a hold tick the absolute lock's correction rides the same held spread | correction spread over the hop (front-loaded on the hold pitch path); under a frame hold, spread over at most two held hops through the rotor increment | keeps the rotor phase continuous (C0); no state overwrite, so a tick cannot step the waveform |
+| held phase/image correction (`applyHeldPitch`) | at a hold tick: the measured phase error (and, for a matched pair, the image correction) is stored and applied through the rotor increment of the coming held hops | same | the correction accumulated since the last tick is large enough that a one-hop state write or a one-hop frequency blip would click; spreading it keeps the tick phase-continuous |
 | reverse playback rotor conjugation | forward only | direction from the requested `speed`; at the 0 % flip the rotor states are conjugated, then the rotation runs at `-f`; the lock stays on at speed magnitude 1 | a backward walk traverses the same analysis frames in reverse time; conjugating the state at the flip keeps the rendered real signal continuous (no click), and the analysis centre is re-phased onto the forward frame grid |
 | Interpolation / frame hold | same | same | driven by `pitchGlide`, `timeQuant` and host tempo, not by speed; a frame hold bypasses the per-hop sub-block glide because it owns the inter-frame interpolation |
 | transport-follow hold clock | same | same | keyed to host PPQ/sample time; free run uses the reset-anchored clock. No speed term |
@@ -923,9 +932,9 @@ Suite sections:
    switches at 0.8x. The added-click metric must not fire at the transition; the worst
    transition is printed.
 
-**Suite totals.** The current `SpectralStretchTests` run prints 394 `PASS`, 0 `FAIL` and 3
-`KNOWN-ISSUE` lines (the hold-tick click and the deep-bass slow-speed/hold image limitations
-above). `gui_tests` runs 932 checks normally and 934 with `--write-docs` (the two extra README
+**Suite totals.** The current `SpectralStretchTests` run prints 501 `PASS`, 0 `FAIL` and 1
+`KNOWN-ISSUE` line (the slow-speed deep-bass width; the hold tick and hold image are real
+checks). `gui_tests` runs 932 checks normally and 934 with `--write-docs` (the two extra README
 screenshot writes). Test relaxations are logged in
 `../reports/11-test-relaxations.md`; a relaxation must be narrow, evidence-backed and must not
 hide a real regression.
@@ -993,14 +1002,23 @@ suite-wide, dedupes within a batch, and runs fresh renders on a work-stealing po
   gate, comb and spawners like any measured partial.
 - **Reverse playback.** The amplitude ramp needs the next frame's target, so the backward
   direction's envelope leads by one hop.
-- **Hold 1/16 tick clicks and image.** A frame hold updates the model only at its ticks; at
-  unit speed the stereo fix (7b/8b) is off by design, so between ticks the two channels'
-  partials free-run and the tick restores each channel's own phase. On a panned deep bass this
-  can step the right channel at the tick and decorrelate the image: on the committed bass
-  excerpt 1/16 at 100 % measures +6.6 dB side/mid and L/R correlation 0.22 (off: +0.25 dB,
-  0.93), and at 80/50 % the right tick peak reaches ~17.7k×/6.4k× the local median (left
-  ~1.2k×/1.8k×). The suite quantifies it (the hold-tick probe and the bass/hold image table);
-  it is a known limitation until the hold tick gets a phase/image-continuous update.
+- **Hold 1/16 quantization.** A frame hold updates the model only at its ticks. The tick is
+  phase-continuous: it runs the same stereo coupling/image lock as a non-unit-speed hop, and
+  the measured phase (and, for a matched pair, the image) correction is applied through the
+  rotor increment over the first held hops instead of stepping the rotor state or writing it
+  at the frame boundary. A steady tick therefore has no right-biased click: on the committed
+  bass excerpt the steady-tick second-difference peak is equal on L and R within 1.25x (and
+  the Hold Off render is the control at the same times). What remains is the **intended
+  stutter**: a tick where the content itself changes note (the strongest low line jumps more
+  than 100 cents or 3 dB) steps the model once and is deliberately abrupt; the suite prints
+  those content ticks separately and excludes them from the click-bias gate. The frozen frame
+  also costs some image accuracy on dense/panned material: on the bass excerpt 1/16 at 100 %
+  measures +3.8 dB side/mid and L/R correlation 0.61 (Hold Off: +0.25 dB, 0.93), at 80 % the
+  hold matches the Hold Off render (-0.0 dB, 0.72 vs 0.74) and at 50 % it is +0.5 dB
+  (0.75 vs 0.82). The hold freezes one per-channel estimate for its period, so an analysis
+  block sees one measurement instead of the every-hop average; the unit-speed residual is
+  that frozen-frame cost, not a tick step. The suite gates the click bias and the 80/50 image
+  match; the unit-speed image is bounded to the measured frozen-frame value.
 - **Slow-speed deep-bass image.** The amen image gate passes relative to the unit-speed render,
   but the deep-bass excerpt is wider at 80/50 % (+2.2/+2.0 dB side/mid over the 100 % render,
   correlation 0.74/0.82 vs 0.93). The absolute width is the sine model (the 100 % render is
