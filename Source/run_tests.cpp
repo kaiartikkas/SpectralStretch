@@ -3439,6 +3439,137 @@ int main (int argc, char** argv)
             }
         }
 
+        // (e2) Hold 1/16 tick clicks. The frame hold freezes the model between ticks; at a
+        // tick the analysis/rotor update runs again. At unit speed the step-8 phase lock is
+        // the only image mechanism (7b/8b are skipped by design), and a non-unit speed runs
+        // 7b/8b only at ticks, so the tick can step a panned bass. Quantify the per-channel
+        // second-difference discontinuity at the tick positions against hold Off at the same
+        // output times; the reported symptom is a right-biased tick click.
+        {
+            const std::string wav = std::string (TEST_DATA_DIR) + "/prog-bass-5s.wav";
+            Audio in;
+            if (! readWav (wav, in) || in.l.size() < static_cast<size_t> (in.fs * 4.0))
+                check (false, "hold tick clicks: excerpt readable", "(could not read prog-bass-5s.wav)");
+            else
+            {
+                auto renderTicks = [&] (const Audio& src, float sp, int hold, Audio& wet,
+                                        std::vector<size_t>& ticks)
+                {
+                    ss::SpectralEngine e;
+                    e.prepare (src.fs, 2, 0);
+                    e.setBankSize (512);
+                    e.setResidual (0.0f);
+                    ss::Params p;
+                    p.speed = sp;
+                    p.timeQuant = hold;
+                    p.bpm = 120.0f;
+                    const size_t lat = static_cast<size_t> (e.getLatencySamples());
+                    const size_t n = src.l.size();
+                    wet.fs = src.fs;
+                    wet.l.assign (n, 0.0f);
+                    wet.r.assign (n, 0.0f);
+                    int lastTick = e.getHoldTickCountForTest();
+                    for (size_t i = 0; i < n + lat; ++i)
+                    {
+                        const float fr[2] = { i < n ? src.l[i] : 0.0f,
+                                              i < n ? src.r[i] : 0.0f };
+                        e.writeFrame (fr);
+                        if (i == 0) e.resetSynth();
+                        float w[2];
+                        e.renderSample (p, w);
+                        if (i >= lat) { wet.l[i - lat] = softLimit (w[0]); wet.r[i - lat] = softLimit (w[1]); }
+                        const int now = e.getHoldTickCountForTest();
+                        if (now != lastTick)
+                        {
+                            lastTick = now;
+                            if (i >= lat && static_cast<size_t> (i - lat) < n)
+                                ticks.push_back (static_cast<size_t> (i - lat));
+                        }
+                    }
+                };
+                // Per-tick local discontinuity: max |d2| within +-64 samples of the tick,
+                // divided by the median |d2| in the surrounding 50 ms (stride 16, |offset|>128).
+                auto tickMetric = [&] (const Audio& a, const std::vector<size_t>& ticks, int ch,
+                                       int& count, double& worst)
+                {
+                    count = 0;
+                    worst = 0.0;
+                    const auto& x = ch == 0 ? a.l : a.r;
+                    const size_t n = x.size();
+                    if (n < static_cast<size_t> (a.fs * 0.7)) return;
+                    std::vector<double> d2 (n, 0.0);
+                    for (size_t i = 2; i < n; ++i)
+                        d2[i] = std::fabs (double (x[i]) - 2.0 * double (x[i - 1]) + double (x[i - 2]));
+                    const long guard = static_cast<long> (a.fs * 0.1);
+                    for (size_t t : ticks)
+                    {
+                        if (t < static_cast<size_t> (a.fs * 0.5)
+                            || t + static_cast<size_t> (a.fs * 0.1) + 64 >= n)
+                            continue;
+                        double peak = 0.0;
+                        for (long k = -64; k <= 64; ++k)
+                            peak = std::max (peak, d2[static_cast<size_t> (static_cast<long> (t) + k)]);
+                        std::vector<double> local;
+                        for (long k = -2400; k <= 2400; k += 16)
+                        {
+                            const long p = static_cast<long> (t) + k;
+                            if (p < 2 || p >= static_cast<long> (n) || std::labs (k) <= 128) continue;
+                            local.push_back (d2[static_cast<size_t> (p)]);
+                        }
+                        if (local.empty()) continue;
+                        const double med = medianOf (local) + 1e-30;
+                        const double ratio = peak / med;
+                        worst = std::max (worst, ratio);
+                        if (ratio > 1.6) ++count;
+                    }
+                };
+
+                bool finite = true;
+                bool holdRightBiased = false;
+                char summary[1024] = "";
+                std::printf ("  %-5s %-6s %-9s %-9s %-9s %-9s %-9s\n",
+                             "speed", "hold", "tick L", "tick R", "off L", "off R", "R/L");
+                std::printf ("  %-5s %-6s %8s %8s %8s %8s %8s\n",
+                             "", "", "cnt/max", "cnt/max", "cnt/max", "cnt/max", "");
+                for (float sp : { 1.0f, 0.8f, 0.5f })
+                {
+                    Audio holdWet, offWet;
+                    std::vector<size_t> ticks, offTicks;
+                    renderTicks (in, sp, 8, holdWet, ticks);   // 1/16 at 120 BPM
+                    renderTicks (in, sp, 0, offWet, offTicks); // same content, no hold
+                    // The tick positions come from the hold render; measure both at those times.
+                    int hL = 0, hR = 0, oL = 0, oR = 0;
+                    double hLmax = 0.0, hRmax = 0.0, oLmax = 0.0, oRmax = 0.0;
+                    tickMetric (holdWet, ticks, 0, hL, hLmax);
+                    tickMetric (holdWet, ticks, 1, hR, hRmax);
+                    tickMetric (offWet, ticks, 0, oL, oLmax);
+                    tickMetric (offWet, ticks, 1, oR, oRmax);
+                    finite = finite && allFinite (holdWet) && allFinite (offWet);
+                    // The symptom is right-biased: more/larger tick steps on R than L, beyond
+                    // what the same content shows without the hold.
+                    if (hR > hL + 1 || hRmax > 1.25 * std::max (1.0, hLmax)) holdRightBiased = true;
+                    const double rlDb = 20.0 * std::log10 ((hRmax + 1e-30) / (hLmax + 1e-30));
+                    char row[260];
+                    std::snprintf (row, sizeof row,
+                        "(hold 1/16 @ %.1fx: ticks %zu; hold L %d/%.2fx R %d/%.2fx; off L %d/%.2fx R %d/%.2fx; R/L %+.1f dB)",
+                        double (sp), ticks.size(), hL, hLmax, hR, hRmax, oL, oLmax, oR, oRmax, rlDb);
+                    std::printf ("  %-5.1f %-6s %4d/%5.2fx %4d/%5.2fx %4d/%5.2fx %4d/%5.2fx %+8.1f\n",
+                                 double (sp), "1/16", hL, hLmax, hR, hRmax, oL, oLmax, oR, oRmax, rlDb);
+                    if (summary[0] == '\0')
+                        std::snprintf (summary, sizeof summary, "%s", row);
+                    else
+                    {
+                        std::snprintf (summary + std::strlen (summary),
+                                       sizeof summary - std::strlen (summary), " | %s", row);
+                    }
+                }
+                check (finite, "hold tick clicks: the held renders are finite", summary);
+                checkKnown (! holdRightBiased,
+                            "hold 1/16 tick clicks are not right-biased on the deep bass excerpt",
+                            summary);
+            }
+        }
+
         // (f) performance: the long-window work that the speed path now shares with unit
         // speed must not add a large CPU step at 0.8 (the FFT is periodic, not per hop).
         {
@@ -6895,6 +7026,90 @@ int main (int argc, char** argv)
                 check (std::fabs (odec.agg - indec.agg) <= 2.0
                        && std::fabs (odec.corr - indec.corr) <= 0.25,
                        "decorrelated stereo is left alone at a non-unit speed", buf);
+            }
+
+            // (f) the deep bass excerpt, plus Hold 1/16. The user reports the field sounding
+            // wider when the playback is slowed; the amen row above is the primary gate, this
+            // table quantifies the bass and the hold path (the tick updates the model only
+            // once per 1/16, so the image is held/free-run between ticks). Print the absolute
+            // side/mid and correlation against the input content, and the speed/hold delta
+            // against the matching 100 % render.
+            {
+                Audio bass;
+                const std::string bwav = std::string (TEST_DATA_DIR) + "/prog-bass-5s.wav";
+                if (! readWav (bwav, bass) || bass.l.size() < static_cast<size_t> (bass.fs * 4.0))
+                    check (false, "stereo image: bass excerpt readable", "(could not read prog-bass-5s.wav)");
+                else
+                {
+                    const double bfs = bass.fs;
+                    Audio segB; segB.fs = bfs;
+                    segB.l.assign (bass.l.begin() + static_cast<long> (bfs * 1.0),
+                                   bass.l.begin() + static_cast<long> (bfs * 3.0));
+                    segB.r.assign (bass.r.begin() + static_cast<long> (bfs * 1.0),
+                                   bass.r.begin() + static_cast<long> (bfs * 3.0));
+                    const size_t bn = segB.l.size();
+                    struct BassRow { const char* name; ImageStats in, out; double dIn, d100; };
+                    std::vector<BassRow> rows;
+                    ImageStats refOff100, refHold100;
+                    for (int hold = 0; hold <= 1; ++hold)
+                    {
+                        for (int q = 0; q < 3; ++q)
+                        {
+                            const float sp = q == 0 ? 1.0f : (q == 1 ? 0.8f : 0.5f);
+                            Settings bs;
+                            bs.speed = sp;
+                            bs.timeQuant = hold ? 8 : 0;
+                            bs.bpm = 120.0f;
+                            Audio bw;
+                            renderNew (segB, bs, bw);
+                            const size_t content = std::max<size_t> (4096,
+                                std::min (bn, static_cast<size_t> (double (bn) * double (sp))));
+                            const ImageStats bi = imageStats (segB, 0, content);
+                            const ImageStats bo = imageStats (bw, 0, bw.l.size());
+                            BassRow r;
+                            r.name = hold ? (q == 0 ? "bass 1/16 @ 100%" : (q == 1 ? "bass 1/16 @ 80%" : "bass 1/16 @ 50%"))
+                                          : (q == 0 ? "bass @ 100%" : (q == 1 ? "bass @ 80%" : "bass @ 50%"));
+                            r.in = bi; r.out = bo; r.dIn = bo.agg - bi.agg; r.d100 = 0.0;
+                            if (hold == 0 && q == 0) refOff100 = bo;
+                            if (hold == 1 && q == 0) refHold100 = bo;
+                            if (q > 0)
+                                r.d100 = bo.agg - (hold ? refHold100.agg : refOff100.agg);
+                            rows.push_back (r);
+                        }
+                    }
+                    std::printf ("  %-20s %9s %9s %8s %8s %9s %9s\n", "bass render", "in s/m dB", "out s/m dB",
+                                 "in corr", "out corr", "d in dB", "d 100 dB");
+                    for (auto& r : rows)
+                        std::printf ("  %-20s %+9.2f %+9.2f %8.3f %8.3f %+9.2f %+9.2f\n", r.name, r.in.agg, r.out.agg,
+                                     r.in.corr, r.out.corr, r.dIn, r.d100);
+                    // The speed-specific excess is the actionable part; the absolute width is
+                    // the sine model. The 100 % row is the unit-speed reference (the model is
+                    // neutral there on this pan); the 80/50 rows and the hold rows are measured
+                    // against it. These are the current measured limitations (promote to a
+                    // check when the hold/slow-speed image work lands).
+                    bool bassSpeedOk = rows.size() >= 3
+                        && rows[1].d100 <= 2.0 && rows[1].out.corr >= 0.90
+                        && rows[2].d100 <= 2.0 && rows[2].out.corr >= 0.90;
+                    std::snprintf (buf, sizeof buf,
+                        "(bass @ 80%%: d100 %+.2f dB, corr %.3f; @ 50%%: %+.2f dB, corr %.3f; "
+                        "target +2 dB and corr >= 0.90)", rows[1].d100, rows[1].out.corr,
+                        rows[2].d100, rows[2].out.corr);
+                    checkKnown (bassSpeedOk,
+                                "stereo image: the deep bass stays within 2 dB and corr 0.90 of 100 % at 80/50 %", buf);
+
+                    bool holdImageOk = rows.size() >= 6;
+                    for (int q = 0; q < 3 && holdImageOk; ++q)
+                        if (std::fabs (rows[3 + static_cast<size_t> (q)].out.agg - rows[static_cast<size_t> (q)].out.agg) > 2.0
+                            || rows[3 + static_cast<size_t> (q)].out.corr < 0.90)
+                            holdImageOk = false;
+                    std::snprintf (buf, sizeof buf,
+                        "(hold 1/16 vs off at 100/80/50%%: side/mid delta %+.2f/%+.2f/%+.2f dB, "
+                        "corr %.3f/%.3f/%.3f; target +2 dB and corr >= 0.90)",
+                        rows[3].out.agg - rows[0].out.agg, rows[4].out.agg - rows[1].out.agg,
+                        rows[5].out.agg - rows[2].out.agg, rows[3].out.corr, rows[4].out.corr,
+                        rows[5].out.corr);
+                    checkKnown (holdImageOk, "stereo image: Hold 1/16 keeps the deep bass image at 100/80/50 %", buf);
+                }
             }
         }
     }

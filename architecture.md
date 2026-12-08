@@ -902,9 +902,10 @@ Suite sections:
    switches at 0.8x. The added-click metric must not fire at the transition; the worst
    transition is printed.
 
-**Suite totals.** The current `SpectralStretchTests` run prints 381 `PASS`, 0 `FAIL` and 0
-`KNOWN-ISSUE` lines. `gui_tests` runs 932 checks normally and 934 with `--write-docs` (the two
-extra README screenshot writes). Test relaxations are logged in
+**Suite totals.** The current `SpectralStretchTests` run prints 394 `PASS`, 0 `FAIL` and 3
+`KNOWN-ISSUE` lines (the hold-tick click and the deep-bass slow-speed/hold image limitations
+above). `gui_tests` runs 932 checks normally and 934 with `--write-docs` (the two extra README
+screenshot writes). Test relaxations are logged in
 `../reports/11-test-relaxations.md`; a relaxation must be narrow, evidence-backed and must not
 hide a real regression.
 
@@ -971,6 +972,19 @@ suite-wide, dedupes within a batch, and runs fresh renders on a work-stealing po
   gate, comb and spawners like any measured partial.
 - **Reverse playback.** The amplitude ramp needs the next frame's target, so the backward
   direction's envelope leads by one hop.
+- **Hold 1/16 tick clicks and image.** A frame hold updates the model only at its ticks; at
+  unit speed the stereo fix (7b/8b) is off by design, so between ticks the two channels'
+  partials free-run and the tick restores each channel's own phase. On a panned deep bass this
+  can step the right channel at the tick and decorrelate the image: on the committed bass
+  excerpt 1/16 at 100 % measures +6.6 dB side/mid and L/R correlation 0.22 (off: +0.25 dB,
+  0.93), and at 80/50 % the right tick peak reaches ~17.7k×/6.4k× the local median (left
+  ~1.2k×/1.8k×). The suite quantifies it (the hold-tick probe and the bass/hold image table);
+  it is a known limitation until the hold tick gets a phase/image-continuous update.
+- **Slow-speed deep-bass image.** The amen image gate passes relative to the unit-speed render,
+  but the deep-bass excerpt is wider at 80/50 % (+2.2/+2.0 dB side/mid over the 100 % render,
+  correlation 0.74/0.82 vs 0.93). The absolute width is the sine model (the 100 % render is
+  already within 0.25 dB of dry on this pan); the speed-specific excess is the known residual.
+  The suite quantifies it in the bass table.
 - **Large FFT sizes.** A 32768 window is 683 ms with 363 ms latency; its time smearing is the
   trade for frequency resolution, not a defect.
 - **Residual under pure pitch.** A pure Dirac click train can lose RMS because the partial
