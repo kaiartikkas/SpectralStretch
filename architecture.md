@@ -952,7 +952,7 @@ Suite sections:
 
 **Suite totals.** The current `SpectralStretchTests` run prints 502 `PASS`, 0 `FAIL` and 0
 `KNOWN-ISSUE` lines (the slow-speed deep-bass image is now a real check). `gui_tests` runs
-932 checks normally and 934 with `--write-docs` (the two extra README
+938 checks normally and 940 with `--write-docs` (the two extra README
 screenshot writes). Test relaxations are logged in
 `../reports/11-test-relaxations.md`; a relaxation must be narrow, evidence-backed and must not
 hide a real regression.
