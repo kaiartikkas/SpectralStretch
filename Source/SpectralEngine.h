@@ -453,10 +453,16 @@ public:
     static constexpr float  kGateSmearSeconds = 0.08f;
     // Stereo image lock: time constant of the per-partial one-pole that averages the
     // measured L/R relative phase before it is imposed on the (unlocked) rotors at speed != 1.
-    // ~5 ms (a few hops; about the short analysis window) is long enough to average the
-    // per-hop phase-estimate noise of the two channels' independent peak measurements and
-    // short enough to follow a moving image on drum loops (a slower average measured worse).
-    static constexpr float  kImageSmearSeconds = 0.005f;
+    // A one-pole must average the per-hop phase-estimate noise of the two channels'
+    // independent peak measurements without lagging a moving image. The optimum depends on
+    // the band: the low bass is stable, so it averages over ~30 ms; the mid follows the drum
+    // image at ~15 ms; the high band is short-lived and must follow at ~5 ms. The values are
+    // in CONTENT time (the coefficient divides by the playback speed), so a 200 % render
+    // averages less wall time and a 50 % render more, which keeps the image statistics tied
+    // to the material rather than to the play rate.
+    static constexpr float  kImageSmearLow = 0.03f;
+    static constexpr float  kImageSmearMid = 0.015f;
+    static constexpr float  kImageSmearHigh = 0.005f;
     // A held tick's measured phase/image correction is applied through the rotor increment
     // over at most this many held hops (fewer when the hold period is shorter). Two hops is
     // enough to keep the waveform continuous while still landing the correction promptly.
@@ -596,6 +602,21 @@ public:
     // Matched pairs whose q one-pole was updated while the amplitude gate skipped their
     // phase write (test-only). A warm count > 0 proves the state stays current through a skip.
     uint64_t getImageLockQWarmSkippedForTest() const noexcept { return imageLockQWarmSkipped; }
+    // Per-band (0 = <150 Hz, 1 = 150 Hz..1 kHz, 2 = >1 kHz) coverage of the image lock:
+    // rendered peaks in each channel, matched pairs, and the amplitude gate's verdict.
+    // Test-only; the counts never affect the audio.
+    void getImageLockBandCountsForTest (uint64_t peaks[2][3], uint64_t matched[3],
+                                        uint64_t applied[3], uint64_t skipped[3]) const noexcept
+    {
+        for (int c = 0; c < 2; ++c)
+            for (int b = 0; b < 3; ++b) peaks[c][b] = imageLockPeaks[c][b];
+        for (int b = 0; b < 3; ++b)
+        {
+            matched[b] = imageLockMatched[b];
+            applied[b] = imageLockBandApplied[b];
+            skipped[b] = imageLockBandSkipped[b];
+        }
+    }
     // The largest image phase correction of one hop, with the state that produced it
     // (test-only; enabled with setImageLockTraceForTest). The correction is applied as a
     // ramp over the coming hop, so it is not a rotor state step: `stepRad` is the applied
@@ -918,10 +939,21 @@ private:
     float lrCorrelation() const noexcept;
     void stagePeaks (Channel& ch, int np);
     void restorePeaks (Channel& ch);
+    // One-to-one stereo peak pairing by MUTUAL nearest frequency. Both peak lists are
+    // ascending, so a two-pointer pass finds each peak's nearest partner in the other list;
+    // a pair is kept only when the choice is mutual. Fills pairA[i] / pairB[j] with the
+    // partner index or -1 and returns the pair count. A greedy merge with a fixed tolerance
+    // can pair a peak with a neighbour that itself prefers another peak, which in dense
+    // high-frequency content puts two different partials on one frequency (and on one image
+    // phase); mutual nearest cannot.
+    int matchStereoPeaks (const Channel& a, const Channel& b, float tolScale = 1.0f,
+                          bool greedy = false);
     void coupleStereoFrequencies (Channel& a, Channel& b, const Params& p);   // caller: stereoFixApplies
     // step 8b: impose the measured (time-smoothed) L/R relative phase of matched
     // partials on the free-running rotors, so the stereo image survives a non-unit speed.
     void lockStereoImage (Channel& ref, Channel& dst, const Params& p);   // caller: stereoFixApplies
+    int pairA[kMaxPartials] = {};   // matchStereoPeaks scratch (ref -> dst index / -1)
+    int pairB[kMaxPartials] = {};   // matchStereoPeaks scratch (dst -> ref index / -1)
     int  pickPeaks();
     // step 3: keep `bankSize` of `np` detected peaks with the per-octave
     // distribution described at kQuotaBands; the dropped peaks' power is summed
@@ -1057,6 +1089,12 @@ private:
     uint64_t imageLockApplied = 0, imageLockSkipped = 0;
     uint64_t imageLockQWarmSkipped = 0;
     uint64_t imageLockRatioHist[10] = {};
+    // Per-band (low/mid/high at 150/1000 Hz) coverage of the image lock: rendered peaks per
+    // channel, matched pairs, and the pairs the amplitude gate admitted/skipped. Test-only.
+    uint64_t imageLockPeaks[2][3] = {};
+    uint64_t imageLockMatched[3] = {};
+    uint64_t imageLockBandApplied[3] = {};
+    uint64_t imageLockBandSkipped[3] = {};
     bool diagImageLockTrace = false;
     ImageLockTraceEvent imageLockWorst;
     std::vector<ImageLockTraceEvent> imageLockWrites;

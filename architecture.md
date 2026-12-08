@@ -34,7 +34,7 @@ change the default render.
 **ctest is the oracle.** Green means 0 `FAIL` lines. `KNOWN-ISSUE` lines (printed through
 `checkKnown` in `run_tests.cpp`) are documented, accepted limitations: they never fail the
 suite. A limitation that is fixed must be promoted to a real `check` that passes. The suite
-currently has one documented `KNOWN-ISSUE` line (the slow-speed deep-bass width, below).
+currently has no `KNOWN-ISSUE` lines.
 Section 3c-bis drives the playback speed through 0 %,
 +/-100 % and the end-of-history 1.0x clamp on a pure tone and a two-tone probe, and gates both
 the suite's second-difference click energy and the wet tone's instantaneous frequency.
@@ -409,7 +409,19 @@ correlated), the hop is orchestrated in two passes:
 - **7b** `coupleStereoFrequencies` pairs peaks across the two ascending lists and gives both
   the amplitude-weighted common frequency;
 - **8b** `lockStereoImage` imposes the measured relative phase of each matched pair on the
-  free-running rotors (`z_R = z_L * normalize(m_R/m_L)`), smoothed over about 5 ms.
+  free-running rotors (`z_R = z_L * normalize(m_R/m_L)`).
+
+Both steps use one shared pairing (`matchStereoPeaks`). On a continuous (non-held) hop it is
+**mutual nearest**: each peak's nearest partner in the other list is found by a two-pointer
+pass, and a pair survives only when both sides chose each other. A plain greedy merge with a
+fixed tolerance can pair a peak with a neighbour that itself prefers another peak; in a dense
+spectrum that shifts the whole sequence one peak along and puts two different partials on one
+frequency (and on one image phase). The frequency tolerance is also frequency-aware: one bin
+below 250 Hz, where the short frame covers fewer than two cycles of the bass fundamental and
+the two channels' estimates can differ by most of a bin, and half a bin above, where a full bin
+can reach the next partial. On a held tick the frame is frozen and the two lists are one
+measurement, so the tick keeps the original wide (1 bin / 1 %) greedy merge for coverage; the
+held image is the best measured with that pairing.
 
 Amplitudes, the common rotor rate and L's absolute phase are untouched. A mono input is
 skipped bit-exactly. At unit speed the original single-pass order is used, except under a
@@ -441,7 +453,11 @@ are locked as before. Test-only counters report the applied/skipped pair counts.
 
 Only the phase **correction** is gated: the q one-pole runs for every matched pair every hop,
 so a skipped pair's stored image stays current and re-entry is a small correction rather than
-a stale-q step. The correction is applied as a **phase ramp**, not as a state overwrite: the
+a stale-q step. The one-pole's time constant is per band and in **content time**: the stable low
+bass averages over ~30 ms, the mid follows the drum image at ~15 ms, and the high band is
+short-lived and follows at ~5 ms; dividing the coefficient by `|speed|` keeps those material
+statistics at 200 % (shorter wall average) and 50 % (longer). A held tick applies the image it
+measured at that tick exactly - there is no measurement between ticks to smooth. The correction is applied as a **phase ramp**, not as a state overwrite: the
 coming hop's per-sample increment is rotated so the rotor reaches the aligned phase
 continuously (phase is C0; only the frequency moves). On the default hold pitch path the
 ramp is front-loaded over the first half of the hop through the sub-block increment table, so
@@ -873,7 +889,9 @@ Suite sections:
 3e. **Reconstruction diagnostics.** AM-envelope tracking, gap/echo, and two-tone
    intermodulation cleanliness.
 3f. **Stereo image under speed.** The side/mid and L/R correlation of the amen break at
-   non-unit speed must stay close to the unit-speed render.
+   non-unit speed must stay close to the unit-speed render. The deep-bass excerpt must stay
+   within +2 dB and 90 % of the matched unit-speed correlation at 80/50 %; the block prints the
+   per-band side/mid/correlation and the image-lock applied/skipped/q-warm counts.
 3f-bis. **Free-run pause.** The stereo field follows the playhead, not the write head: a
    write-head pause while the playhead is still in correlated content must leave the wet and
    its side/mid and correlation unchanged, at 0.5/0.8/0.2x.
@@ -932,9 +950,9 @@ Suite sections:
    switches at 0.8x. The added-click metric must not fire at the transition; the worst
    transition is printed.
 
-**Suite totals.** The current `SpectralStretchTests` run prints 501 `PASS`, 0 `FAIL` and 1
-`KNOWN-ISSUE` line (the slow-speed deep-bass width; the hold tick and hold image are real
-checks). `gui_tests` runs 932 checks normally and 934 with `--write-docs` (the two extra README
+**Suite totals.** The current `SpectralStretchTests` run prints 502 `PASS`, 0 `FAIL` and 0
+`KNOWN-ISSUE` lines (the slow-speed deep-bass image is now a real check). `gui_tests` runs
+932 checks normally and 934 with `--write-docs` (the two extra README
 screenshot writes). Test relaxations are logged in
 `../reports/11-test-relaxations.md`; a relaxation must be narrow, evidence-backed and must not
 hide a real regression.
@@ -949,6 +967,7 @@ hide a real regression.
 | 0.8x image lock stepped a hard-panned rotor | §1g image-lock 0.8x per-channel click gate |
 | Release ran on the analysis clock / dying pitch moved | §3 output-clock tail at every hold division, dying-pitch flatness |
 | The drawn trace drifted from the engine | `gui_tests` UI==engine trace gate (1120x640 and 800x450) |
+| Slow-speed high band widened: the greedy pair match put two partials on one frequency | §3f deep-bass per-band table and the promoted 90 % check |
 | A default silently became non-identity | §9 default no-op table |
 | A parameter setting cut/churned/NaN'd or was non-deterministic | §8 parameter stress sweep |
 | An effect toggle clicked | §10 transition gates |
@@ -1013,17 +1032,22 @@ suite-wide, dedupes within a batch, and runs fresh renders on a work-stealing po
   than 100 cents or 3 dB) steps the model once and is deliberately abrupt; the suite prints
   those content ticks separately and excludes them from the click-bias gate. The frozen frame
   also costs some image accuracy on dense/panned material: on the bass excerpt 1/16 at 100 %
-  measures +3.8 dB side/mid and L/R correlation 0.61 (Hold Off: +0.25 dB, 0.93), at 80 % the
-  hold matches the Hold Off render (-0.0 dB, 0.72 vs 0.74) and at 50 % it is +0.5 dB
-  (0.75 vs 0.82). The hold freezes one per-channel estimate for its period, so an analysis
-  block sees one measurement instead of the every-hop average; the unit-speed residual is
-  that frozen-frame cost, not a tick step. The suite gates the click bias and the 80/50 image
-  match; the unit-speed image is bounded to the measured frozen-frame value.
-- **Slow-speed deep-bass image.** The amen image gate passes relative to the unit-speed render,
-  but the deep-bass excerpt is wider at 80/50 % (+2.2/+2.0 dB side/mid over the 100 % render,
-  correlation 0.74/0.82 vs 0.93). The absolute width is the sine model (the 100 % render is
-  already within 0.25 dB of dry on this pan); the speed-specific excess is the known residual.
-  The suite quantifies it in the bass table.
+  measures +3.8 dB side/mid and L/R correlation 0.61 (Hold Off: +0.25 dB, 0.93); at 80 % the
+  hold is +0.2 dB and 0.72 (Hold Off 0.79) and at 50 % +0.8 dB and 0.75 (Hold Off 0.92). The
+  hold freezes one per-channel estimate for its period, so an analysis block sees one
+  measurement instead of the every-hop average; the residual is that frozen-frame cost, not a
+  tick step. The suite gates the click bias, the absolute hold floors and the measured
+  frozen-frame drop; the unit-speed image is bounded to the measured frozen-frame value.
+- **Slow-speed deep-bass image.** The 7b/8b pairing makes the deep bass hold its image at
+  80/50 %: +1.9/+1.7 dB side/mid over the 100 % render and 0.79/0.92 L/R correlation, which is
+  92.6 %/99.1 % of the unit-speed render's correlation **over the same content**. Comparing an
+  absolute 0.90 against the full-length 100 % row is not an image target on this excerpt: the
+  source's own median L/R correlation over the 1.6 s an 80 % render covers is 0.842 (the full
+  2 s is 0.956 and the matched 100 % render is 0.852), so a faithful render cannot reach 0.90
+  there without becoming narrower than its input. The speed-specific excess is therefore held
+  as a fraction of the matched unit-speed render; the per-band table and the applied/skipped
+  pair counts are printed by the suite, and the residual is the sine model's width in the
+  150 Hz-1 kHz band (the 100 % render is already within 0.25 dB of dry on this pan).
 - **Large FFT sizes.** A 32768 window is 683 ms with 363 ms latency; its time smearing is the
   intended trade for frequency resolution, not a spectral defect. Sample-aligned wet-vs-dry SNR
   on transient material falls with N because of that smearing (the suite measures it on a

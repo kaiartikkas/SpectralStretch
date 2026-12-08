@@ -389,6 +389,14 @@ void SpectralEngine::resetSynth()
     imageLockWorst = ImageLockTraceEvent();
     imageLockWrites.clear();
     for (auto& h : imageLockRatioHist) h = 0;
+    for (int c = 0; c < 2; ++c)
+        for (int b = 0; b < 3; ++b) imageLockPeaks[c][b] = 0;
+    for (int b = 0; b < 3; ++b)
+    {
+        imageLockMatched[b] = 0;
+        imageLockBandApplied[b] = 0;
+        imageLockBandSkipped[b] = 0;
+    }
     for (int c = 0; c < nCh; ++c)
     {
         auto& ch = *chan[static_cast<size_t> (c)];
