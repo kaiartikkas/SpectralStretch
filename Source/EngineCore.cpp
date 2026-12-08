@@ -400,6 +400,8 @@ void SpectralEngine::resetSynth()
         std::fill (ch.frameFreqPrev.begin(), ch.frameFreqPrev.end(), 0.0f);
         ch.lockPSmooth = 1.0f;   // re-seed the smoothed pitch-lock factor
         ch.lockPInit = false;
+        ch.lockSSmooth = 1.0f;   // and the smoothed unit-speed factor
+        ch.lockSInit = false;
         std::fill (ch.bandRms.begin(), ch.bandRms.end(), 0.0f);
         std::fill (ch.envSlow.begin(), ch.envSlow.end(), 0.0f);
         std::fill (ch.envBelow.begin(), ch.envBelow.end(), 0);
@@ -432,6 +434,8 @@ void SpectralEngine::resetSynth()
     sharedLowHz = 0.0f;
     readPos = static_cast<double> (writeCount - 1 - latency);
     effSpeed = 1.0;
+    dirWeight = 1.0f;
+    dirInit = false;
     hopCounter = hop;   // analyse immediately
     combPhase = 0.0f;   // comb sweep restarts with the synthesis state
     // The first hop after a reset (and after a seek, which calls resetSynth) is a
@@ -526,7 +530,7 @@ void SpectralEngine::applyHeldPitch (Channel& ch, const Params& p, float progres
         float sn, cs;
         fastSinCos (kTwoPi * fC, sn, cs);
         ch.bank.rr[ss] = cs;
-        ch.bank.ri[ss] = sn;
+        ch.bank.ri[ss] = sn * dirWeight;   // reverse keeps the increment conjugated
         ch.renderFreq[ss] = f;
     }
 }
@@ -647,6 +651,35 @@ void SpectralEngine::renderSample (const Params& p, float* wetOut)
         {
             combPhase += kTwoPi * p.combRate * static_cast<float> (hop) / static_cast<float> (fs);
             combPhase = std::fmod (combPhase, kTwoPi);
+        }
+
+        // Rotor direction for this hop, from the requested transport direction. Crossing
+        // 0 % reverses the playhead. Flipping only the rotor's rotation sign while keeping
+        // its state would make the output's slope jump (audible click); conjugating every
+        // rotor state and then rotating the other way is EXACTLY continuous in the rendered
+        // real signal (Re(conj z * conj r) == Re(z * r)), so the reversal is click-free and
+        // needs no fade. The first hop after a reset seeds the direction, so a constant speed
+        // is unchanged. Uses the requested speed, not the measured effSpeed: at the
+        // end-of-history clamp effSpeed jumps to exactly +1 while the transport is reverse.
+        {
+            const bool wantReverse = p.speed < 0.0f;
+            if (! dirInit)
+            {
+                dirWeight = wantReverse ? -1.0f : 1.0f;
+                dirInit = true;
+            }
+            else if (wantReverse != (dirWeight < 0.0f))
+            {
+                for (int c = 0; c < nCh; ++c)
+                {
+                    auto& ch = *chan[static_cast<size_t> (c)];
+                    for (auto& z : ch.bank.zi) z = -z;
+                    // Dying slots keep their increment frozen (updateRotors skips them), so
+                    // conjugate it too; live slots recompute theirs this hop.
+                    for (auto& r : ch.bank.ri) r = -r;
+                }
+                dirWeight = wantReverse ? -1.0f : 1.0f;
+            }
         }
 
         // Default speed and unit-speed-like hops keep the original per-channel

@@ -34,7 +34,9 @@ change the default render.
 **ctest is the oracle.** Green means 0 `FAIL` lines. `KNOWN-ISSUE` lines (printed through
 `checkKnown` in `run_tests.cpp`) are documented, accepted limitations: they never fail the
 suite. A limitation that is fixed must be promoted to a real `check` that passes. The suite
-currently has no `KNOWN-ISSUE` lines.
+currently has no `KNOWN-ISSUE` lines. Section 3c-bis drives the playback speed through 0 %,
++/-100 % and the end-of-history 1.0x clamp on a pure tone and a two-tone probe, and gates both
+the suite's second-difference click energy and the wet tone's instantaneous frequency.
 
 The frozen v4 engine in `tests/SpectralEngineOLD.h` is compiled into the test tool for the
 manual CLI WAV A/B only (`run_tests input.wav ...`); it is not part of `ctest`. Do not copy
@@ -311,9 +313,11 @@ Per kept peak:
   clones). Formant is not in `fEff`; it is the step-4 amplitude warp, so pitch and formant
   stay independent. The hop's rotation step is corrected by a fraction of the phase error,
   and the correction (`lockW = lockS*lockP*lockR`) fades out when `|speed|` differs from 1,
-  at nonzero pitch, and at nonzero refractor. The pitch factor is one-poled over 15 ms so a
-  pitch sweep through zero cannot produce a one-hop phase blip. Ghosts have no measured phase
-  of their own and free-run at their shifted rate.
+  at nonzero pitch, and at nonzero refractor. `lockP` and `lockS` are one-poled over 15 ms so
+  a pitch sweep through zero, a speed sweep through unit magnitude, or a playhead clamp to
+  1.0x cannot produce a one-hop phase blip; while the speed term is still ramping, the
+  correction rate is also capped so an accumulated error becomes a short glide instead of a
+  jump. Ghosts have no measured phase of their own and free-run at their shifted rate.
 - **Interpolation (pitch motion).** `Params::pitchGlide` (the `interpolationMode` control)
   selects the motion: **Hold** (the default) is flat, at the midpoint of the two bracketing
   measurements per hop and at one frame target per held frame; **Linear** ramps linearly;
@@ -376,7 +380,11 @@ Per kept peak:
 - **Reverse playback.** For `effSpeed < 0` the rotor's per-sample and per-hop rotation steps
   are conjugated, so the rotor turns at `-f`; the lock criterion uses `|speed|`, so a -100 %
   render keeps the lock. The analysis centre is re-phased onto the forward frame grid so both
-  directions analyse the same content.
+  directions analyse the same content. The direction follows the requested `speed` (not the
+  measured `effSpeed`, which is clamped to +1 at the end-of-history edge). When it flips at
+  0 %, every rotor state is conjugated before the new rotation direction is installed:
+  `Re(conj(z)*conj(r)) == Re(z*r)`, so the rendered real signal and its slope stay exactly
+  continuous and the reversal needs no fade.
 
 ### 7b/8b. Stereo image at non-unit speed
 
@@ -447,13 +455,13 @@ part of the model rather than a setting-specific shortcut:
 | Path | At unit magnitude | At non-unit magnitude | Why |
 |---|---|---|---|
 | `stereoFixApplies` / two-pass pipeline | off: one pass per channel, no staging | on when the playhead content is correlated and no control diverges the channels | the step-8 hard phase lock (`lockS` = 1) already puts each rotor on its own measured phase every hop, so the image is right and the unit render stays bit-identical; a free-running rotor cannot do that |
-| `lockS` (step-8 phase lock) | 1 | fades to 0 within 1 % of unit | the analysis phase advances at `speed*f` while the rotor must advance at `f`; keeping the lock off unit speed would pitch-shift by the speed factor |
+| `lockS` (step-8 phase lock) | 1 | fades to 0 within 1 % of unit; the factor is one-poled and the correction rate capped while it ramps | the analysis phase advances at `speed*f` while the rotor must advance at `f`; keeping the lock off unit speed would pitch-shift by the speed factor, and switching it in one hop at a crossing would be a click |
 | near-cut long-window frequency stabilisation (step 4c) | off | on | the short frame cannot resolve the first bin above the cut; with a released lock its per-hop estimate steps the free-running rotor. It replaces only the frequency of a single main-scan line, never injects one |
 | low-band follower frequency adoption (step 4c) | off | on for correlated content | at unit speed each channel renders its own measured line and the lock holds the image; a free-running follower adopts the master's frequency so the L/R low line cannot drift apart |
 | close-pair split (step 4d) | master decides; follower follows if content is correlated | same, on the staged two-pass path | content-based; the follower's own long spectrum supplies its amplitude/phase, and a decorrelated input only splits where that channel agrees |
 | blur ghost image lock (`lockBlurGhostImage`) | on for qOk ghosts | the staged `lockStereoImage` pairs ghosts by plan key; no separate speed gate | ghosts carry no measured phase of their own, so their relative L/R phase is imposed explicitly in both orders |
 | image-lock phase ramp (8b) | n/a (path off) | correction spread over the hop (front-loaded on the hold pitch path; a direct state write only under a frame hold) | keeps the rotor phase continuous (C0); no state overwrite |
-| reverse playback rotor conjugation | forward only | `effSpeed < 0` mirrors the rotor and keeps the lock at speed magnitude 1 | a backward walk traverses the same analysis frames in reverse time; the analysis centre is re-phased onto the forward frame grid |
+| reverse playback rotor conjugation | forward only | direction from the requested `speed`; at the 0 % flip the rotor states are conjugated, then the rotation runs at `-f`; the lock stays on at speed magnitude 1 | a backward walk traverses the same analysis frames in reverse time; conjugating the state at the flip keeps the rendered real signal continuous (no click), and the analysis centre is re-phased onto the forward frame grid |
 | Interpolation / frame hold | same | same | driven by `pitchGlide`, `timeQuant` and host tempo, not by speed; a frame hold bypasses the per-hop sub-block glide because it owns the inter-frame interpolation |
 | transport-follow hold clock | same | same | keyed to host PPQ/sample time; free run uses the reset-anchored clock. No speed term |
 | playhead advance / analysis centre | same | same | `readPos += speed` and the centre/next-frame offsets are the time mapping itself; only negative speed re-phases the grid |

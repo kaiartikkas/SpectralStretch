@@ -466,10 +466,16 @@ public:
     // is crossed in less than one hop by a normal pitch LFO, so the one-hop lock correction
     // (delta = lockW * e / hop) steps in/out and is audible as a click at every zero crossing.
     // 15 ms spreads it over ~11 hops. At the defaults (pitch 0, speed 1, refractor 0) the
-    // target is a constant 1 and the one-pole is exactly 1, so the default render is
-    // bit-identical; a constant pitch setting is seeded on the first locked hop, so it is
-    // reproduced exactly too (the speed/refractor terms are not smoothed).
+    // targets are a constant 1 and the one-poles are exactly 1, so the default render is
+    // bit-identical; a constant pitch/speed setting is seeded on the first locked hop, so it
+    // is reproduced exactly too (the refractor term is not smoothed).
     static constexpr float  kLockSmearSeconds = 0.015f;
+    // When the unit-speed lock is ramping (a moving speed crossing |1|, or the playhead
+    // clamping to 1.0x), the accumulated phase error can be large. Cap the lock's phase
+    // correction rate so it is corrected as a short glide instead of a one-hop phase jump:
+    // the rotor's temporary frequency offset stays below this. The cap only applies while
+    // ch.lockSSmooth < 1, so the default speed-1 render (where it is exactly 1) is untouched.
+    static constexpr float  kLockMaxRateHz = 50.0f;
     // Phase decorrelation: per-hop jitter half-width (radians) at depth 1. Coherent structures
     // (a click spike, a tone's in-band energy) lose level ~(1 - (sin j / j)^2), so j is capped
     // where that stays inside the ~1 dB energy budget: j = 0.8 rad -> -0.95 dB at full depth.
@@ -836,11 +842,13 @@ private:
         // change; comparing both avoids imposing the new birth's absolute phase in one hop.
         std::vector<int> imgSinceWrite, imgRefSlot;
         std::vector<uint32_t> imgRefBirth;
-        // Per-channel one-pole-smoothed pitch-lock factor lockP (see updateRotors).
-        // The first hop that applies a lock seeds it from that hop's target, so a constant
-        // pitch setting reproduces the original render exactly.
+        // Per-channel one-pole-smoothed pitch-lock factor lockP and unit-speed factor lockS
+        // (see updateRotors). The first hop that applies a lock seeds each from that hop's
+        // target, so a constant pitch/speed setting reproduces the original render exactly.
         float lockPSmooth = 1.0f;
         bool  lockPInit = false;
+        float lockSSmooth = 1.0f;
+        bool  lockSInit = false;
     };
 
     // EngineCore.cpp
@@ -987,6 +995,12 @@ private:
     int64_t outCount = 0;
     double readPos = 0.0;
     double effSpeed = 1.0;
+    // Signed rotor direction, +1 forward / -1 reverse. Crossing speed 0 reverses the
+    // playhead; the flip conjugates every rotor state before rotating the other way, which
+    // leaves the rendered real signal exactly continuous (see renderSample). This weight is
+    // the current sign and is applied to the rotor rotation angle.
+    float dirWeight = 1.0f;
+    bool  dirInit = false;
     double maxZoneSeconds = 30.0;   // playback look-back horizon (kept stable across re-prepares)
     double lagMax = 0.0;
     int hopCounter = 0;

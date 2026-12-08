@@ -10,6 +10,7 @@
 //                                      3. sanity checks of the artistic controls
 //                                      3b. fractional-speed stationary tone + phase-invariant probes
 //                                      3c. reverse-playback symmetry (1.0x vs -100%, output reversed)
+//                                      3c-bis. speed crossings: no click at 0 / +-100% / the 1.0x clamp
 //                                      3g. pitch modulation: zero-crossing clicks + renderFreq view
 //                                      3h. Interpolation modes: Hold/Linear/Cubic wet frequency
 //                                      4-6. phase decorrelation / formant / harmonic cloning
@@ -1323,6 +1324,178 @@ namespace
             wet.l[o] = softLimit (v[0]);
             wet.r[o] = softLimit (v[1]);
         }
+    }
+
+    // Speed automation over pre-filled history: the playhead starts `seekBackSeconds`
+    // behind the newest sample and follows a 20 ms linear speed ramp (the plugin's
+    // speedSmoothed) through `targets` = (outputTimeSeconds, speed). No input is written
+    // while rendering, so positive speeds above 1x are exercised without the write-head
+    // clamp. The rendered signal is returned at the output sample rate, uncorrected for
+    // latency (the click metrics are within-wet).
+    void renderSpeedAutomation (const Audio& in, double seekBackSeconds, double duration,
+                                const std::vector<std::pair<double,double>>& targets,
+                                Audio& wet)
+    {
+        ss::SpectralEngine e;
+        e.prepare (in.fs, 2, 2048, 30.0, 32);
+        e.setSeed (42);
+        e.setBankSize (512);
+        e.setResidual (0.0f);
+        for (size_t i = 0; i < in.l.size(); ++i)
+        {
+            const float fr[2] = { in.l[i], in.r[i] };
+            e.writeFrame (fr);
+        }
+        e.resetSynth();
+        const int64_t lat = e.getLatencySamples();
+        e.seekToSample (static_cast<int64_t> (in.l.size()) - lat
+                        - static_cast<int64_t> (seekBackSeconds * in.fs));
+
+        const size_t n = static_cast<size_t> (in.fs * duration);
+        wet.fs = in.fs; wet.l.assign (n, 0.0f); wet.r.assign (n, 0.0f);
+        const double rampLen = std::max (1.0, in.fs * 0.02);
+        double cur = targets.empty() ? 1.0 : targets.front().second;
+        double rampFrom = cur, target = cur, rampPos = 0.0;
+        bool ramping = false;
+        size_t ti = 1;
+        ss::Params p;
+        for (size_t i = 0; i < n; ++i)
+        {
+            const double t = static_cast<double> (i) / in.fs;
+            if (ti < targets.size() && t >= targets[ti].first)
+            {
+                target = targets[ti].second;
+                rampFrom = cur;
+                rampPos = 0.0;
+                ramping = true;
+                ++ti;
+            }
+            if (ramping)
+            {
+                rampPos += 1.0;
+                if (rampPos >= rampLen) { cur = target; ramping = false; }
+                else cur = rampFrom + (target - rampFrom) * (rampPos / rampLen);
+            }
+            p.speed = static_cast<float> (cur);
+            float w[2] = { 0.0f, 0.0f };
+            e.renderSample (p, w);
+            wet.l[i] = softLimit (w[0]);
+            wet.r[i] = softLimit (w[1]);
+        }
+    }
+
+    // The clamped case the issue reports: streaming input (one written sample per output
+    // sample) with a speed above 1x. The playhead catches the write head, advancePlayhead()
+    // pins it to 1.0x, and the engine's unit-speed lock re-engages there.
+    void renderSpeedClamp (const Audio& in, double duration, double switchTime,
+                           double startSpeed, double targetSpeed, Audio& wet)
+    {
+        ss::SpectralEngine e;
+        e.prepare (in.fs, 2, 2048, 30.0, 32);
+        e.setSeed (42);
+        e.setBankSize (512);
+        e.setResidual (0.0f);
+        const int64_t lat = e.getLatencySamples();
+        const size_t n = static_cast<size_t> (in.fs * duration);
+        wet.fs = in.fs; wet.l.assign (n, 0.0f); wet.r.assign (n, 0.0f);
+        const double rampLen = std::max (1.0, in.fs * 0.02);
+        double cur = startSpeed, target = startSpeed, rampFrom = cur, rampPos = 0.0;
+        bool ramping = false, switched = false;
+        ss::Params p;
+        for (size_t i = 0; i < n; ++i)
+        {
+            const float fr[2] = { i < in.l.size() ? in.l[i] : 0.0f,
+                                  i < in.r.size() ? in.r[i] : 0.0f };
+            e.writeFrame (fr);
+            if (i == 0) e.resetSynth();
+            if (! switched && static_cast<double> (i) / in.fs >= switchTime)
+            {
+                target = targetSpeed;
+                rampFrom = cur;
+                rampPos = 0.0;
+                ramping = true;
+                switched = true;
+            }
+            if (ramping)
+            {
+                rampPos += 1.0;
+                if (rampPos >= rampLen) { cur = target; ramping = false; }
+                else cur = rampFrom + (target - rampFrom) * (rampPos / rampLen);
+            }
+            p.speed = static_cast<float> (cur);
+            float w[2] = { 0.0f, 0.0f };
+            e.renderSample (p, w);
+            if (i >= static_cast<size_t> (lat))
+            {
+                wet.l[i - static_cast<size_t> (lat)] = softLimit (w[0]);
+                wet.r[i - static_cast<size_t> (lat)] = softLimit (w[1]);
+            }
+        }
+    }
+
+    // Windowed second-difference energy (the suite's click rule) over one channel: the
+    // largest 64-sample window relative to the render's own median, outside the acquisition
+    // ramp and the end-of-buffer tail. A smooth tone sits near 1; a one-hop discontinuity
+    // spikes. Independent of the input mapping, so it works under a speed automation.
+    double maxSecondDiffRatio (const Audio& a, int ch, double startSec, double guardSec)
+    {
+        const auto& x = ch == 0 ? a.l : a.r;
+        const size_t W = 64, stride = 16;
+        std::vector<double> win;
+        for (size_t i = 2; i + W <= x.size(); i += stride)
+        {
+            double e = 0.0;
+            for (size_t k = i; k < i + W; ++k)
+            {
+                const double d = double (x[k]) - 2.0 * double (x[k - 1]) + double (x[k - 2]);
+                e += d * d;
+            }
+            win.push_back (std::sqrt (e / double (W)));
+        }
+        const size_t start = static_cast<size_t> (a.fs * startSec) / stride;
+        const size_t guard = static_cast<size_t> (a.fs * guardSec) / stride;
+        const size_t end = win.size() > guard ? win.size() - guard : 0;
+        if (end <= start + 2) return 1.0;
+        const std::vector<double> span (win.begin() + static_cast<long> (start),
+                                        win.begin() + static_cast<long> (end));
+        const double med = std::max (medianOf (span), 1.0e-12);
+        double mx = 0.0;
+        for (size_t i = start; i < end; ++i) mx = std::max (mx, win[i]);
+        return mx / med;
+    }
+
+    // Largest instantaneous-frequency deviation (Hz) of a tone at `hz` over [t0, t1). Two
+    // cycles of a rectangular quadrature window make the negative-frequency image cancel
+    // exactly, so a clean tone reads ~0 even while its content speed changes; a phase
+    // discontinuity (a lock snapping on, a rotor direction flip) shows as a short spike.
+    double maxToneFreqDevHz (const Audio& a, int ch, double hz, double t0, double t1)
+    {
+        const auto& x = ch == 0 ? a.l : a.r;
+        const size_t W = std::max<size_t> (8, static_cast<size_t> (std::lround (a.fs / hz)) * 2);
+        const size_t stride = 8;
+        double prev = 0.0, worst = 0.0;
+        bool have = false;
+        for (size_t i = 0; i + W <= x.size(); i += stride)
+        {
+            const double t = double (i + W / 2) / a.fs;
+            double re = 0.0, im = 0.0;
+            for (size_t k = 0; k < W; ++k)
+            {
+                const double ph = 2.0 * kPi * hz * double (i + k) / a.fs;
+                re += double (x[i + k]) * std::cos (ph);
+                im -= double (x[i + k]) * std::sin (ph);
+            }
+            const double phase = std::atan2 (im, re);
+            if (have && t > t0 && t < t1)
+            {
+                double d = phase - prev;
+                d = std::atan2 (std::sin (d), std::cos (d));
+                worst = std::max (worst, std::fabs (d) * a.fs / (2.0 * kPi * double (stride)));
+            }
+            prev = phase;
+            have = true;
+        }
+        return worst;
     }
 
     Audio make (double fs, double seconds) { Audio a; a.fs = fs; a.l.assign (static_cast<size_t> (fs * seconds), 0.0f); a.r = a.l; return a; }
@@ -6231,6 +6404,83 @@ int main (int argc, char** argv)
                            "(best lag %zu samples, forward-vs-reversed SNR %.1f dB)", bestD, best);
             const std::string nm = std::string ("reverse symmetry: ") + pr.name;
             check (best > pr.floorDb, nm.c_str(), revBuf);
+        }
+    }
+
+    // ---- 3c-bis. speed crossings: no click at 0 %, +/-100 % or the 1.0x clamp --------------
+    // Crossing 0 % flips the playhead direction, crossing +/-100 % switches the unit-speed
+    // lock, and a speed above 100 % clamps to exactly 1.0x when the playhead reaches the
+    // write head. Each is a step in the engine's model; before the fix each landed in one hop
+    // as a rotor phase jump, which is audible as a click on a pure tone (and disappears on
+    // broadband content, where the jump is masked). The probes are a stationary 1 kHz tone
+    // (the issue's case) and 1 kHz + 2 kHz; the speed follows the plugin's 20 ms ramp. Both
+    // the suite's second-difference click energy and the wet's instantaneous frequency are
+    // gated. The controls are constant 1x/2x/3x/4x, which the issue reports as click-free.
+    std::printf ("\n== 3c-bis. SPEED CROSSINGS: no click at 0 / +-100 %% / the 1.0x clamp ==\n");
+    {
+        const size_t nIn = static_cast<size_t> (fs * 16.0);
+        Audio one; one.fs = fs; one.l.assign (nIn, 0.0f); one.r = one.l;
+        Audio two = one;
+        for (size_t i = 0; i < nIn; ++i)
+        {
+            const double t = double (i) / fs;
+            one.l[i] = one.r[i] = 0.5f * static_cast<float> (std::sin (2.0 * kPi * 1000.0 * t));
+            two.l[i] = two.r[i] = 0.25f * static_cast<float> (
+                std::sin (2.0 * kPi * 1000.0 * t) + std::sin (2.0 * kPi * 2000.0 * t));
+        }
+
+        struct CrossCase
+        {
+            const char* name;
+            const Audio* in;
+            std::vector<std::pair<double,double>> targets;
+            bool clamps;
+        };
+        std::vector<CrossCase> cases;
+        cases.push_back ({ "1 kHz: 50 -> 150 % (crosses +100 %)", &one, { {0.0,0.5}, {1.0,1.5} }, false });
+        cases.push_back ({ "1 kHz: 50 -> -150 % (crosses 0 and -100 %)", &one, { {0.0,0.5}, {1.0,-1.5} }, false });
+        cases.push_back ({ "1 kHz: 50 -> -50 % (crosses 0)", &one, { {0.0,0.5}, {1.0,-0.5} }, false });
+        cases.push_back ({ "1 kHz: 150 -> 50 % (crosses +100 % downward)", &one, { {0.0,1.5}, {1.0,0.5} }, false });
+        cases.push_back ({ "1 kHz: 50 -> 200 % (crosses +100 %, buffered)", &one, { {0.0,0.5}, {1.0,2.0} }, false });
+        cases.push_back ({ "1 kHz + 2 kHz: 50 -> -125 %", &two, { {0.0,0.5}, {1.0,-1.25} }, false });
+        cases.push_back ({ "1 kHz + 2 kHz: -50 -> 50 %", &two, { {0.0,-0.5}, {1.0,0.5} }, false });
+        cases.push_back ({ "1 kHz: 50 -> 200 % streaming (clamps to 100 %)", &one, {}, true });
+
+        for (const auto& cc : cases)
+        {
+            Audio wet;
+            if (cc.clamps) renderSpeedClamp (*cc.in, 3.0, 0.6, 0.5, 2.0, wet);
+            else           renderSpeedAutomation (*cc.in, 7.0, 2.5, cc.targets, wet);
+
+            const double click = std::max (maxSecondDiffRatio (wet, 0, 0.3, 0.1),
+                                           maxSecondDiffRatio (wet, 1, 0.3, 0.1));
+            // The streaming path leaves the last `latency` wet samples unwritten (zero);
+            // keep the frequency probe clear of that tail.
+            const double devEnd = cc.clamps ? 2.9 : 3.0;
+            const double dev = std::max (maxToneFreqDevHz (wet, 0, 1000.0, 0.3, devEnd),
+                                         maxToneFreqDevHz (wet, 1, 1000.0, 0.3, devEnd));
+            char d[240];
+            std::snprintf (d, sizeof d,
+                           "(click %.2fx the render's median (gate 1.6), max tone-freq deviation "
+                           "%.1f Hz (gate 150); finite %d)",
+                           click, dev, static_cast<int> (allFinite (wet)));
+            check (allFinite (wet) && click < 1.6 && dev < 150.0,
+                   (std::string ("speed crossing: ") + cc.name + " is click-free").c_str(), d);
+        }
+
+        // Controls: constant 1x/2x/3x/4x over the same pre-filled history. Nothing crosses
+        // a boundary, and the issue reports no clicking at these speeds.
+        for (float sp : { 1.0f, 2.0f, 3.0f, 4.0f })
+        {
+            Audio wet;
+            renderSpeedAutomation (one, 7.0, 1.5, { {0.0, static_cast<double> (sp)} }, wet);
+            const double click = std::max (maxSecondDiffRatio (wet, 0, 0.3, 0.1),
+                                           maxSecondDiffRatio (wet, 1, 0.3, 0.1));
+            char d[200];
+            std::snprintf (d, sizeof d, "(click %.2fx the render's median, gate 1.6)", click);
+            check (allFinite (wet) && click < 1.6,
+                   (std::string ("speed crossing: constant ") + std::to_string (static_cast<int> (sp * 100.0))
+                    + " % has no click (control)").c_str(), d);
         }
     }
 

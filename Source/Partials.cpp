@@ -1293,7 +1293,14 @@ void SpectralEngine::updateRotors (Channel& ch, int np, const Params& p)
     // |effSpeed| == 1: the partials then reconstruct the same waveform, as a function of the
     // input content, as the forward render - which is exactly what the time-reversed output
     // has to be. Measured (section 3c): clicks now focus into their true impulse.
-    const bool rev = effSpeed < 0.0;
+    // dirWeight is the requested transport direction (renderSample flips it at 0 % and
+    // conjugates the rotor state there), so it stays consistent with the analysis at a clamp.
+    const bool rev = dirWeight < 0.0f;
+    // The speed term is the unit-speed (hard-lock) factor. It steps when a moving speed
+    // crosses |1| (the 0.01-wide window) or when the playhead clamps to 1.0x at the end of
+    // the history; applying the accumulated phase error in that one hop is a click. It is
+    // one-pole smoothed with the pitch term below (the first hop that applies a lock seeds
+    // it at its target, so a constant speed reproduces the original render exactly).
     const float lockS = diagForceLock
         ? 1.0f
         : std::clamp (1.0f - static_cast<float> (std::fabs (std::fabs (effSpeed) - 1.0)) / 0.01f, 0.0f, 1.0f);
@@ -1510,13 +1517,16 @@ void SpectralEngine::updateRotors (Channel& ch, int np, const Params& p)
             fAvgC = integral;
             cyc = static_cast<double> (integral) * hop;
             for (int k = 0; k < S; ++k)
-                ch.glideAng[static_cast<size_t> (s * S + k)] = kTwoPi * segF[k];
+                ch.glideAng[static_cast<size_t> (s * S + k)] = (kTwoPi * segF[k]) * dirWeight;
             if (ch.glideCount < kMaxPartials)
                 ch.glideSlots[static_cast<size_t> (ch.glideCount++)] = s;
         }
 
         rotEff[sj] = fEff;
-        rotAng[sj] = kTwoPi * fAvgC;
+        // dirWeight applies the transport direction to the rotation angle. It is exactly
+        // +1 forward and -1 in reverse; the state was conjugated at the direction flip, so
+        // reversing here keeps the rendered real waveform continuous.
+        rotAng[sj] = (kTwoPi * fAvgC) * dirWeight;
         const float frac = static_cast<float> (cyc - std::floor (cyc));
         rotHop[sj] = kTwoPi * frac;
 
@@ -1533,16 +1543,17 @@ void SpectralEngine::updateRotors (Channel& ch, int np, const Params& p)
         }
     }
 
-    // Smooth the EFFECTIVE pitch-lock factor per channel over kLockSmearSeconds.
-    // The hard lock window above is only |pitch| < 0.02 st wide (~1 ms at a normal LFO rate),
-    // so a bipolar pitch sweep through 0 engages the lock for a single hop and applies the
-    // whole accumulated phase error in that hop (delta = lockW * e / hop): a ~230 Hz one-hop
-    // frequency blip, audible as a click at every crossing. One-pole smoothing spreads the
-    // correction over ~11 hops. At the defaults (pitch 0, speed 1, refractor 0) the target is
-    // exactly 1 and the one-pole stays exactly 1. The first hop that actually applies a lock
-    // (a tracked partial exists) is seeded AT that hop's target, so a constant non-default
-    // pitch reproduces the original audio exactly; the speed/refractor terms are left
-    // unsmoothed, so every constant speed/refractor render is bit-identical too.
+    // Smooth the EFFECTIVE lock factors per channel over kLockSmearSeconds.
+    // The hard lock windows are only |pitch| < 0.02 st and ||speed| - 1| < 0.01 wide, so a
+    // sweep through 0 pitch or through unit speed (or the playhead clamping to 1.0x) engages
+    // the lock for a single hop and applies the whole accumulated phase error in that hop
+    // (delta = lockW * e / hop): a one-hop frequency blip, audible as a click at every
+    // crossing. One-pole smoothing spreads the correction over ~11 hops. At the defaults
+    // (pitch 0, speed 1, refractor 0) both targets are exactly 1 and the one-poles stay
+    // exactly 1. The first hop that actually applies a lock (a tracked partial exists) is
+    // seeded AT that hop's target, so a constant pitch/speed reproduces the original audio
+    // exactly; the refractor term is left unsmoothed, so every constant refractor render is
+    // bit-identical too.
     const float lockSmear = 1.0f - std::exp (-static_cast<float> (hop)
                                             / (kLockSmearSeconds * static_cast<float> (fs)));
     if (!ch.lockPInit)
@@ -1551,7 +1562,13 @@ void SpectralEngine::updateRotors (Channel& ch, int np, const Params& p)
     }
     else
         ch.lockPSmooth += lockSmear * (lockP - ch.lockPSmooth);
-    const float lockW = holdOn ? 0.0f : (lockS * ch.lockPSmooth * lockR);
+    if (!ch.lockSInit)
+    {
+        if (anyLockable) { ch.lockSSmooth = lockS; ch.lockSInit = true; }
+    }
+    else
+        ch.lockSSmooth += lockSmear * (lockS - ch.lockSSmooth);
+    const float lockW = holdOn ? 0.0f : (ch.lockSSmooth * ch.lockPSmooth * lockR);
 
     // ---- B. trig batches -------------------------------------------------------------------
 #if defined(__AVX2__)
@@ -1567,14 +1584,12 @@ void SpectralEngine::updateRotors (Channel& ch, int np, const Params& p)
             fastSinCos (rotAng[static_cast<size_t> (j)], rotSw[static_cast<size_t> (j)], rotCw[static_cast<size_t> (j)]);
             fastSinCos (rotHop[static_cast<size_t> (j)], rotSp[static_cast<size_t> (j)], rotCp[static_cast<size_t> (j)]);
         }
-        // reverse playback conjugates the rotor rotation; negate the batched
-        // sin values (exact sign flip) before both the predicted state and pass C use them.
+        // Reverse playback conjugates the hop prediction (the rotor rotation itself already
+        // carries the transport direction via rotAng); negate the batched hop sin values
+        // before both the predicted state and pass C use them.
         if (rev)
             for (int rj = 0; rj < np; ++rj)
-            {
-                rotSw[static_cast<size_t> (rj)] = -rotSw[static_cast<size_t> (rj)];
                 rotSp[static_cast<size_t> (rj)] = -rotSp[static_cast<size_t> (rj)];
-            }
         // phase-error operands for the non-born peaks, then one atan2 batch
         for (int pj = 0; pj < np; ++pj)
         {
@@ -1605,10 +1620,7 @@ void SpectralEngine::updateRotors (Channel& ch, int np, const Params& p)
     }
     if (rev)
         for (int j = 0; j < np; ++j)
-        {
-            rotSw[static_cast<size_t> (j)] = -rotSw[static_cast<size_t> (j)];
             rotSp[static_cast<size_t> (j)] = -rotSp[static_cast<size_t> (j)];
-        }
     for (int j = 0; j < np; ++j)
     {
         const size_t sj = static_cast<size_t> (j);
@@ -1673,6 +1685,16 @@ void SpectralEngine::updateRotors (Channel& ch, int np, const Params& p)
             // rotLock releases the lock for a grid detune / fades it across a hold;
             // it is exactly 1.0 on the default path, so the arithmetic is unchanged there.
             delta = ghost ? 0.0f : lockW * rotLock[sj] * e * invHop;
+            // While the unit-speed lock is still ramping (a moving speed crossing |1| or the
+            // end-of-history clamp to 1.0x), the stored phase error can be large. Correct it
+            // at a bounded rate so it becomes a short glide instead of a one-hop phase jump.
+            // lockSSmooth is seeded at 1 at the defaults, so this never touches a unit-speed
+            // render.
+            if (ch.lockSSmooth < 1.0f)
+            {
+                const float maxDelta = kLockMaxRateHz * kTwoPi * invFs;
+                delta = std::clamp (delta, -maxDelta, maxDelta);
+            }
             const float cd = 1.0f - 0.5f * delta * delta;
             const float sd = delta * (1.0f - delta * delta * (1.0f / 6.0f));
             rr = cw * cd - sw * sd;
