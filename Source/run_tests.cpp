@@ -9423,43 +9423,63 @@ int main (int argc, char** argv)
                        ("the spectral centroid at N=" + std::to_string (cfgs56[i].n)
                         + " shifts by less than 10 % (power-weighted)").c_str(), b56);
             }
-            // (4) the peak count never exceeds the bank, probed once per hop at the largest size
+            // (4) the peak count never exceeds the bank, probed once per hop at the largest
+            //     size. The bank cap is 2048 now, so probe every selectable large bank: a
+            //     render that fits must stay within its own cap, and the candidate count
+            //     (before the cap) shows how saturated the scan is at that bank.
             {
-                ss::SpectralEngine e;
-                e.prepare (seg.fs, 2, 32768);
-                e.setBankSize (512);
-                ss::Params p;
-                const size_t lat = static_cast<size_t> (e.getLatencySamples());
-                const size_t hopProbe = static_cast<size_t> (std::max (1, e.getHopSize()));
-                int worst = 0, hops = 0;
-                long hiTotal = 0, liveTotal = 0;
-                for (size_t i = 0; i < n1 + lat; ++i)
+                const int banks56[] = { 512, 1024, 2048 };
+                for (int bi = 0; bi < 3; ++bi)
                 {
-                    const float fr[2] = { i < n1 ? seg.l[i] : 0.0f, i < n1 ? seg.r[i] : 0.0f };
-                    e.writeFrame (fr);
-                    if (i == 0) e.resetSynth();
-                    float w[2] = { 0.0f, 0.0f };
-                    e.renderSample (p, w);
-                    if (i % hopProbe == 0)
+                    const int bank = banks56[bi];
+                    ss::SpectralEngine e;
+                    e.prepare (seg.fs, 2, 32768);
+                    e.setBankSize (bank);
+                    ss::Params p;
+                    const size_t lat = static_cast<size_t> (e.getLatencySamples());
+                    const size_t hopProbe = static_cast<size_t> (std::max (1, e.getHopSize()));
+                    int worst = 0, worstCand = 0, overCap = 0, hops = 0;
+                    long hiTotal = 0, liveTotal = 0, candTotal = 0;
+                    for (size_t i = 0; i < n1 + lat; ++i)
                     {
-                        const ss::SpectrumView v = e.takeSpectrumView();
-                        for (const auto& cv : v.channels)
+                        const float fr[2] = { i < n1 ? seg.l[i] : 0.0f, i < n1 ? seg.r[i] : 0.0f };
+                        e.writeFrame (fr);
+                        if (i == 0) e.resetSynth();
+                        float w[2] = { 0.0f, 0.0f };
+                        e.renderSample (p, w);
+                        if (i % hopProbe == 0 && i >= 6 * hopProbe)
                         {
-                            worst = std::max (worst, static_cast<int> (cv.partials.size()));
-                            liveTotal += static_cast<long> (cv.partials.size());
-                            for (const auto& pi : cv.partials)
-                                if (pi.renderFreq > 10000.0f) ++hiTotal;
+                            for (int c = 0; c < 2; ++c)
+                            {
+                                const int live = e.getLivePartialCountForTest (c);
+                                const int cand = e.getCandidatePeakCountForTest (c);
+                                worst = std::max (worst, live);
+                                worstCand = std::max (worstCand, cand);
+                                liveTotal += live;
+                                candTotal += cand;
+                                if (cand > bank) ++overCap;
+                            }
+                            if (bank == 512)
+                            {
+                                const ss::SpectrumView v = e.takeSpectrumView();
+                                for (const auto& pi : v.channels[0].partials)
+                                    if (pi.renderFreq > 10000.0f) ++hiTotal;
+                            }
+                            ++hops;
                         }
-                        ++hops;
                     }
+                    char b56[360];
+                    std::snprintf (b56, sizeof b56,
+                                   "(bank %d: worst live %d over %d probed hops, %.1f live/ch, "
+                                   "%.1f cand/ch, candidate peak %d; %d channel-hops over the "
+                                   "bank; %ld ch0 above 10 kHz)",
+                                   bank, worst, hops, (double) liveTotal / std::max (2 * hops, 1),
+                                   (double) candTotal / std::max (2 * hops, 1), worstCand, overCap,
+                                   hiTotal);
+                    check (hops > 20 && worst <= bank,
+                           ("the peak count never exceeds bankSize at bank "
+                            + std::to_string (bank)).c_str(), b56);
                 }
-                char b56[300];
-                std::snprintf (b56, sizeof b56,
-                               "(worst live partial count %d over %d probed hops, bank 512; %.1f live "
-                               "partials/hop, %.1f above 10 kHz)",
-                               worst, hops, (double) liveTotal / std::max (hops, 1),
-                               (double) hiTotal / std::max (hops, 1));
-                check (hops > 20 && worst <= 512, "the peak count never exceeds bankSize", b56);
             }
             // (5) a lowered bank (64) is a genuinely smaller model: the band power is kept, the
             //     lines are fewer. Print both centroids; the power centroid is the band-balance
@@ -9545,6 +9565,356 @@ int main (int argc, char** argv)
                 check (checked > 20 && most == 2 && wrong == 0 && twoCount * 100 >= checked * 70
                          && snr2 < 10.0 && std::fabs (corr2) < 0.5,
                        "bank 2 is two sines carrying the energy - low SNR/correlation, no hidden layer", b56);
+            }
+        }
+    }
+
+    // ---- 7b2. larger banks: 1024 / 2048 -----------------------------------------
+    // The bank cap is the model size. At the large FFT sizes the dense excerpt resolves
+    // more local maxima than 512 slots can carry, so the cap drops real lines; step 4b keeps
+    // each octave band's POWER, so the neutral-setting loss is fine structure / partial
+    // density (a thinner render), not a level drop. This section is the first look at the
+    // larger banks: SNR, band power/SNR, centroid, the scan's candidate count vs the live
+    // count, and CPU. It reports the subjective result instead of gating it; the hard gates
+    // are the default-512 neutrality (golden baseline / no-op table) and np <= bankSize.
+    std::printf ("\n== 7b2. larger bank sizes (1024 / 2048) ==\n");
+    {
+        Audio amen;
+        const std::string wav = std::string (TEST_DATA_DIR) + "/prog-amen-8a.wav";
+        if (! readWav (wav, amen) || amen.l.size() < static_cast<size_t> (amen.fs * 3.0))
+        {
+            check (false, "amen sample readable for the bank-size table",
+                   "(could not read prog-amen-8a.wav)");
+        }
+        else
+        {
+            // 2 s from 1 s in: the same mid-signal region as the bank-cap section, longer so
+            // the density/CPU numbers are not dominated by the excerpt edges.
+            const size_t a0 = static_cast<size_t> (amen.fs * 1.0);
+            const size_t n2 = static_cast<size_t> (amen.fs * 2.0);
+            const size_t skip = static_cast<size_t> (amen.fs * 0.3);
+            Audio seg; seg.fs = amen.fs;
+            seg.l.assign (amen.l.begin() + static_cast<long> (a0),
+                          amen.l.begin() + static_cast<long> (a0 + n2));
+            seg.r.assign (amen.r.begin() + static_cast<long> (a0),
+                          amen.r.begin() + static_cast<long> (a0 + n2));
+            Audio dryM; dryM.fs = seg.fs; dryM.l.resize (n2);
+            for (size_t i = 0; i < n2; ++i) dryM.l[i] = 0.5f * (seg.l[i] + seg.r[i]);
+
+            const OctaveSpectrum dryOct = octaveSpectrum (dryM, skip, n2);
+            const double dryCen = spectralCentroidPower (dryM, seg.fs, 100.0);
+
+            struct Row
+            {
+                int n = 0, bank = 0;
+                double snr = 0.0, level = 0.0, cen = 0.0, msPerSec = 0.0;
+                double live = 0.0, cand = 0.0, saturated = 0.0;
+                int worst = 0;
+                bool finite = false;
+                BandSnr bsnr;
+                OctaveSpectrum oct;
+            };
+            const int ffts[] = { 2048, 8192, 16384, 32768 };
+            const int banks[] = { 512, 1024, 2048 };
+            std::vector<Row> rows;
+            rows.reserve (12);
+
+            for (int ni = 0; ni < 4; ++ni)
+                for (int bi = 0; bi < 3; ++bi)
+                {
+                    Row row; row.n = ffts[ni]; row.bank = banks[bi];
+                    ss::SpectralEngine e;
+                    e.prepare (seg.fs, 2, row.n);
+                    e.setBankSize (row.bank);
+                    e.setResidual (0.0f);
+                    ss::Params p;   // identity defaults: gate off, no blur/clone/residual
+                    const size_t lat = static_cast<size_t> (e.getLatencySamples());
+                    const int hop = std::max (1, e.getHopSize());
+                    Audio wet; wet.fs = seg.fs;
+                    wet.l.assign (n2, 0.0f); wet.r.assign (n2, 0.0f);
+
+                    long liveTotal = 0, candTotal = 0;
+                    int probes = 0, overCap = 0;
+                    const auto t0 = std::chrono::steady_clock::now();
+                    for (size_t i = 0; i < n2 + lat; ++i)
+                    {
+                        const float fr[2] = { i < n2 ? seg.l[i] : 0.0f,
+                                              i < n2 ? seg.r[i] : 0.0f };
+                        e.writeFrame (fr);
+                        if (i == 0) e.resetSynth();
+                        float w[2] = { 0.0f, 0.0f };
+                        e.renderSample (p, w);
+                        if (i >= lat)
+                        {
+                            wet.l[i - lat] = softLimit (w[0]);
+                            wet.r[i - lat] = softLimit (w[1]);
+                        }
+                        if (i % static_cast<size_t> (hop) == 0 && i >= 2 * static_cast<size_t> (hop))
+                        {
+                            for (int c = 0; c < 2; ++c)
+                            {
+                                const int live = e.getLivePartialCountForTest (c);
+                                const int cand = e.getCandidatePeakCountForTest (c);
+                                row.worst = std::max (row.worst, live);
+                                liveTotal += live;
+                                candTotal += cand;
+                                if (cand > row.bank) ++overCap;
+                            }
+                            ++probes;
+                        }
+                    }
+                    const double secs = std::chrono::duration<double> (
+                        std::chrono::steady_clock::now() - t0).count();
+                    row.msPerSec = 1000.0 * secs / (static_cast<double> (n2) / seg.fs);
+                    row.live = static_cast<double> (liveTotal) / std::max (2 * probes, 1);
+                    row.cand = static_cast<double> (candTotal) / std::max (2 * probes, 1);
+                    row.saturated = 100.0 * overCap / std::max (2 * probes, 1);
+                    row.finite = allFinite (wet);
+                    compare (seg, wet, row.snr, row.level, skip);
+                    Audio wm; wm.fs = seg.fs; wm.l.resize (n2);
+                    for (size_t i = 0; i < n2; ++i) wm.l[i] = 0.5f * (wet.l[i] + wet.r[i]);
+                    row.cen = spectralCentroidPower (wm, seg.fs, 100.0);
+                    row.oct = octaveSpectrum (wm, skip, n2);
+                    row.bsnr = bandSnr (seg, wet, seg.fs);
+                    rows.push_back (row);
+                }
+
+            std::printf ("  %-6s %-5s %9s %8s %10s %12s %12s %9s %8s %7s\n",
+                         "N", "bank", "SNR dB", "level", "centroid", "live/ch", "cand/ch",
+                         "bank sat", "ms/s", "finite");
+            for (const auto& r : rows)
+                std::printf ("  %-6d %-5d %9.2f %+8.2f %10.0f %12.1f %12.1f %8.0f%% %8.1f %7s\n",
+                             r.n, r.bank, r.snr, r.level, r.cen, r.live, r.cand, r.saturated,
+                             r.msPerSec, r.finite ? "yes" : "NO");
+            std::printf ("  band SNR <300 / 300-1k / 1k-3k / 3-10k / >10k dB:\n");
+            for (const auto& r : rows)
+                std::printf ("  %-6d %-5d %6.1f %7.1f %7.1f %7.1f %6.1f\n",
+                             r.n, r.bank, r.bsnr.db[0], r.bsnr.db[1], r.bsnr.db[2],
+                             r.bsnr.db[3], r.bsnr.db[4]);
+            std::printf ("  octave band power 125 Hz..16 kHz, dB re dry (dry centroid %.0f Hz):\n",
+                         dryCen);
+            for (const auto& r : rows)
+            {
+                std::printf ("  %-6d %-5d", r.n, r.bank);
+                for (int b = 1; b <= 8; ++b)
+                    std::printf (" %+6.1f", r.oct.db[b] - dryOct.db[b]);
+                std::printf ("\n");
+            }
+
+            // Hard gates: every rendered config is finite and the live count fits its bank.
+            for (const auto& r : rows)
+            {
+                char det[220];
+                std::snprintf (det, sizeof det,
+                               "(bank %d at N=%d: worst live %d, %.1f live/ch, %.1f cand/ch, "
+                               "%.0f%% of channel-hops had more candidates than slots)",
+                               r.bank, r.n, r.worst, r.live, r.cand, r.saturated);
+                check (r.finite,
+                       ("bank " + std::to_string (r.bank) + " at N=" + std::to_string (r.n)
+                        + " renders finite").c_str(), det);
+                check (r.worst <= r.bank,
+                       ("bank " + std::to_string (r.bank) + " at N=" + std::to_string (r.n)
+                        + " never exceeds its slot count").c_str(), det);
+            }
+
+            // The engine's own default must be 512, not the raised cap: a render that never
+            // calls setBankSize has to match an explicit bank-512 render bit for bit.
+            {
+                const size_t nh = static_cast<size_t> (seg.fs * 0.5);
+                Audio half; half.fs = seg.fs;
+                half.l.assign (seg.l.begin(), seg.l.begin() + static_cast<long> (nh));
+                half.r.assign (seg.r.begin(), seg.r.begin() + static_cast<long> (nh));
+                auto renderHalf = [&] (bool explicitBank, Audio& out)
+                {
+                    ss::SpectralEngine e;
+                    e.prepare (half.fs, 2, 2048);
+                    if (explicitBank) e.setBankSize (512);
+                    const size_t lat = static_cast<size_t> (e.getLatencySamples());
+                    out.fs = half.fs;
+                    out.l.assign (nh, 0.0f); out.r.assign (nh, 0.0f);
+                    ss::Params p;
+                    for (size_t i = 0; i < nh + lat; ++i)
+                    {
+                        const float fr[2] = { i < nh ? half.l[i] : 0.0f,
+                                              i < nh ? half.r[i] : 0.0f };
+                        e.writeFrame (fr);
+                        if (i == 0) e.resetSynth();
+                        float w[2] = { 0.0f, 0.0f };
+                        e.renderSample (p, w);
+                        if (i >= lat)
+                        {
+                            out.l[i - lat] = softLimit (w[0]);
+                            out.r[i - lat] = softLimit (w[1]);
+                        }
+                    }
+                };
+                Audio implicit, explicitB;
+                renderHalf (false, implicit);
+                renderHalf (true, explicitB);
+                double maxAbs = 0.0, relDb = 0.0;
+                diffStats (implicit, explicitB, maxAbs, relDb);
+                char det[160];
+                std::snprintf (det, sizeof det, "(max|diff| %.3g between an untouched engine and "
+                                                "an explicit bank-512 engine)", maxAbs);
+                check (bitIdentical (maxAbs),
+                       "the engine's default bank is 512 (an untouched engine == explicit bank 512)",
+                       det);
+            }
+
+            // Display-ring memory: the hop-rate ring stores a bounded per-channel selection,
+            // not the whole bank, so it stays ~5 MB at 2048. The diagnostic tap (test only)
+            // sizes the frames to the full bank.
+            {
+                ss::SpectralEngine disp;
+                disp.prepare (seg.fs, 2, 2048);
+                const double dispMB = static_cast<double> (disp.getPartialFrameMemoryBytesForTest())
+                                    / (1024.0 * 1024.0);
+                ss::SpectralEngine tap;
+                tap.prepare (seg.fs, 2, 2048);
+                tap.setHopTapForTest (true);
+                const double tapMB = static_cast<double> (tap.getPartialFrameMemoryBytesForTest())
+                                   / (1024.0 * 1024.0);
+                char det[240];
+                std::snprintf (det, sizeof det,
+                               "(display %.2f MB = 192 frames x 512 lines/channel; full-bank test "
+                               "tap %.2f MB = 192 frames x 2048 lines/channel)", dispMB, tapMB);
+                std::printf ("  display ring: %.2f MB (512 lines/channel); full-bank test tap: "
+                             "%.2f MB (2048 lines/channel)\n", dispMB, tapMB);
+                check (dispMB < 6.0 && tapMB > dispMB,
+                       "the display ring stays bounded while the test tap keeps the full bank", det);
+            }
+
+            // The tap itself must not be masked by the display selection: the diagnostic tap
+            // publishes the full live bank (up to 2048 per channel), while the normal display
+            // tap stays within its 512-line-per-channel selection.
+            {
+                auto frameMaxLines = [&] (bool diagTap)
+                {
+                    ss::SpectralEngine e;
+                    e.prepare (seg.fs, 2, 32768);
+                    e.setBankSize (2048);
+                    e.setHopTapForTest (diagTap);
+                    ss::Params p;
+                    const size_t lat = static_cast<size_t> (e.getLatencySamples());
+                    const size_t nh = static_cast<size_t> (seg.fs * 0.5);
+                    for (size_t i = 0; i < nh + lat; ++i)
+                    {
+                        const float fr[2] = { i < nh ? seg.l[i] : 0.0f,
+                                              i < nh ? seg.r[i] : 0.0f };
+                        e.writeFrame (fr);
+                        if (i == 0) e.resetSynth();
+                        float w[2] = { 0.0f, 0.0f };
+                        e.renderSample (p, w);
+                    }
+                    uint64_t cursor = 0;
+                    std::vector<ss::PartialLineView> frames;
+                    e.drainPartialFrames (cursor, frames);
+                    int maxLines = 0, cur = 0;
+                    double t = -1.0;
+                    for (const auto& l : frames)
+                    {
+                        if (l.time != t)
+                        {
+                            maxLines = std::max (maxLines, cur);
+                            cur = 0;
+                            t = l.time;
+                        }
+                        if (l.key != 0) ++cur;
+                    }
+                    maxLines = std::max (maxLines, cur);
+                    return maxLines;
+                };
+                const int tapMax = frameMaxLines (true);
+                const int dispMax = frameMaxLines (false);
+                char det[220];
+                std::snprintf (det, sizeof det,
+                               "(bank 2048 at N=32768: diagnostic tap max %d lines/frame, display "
+                               "tap max %d lines/frame; the display cap is 2 x 512)",
+                               tapMax, dispMax);
+                std::printf ("  tap: diagnostic max %d lines/frame, display max %d lines/frame\n",
+                             tapMax, dispMax);
+                check (tapMax > 2048 && dispMax <= 1024,
+                       "the diagnostic hop tap publishes the full bank (not the display selection)",
+                       det);
+            }
+
+            // Higher sample rates: Auto scales the FFT with the rate (4096 at 96 kHz, 8192 at
+            // 192 kHz), so the analysis window and the model stay comparable. The excerpt is
+            // 48 kHz, so a deterministic synthetic dense signal (partials + noise) is used;
+            // this row is CPU/live-count, not reconstruction SNR.
+            std::printf ("  higher rates (synthetic dense, 3 s, Auto-sized FFT):\n");
+            for (double rate : { 96000.0, 192000.0 })
+            {
+                const int nn = rate < 120000.0 ? 4096 : 8192;
+                Audio wide; wide.fs = rate;
+                const size_t nw = static_cast<size_t> (rate * 3.0);
+                wide.l.assign (nw, 0.0f); wide.r.assign (nw, 0.0f);
+                std::mt19937 wrng (7u);
+                std::uniform_real_distribution<float> wdist (-1.0f, 1.0f);
+                for (size_t i = 0; i < nw; ++i)
+                {
+                    const double tt = static_cast<double> (i) / rate;
+                    const float x = static_cast<float> (0.30 * std::sin (2.0 * kPi * 110.0 * tt)
+                                                       + 0.20 * std::sin (2.0 * kPi * 1234.0 * tt)
+                                                       + 0.10 * std::sin (2.0 * kPi * 7300.0 * tt))
+                                  + 0.08f * wdist (wrng);
+                    wide.l[i] = x;
+                    wide.r[i] = 0.85f * x + 0.03f * wdist (wrng);
+                }
+                for (int bank : { 512, 2048 })
+                {
+                    ss::SpectralEngine e;
+                    e.prepare (rate, 2, nn);
+                    e.setBankSize (bank);
+                    e.setResidual (0.0f);
+                    ss::Params p;
+                    const size_t lat = static_cast<size_t> (e.getLatencySamples());
+                    const int hopW = std::max (1, e.getHopSize());
+                    Audio wet; wet.fs = rate;
+                    wet.l.assign (nw, 0.0f); wet.r.assign (nw, 0.0f);
+                    long liveTotal = 0; int probes = 0, worst = 0;
+                    const auto tw0 = std::chrono::steady_clock::now();
+                    for (size_t i = 0; i < nw + lat; ++i)
+                    {
+                        const float fr[2] = { i < nw ? wide.l[i] : 0.0f,
+                                              i < nw ? wide.r[i] : 0.0f };
+                        e.writeFrame (fr);
+                        if (i == 0) e.resetSynth();
+                        float w[2] = { 0.0f, 0.0f };
+                        e.renderSample (p, w);
+                        if (i >= lat)
+                        {
+                            wet.l[i - lat] = softLimit (w[0]);
+                            wet.r[i - lat] = softLimit (w[1]);
+                        }
+                        if (i % static_cast<size_t> (hopW) == 0
+                            && i >= 2 * static_cast<size_t> (hopW))
+                        {
+                            for (int c = 0; c < 2; ++c)
+                            {
+                                const int live = e.getLivePartialCountForTest (c);
+                                worst = std::max (worst, live);
+                                liveTotal += live;
+                            }
+                            ++probes;
+                        }
+                    }
+                    const double secsW = std::chrono::duration<double> (
+                        std::chrono::steady_clock::now() - tw0).count();
+                    const double msPerSec = 1000.0 * secsW / (static_cast<double> (nw) / rate);
+                    char det[200];
+                    std::snprintf (det, sizeof det,
+                                   "(%.0f kHz, N=%d, bank %d: %.1f live/ch, worst %d, %.1f ms/s)",
+                                   rate / 1000.0, nn, bank,
+                                   (double) liveTotal / std::max (2 * probes, 1), worst, msPerSec);
+                    std::printf ("    %6.0f kHz  N=%-5d bank %-4d  %.1f live/ch  %6.1f ms/s\n",
+                                 rate / 1000.0, nn, bank,
+                                 (double) liveTotal / std::max (2 * probes, 1), msPerSec);
+                    check (allFinite (wet) && worst <= bank,
+                           ("the " + std::to_string (static_cast<int> (rate / 1000.0))
+                            + " kHz / bank " + std::to_string (bank) + " render is finite and fits")
+                               .c_str(), det);
+                }
             }
         }
     }

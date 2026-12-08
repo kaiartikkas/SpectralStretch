@@ -5,7 +5,7 @@
 #include <cmath>
 
 const char* SpectralStretchAudioProcessor::version = "7.0.0";
-const juce::StringArray SpectralStretchAudioProcessor::bankSizeChoices { "2", "4", "8", "16", "32", "64", "128", "256", "512" };
+const juce::StringArray SpectralStretchAudioProcessor::bankSizeChoices { "2", "4", "8", "16", "32", "64", "128", "256", "512", "1024", "2048" };
 
 namespace
 {
@@ -223,7 +223,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout SpectralStretchAudioProcesso
         juce::ParameterID { "seed", 1 }, "Seed", 0, 999999, 42));
 
     params.push_back (std::make_unique<juce::AudioParameterChoice> (
-        juce::ParameterID { "bankSize", 1 }, "Bank Size", bankSizeChoices, 8)); // index 8 -> 512
+        juce::ParameterID { "bankSize", 1 }, "Bank Size", bankSizeChoices, 8)); // index 8 -> 512 (default); 1024/2048 appended after
 
     params.push_back (std::make_unique<juce::AudioParameterFloat> (
         juce::ParameterID { "mix", 1 }, "Mix",
@@ -445,7 +445,7 @@ juce::String SpectralStretchAudioProcessor::getParameterTooltip (const juce::Str
     if (parameterID == "balance")                return "Balance: weak/strong split of the gated partials; 100 % passes the strong side only.";
     if (parameterID == "spectralTilt")           return "Tilt: tilts partial level by dB per octave.";
     if (parameterID == "sineLimiterThreshold")   return "Limiter: caps each partial inside a band; 0 dB = off, deeper = flatter.";
-    if (parameterID == "bankSize")               return "Bank: maximum number of sine partials tracked at once.";
+    if (parameterID == "bankSize")               return "Bank: maximum number of sine partials tracked at once (2...2048; default 512).";
     if (parameterID == "fftSize")                return "FFT: analysis window; Auto follows the sample rate to resolve the partials.";
     if (parameterID == "hopSize")                return "Hop: analysis update rate; Fine tracks partials smoothest, Coarse is lightest CPU.";
     if (parameterID == "interpolationMode")      return "Interpolation: how each partial's measured value moves between analysis frames.";
@@ -584,7 +584,8 @@ void SpectralStretchAudioProcessor::timerCallback()
     // The runtime settings are written from the audio thread every block, so
     // pass them in explicitly: the build below runs with no lock held and must not read any
     // field the audio thread owns.
-    const int bankSize = 2 << juce::jlimit (0, 8, static_cast<int> (bankSizeParam->load() + 0.5f));
+    const int bankSize = 2 << juce::jlimit (0, static_cast<int> (bankSizeChoices.size()) - 1,
+                                            static_cast<int> (bankSizeParam->load() + 0.5f));
     const float residual = residualParam->load() * 0.01f;
     const int seed = static_cast<int> (seedParam->load() + 0.5f);
     engine.buildFftChange (fftSize, bankSize, residual, seed,
@@ -776,7 +777,8 @@ void SpectralStretchAudioProcessor::processBlock (juce::AudioBuffer<float>& buff
     juce::ScopedLock lock (engineLock);
 
     engine.setSeed (static_cast<int> (seedParam->load() + 0.5f));
-    engine.setBankSize (2 << juce::jlimit (0, 8, static_cast<int> (bankSizeParam->load() + 0.5f)));
+    engine.setBankSize (2 << juce::jlimit (0, static_cast<int> (bankSizeChoices.size()) - 1,
+                                           static_cast<int> (bankSizeParam->load() + 0.5f)));
     engine.setResidual (residualParam->load() * 0.01f);
 
     // The visible combo is the per-partial Interpolation; the analysis-frame
@@ -966,7 +968,8 @@ int SpectralStretchAudioProcessor::getEngineLatencySamples() const
 int SpectralStretchAudioProcessor::getBankSize() const
 {
     // The configured partial count, same mapping as processBlock's setBankSize.
-    const int index = juce::jlimit (0, 8, static_cast<int> (bankSizeParam->load() + 0.5f));
+    const int index = juce::jlimit (0, static_cast<int> (bankSizeChoices.size()) - 1,
+                                    static_cast<int> (bankSizeParam->load() + 0.5f));
     return 2 << index;
 }
 

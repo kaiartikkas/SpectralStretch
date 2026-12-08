@@ -556,6 +556,43 @@ int main (int argc, char* argv[])
                 }
         }
     }
+    // Bank: the list grew to 2...2048 with 1024/2048 appended, so every old index (and
+    // therefore every old preset) keeps its meaning and 512 stays the default.
+    if (auto* choice = dynamic_cast<juce::AudioParameterChoice*> (
+            proc.apvts.getParameter ("bankSize")))
+    {
+        const int n = choice->choices.size();
+        check (n == 11, "bank: 11 choices (2 ... 2048), got " + juce::String (n));
+        check (choice->choices[8] == "512" && choice->choices[9] == "1024"
+                   && choice->choices[10] == "2048",
+               "bank: 512 stays index 8; 1024/2048 are appended after it");
+        check (juce::roundToInt (static_cast<juce::AudioProcessorParameter*> (choice)
+                                     ->getDefaultValue() * (float) (n - 1)) == 8
+                   && proc.getBankSize() == 512,
+               "bank: the default is index 8 / 512");
+        choice->setValueNotifyingHost (9.0f / (float) (n - 1));
+        pump();
+        check (proc.getBankSize() == 1024, "bank: index 9 selects 1024");
+        choice->setValueNotifyingHost (10.0f / (float) (n - 1));
+        pump();
+        check (proc.getBankSize() == 2048, "bank: index 10 selects 2048");
+
+        // APVTS stores a choice as its denormalised index, so an old preset's 8.0 (512)
+        // must keep its meaning after the list grew. Load it through the real state path:
+        // the value lives in the parameter's child tree, not on the root.
+        juce::ValueTree old = proc.apvts.copyState();
+        for (auto child : old)
+            if (child.getProperty ("id").toString() == "bankSize")
+            {
+                child.setProperty ("value", 8.0f, nullptr);
+                break;
+            }
+        proc.apvts.replaceState (old);
+        pump();
+        check (proc.getBankSize() == 512,
+               "bank: an old saved index 8 still loads 512 (got "
+                   + juce::String (proc.getBankSize()) + ")");
+    }
     restoreDefaults();
 
     //======================================================================
@@ -8094,7 +8131,7 @@ int main (int argc, char* argv[])
 
         // Comparable, not a collapse: the large sizes must keep at least 90 % of the 2048
         // render's lit rows above 2 kHz and 80 % above 10 kHz (the octave the cap emptied),
-        // and no column may hold more partials than the two channels' banks.
+        // and no column may hold more lines than the display ring's two 512-line channels.
         for (int k = 1; k < 3; ++k)
         {
             check (rows2k[k] * 100 >= rows2k[0] * 90,
@@ -8107,8 +8144,9 @@ int main (int argc, char* argv[])
                        + juce::String (rows10k[0]) + " at 2048 ("
                        + juce::String (lines10k[k]) + " stored lines > 10 kHz)");
             check (maxLines[k] <= 2 * 512,
-                   "N=" + juce::String (fftValue[k]) + " never draws more than the two"
-                       " channels' banks per column (" + juce::String (maxLines[k]) + ")");
+                   "N=" + juce::String (fftValue[k]) + " never draws more than the display"
+                       " ring's two 512-line channels per column ("
+                       + juce::String (maxLines[k]) + ")");
         }
         restoreDefaults();
         setSpeedTo (1);

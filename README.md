@@ -264,7 +264,7 @@ saturated spectral tone that still holds its pitch.
 
 | Control | What it does | Range | Default |
 |---|---|---|---|
-| **Bank** | How many sine partials the engine tracks. More is more detailed and more expensive; fewer is cheaper and more smeared. | 2 ... 512 | 512 |
+| **Bank** | How many sine partials the engine tracks. More is more detailed and more expensive; fewer is cheaper and more smeared. 2048 is for dense material at a large FFT size. | 2 ... 2048 | 512 |
 | **FFT** | The analysis window. Bigger hears finer frequency detail but responds more slowly and adds latency. **Auto** follows the sample rate (2048 at 44.1/48 kHz, 4096 at 88.2/96 kHz, 8192 at 192 kHz). | 1024, 2048, 4096, 8192, 16384, 32768, Auto | Auto |
 | **Hop** | How often the analysis runs inside the window. **Fine** (N/64) is the smoothest and has the shortest latency but costs the most CPU; **Normal** (N/32) is the original behaviour; **Coarse** (N/16) is lightest but has the longest latency. A change is a host latency (PDC) jump. | Fine (N/64) / Normal (N/32) / Coarse (N/16) | Normal (N/32) |
 | **Seed** | Fixes the randomness used by Spread and Phase Decorr, so the same settings always give the same result. Change it for a different "take". | 0 ... 999999 | 42 |

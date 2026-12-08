@@ -107,6 +107,7 @@ void SpectralEngine::analyseFrame (Channel& ch, double center, const Params& p, 
         P[k] = R[k] * R[k] + I[k] * I[k];
 
     int np = pickPeaks();
+    ch.lastCandidatePeaks = lastPickCount;   // candidates before the bank cap (diagnostic)
     float ePart = 0.0f;
     refinePeaks (P, R, I, np, p, ePart);
     // carry a strong sub-cut line into the model (no-op unless the dedicated
@@ -295,6 +296,7 @@ int SpectralEngine::pickPeaks()
     }
 
     // ---- 3. keep `bankSize` (stays sorted by frequency)
+    lastPickCount = np;   // diagnostic: candidates before the bank cap
     if (np > bankSize)
         np = selectBankPeaks (np);
 

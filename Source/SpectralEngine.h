@@ -337,7 +337,12 @@ class SpectralEngine
 {
 public:
     // ---- tuning constants -------------------------------------------------
-    static constexpr int    kMaxPartials   = 512;
+    // Bank cap (the model size). 512 is the default; 1024/2048 carry the extra
+    // partials a large FFT resolves on dense material. Every per-slot array is sized by this
+    // cap; the bank only renders the live prefix (loopCount), so a larger cap costs nothing
+    // when the material does not fill it.
+    static constexpr int    kMaxPartials   = 2048;
+    static constexpr int    kDefaultBankSize = 512;
     // Glide/smooth split every analysis hop into this many constant-increment
     // sub-blocks. Every supported hop is N/32 with N a power of two >= 512, so hop is always
     // a multiple of 8; the boundary check in renderSample is exact.
@@ -684,7 +689,15 @@ public:
         diagForceLock = forceLock;
         diagNearCutExtraBins = nearCutExtraBins;
     }
-    void setHopTapForTest (bool on) noexcept { diagHopTap = on; }
+    void setHopTapForTest (bool on);
+    // Read-only analysis counters for the offline bank-size table: the live partials the
+    // bank renders (what takeSpectrumView reports) and the candidate local maxima the last
+    // hop's scan measured before the bank cap was applied. Pure reads, no allocation.
+    int getLivePartialCountForTest (int channel) const noexcept;
+    int getCandidatePeakCountForTest (int channel) const noexcept;
+    // Bytes held by the hop-rate display ring (frames x lines per frame). The ring stores a
+    // bounded per-channel selection, not the whole bank, so this stays ~5 MB at bank 2048.
+    size_t getPartialFrameMemoryBytesForTest() const noexcept;
 
     // ------------------------------------------------------------------ audio
     // Call once per sample, BEFORE renderSample / delayedDry.
@@ -799,6 +812,9 @@ private:
         // Step-8 staging: a channel's step-1..7 peak list while the other channel is
         // analysed (the pk* arrays are shared scratch).
         int npPeaks = 0;
+        // Candidate local maxima the last hop's scan measured before the bank cap
+        // (diagnostic read only; >= npPeaks when the cap bound).
+        int lastCandidatePeaks = 0;
         std::vector<float> stFreq, stAmp, stCr, stCi, stGate, stGrid;
         std::vector<float> stEnvGain;
         std::vector<int>   stBand, stSlot;
@@ -866,6 +882,7 @@ private:
     // returns immediately (the one-hop path is bit-identical).
     void applyReleaseStage (Channel& ch, const Params& p);
     void publishPartialFrame (double center) noexcept;   // hop-rate UI tap
+    void allocatePartialFrameStorage();   // (re)creates the hop-rate ring for the tap mode
     void copyRange (const Channel& ch, int64_t start, int count, float* dst) const noexcept;
     void loadFrameN (const Channel& ch, double center, int n, const float* win, float* dst, Interp interp);
 
@@ -1035,7 +1052,10 @@ private:
     std::vector<ImageLockTraceEvent> imageLockWrites;
 
     int seed = 42;
-    int bankSize = kMaxPartials;
+    int bankSize = kDefaultBankSize;
+    // Candidate peak count of the last pickPeaks() call (before the bank cap). Stored per
+    // channel by analyseFrame for the offline diagnostic; never read by the audio path.
+    int lastPickCount = 0;
     float residual = 0.0f;
     bool closePairTestOff = false;   // offline A/B only, see setClosePairResolutionForTest
     // Diagnostic-only switches, see setDiagClickSwitchesForTest. Never read by a control.
@@ -1218,14 +1238,25 @@ private:
     // audio thread and read by the message thread under the plugin's engine lock, so the
     // ring itself needs no atomics. Each frame holds the live partials at ~250 Hz wall time;
     // the UI interpolates them at its fixed content-time column grid.
+    //
+    // The frame stores a bounded per-channel selection (the strongest lines) instead of the
+    // whole bank, so the ring stays small at the raised bank cap. The diagnostic hop tap
+    // (setHopTapForTest) sizes the lines to the full bank, because the offline per-hop
+    // statistics must see every live partial; that path is test-only and never runs in the
+    // plugin.
     struct PartialFrame
     {
         double time = 0.0;
         int count = 0;
-        PartialFrameLine lines[kMaxPartials * kMaxChannels];
+        PartialFrameLine* lines = nullptr;   // points into the flat storage below
     };
     static constexpr int kPartialFrameCapacity = 192;   // ~0.77 s at 250 Hz
+    static constexpr int kPartialFrameDisplayLines = 512;   // per channel
     std::unique_ptr<PartialFrame[]> partialFrames;
+    std::unique_ptr<PartialFrameLine[]> partialFrameLines;   // flat: capacity x line cap
+    int partialFrameLineCap = 0;          // lines per frame (channels x per-channel cap)
+    int partialFrameLinesPerChannel = 0;  // display selection cap, or kMaxPartials for the tap
+    std::vector<PartialFrameLine> publishScratch;   // display-selection scratch (audio thread)
     uint64_t partialFrameWrite = 0;
     uint64_t partialSeekFrame = 0;   // the write index at the last seek (see getPartialFrameSeekCursor)
     uint64_t partialFrameHop = 0;

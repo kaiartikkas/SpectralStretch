@@ -12,9 +12,9 @@ design, not the route that produced it.
 
 **SpectralStretch** is a JUCE VST3 + Standalone plugin (`Source/PluginProcessor.cpp`,
 product code `SpS7`). It is a **spectral sine-resynthesis time-stretcher**: it re-synthesises
-the incoming stereo stream as a per-channel bank of up to 512 sinusoidal partials (SIMD
-complex rotors, `PartialBank.h`) plus an optional **measured residual layer**, driven by a
-playhead that moves through the input history at `speed`. Time stretch, pitch, formant,
+the incoming stereo stream as a per-channel bank of up to 2048 sinusoidal partials (512 by
+default; SIMD complex rotors, `PartialBank.h`) plus an optional **measured residual layer**,
+driven by a playhead that moves through the input history at `speed`. Time stretch, pitch, formant,
 refractor (per-partial random detune) and the artistic controls all run on top of that core.
 
 **The reconstruction contract.** At every default setting the wet signal must reconstruct the
@@ -99,7 +99,9 @@ The output render order inside `renderSample` (`EngineCore.cpp`) is:
    output-time process inside a frozen frame, so a release is the dial's time at any hold
    division. `release == 0` skips the stage (the one-hop path is bit-identical).
 3. **Tap.** `publishPartialFrame` copies the just-computed rendered pitch/amplitude (including
-   the dying flag) for the spectrograph. The bank then renders the hop's samples.
+   the dying flag) for the spectrograph. The display ring keeps a bounded per-channel selection
+   (the strongest 512 lines), so raising the bank cap does not raise the tap's memory. The bank
+   then renders the hop's samples.
 
 Only the rendered pitch and the release envelope move between ticks; everything else is the
 held model.
@@ -120,6 +122,9 @@ held model.
   is distributed to the bands with the largest relative deficit, and the strongest peaks are
   kept within each band by the same `selTilt` score. This stops a dense cymbal octave from
   outvoting a sparse bass octave and stops the top octaves from emptying at large FFT sizes.
+  The cap is the model size: 512 is the default, and 1024/2048 give the extra lines a large
+  FFT resolves on dense material. The octave quota and the power fold apply at every cap;
+  the bank only renders its live prefix, so an unfilled larger bank costs no render time.
 - Peaks that do not fit are still measured with the same pass-1 estimator, but only their
   **power** is used: step 4b folds each band's dropped power `P_drop` into the band's kept
   peaks with one uniform gain `sqrt(1 + P_drop/P_keep)`. The band's power is then exact while
@@ -533,7 +538,7 @@ reads **Limiter**. The tooltip keeps the full parameter name.
 | `pitchQuant` | Pitch Grid (%) | 0…100 %, step 0.1 | 0 % | Source snap onto the A4 exponential grid, `d = round(2^(log2(240)*(1-u)))` divisions/octave. Runs first, before Blur/Clone/Tracking; 0 is an exact no-op. |
 | `timeQuant` | Hold | 0…12 | 0 (Off) | Global frame hold as a musical division of host tempo (1..12 = 1/2048…1/1). Every period one tick runs the full update; between ticks only the interpolated pitch and the release move. |
 | `interpolationMode` | Interpolation | Hold / Linear / Cubic | Hold | Per-partial pitch motion between frames. The old four-item list (Step/Hold/Glide/Smooth) is remapped on load; the removed **Step** no longer exists. |
-| `bankSize` | Bank Size | 2, 4, 8, … 512 | 512 | Partial-bank cap; step 3 distributes it over octave bands, step 4b folds dropped band power, step 7 limits births. |
+| `bankSize` | Bank Size | 2, 4, 8, … 2048 | 512 | Model cap: the peak list keeps at most this many lines per channel. Step 3 distributes it over octave bands, step 4b folds dropped band power, step 7 limits births. 1024/2048 are for dense material at a large FFT; more detail, more CPU. |
 | `fftSize` | FFT Size | 1024…32768, or Auto | Auto | Analysis window. Auto keeps ~42.6 ms (2048 at 48 kHz); 16384/32768 are effect/analysis sizes. |
 | `hopSize` | Hop Size | Fine / Normal / Coarse | Normal | Hop divisor N/64, N/32, N/16; changes the analysis rate and the reported latency (`M + hop`). |
 | `seed` | Seed | 0…999999 | 42 | Detune-table seed for Refractor and Clone Spread; the per-channel phase RNG is seeded at `allocate`. |
@@ -879,6 +884,10 @@ Suite sections:
 7b. **Bank cap.** The same break at several FFT sizes: the high band, octave-band balance,
    spectral centroid, `np <= bankSize`, a lowered bank, and a bank-2 probe proving the dropped
    power is folded, not hidden.
+7b2. **Larger banks.** A 2 s dense excerpt at 2048/8192/16384/32768 with bank 512/1024/2048:
+   SNR, per-band power and SNR, centroid, live vs candidate peaks (bank saturation), CPU and
+   the display-ring memory, plus a 96/192 kHz CPU row. The default bank 512 must render
+   bit-identically to an untouched engine, every config must be finite, and `live <= bank`.
 7c. **Blur as ghost diffusion.** The 1+K spectrum-view lines, even widths (2/4/6/8) and
    ghost count, the linear energy ramp and power preservation, tension convergence
    (collapsed/wide), the dense amen's bank cap and stereo image, and CPU on the amen break.
