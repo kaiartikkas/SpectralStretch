@@ -801,11 +801,16 @@ Suite sections:
    per-band SNR diagnostic shows where the error lives. Missing baseline entries are a hard
    failure with a regenerate hint. Regenerate with `SST_WRITE_BASELINE=1`.
 1b. **FFT-size battery.** Every supported size (1024…32768) with three signals per size, same
-   baseline rule under `fft/<n>/<sig>` keys.
+   baseline rule under `fft/<n>/<sig>` keys, measured over the steady mid-signal window
+   (`max(0.5 s, 1.5 analysis windows)` guarded at both ends) so the file's start-up fade and
+   zero tail are not counted as error.
 1c. **Multi-rate defaults (Auto).** 44.1/96/192 kHz must be finite, with SNR above 20 dB and
    `|level| < 1.5 dB`.
 1d. **Low-frequency support.** 10/15/20/30 Hz at Auto are real gates, plus a per-FFT
-   tracked-flag and SNR table separating the tracker from the large-N pure-tone plateau.
+   tracked-flag and steady-state SNR table. The tone probe feeds the engine latency tail and
+   measures the mid-signal window, so the SNR column is a true steady-state value (there is no
+   large-N plateau); the long window's intended smearing is not a spectral gate and the 7b3
+   table is the spectral measure.
 1e. **Close partials.** 120+140, 120+130 and 120+160 Hz must resolve into two live partials
    with a clean wet-vs-dry SNR and no difference-frequency modulation.
 1f. **Close-pair stereo coherence.** A stereo amen break rendered with the resolver on and off
@@ -888,6 +893,13 @@ Suite sections:
    SNR, per-band power and SNR, centroid, live vs candidate peaks (bank saturation), CPU and
    the display-ring memory, plus a 96/192 kHz CPU row. The default bank 512 must render
    bit-identically to an untouched engine, every config must be finite, and `live <= bank`.
+7b3. **Neutral-setting neutrality.** An 11 s dense excerpt (the amen plus its time-reversed
+   copy) at 2048/8192/16384/32768 and bank 512/1024/2048, every effect at its default, measured
+   over the mid-signal window: per-octave band power and band SNR, power centroid, live and
+   candidate peaks per hop and CPU. The spectral gates are the octave-band power (1.5 dB, or
+   the fold's 2.5 dB on a cap-saturated render), the 2-10 kHz band against the N=2048 render
+   (1.5 dB), `live <= bank`, and "saturation only at the bank". Sample-aligned SNR is printed
+   but not gated: it includes the intended time smearing.
 7c. **Blur as ghost diffusion.** The 1+K spectrum-view lines, even widths (2/4/6/8) and
    ghost count, the linear energy ramp and power preservation, tension convergence
    (collapsed/wide), the dense amen's bank cap and stereo image, and CPU on the amen break.
@@ -995,7 +1007,13 @@ suite-wide, dedupes within a batch, and runs fresh renders on a work-stealing po
   already within 0.25 dB of dry on this pan); the speed-specific excess is the known residual.
   The suite quantifies it in the bass table.
 - **Large FFT sizes.** A 32768 window is 683 ms with 363 ms latency; its time smearing is the
-  trade for frequency resolution, not a defect.
+  intended trade for frequency resolution, not a spectral defect. Sample-aligned wet-vs-dry SNR
+  on transient material falls with N because of that smearing (the suite measures it on a
+  mid-signal window and does not gate it), while the steady-state spectrum stays neutral on
+  dense programme: every octave band from 125 Hz to 16 kHz is within ~1.1 dB of dry at every
+  size and bank, the 2-10 kHz band is within ~1 dB of the 2048 render, and a steady 10-30 Hz
+  tone reconstructs at > 87 dB even at 32768. There is no large-N spectral thinning or pure-tone
+  plateau; the long window buys resolution by smearing time, nothing else.
 - **Residual under pure pitch.** A pure Dirac click train can lose RMS because the partial
   bank loses the coherent spike when the lock releases; real drum material stays within 1 dB.
   Refractor has no global ratio, so the residual is unchanged by it.

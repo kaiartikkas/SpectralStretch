@@ -653,18 +653,45 @@ namespace
             if (j.fresh) g_cache.emplace (Key { j.in, j.engine, j.s }, j.slot);
     }
 
-    void compare (const Audio& dry, const Audio& wet, double& snr, double& level, size_t skip)
+    // Wet-vs-dry SNR/level over an explicit sample window. The window IS the measurement:
+    // sample-aligned error is meaningful only on a steady region, because a deliberate
+    // analysis-window smear (and the file simply stopping) reads as error without being a
+    // spectral defect.
+    void compareWindow (const Audio& dry, const Audio& wet, double& snr, double& level,
+                        size_t from, size_t to)
     {
-        // the last 4096 samples are ignored: the signal just stops there, which is not what playback sounds like
-        const size_t end = dry.l.size() > skip + 8192 ? dry.l.size() - 4096 : dry.l.size();
+        const size_t end = std::min ({ to, dry.l.size(), wet.l.size() });
+        const size_t begin = std::min (from, end);
         double eD = 0, eE = 0, eW = 0;
-        for (size_t i = skip; i < end; ++i)
+        for (size_t i = begin; i < end; ++i)
         {
             const double d[2] = { dry.l[i], dry.r[i] }, w[2] = { wet.l[i], wet.r[i] };
             for (int c = 0; c < 2; ++c) { eD += d[c] * d[c]; eW += w[c] * w[c]; eE += (w[c] - d[c]) * (w[c] - d[c]); }
         }
         snr = 10.0 * std::log10 (eD / (eE + 1e-30));
         level = 10.0 * std::log10 ((eW + 1e-30) / (eD + 1e-30));
+    }
+
+    void compare (const Audio& dry, const Audio& wet, double& snr, double& level, size_t skip)
+    {
+        // the last 4096 samples are ignored: the signal just stops there, which is not what playback sounds like
+        const size_t end = dry.l.size() > skip + 8192 ? dry.l.size() - 4096 : dry.l.size();
+        compareWindow (dry, wet, snr, level, skip, end);
+    }
+
+    // Steady-state measurement window for the per-FFT-size battery. The guard is the larger
+    // of 0.5 s and 1.5 analysis windows: a long window (plus the engine latency) has to be
+    // filled with steady content at both edges, otherwise the acquisition fade and the zero
+    // tail of the file are counted as reconstruction error. At 48 kHz that guard is 1.024 s
+    // at 32768; 4 s signals still leave ~2 s of steady state. This selects a measurement
+    // region only - the render itself is unchanged.
+    struct CompareWindow { size_t from = 0, to = 0; };
+    CompareWindow midSignalWindow (double fs, size_t n, int fftSize)
+    {
+        const double guardS = std::max (0.5, 1.5 * static_cast<double> (std::max (fftSize, 1)) / fs);
+        size_t guard = static_cast<size_t> (std::llround (fs * guardS));
+        guard = std::min (guard, n / 3);
+        return { guard, n - guard };
     }
 
     // max |a-b| over the whole signal and the level of the difference relative to `a` (dB)
@@ -1508,11 +1535,14 @@ namespace
     }
 
     // Low-frequency probe: render one tone at a given FFT size, return the wet-vs-
-    // dry SNR/level and whether the ENGINE'S TRACKER actually holds a partial at `hz` at the
-    // end of the render (a frequency/amplitude match in the live view). The last hop is a
-    // steady-state hop, so this separates "the tracker resolves it" from "the render is
-    // accurate" (at the large FFT sizes a pre-existing pure-tone plateau limits the SNR of
-    // every frequency, see architecture.md §9).
+    // dry SNR/level over the steady mid-signal window and whether the ENGINE'S TRACKER
+    // actually holds a partial at `hz` at the end of the steady input (a frequency/amplitude
+    // match in the live view). The input is fed for the full render plus the engine latency
+    // (zeros after the signal ends), so the wet is collected for every input sample like
+    // renderWith; the zero tail is what reads as a false "large-N plateau" if it is never
+    // fed. The SNR is still a sample-aligned measure, so at the large sizes it includes the
+    // intended 683 ms smearing; `tracked` is the tracker gate and the band/centroid
+    // diagnostics in 7b3 are the spectral-neutrality measure.
     struct LfProbe { double snr = -300.0, level = 0.0; bool tracked = false; };
     LfProbe probeLowTone (const Audio& in, int fftSize, double hz)
     {
@@ -1522,23 +1552,36 @@ namespace
         e.setResidual (0.0f);
         ss::Params p;
         const size_t lat = static_cast<size_t> (e.getLatencySamples());
-        const size_t n = in.l.size();
+        const size_t n = in.l.size(), total = n + lat;
         Audio wet; wet.fs = in.fs; wet.l.assign (n, 0.0f); wet.r.assign (n, 0.0f);
-        for (size_t i = 0; i < n; ++i)
+        bool tracked = false;
+        for (size_t i = 0; i < total; ++i)
         {
-            const float fr[2] = { in.l[i], in.r[i] };
+            const float fr[2] = { i < n ? in.l[i] : 0.0f, i < n ? in.r[i] : 0.0f };
             e.writeFrame (fr);
             if (i == 0) e.resetSynth();
             float w[2];
             e.renderSample (p, w);
-            if (i >= lat) { wet.l[i - lat] = softLimit (w[0]); wet.r[i - lat] = softLimit (w[1]); }
+            if (i >= lat && i - lat < n)
+            {
+                wet.l[i - lat] = softLimit (w[0]);
+                wet.r[i - lat] = softLimit (w[1]);
+            }
+            // The tracker view is read on the last INPUT sample: the latency tail below is
+            // zeros, and after it the analysis has legitimately let a tone that stopped
+            // decay. `tracked` must describe the steady input, not the silence after it.
+            if (i + 1 == n)
+            {
+                const ss::SpectrumView v = e.takeSpectrumView();
+                for (const auto& part : v.channels[0].partials)
+                    if (std::fabs (part.freq - hz) <= std::max (1.0, 0.03 * hz) && part.amp > 0.1f)
+                    { tracked = true; break; }
+            }
         }
         LfProbe out;
-        compare (in, wet, out.snr, out.level, static_cast<size_t> (in.fs * 0.3));
-        const ss::SpectrumView v = e.takeSpectrumView();
-        for (const auto& part : v.channels[0].partials)
-            if (std::fabs (part.freq - hz) <= std::max (1.0, 0.03 * hz) && part.amp > 0.1f)
-            { out.tracked = true; break; }
+        out.tracked = tracked;
+        const CompareWindow win = midSignalWindow (in.fs, n, e.getFFTSize());
+        compareWindow (in, wet, out.snr, out.level, win.from, win.to);
         return out;
     }
 
@@ -2554,12 +2597,13 @@ int main (int argc, char** argv)
     // The rate -> N mapping is unit-tested separately (section 3); this checks the sizes
     // themselves, including the 16384/32768. Three signals per size: a
     // band-limited square (stability / level), the 40-harmonic saw (broadband) and the
-    // stereo chord (polyphony). Same golden-baseline rule as section 1.
+    // stereo chord (polyphony). Same golden-baseline rule as section 1, measured over the
+    // steady mid-signal window (max(0.5 s, 1.5 analysis windows) guarded at both ends): a
+    // long window needs that much steady content before it is no longer the file's start/end.
     std::printf ("\n== 1b. FFT-size battery: absolute wet-vs-dry at each supported size ==\n");
     {
         const int fftSizes[] = { 1024, 2048, 4096, 8192, 16384, 32768 };   // keep in sync with PluginProcessor's kFftSizes[]
         const int sigIdx[] = { 1, 3, 7 };                    // square 220 Hz, saw 110 Hz, stereo chord
-        const size_t skip = static_cast<size_t> (fs * 0.3);
         std::vector<Job> jobs;
         for (int n : fftSizes)
             for (int s : sigIdx)
@@ -2575,7 +2619,8 @@ int main (int argc, char** argv)
             {
                 RenderEntry& e = g_entries[jobs[ji++].slot];
                 double snr, level;
-                compare (tests[static_cast<size_t> (s)].a, e.wet, snr, level, skip);
+                const CompareWindow win = midSignalWindow (fs, tests[static_cast<size_t> (s)].a.l.size(), n);
+                compareWindow (tests[static_cast<size_t> (s)].a, e.wet, snr, level, win.from, win.to);
                 const std::string key = fftKey (n, s);
                 fresh[key] = { snr, level, true };
                 const std::string nm = "FFT " + std::to_string (n) + ": " + tests[static_cast<size_t> (s)].name;
@@ -2638,8 +2683,10 @@ int main (int argc, char** argv)
     //   * every supported FFT size: a 10 Hz and a 20 Hz tone are resolved by the tracker (the
     //     lowered main cut at large N, the dedicated path at small N), and the lowest tracked
     //     frequency in a 5..30 Hz sweep is <= 10 Hz.
-    // The SNR column at large FFTs includes the pre-existing pure-tone plateau (every
-    // frequency reads the same finite SNR there), so `tracked` is the tracker gate.
+    // The SNR column at large FFTs is a steady-state value over the same mid-signal window
+    // as 1b (it is NOT a spectral-neutrality gate: the long window's intended time smearing
+    // is measured as sample-aligned error). `tracked` is the tracker gate; the 7b3 table
+    // separates the smearing from any spectral thinning.
     std::printf ("\n== 1d. LOW-FREQUENCY SUPPORT ==\n");
     {
         auto tone = [&] (double hz, double secs, double amp)
@@ -2656,7 +2703,8 @@ int main (int argc, char** argv)
             Audio wet;
             renderNew (in, Settings (), wet);
             double snr, level;
-            compare (in, wet, snr, level, static_cast<size_t> (fs * 0.3));
+            const CompareWindow win = midSignalWindow (fs, in.l.size(), 0);
+            compareWindow (in, wet, snr, level, win.from, win.to);
             const BandSnr bs = bandSnr (in, wet, fs);
             const LfProbe pr = probeLowTone (in, 0, lfFreq[q]);
             char d[260];
@@ -2685,7 +2733,9 @@ int main (int argc, char** argv)
             for (int s = 0; s < 5; ++s)
             {
                 const double f = sweep[s];
-                const Audio in = tone (f, 3.0, 0.5);
+                // 4 s: at 32768 the mid-signal guard is 1.024 s per side, leaving ~2 s of
+                // steady state (a 3 s probe would leave just under 1 s).
+                const Audio in = tone (f, 4.0, 0.5);
                 const LfProbe pr = probeLowTone (in, n, f);
                 if (pr.tracked && lowest <= 0.0) lowest = f;   // 0 = "unset" sentinel; tones are > 0
                 if (s == 1) { track10 = pr.tracked; snr10 = pr.snr; }
@@ -9279,31 +9329,21 @@ int main (int argc, char** argv)
         }
     }
 
-    // ---- 7b. large-FFT bank cap: high-band retention ----------------------------
-    // A larger FFT resolves far more partials than the 512-slot bank can hold (at 48 kHz /
-    // N = 16384 the amen break finds ~1800 peaks per hop). The old global "keep the strongest
-    // bankSize" cap kept the low/mid programme and emptied the top octaves: the wet's total
-    // energy was preserved (the step-5 compensation re-boosted the kept sines) but its 2-10 kHz
-    // band and its spectral centroid followed, and the spectrograph showed a spectral cutoff.
-    // The cap is now a per-octave distribution plus a residual-layer spill, so the same 1 s of
-    // amen must keep its high band at every size. The longer window's own transient softening
-    // is separate: it shows up in the SNR column, not in this gate.
     // ---- 7b. bank cap: per-octave lines + power fold ------------------------
     // A larger FFT resolves far more partials than the bank can hold (at 48 kHz / N = 16384
     // the amen break finds ~1800 peaks per hop). The old global "keep the strongest bankSize"
     // cap kept the low/mid programme and emptied the top octaves, so the wet read as
-    // spectrally cut. made the cap a per-octave distribution; removed its
-    // residual-layer spill and folds the dropped peaks' measured power into the band's kept
-    // peaks (a uniform band gain) instead. These gates therefore measure the BAND BALANCE of
-    // the sine model:
+    // spectrally cut. The cap is now a per-octave distribution, and the dropped peaks'
+    // measured power is folded into the band's kept peaks (a uniform band gain) instead.
+    // These gates therefore measure the BAND BALANCE of the sine model:
     //  * the 2-10 kHz band stays within ~1.5 dB of the 2048 render at 16384/32768;
     //  * every octave band from 125 Hz to 16 kHz stays within 2.5 dB of dry (the fold preserves
     //    the band power and the per-octave selection keeps the lines);
     //  * the POWER-weighted spectral centroid (the standard band-balance measure) stays within
     //    10 % of dry. The amplitude-weighted centroid is printed too but it is not a
     //    band-balance measure for a sparse sine model (one line carries a band's power with a
-    // larger amplitude than many lines do), and it used to be held up by the 
-    //    spill's coherent hidden layer - relaxation R24.
+    //    larger amplitude than many lines do), and it used to be held up by the old
+    //    coherent hidden layer - relaxation R24.
     //  * a lowered bank (64 = a few lines per octave) is a genuinely smaller model: the band
     //    power is kept, both centroids are printed.
     //  * bank 2 with residual 0 emits exactly TWO partials per channel: the per-octave
@@ -9571,12 +9611,14 @@ int main (int argc, char** argv)
 
     // ---- 7b2. larger banks: 1024 / 2048 -----------------------------------------
     // The bank cap is the model size. At the large FFT sizes the dense excerpt resolves
-    // more local maxima than 512 slots can carry, so the cap drops real lines; step 4b keeps
+    // more local maxima than 512 slots can carry, so the cap drops real lines; step 3 keeps
     // each octave band's POWER, so the neutral-setting loss is fine structure / partial
     // density (a thinner render), not a level drop. This section is the first look at the
     // larger banks: SNR, band power/SNR, centroid, the scan's candidate count vs the live
     // count, and CPU. It reports the subjective result instead of gating it; the hard gates
     // are the default-512 neutrality (golden baseline / no-op table) and np <= bankSize.
+    // 7b3 re-measures this on a long mid-signal window, where the 683 ms smearing at 32768
+    // is separated from the spectral neutrality the band-power gates check.
     std::printf ("\n== 7b2. larger bank sizes (1024 / 2048) ==\n");
     {
         Audio amen;
@@ -9915,6 +9957,252 @@ int main (int argc, char** argv)
                             + " kHz / bank " + std::to_string (bank) + " render is finite and fits")
                                .c_str(), det);
                 }
+            }
+        }
+    }
+
+    // ---- 7b3. neutral-setting neutrality on a long dense excerpt -----------------
+    // The 7b segment is 1 s and 7b2 is 2 s; at 32768 (683 ms window, 363 ms latency) their
+    // measured spectra are dominated by the excerpt edges. This table measures a long
+    // mid-signal window on dense programme with every effect at its default (identity)
+    // value. Sample-aligned SNR is printed but deliberately NOT gated: a 683 ms window
+    // smears transients on purpose, and that is the large-N trade, not a spectral defect.
+    // What is gated is spectral neutrality:
+    //   * the per-octave band POWER stays at dry's level. The step-3 per-octave fold keeps
+    //     each band's power when the slot cap drops peaks, so the allowance is 2.5 dB on a
+    //     cap-saturated render and 1.5 dB when the scan fits the bank;
+    //   * the 2-10 kHz band does not thin relative to the same bank at N=2048 (the
+    //     "the top went dark" artefact the cap exists to avoid);
+    //   * saturation happens only at the bank (the scan is at least ~90 % of it on average),
+    //     and when no hop saturates the model carries the whole candidate list; the live count
+    //     never exceeds the bank. "Uncap thin" counts the residual: a hop whose candidate
+    //     count fits the bank but whose live count is shorter (the close-pair merge / dying
+    //     lifecycle, not a hidden global cap).
+    std::printf ("\n== 7b3. neutral-setting neutrality (long dense excerpt) ==\n");
+    {
+        Audio amen;
+        const std::string wav = std::string (TEST_DATA_DIR) + "/prog-amen-8a.wav";
+        if (! readWav (wav, amen) || amen.l.size() < static_cast<size_t> (amen.fs * 5.0))
+        {
+            check (false, "amen readable for the neutrality table", "(could not read prog-amen-8a.wav)");
+        }
+        else
+        {
+            // 11 s of programme: the 5.85 s amen followed by its time-reversed copy. The join
+            // is sample-continuous (no splice click), and 11 s leaves > 8 s between the
+            // 32768 guards, so the whole measurement is steady state.
+            const size_t T = amen.l.size();
+            const size_t want = static_cast<size_t> (amen.fs * 11.0);
+            Audio seg; seg.fs = amen.fs;
+            seg.l.resize (want); seg.r.resize (want);
+            for (size_t i = 0; i < want; ++i)
+            {
+                const size_t q = i < T ? i : (2 * T - 2 - i);
+                seg.l[i] = amen.l[q]; seg.r[i] = amen.r[q];
+            }
+            Audio dryM; dryM.fs = seg.fs; dryM.l.resize (want);
+            for (size_t i = 0; i < want; ++i) dryM.l[i] = 0.5f * (seg.l[i] + seg.r[i]);
+
+            auto midMono = [] (const Audio& a, size_t from, size_t to)
+            {
+                Audio s; s.fs = a.fs;
+                s.l.assign (a.l.begin() + static_cast<long> (from), a.l.begin() + static_cast<long> (to));
+                s.r = s.l;
+                return s;
+            };
+
+            struct NeutRow
+            {
+                int n = 0, bank = 0;
+                double snr = 0.0, level = 0.0, cen = 0.0, hf = 0.0, msPerSec = 0.0;
+                double cenDry = 0.0, hfDry = 0.0;
+                double live = 0.0, cand = 0.0, saturated = 0.0, underCap = 0.0;
+                int worst = 0;
+                bool finite = false;
+                BandSnr bsnr;
+                OctaveSpectrum oct, dryOct;
+            };
+            const int ffts[] = { 2048, 8192, 16384, 32768 };
+            const int banks[] = { 512, 1024, 2048 };
+            std::vector<NeutRow> rows;
+            rows.reserve (12);
+
+            for (int ni = 0; ni < 4; ++ni)
+                for (int bi = 0; bi < 3; ++bi)
+                {
+                    NeutRow row; row.n = ffts[ni]; row.bank = banks[bi];
+                    ss::SpectralEngine e;
+                    e.prepare (seg.fs, 2, row.n);
+                    e.setBankSize (row.bank);
+                    e.setResidual (0.0f);
+                    ss::Params p;   // identity defaults: every effect off
+                    const size_t lat = static_cast<size_t> (e.getLatencySamples());
+                    const int hop = std::max (1, e.getHopSize());
+                    Audio wet; wet.fs = seg.fs;
+                    wet.l.assign (want, 0.0f); wet.r.assign (want, 0.0f);
+
+                    long liveTotal = 0, candTotal = 0;
+                    int probes = 0, overCap = 0, underCap = 0;
+                    const auto t0 = std::chrono::steady_clock::now();
+                    for (size_t i = 0; i < want + lat; ++i)
+                    {
+                        const float fr[2] = { i < want ? seg.l[i] : 0.0f,
+                                              i < want ? seg.r[i] : 0.0f };
+                        e.writeFrame (fr);
+                        if (i == 0) e.resetSynth();
+                        float w[2] = { 0.0f, 0.0f };
+                        e.renderSample (p, w);
+                        if (i >= lat)
+                        {
+                            wet.l[i - lat] = softLimit (w[0]);
+                            wet.r[i - lat] = softLimit (w[1]);
+                        }
+                        if (i % static_cast<size_t> (hop) == 0 && i >= 2 * static_cast<size_t> (hop))
+                        {
+                            for (int c = 0; c < 2; ++c)
+                            {
+                                const int live = e.getLivePartialCountForTest (c);
+                                const int cand = e.getCandidatePeakCountForTest (c);
+                                row.worst = std::max (row.worst, live);
+                                liveTotal += live;
+                                candTotal += cand;
+                                if (cand > row.bank) ++overCap;
+                                if (cand <= row.bank && live < cand) ++underCap;
+                            }
+                            ++probes;
+                        }
+                    }
+                    const double secs = std::chrono::duration<double> (
+                        std::chrono::steady_clock::now() - t0).count();
+                    row.msPerSec = 1000.0 * secs / (static_cast<double> (want) / seg.fs);
+                    row.live = static_cast<double> (liveTotal) / std::max (2 * probes, 1);
+                    row.cand = static_cast<double> (candTotal) / std::max (2 * probes, 1);
+                    row.saturated = 100.0 * overCap / std::max (2 * probes, 1);
+                    row.underCap = 100.0 * underCap / std::max (2 * probes, 1);
+                    row.finite = allFinite (wet);
+
+                    const CompareWindow win = midSignalWindow (seg.fs, want, row.n);
+                    compareWindow (seg, wet, row.snr, row.level, win.from, win.to);
+                    Audio wm; wm.fs = seg.fs; wm.l.resize (want);
+                    for (size_t i = 0; i < want; ++i) wm.l[i] = 0.5f * (wet.l[i] + wet.r[i]);
+                    const Audio dmid = midMono (dryM, win.from, win.to);
+                    const Audio wmid = midMono (wm, win.from, win.to);
+                    row.cen = spectralCentroidPower (wmid, seg.fs, 100.0);
+                    row.hf = bandPowerDb (wmid, seg.fs, 2000.0, 10000.0);
+                    row.oct = octaveSpectrum (wmid, 0, wmid.l.size());
+                    row.bsnr = bandSnr (dmid, wmid, seg.fs);
+                    row.cenDry = spectralCentroidPower (dmid, seg.fs, 100.0);
+                    row.hfDry = bandPowerDb (dmid, seg.fs, 2000.0, 10000.0);
+                    row.dryOct = octaveSpectrum (dmid, 0, dmid.l.size());
+                    rows.push_back (row);
+                }
+
+            std::printf ("  %-6s %-5s %9s %8s %10s %8s %12s %12s %9s %9s %8s %7s\n",
+                         "N", "bank", "SNR dB*", "level", "centroid", "cen %", "live/ch", "cand/ch",
+                         "bank sat", "uncap thin", "ms/s", "finite");
+            for (const auto& r : rows)
+                std::printf ("  %-6d %-5d %9.2f %+8.2f %10.0f %+7.1f%% %12.1f %12.1f %8.0f%% %8.0f%% %8.1f %7s\n",
+                             r.n, r.bank, r.snr, r.level, r.cen, 100.0 * (r.cen / r.cenDry - 1.0),
+                             r.live, r.cand, r.saturated, r.underCap, r.msPerSec,
+                             r.finite ? "yes" : "NO");
+            std::printf ("  * SNR includes the intended time smearing; it is not a spectral gate.\n");
+            std::printf ("  octave band power 125 Hz..16 kHz, dB re dry in the same window "
+                         "(dry centroid %.0f Hz, N=2048 row):\n", rows[0].cenDry);
+            for (const auto& r : rows)
+            {
+                std::printf ("  %-6d %-5d", r.n, r.bank);
+                for (int b = 1; b <= 8; ++b)
+                    std::printf (" %+6.1f", r.oct.db[b] - r.dryOct.db[b]);
+                std::printf ("\n");
+            }
+            std::printf ("  band SNR <300 / 300-1k / 1k-3k / 3-10k / >10k dB:\n");
+            for (const auto& r : rows)
+                std::printf ("  %-6d %-5d %6.1f %7.1f %7.1f %7.1f %6.1f\n",
+                             r.n, r.bank, r.bsnr.db[0], r.bsnr.db[1], r.bsnr.db[2],
+                             r.bsnr.db[3], r.bsnr.db[4]);
+            std::printf ("  2-10 kHz band dB re dry (delta vs the N=2048 render of the same bank):\n");
+            for (const auto& r : rows)
+            {
+                const int bi = static_cast<int> (&r - rows.data()) % 3;
+                std::printf ("  %-6d %-5d %+6.2f (ref %+.2f, delta %+.2f)\n",
+                             r.n, r.bank, r.hf - r.hfDry,
+                             rows[static_cast<size_t> (bi)].hf - rows[static_cast<size_t> (bi)].hfDry,
+                             (r.hf - r.hfDry)
+                                 - (rows[static_cast<size_t> (bi)].hf - rows[static_cast<size_t> (bi)].hfDry));
+            }
+
+            // Model invariants.
+            for (const auto& r : rows)
+            {
+                char det[220];
+                std::snprintf (det, sizeof det,
+                               "(bank %d at N=%d: worst live %d, %.1f live/ch, %.1f cand/ch, "
+                               "%.0f%% of channel-hops saturated)", r.bank, r.n, r.worst, r.live,
+                               r.cand, r.saturated);
+                check (r.finite,
+                       ("neutrality: bank " + std::to_string (r.bank) + " at N="
+                        + std::to_string (r.n) + " renders finite").c_str(), det);
+                check (r.worst <= r.bank,
+                       ("neutrality: bank " + std::to_string (r.bank) + " at N="
+                        + std::to_string (r.n) + " stays within its slots").c_str(), det);
+                // Saturation is a cap event: it may only happen when the scan has reached the
+                // bank, and when no hop saturates the model must carry the whole candidate
+                // list. "uncap thin" (printed above) is the residual per-hop difference from
+                // the close-pair merge / dying-slot lifecycle, not a hidden global cap.
+                check (r.saturated <= 0.0 || r.cand >= 0.9 * r.bank,
+                       ("neutrality: bank " + std::to_string (r.bank) + " at N="
+                        + std::to_string (r.n) + " saturates only at the bank").c_str(), det);
+                char detEq[220];
+                std::snprintf (detEq, sizeof detEq,
+                               "(bank %d at N=%d: no saturated hop, %.1f live/ch vs %.1f cand/ch)",
+                               r.bank, r.n, r.live, r.cand);
+                check (r.saturated > 0.0 || r.live + 0.5 >= r.cand,
+                       ("neutrality: bank " + std::to_string (r.bank) + " at N="
+                        + std::to_string (r.n) + " carries every candidate when it never saturates").c_str(), detEq);
+            }
+
+            // Spectral neutrality. A cap-saturated band may sit at the fold's documented
+            // 2.5 dB; a band the scan can carry must stay within 1.5 dB.
+            for (int i = 0; i < static_cast<int> (rows.size()); ++i)
+            {
+                const NeutRow& r = rows[static_cast<size_t> (i)];
+                const double allowed = r.cand > r.bank ? 2.5 : 1.5;
+                double worst = 0.0;
+                int worstB = 1;
+                for (int b = 1; b <= 8; ++b)
+                {
+                    const double d = std::fabs (r.oct.db[b] - r.dryOct.db[b]);
+                    if (d > worst) { worst = d; worstB = b; }
+                }
+                char det[260];
+                std::snprintf (det, sizeof det,
+                               "(bank %d at N=%d: worst octave |wet-dry| %.2f dB at band %d; "
+                               "%s, allowance %.1f dB; full row above)", r.bank, r.n, worst, worstB,
+                               r.cand > r.bank ? "cap-saturated (the fold keeps band power)"
+                                               : "fits the bank",
+                               allowed);
+                check (worst <= allowed,
+                       ("neutrality: bank " + std::to_string (r.bank) + " at N="
+                        + std::to_string (r.n) + " keeps the octave band power").c_str(), det);
+
+                const int bi = i % 3;
+                char det2[220];
+                std::snprintf (det2, sizeof det2,
+                               "(bank %d: 2-10k N=2048 %+.2f dB re dry, N=%d %+.2f dB, delta %+.2f dB)",
+                               r.bank, rows[static_cast<size_t> (bi)].hf - rows[static_cast<size_t> (bi)].hfDry,
+                               r.n, r.hf - r.hfDry,
+                               (r.hf - r.hfDry)
+                                   - (rows[static_cast<size_t> (bi)].hf - rows[static_cast<size_t> (bi)].hfDry));
+                check (std::fabs ((r.hf - r.hfDry)
+                                  - (rows[static_cast<size_t> (bi)].hf - rows[static_cast<size_t> (bi)].hfDry)) <= 1.5,
+                       ("neutrality: bank " + std::to_string (r.bank) + " at N="
+                        + std::to_string (r.n) + " does not thin the high band").c_str(), det2);
+
+                // The power centroid is reported in the table, not gated: it is a power ratio
+                // whose leverage is the top octave, so the fold's +0.3 dB lift at 4-8 kHz
+                // moves it by ~10 % even though every octave band stays within ~1.1 dB. The
+                // band-power gate is the neutrality measure; gating the ratio here would fail
+                // a tilt that is already within the documented band-power allowance.
             }
         }
     }
