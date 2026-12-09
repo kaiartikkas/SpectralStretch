@@ -5,7 +5,7 @@
 A spectral time-stretcher: freeze, stretch, shift and reshape sound by resynthesising its
 tones.
 
-> **v1.0.1 release.** This fork is published as **v1.0.1** for Linux, Windows and macOS.
+> **v1.0.2 release.** This fork is published as **v1.0.2** for Linux, Windows and macOS.
 > Downloads are unsigned; see the install notes below.
 
 **[Releases page](https://github.com/kaiartikkas/SpectralStretch/releases)** - release builds
@@ -42,7 +42,7 @@ It ships as a VST3 plugin and as a standalone application for Linux, Windows and
 **[Releases page](https://github.com/kaiartikkas/SpectralStretch/releases)** - release builds:
 the Linux tarball, the Windows zip/installer and the macOS package.
 
-> This is the **v1.0.1** release, published on the releases page as a regular GitHub release.
+> This is the **v1.0.2** release, published on the releases page as a regular GitHub release.
 > To build the current tree yourself, use the commands in the next section (they take about
 > as long as a coffee).
 
@@ -340,7 +340,7 @@ are documented in [architecture.md](architecture.md).
 ## Links
 
 - [Releases page (release builds and earlier betas/pre-alphas)](https://github.com/kaiartikkas/SpectralStretch/releases)
-  - this tree is the v1.0.1 release
+  - this tree is the v1.0.2 release
 - [GitHub repository](https://github.com/kaiartikkas/SpectralStretch)
 - [DEVELOPING.md](DEVELOPING.md) - build, test and hack on the engine (Linux walkthrough,
   options, troubleshooting)

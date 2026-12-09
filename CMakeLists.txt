@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(SpectralStretch VERSION 1.0.1)
+project(SpectralStretch VERSION 1.0.2)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -39,7 +39,7 @@ option(SPECTRALSTRETCH_COPY_PLUGIN_AFTER_BUILD
        "Copy the built VST3/Standalone into the user plugin folder after each build" ON)
 juce_add_plugin(SpectralStretch
     COMPANY_NAME "CustomAudio"
-    VERSION 1.0.1
+    VERSION 1.0.2
     IS_SYNTH FALSE
     NEEDS_MIDI_INPUT FALSE
     NEEDS_MIDI_OUTPUT FALSE
